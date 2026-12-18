@@ -298,16 +298,37 @@ pub fn is_envelope_row(message: &Message) -> bool {
         .any(|block| matches!(block, ContentBlock::Text { text, .. } if text.starts_with('[')))
 }
 
+/// The unmodelled field the task tracker stamps a sub-agent's dispatch id into
+/// on system frames that carry no typed parent.
+pub(crate) const DISPATCH_PARENT: &str = "parent_tool_use_id";
+
+/// The dispatch id stamped into a frame's `extras`, if any.
+pub(crate) fn stamped_parent(extras: &forge_primitives::messages::Extras) -> Option<&str> {
+    extras.get(DISPATCH_PARENT).and_then(serde_json::Value::as_str)
+}
+
 /// A frame a sub-agent produced. What it narrates and calls belongs to the
 /// SUBAGENTS surface, never to the session's own conversation.
+///
+/// **The carriers the folds can open a turn at are read**: the typed
+/// `parent_tool_use_id` on the envelopes, and the unmodelled one the task
+/// tracker stamps into a `TaskNotification` (`session_task`). A sub-agent's
+/// own `task_notification` names an inner call in `tool_use_id` and carries
+/// the dispatch only in that unmodelled field; read as the session's, it
+/// opens a turn holding nothing the chat draws - every frame in it either the
+/// agent's or a silent lifecycle tick. Other parent-stamped system frames
+/// (`task_started`, `task_updated`, `permission_denied`, the rest) never open
+/// a turn in either fold, so they are not read here.
 pub fn is_dispatched(message: &Message) -> bool {
-    let (Message::Assistant { parent_tool_use_id: parent, .. }
-    | Message::User { parent_tool_use_id: parent, .. }
-    | Message::StopHookSummary { parent_tool_use_id: parent, .. }) = message
-    else {
-        return false;
-    };
-    names_a_dispatch(parent.as_deref())
+    match message {
+        Message::Assistant { parent_tool_use_id: parent, .. }
+        | Message::User { parent_tool_use_id: parent, .. }
+        | Message::StopHookSummary { parent_tool_use_id: parent, .. } => {
+            names_a_dispatch(parent.as_deref())
+        }
+        Message::TaskNotification { extras, .. } => names_a_dispatch(stamped_parent(extras)),
+        _ => false,
+    }
 }
 
 /// Whether a turn's text is the harness's own task notice rather than anything
@@ -674,6 +695,47 @@ mod tests {
         assert!(
             !live_dispatch.opens(&completion("toolu_task")),
             "nor does the wire's carrier of it",
+        );
+    }
+
+    /// A sub-agent's own task notification is a sub-agent frame, so the scan
+    /// opens no turn at it either: a window cut on it would start on a turn
+    /// that draws nothing.
+    #[test]
+    fn a_dispatched_task_notification_opens_no_turn() {
+        let notification = |parent: Option<&str>| -> Message {
+            let mut frame = serde_json::json!({
+                "type": "system",
+                "subtype": "task_notification",
+                "task_id": "t1",
+                "tool_use_id": "call-inner",
+                "status": "completed",
+                "summary": "done",
+                "output_file": "",
+                "uuid": "n-1",
+                "session_id": "s",
+            });
+            if let Some(parent) = parent {
+                frame["parent_tool_use_id"] = serde_json::Value::String(parent.to_owned());
+            }
+            serde_json::from_value(frame).expect("a completion frame")
+        };
+
+        assert!(
+            !TurnScan::default().opens(&notification(Some("call-dispatch"))),
+            "a parented task notification opens no turn",
+        );
+        assert!(
+            !opens_for_debt(&mut TurnScan::default(), &notification(Some("call-dispatch"))),
+            "and the debt read agrees",
+        );
+        assert!(
+            TurnScan::default().opens(&notification(None)),
+            "an unparented completion still opens a turn",
+        );
+        assert!(
+            TurnScan::default().opens(&notification(Some(""))),
+            "a blank parent is no dispatch",
         );
     }
 }

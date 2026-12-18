@@ -6,40 +6,55 @@ card, or the reason it cannot take input. The queued prompts that pile above it 
 queue](./queue.md)'s page. The drawing it is held against is
 [web-composer.html](./web-composer.html), beside this page.
 
-**The surface is anchored at the column's foot and grows upward over the
-conversation.** On the session page the composer is an absolutely positioned
-overlay inside the chat column, anchored to the foot of the column's
-`<main class="chat">` element, so the composer's height never resizes the
-conversation's viewport: the conversation reserves only the resting row -
-the live row and the field line, with the surface's border and foot
-padding - as bottom padding, and every transient state (an ask's dock, a
-take's card, a notice, pasted images, the queue pile) overlays the column
-above it. The composer's
-wrapper leaves the scrollbar's 8px gutter clear with its right padding, so
-the overlay never covers or intercepts the column's scrollbar. The composer
-is its own stacking context above the conversation column's, so the
-composer's own chrome (a dock ask card, a take's card, a notice, pasted
-images, an open menu) covers the follow circle and the queue pile; the queue
-pile sits inside the conversation column, and while a pile or ending line is
-drawn the 44px follow circle lifts above the pile's extent - the pile's own
-height plus the 8px gap above the composer's live box plus the 14px
-clearance. Once the box height is measured the lift is clamped inside the
-conversation box: when the pile's top reaches the top 72px of the box the
-circle sits 14px under the box top, or 14px above the foot for a box under
-72px tall. While the lift is unclamped the circle keeps its 14px clearance
-above the pile and the pile never covers it; once clamped, a pile whose top
-reaches the pinned circle's band - including any pile deeper than the
-column - can cover it. The composer stays above both. The queue pile
-hangs above the composer's whole live box - every
-transient lane included, with the resting height as fallback - with its
-right edge stopping at the scrollbar's gutter. A seat opened straight into a dock ask or a
-blocker keeps its own last resting height when it has one, else the last
-resting height any seat measured this run - the fallback of the composer
-resting-height store shared across seats - and reserves nothing on a cold
-start, until its own field row mounts; the dock already covers the foot, and the reserve lands when the
-field row does. So composer chrome
-moves no conversation row: at the bottom the column follows the foot, and
-scrolled up it stays on its row.
+**The surface is the chat column's in-flow foot.** On the session page the
+composer is the last flex child of the column's `<main class="chat">`
+element, below the conversation box (`.conv-body`, the box below the header
+that holds the scrolling conversation and the queue pile), so the
+conversation's viewport shrinks as the composer grows and restores as it
+shrinks, so the conversation box ends at the composer top; with a pile drawn
+the scroller ends at the pile top, otherwise at the composer top, and no chat
+content draws under the composer. Its 8px right padding
+matches the pile's 8px right margin and the scroller's 8px scrollbar gutter,
+so the card and the pile share one right edge at the scrollbar strip's inner
+edge; with a layout scrollbar (one that takes space rather than overlaying
+the content) the conversation's content edge sits another 8px inside (the
+scroller's own 8px right padding). When the composer alone is taller than
+the room below the header - a very tall card or a short viewport - it
+shrinks into the room left after the conversation box's minimum height
+(`min(180px, 50dvh)`) and its body slot (the card's `.slot` below the live
+row) scrolls internally, keeping its bottom on screen, with its controls
+reachable by scrolling the body slot,
+while the queue pile and the conversation's last rows stay alive. Layout owns
+the composer's height: no script-measured composer height is reserved or
+published, and the pile's height is measured only to lift the follow circle;
+a seat opened straight onto a dock ask or a blocked line is right from the
+first frame. The composer is its own stacking context (z-index 7), so its
+floating popovers - the autocomplete menu (`.ac`) and the dictation panel
+(`.pop`) - paint above the conversation and the queue pile; in flow the
+composer sits below the pile and cannot overlap it. Open popovers move
+nothing. The queue
+pile is the conversation box's own
+in-flow foot, below the scroller and above the composer: it takes its own
+height and shrinks the conversation viewport by that height plus its 8px
+bottom margin, capped at half the conversation box, its pile body
+(`.qbody`) scrolling the card list and any ending lines under the pinned
+`queued N` header (the queue page draws that). While
+a pile or ending line is drawn the 44px follow circle lifts above the
+pile's extent - the pile's height plus the 8px bottom margin plus the 14px
+clearance - clamped 14px inside the room's top edge: the room is the clear
+space below any status line standing above the conversation (a refusal,
+catching-up or unread-update line), the conversation box less its 2px top inset and any such
+line above the scroller: the scroller plus the pile and its 8px bottom margin.
+When the pile's top reaches
+the top 72px of that room (the 44px circle plus two 14px gaps) the
+circle sits 14px under its top edge, or 14px above the foot for a room under
+72px tall. A laid-out box leaving a room under 63px (the 44px circle, its 14px
+foot gap and the 5px badge overhang), including a room collapsed to zero or
+negative by status lines, hides the circle; a box reporting no layout (height
+0, as in a test harness) leaves it drawn. The pile
+paints over the circle (z-index 7 over 6), so a short clamped room
+lets the pile cover it. So composer chrome moves the conversation's viewport: at the bottom the
+column follows the foot, and scrolled up it stays on its row.
 
 The draft is the reader's own state and this client holds it, per seat: a draft follows the
 seat, comes back when the reader does, and never walks into the seat being moved to. Nothing the
@@ -148,67 +163,154 @@ stands down on the answer the way a post's does. Every write is held, whether th
 to this project or another.
 
 **A held vault call draws the act, never a secret.** The card leads with the tool's own name
-and the core's one-line summary, then names the item and its id, the field or field list the
+and the core's one-line summary, then names the item and its id on an open-session card (a
+locked card shows the id in place of the decrypted name for a card naming an existing item
+or folder, its summary naming the id; a create or folder-create card draws the
+caller-supplied name, a folder-update card the folder id and the new name, and a search card
+its query, since none of those needs decrypted metadata), the field or field list the
 call reads or changes, where a reveal's plaintext will land, the diff with every secret value
 masked, and the attachment's name and size when the call moves one. The draft carries no
 secret value at all, so nothing the card draws can reveal one; a read answers with the path of
 a private temp file, and the value reaches that file only after an approval. One card covers
 one item read: `vault__get`'s `fields` list brings the password, the computed TOTP code and
 the notes under a single approval, each answered as its own path. A card parked while the
-session is locked carries what can be known without the keys - the item's id, the field or
-the masked diff, the reveal's destination, an attachment read's id and destination, an
-attachment put's local file name and size - and gains an existing item's name when the
-unlock re-parks it. A read's vault-side attachment name and size appear only when the
-session was already open as the call parked.
+session is locked carries only what can be known without the keys - for an existing item or
+folder the id in place of the decrypted name, the field or the masked diff, the reveal's
+destination, an attachment read's id and destination, an attachment put's local file name and
+size, and a fill's tab origin (create and folder-create carry the caller-supplied name,
+folder-update the folder id and new name, and search the query) - and draws no decrypted
+name. The item's name is decrypted after the unlock: it reaches the audit JSONL
+line in `item_name` (the line's fields are `at`, `caller`, `tool`, `item_id`, `item_name`,
+`field`, `decision` and `result`, so the line records the decrypted name, never a summary) and
+the operation's own result where the tool returns an item name (for example `vault__get`,
+`vault__update`, `vault__trash`, `vault__restore`, `vault__search`, `vault__folder_list` and
+`vault__folder_delete` carry names; `vault__fill` returns `{filled, field}`,
+`vault__attachment_get` `{path, size, sha256}` and `vault__attachment_put` the attachment
+file's own name only, so none of those three carries the item name); a batch result row's
+`summary` carries the refilled summary. A read's vault-side
+attachment name and size appear only when the session was already open as the call parked.
 
-**The unlock is the first of two phases.** Approving a locked card unlocks the shared session
-and nothing else: a fresh card comes back under a fresh id, now named with the item's
-decrypted name and carrying the fields and the destination, and its own `Approve` is what runs
-the operation. A decline or a send-back at either phase runs nothing, and a decline of the
-operation leaves the unlock the person gave standing. Where the device holds a biometric
-enrolment the locked card leads with the gesture - `Unlock with this device`, or `Unlock with
-the device password` where the gate's fallback is the password - with `use the Vaultwarden
-password` one link beneath it; the gesture is the first phase like any other unlock, and Enter
-runs it. **A refused gesture never settles the call**: the card stands, says the platform's
-own reason under the button, and the password it offers is still one click away. **A lock
-frame turns an open pre-unlock card back into the unlock card**: where the device holds an
-enrolment it offers the gesture again with the Vaultwarden password one link beneath, and
-otherwise it asks for the password. The frame is the only announcement the idle lock makes: a
-quiet session with no read in between has no frame yet, so its first approve can still answer
-Locked, and an agent retry parks the call as the unlock card. An operation card the frame
+**The card's two doors are distinct.** The card's password form asks for the Vaultwarden
+master password (with its optional 2FA code). The platform's biometric gate is the client's
+own authenticator that releases the wrapping key - the desktop's macOS Touch ID, Android's
+platform biometric gate, or the web client's passkey/platform gate - and where the platform
+offers one, that authenticator's own user-presence fallback is the device password (the Mac
+login password on macOS), never the Vaultwarden master password. Android's strong-biometric
+gate and the web passkey gate have no device-password fallback and offer the password form
+when their gesture is unavailable. The gate's
+enrolment, the release of the wrapping key and its wire are described on the
+[socket page](../../socket.md).
+
+**Approving a locked card unlocks the shared session and runs the operation in one step.**
+The answer carries the unlock material - the master password and its optional 2FA code, or
+the refresh token and user key a device gesture released - and the blocked call waits for that
+one answer; when the unlock succeeds the operation runs directly, with no second card. The
+locked card carries only key-free facts (for an existing item or folder the id in place of
+the decrypted name; a create or folder-create name, a folder-update id and new name, and a
+search query; the field, masked diff, destination, attachment local name and size, and a
+fill's tab origin), and the item's name is decrypted
+after the unlock for the audit line (its JSONL fields are `at`, `caller`, `tool`, `item_id`,
+`item_name`, `field`, `decision` and `result`, so the decrypted name reaches the audit line,
+never a summary) and the operation's own result where the tool returns an item name (for
+example `vault__get`, `vault__update`, `vault__trash`, `vault__restore`, `vault__search`,
+`vault__folder_list` and `vault__folder_delete` carry names; `vault__fill` returns `{filled,
+field}`, `vault__attachment_get` `{path, size, sha256}` and `vault__attachment_put` the
+attachment file's own name only, so none of those three carries the item name); a batch
+result row's `summary` carries the refilled summary (a
+fill row's summary then also carries the item's URI origins as `(the item's URI is X)` for one
+distinct origin or `(the item's URIs are X, Y)` for several). An unlocked session refuses a
+fill origin mismatch before any card exists; on the locked path the check runs after the
+unlock before typing: a mismatch refuses with `the tab is on X but the item's URI is
+Y; nothing was typed` when the item has one distinct origin, or `the tab is on X but the
+item's URIs are Y, Z; nothing was typed` when it has several (origins are deduplicated, so
+URIs naming the same origin count once); an item with no URI refuses with `the item has no
+URI, so there is nothing to check the tab against`; it types nothing, leaves the session
+unlocked and draws no card. Where the
+device holds a biometric enrolment the locked card leads with the gesture - `Unlock and
+approve with this device`, or `Unlock and approve with the device password` where the gate's
+fallback is the password - with `use the Vaultwarden password` one link beneath it; the
+helper line under the unlock block reads `Unlocking approves and runs this call.` and Enter
+runs the gesture, its hint reading `Enter unlocks and approves with this device` (or `the
+device password` on that fallback). **A locally refused platform gesture never settles the
+call**: the platform authenticator's cancellation or unavailability sends nothing, the card
+stands, says the platform's own reason inside the unlock block, under the control and its
+link and before the helper line, and the password it offers is still
+one click away. On a card that draws no unlock block a refusal or failed send draws its
+alert above the card's verbs. A released-material refusal by the server is a different stage: the answer
+crossed, so the spent card settles approved and a retry card re-parks with `the device
+unlock was refused; enter the master password to retry`. **A lock frame turns a waiting card
+into the unlock card**: where the device
+holds an enrolment it offers the gesture again with the Vaultwarden password one link beneath,
+and otherwise it asks for the password. The frame is the only announcement the idle lock
+makes: a quiet session with no read in between has no frame yet, so a quiet session's first
+approve on a card parked on an open session can still arrive with the session already locked;
+an approval carrying no material then re-parks the failure card naming the lock (`the vault
+locked while the card waited; unlock it again to retry`), whose retry unlock runs the
+operation. A card parked locked answered with no material still answers with the `Locked`
+error (`the vault session is locked; the next call asks for the master password`) and
+parks nothing. A card the frame
 reaches draws the unlock fields too; an approval carrying unlock material opens the session
-in place and runs the operation, while an approval carrying none comes back as the failure
-card below, because the operation's own approval already landed. Without an enrolment, or where the
-platform has no gate, the card is the password one: a masked master-password field and an
-optional 2FA code, with `Approve` unavailable until the password is entered, because the
-approval is what performs the unlock. Its verbs are `Approve`, `Send back with a note` and
-`Decline` - the gesture taking the Approve's place where it leads - and the send-back opens
-the same words field a held post's does. **The card stands until the core's own read takes
-it.** A press does not stand the vault card down: it stays, says the answer is on its way,
-and only the seat's pending read dropping the ask takes it away, so a press whose frame never
-crossed leaves the parked call on screen. A refusal, or a press that could not send, says why
-on the card and the verbs answer again.
+in place and runs the operation, while an approval carrying none on a card parked unlocked
+re-parks the failure card below, because the card's approval of the operation already landed;
+on a card parked locked, an approval carrying none answers with the same `Locked` error and
+runs nothing. Without
+an enrolment, or where the platform has no gate, the card is the password one: a masked
+master-password field and an optional 2FA code, with `Approve` unavailable until the password
+is entered, because the approval is what performs the unlock. Its verbs are `Approve`, `Send
+back with a note` and `Decline` - the gesture taking the Approve's place where it leads - and
+the send-back opens the same words field a held post's does. **The card stands until the
+core's own read takes it.** A press does not stand the vault card down: it stays, says the
+answer is on its way, and only the seat's pending read dropping the ask takes it away, so a
+press whose frame never crossed leaves the parked call on screen. A refusal, or a press that
+could not send, says why on the card and the verbs answer again.
 
-**A refused unlock re-parks the call as a failure card.** A wrong master password, a refused
-device unlock, or a session that locked while the card waited, settles the spent card and
-parks the call again under a fresh id: its line names the failure and asks for the unlock
-again - the password field, or the device gesture where the card leads with it - so the retry
-happens where the person is. The retry opens the session. When the session re-locks while an
-operation card waits, the card draws the unlock fields: an approval carrying unlock material
-opens the session in place and runs the operation, while an approval carrying none re-parks
-the failure card naming the lock, whose retry unlock runs the operation the card approved
-without a further operation-approval card. A failed write draws no such card: the card is
-spent, and the conversation's
+**A refused unlock that a retype fixes re-parks the call as a failure card.** Only the
+`LoginRefused` (a wrong master password, or a 2FA code the server would not take), the
+`ReleaseRefused` (a refused device unlock), and the `Locked` (the lock overtaking the
+unlock's own network work) refusals settle the spent card as approved, record the failure
+class in the audit, and park the call again under a fresh id:
+its line names the failure (`the master password was refused; type it again to retry`, `the
+device unlock was refused; enter the master password to retry`, or `the vault locked while
+the card waited; unlock it again to retry`), and that refusal sentence becomes the card's
+headline `summary`; it asks for the unlock again - the password
+field, or the device gesture where the card leads with it - so the retry happens where the
+person is. Any other unlock failure (prelogin, sync, key or transport) ends the call with
+the tool row's error and parks no retry card. The retry card re-parks from the draft as it was
+parked, never from the refilled draft, so it carries no name or summary the unlock refilled;
+a card parked on an open session keeps the item name it already showed (its old summary is
+replaced by the refusal sentence), and only
+a card parked while locked stays key-free. Its unlock runs the already-approved operation
+with no further approval card. A second relock after that retry fails the call with the
+`Locked` error (`the vault session is locked; the next call asks for the master password`)
+rather than looping; the refusal class `Locked` is distinct from that terminal `Locked`
+error. A single `vault__get` whose reveal root a lock cleared while the card waited is not
+re-prepared: the write fails with `the vault locked while the card waited; nothing was
+written` (only batch reveal slots are re-prepared and confirmed). A `[vault]` reload during or after the unlock fails the call with `the
+vault configuration changed while the call was parked; nothing ran` (the `SESSION_CHANGED`
+error) and runs nothing; a card id is spent as its answer lands, so a late or duplicate
+answer is refused. A
+decline or a send-back runs nothing. A failed write draws no failure card: the card is spent,
+and the conversation's
 tool row carries the refusal with the words that say what ran - nothing, when nothing of the
 write was applied, or that a success reply could not be read and a retry must check first.
 
 **A held vault batch is one card for an ordered list of actions.** A `vault__batch` call parks
-one card whose head reads `vault · vault__batch` and carries the action count, with the count
-line - `N vault actions, applied in order`, or `1 vault action, applied in order` for one
-action - as its headline; the head's chevron folds the whole card to one bar like every other
-ask. The body is a bordered, read-only list of numbered rows in the agent's order, each row
-carrying the tool's wire name, the core's one-line summary and the same detail lines a single
-card draws - item, id, field, destination, the masked diff and the attachment. The list is
+one card whose head carries the needs-you tag, the title `Vault batch`, the action count and
+the fold chevron, with the count line - `N vault actions, applied in order`, or `1 vault
+action, applied in order` for one action - as its headline; the head's chevron folds the
+whole card to one bar like every other ask. The body is a bordered, read-only list of
+numbered rows in the agent's order, each row carrying a human verb chip for the action's
+tool (`search`, `read`, `update`, `trash`, `upload`, `save file`, `new folder`,
+`rename folder`, `delete folder`, `list folders`, `create`, `fill`, `restore`; the
+destructive chips `trash` and `delete folder` draw in the failure tone; a tool not in the
+list draws its name with the `vault__` prefix dropped and underscores read as spaces, and an
+empty tool name draws no chip), the core's one-line summary and the same detail lines a
+single card draws - item and id on an open-session card (a locked card's row shows the id in place
+of the decrypted name for an existing item or folder, its summary naming the id; create and
+folder-create rows draw the caller-supplied name, folder-update the folder id and new name,
+and a search row its query, with field, destination, masked diff and fill origin still
+drawn), field, destination,
+the masked diff and the attachment. The list is
 capped at about two rows and scrolls inside the card so the count, the rule line and the verbs
 stay on screen; it is a tab stop, so the arrow keys, PageUp, PageDown, Home, End and Space
 scroll it from the keyboard, and a touch scrolls it on a phone. The line under the list
@@ -217,26 +319,86 @@ attempted in this order after approval, and if one fails the rest still run and 
 names each item applied or failed. The verbs are `Approve all N` (or `Approve` when the batch
 holds one action), `Send back with a note` and `Decline`; one decision covers every row, so
 there is no per-row tick box, and a send-back carries one note for the whole batch. A locked
-batch card draws what can be known without the keys, the unlock fields or the device gesture,
-and the line that approving unlocks the shared session first; on the password form its verb
-keeps the batch's approve label (`Approve all N`, or `Approve` for one action) while its press
-only unlocks; where the device gesture leads, that button takes the Approve verb's place.
+batch card draws key-free rows (for an existing item or folder the row shows the id in place
+of the decrypted name, each row's summary naming its item id; a create or folder-create row
+draws the caller-supplied name, folder-update the folder id and new name, and a search row
+its query; a fill row still names the tab's origin, and field, destination and masked diff
+still draw) and the unlock fields or the device gesture; the helper line under
+the unlock block reads `Unlocking approves and runs every action, in this order.` and, where
+the device gesture leads, that button takes the Approve verb's place and reads `Unlock and
+approve with this device` (`Unlock and approve with the device password` on the password
+fallback), with the Enter hint `Enter unlocks and approves with this device`. On the password
+form its verb keeps the batch's approve label (`Approve all N`, or `Approve` for one action),
+unavailable until the password is entered, because approving unlocks the shared session and
+runs every action in this order. That one-step rule holds after either unlock door - the
+password form or the device gesture - with no second batch card, except a destination
+confirmation when a reveal destination moved. The trigger is any lock or cleared reveal root
+that makes the vault ask gate re-prepare a batch `get`'s stale reveal directory (including a
+lock during or after the post-unlock refill), not only a lock during the batch card's wait.
+When that
+happens, the vault ask gate parks a second `vault_batch_ask_pending` card under a fresh `id` whose
+headline `summary` is
+`the reveal destination moved; approving runs the batch at the new destination`; the blocked
+call waits for `respond_vault_ask { key, id, answer }` addressed to
+that new `id` (not the original batch id). Its rows carry the refreshed destinations, names
+and summaries; the card parks on an unlocked session. Nothing has run before this card:
+the `get` runs only after the confirmation is approved, and when no destination changed
+there is no second card. A decline or send-back at the confirmation card runs nothing (the
+whole batch is audited `not run`). A retry card from it re-parks from the as-parked rows with
+the confirmed destinations, never the names or summaries the unlock refilled. A lock during
+the confirmation card's wait that clears the root fails the batch with the `Locked` error
+(`the vault session is locked; the next call asks for the master password`) before any
+action runs and never parks another confirmation card; when the card's own unlock opens the
+session but the refreshed destination moved again, the batch fails with `the reveal
+destination moved again; nothing ran` and the audit records the same. After unlock the rows' decrypted
+item names appear in the result rows' `summary` (which carries the refilled summary) and in
+the audit JSONL lines' `item_name` fields (a fill row's summary also carries the item's URI
+origins as `(the item's URI is X)` for one distinct origin or `(the item's URIs are X, Y)` for
+several; an item with no URI fails with `the item has no URI, so there is nothing to check
+the tab against`; actions with no decryptable item stay as they were), while the headline
+stays the count line; a fill whose
+tab origin does not match the item's distinct URI origins after unlock, or whose item has no
+URI, fails only that item while the rest still run. A locally refused platform gesture
+(cancelled or unavailable) sends nothing and leaves the batch card standing with the reason
+inside the unlock block, under the control and its link and before the helper line, and the
+password one link away; on a card that draws no unlock block a refusal or failed send
+draws its alert above the verbs (an empty batch keeps the standalone line); only a
+released-material refusal the server answers settles the spent card. As on a
+single call, a refused unlock that a retype fixes settles the spent card as
+approved, records the failure class in the audit, and re-parks the batch card as a failure
+card whose headline summary is the refusal sentence (`the master password was refused; type it again
+to retry`, `the vault locked while the card waited; unlock it again to retry` (the refusal
+class `Locked`, the lock overtaking the unlock's own network work), or `the device
+unlock was refused; enter the master password to retry`), with the unlock asked again where
+the person is; the retry card re-parks from the rows as they were parked, never from the
+refilled rows, so it carries no name or summary the unlock refilled; a card parked on an open
+session keeps its rows' item names and summaries, while its headline summary becomes the
+refusal sentence, and only a card parked while locked is key-free. Its retry
+unlock runs the batch with no further approval card. Any other unlock failure (prelogin,
+sync, key or transport) ends the batch with the tool row's error and parks no retry card.
+If the session locks while the card waits, the card draws the
+unlock fields: an approval carrying unlock material offered on the card itself (a typed
+master password or the device gesture) opens the session in place and the already-approved
+batch runs; a quiet session's first approve on a card parked on an open session can still
+arrive with the session already locked; an approval carrying no unlock material then
+re-parks the failure card naming the lock (`the vault locked while the card waited; unlock it
+again to retry`), whose retry unlock runs the batch, and the same holds for a card drawn
+unlocked that locked while it waited. A card parked locked answered with no unlock material
+answers with the `Locked` error (`the vault session is locked; the next call asks for the
+master password`) and runs nothing and parks no failure card. A second relock after that
+retry fails the batch with the same `Locked` error. A `[vault]` reload during or after the
+unlock fails the batch with `the vault configuration changed while the call was parked;
+nothing ran` (the `SESSION_CHANGED` error) and runs nothing; a decline or a send-back runs
+nothing, and a card id is spent as its answer lands,
+so a late or duplicate answer is refused.
 A batch whose action list cannot be read draws the alert `this batch carries no readable
 actions` with Approve and Send back with a note unavailable; Decline and Escape still answer it
-and run nothing, and the tab hints are not drawn.
-The batch card returns under a fresh id whose rows gain the decrypted item names and
-summaries the unlock made readable (actions with no decryptable item stay as they were),
-while the headline stays the count line, and the fresh card's own approval runs the actions.
-If the session locks while that card waits, the card draws the unlock fields: an approval
-carrying unlock material offered on the card itself (a typed master password or the device
-gesture) opens the session in place and the already-approved batch runs; an approval carrying
-none re-parks the failure card naming the lock, and its retry unlock runs the batch without a
-further batch-approval card. A refused unlock
-re-parks the batch card as a failure card whose headline is the refusal sentence (`the master password was refused;
-type it again to retry`, `the vault locked while the card waited; unlock it again to retry`,
-or `the device unlock was refused; enter the master password to retry`), with the unlock
-asked again where the person is. The same Svelte `Dock` component draws the card on the
-desktop app, the Android app and the web client.
+and run nothing, and the tab hints are not drawn. The same Svelte `Dock` component draws the
+card on the desktop app (macOS), the Android app and the web client. The desktop (macOS
+Touch ID) and Android platform-biometric gate lead with the gesture where the device is
+enrolled; the web client uses its passkey/platform gate where available and enrolled, and
+falls back to the password form otherwise (no device gesture where the platform has no
+gate).
 
 ## The five lists
 
@@ -251,9 +413,9 @@ character-cell prefix and the matched span highlighted:
 | `:name` | emoji, by shortcode | the bundle's own set |
 | `/resume ` and `/resume <partial>` | the sessions this seat can jump back to, newest first: the id, and the transcript's own title beside it | the record's `resume_sessions` read |
 
-**The popover is over the conversation, not a lane of the bar.** It was `position: static` in
-the box, and an open menu took the band from 121px to 557px; it now hangs above the card and the
-bar's height does not move with it.
+**The popover is a floating overlay, not a lane of the bar.** It was `position: static` in
+the box, and an open menu took the band from 121px to 557px; it now hangs above the card, so
+neither the bar's height nor the conversation's viewport moves with it.
 
 **The `/resume` list is the set that command can actually resume.** The
 argument has to be a whole word, so a second word opens nothing rather than
@@ -279,7 +441,7 @@ default. A click turns it on and the seat's listener count comes back; a
 second click turns it off. The control draws its state as a shape, not a
 colour: a struck-through speaker when off, a plain speaker when on, and a
 mark beside it while a reply is sounding.
-While more than one client is listening, the switch draws the room's count
+While more than one client is listening, the switch draws the listening room's count
 beside the icon and its title names it; the count is the seat's own answer,
 seeded from the seat read on a late attach.
 
@@ -477,9 +639,11 @@ record, so the body does not come alive under it.
 ## The two widths
 
 The card is drawn and checked on the session page's column, at 1600 and at
-430. At 1600 the idle band measures 83px, or 46px on a seat with nothing to
-report, and that resting band is the height the conversation reserves when the
-composer is at rest; an open menu does not move it. At 430 it measures 121px: every control
+430. At 1600 the idle composer card measures 83px, or 46px on a seat with
+nothing to report; its height comes out of the conversation's room, so the
+conversation viewport takes what is left below the header. An open menu
+floats above the card and moves neither the card nor the conversation
+viewport. At 430 it measures 121px: every control
 a finger reaches takes a 44px target under a coarse pointer, keyed on the
 pointer rather than the width - the phone has no push-to-talk key, so the mic
 is the only way into dictation there - and the key hints stand down because a

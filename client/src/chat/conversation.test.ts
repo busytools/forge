@@ -8220,6 +8220,85 @@ describe('the conversation the chat draws', () => {
     );
   });
 
+  it("does not open a live turn at a sub-agent's own task notification", () => {
+    // The read fold skips a parented task notification through is_dispatched;
+    // the live fold opened a phantom turn at it whenever no call was out,
+    // which hid its zero rows behind the list guard and moved a turn boundary
+    // the re-read page does not have.
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    chat.start();
+    server.send(
+      page(
+        [
+          {
+            key: 't1',
+            messages: [
+              {
+                type: 'assistant',
+                uuid: 'a-dispatch',
+                message: {
+                  id: 'm-dispatch',
+                  role: 'assistant',
+                  model: 'claude-opus-5',
+                  content: [{ type: 'tool_use', id: 'tuple_task', name: 'Task', input: {} }],
+                },
+              },
+              {
+                type: 'user',
+                uuid: 'u-ack',
+                message: {
+                  role: 'user',
+                  content: [
+                    { type: 'tool_result', tool_use_id: 'tuple_task', content: 'launched' },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+        null,
+      ),
+    );
+
+    server.update({
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'task_notification',
+          task_id: 't-in',
+          tool_use_id: 'tuple_inner',
+          status: 'completed',
+          summary: 'done',
+          parent_tool_use_id: 'tuple_task',
+        },
+      },
+    });
+    const parented = get(chat.value).turns;
+    expect(parented, 'a parented notification opens no turn').toHaveLength(1);
+    expect(JSON.stringify(parented[0]?.messages), 'it joins the enclosing turn').toContain(
+      'task_notification',
+    );
+
+    // The control: the same frame with no parent is the session's own
+    // background completion and opens its turn.
+    server.update({
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'task_notification',
+          task_id: 't-bg',
+          tool_use_id: 'call_bg',
+          status: 'completed',
+          summary: 'Background command "Watch CI" completed',
+        },
+      },
+    });
+    expect(get(chat.value).turns, 'an unparented completion opens its turn').toHaveLength(2);
+  });
+
   it('draws a monitor call in the turn it arrived in', () => {
     // A monitor is a call like any other and draws (rule 25). The transcript
     // fold opens a turn at a user row only, so over a settled page turn the

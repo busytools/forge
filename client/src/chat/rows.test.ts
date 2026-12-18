@@ -155,6 +155,25 @@ describe('the items a page of turns becomes', () => {
     expect(after.slice(0, before.length - 1)).toEqual(before.slice(0, before.length - 1));
   });
 
+  it('hands the list no item for a turn that draws nothing', () => {
+    const page = turns(2, 3);
+    const rows = chatRows(page, (turn) =>
+      turn.key === 't1' ? [] : [run(`${turn.key}-run`, turn.size)],
+    );
+    expect(
+      rows.map((row) => row.key),
+      'the zero-row turn is no item',
+    ).toEqual(['t0']);
+  });
+
+  it('keeps the item a caller hands over without folding', () => {
+    const rows = chatRows(turns(1), () => null);
+    expect(
+      rows.map((row) => row.key),
+      'a held row keeps its item',
+    ).toEqual(['t0']);
+  });
+
   it('lands a jump on the item that draws the row', () => {
     const page = turns(SPLIT_AT * 2);
     const rows = chatRows(page, unitsOf);

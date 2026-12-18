@@ -276,24 +276,91 @@ declining writes nothing. A `settings_write_resolved` names the ending, so
 a view that did not answer it can close the dock.
 
 **A vault call parks the same way.** Every single-tool `vault__*` call parks
-as `vault_ask_pending` on the seat - bar the refusals that need no person: an
-origin that differs from the item's URI, a `custom:` field with no name, and
-a field that cannot be typed are refused before any card exists. The draft
-(`VaultDraft`) draws no secret: the tool, the item, the field or masked diff, where a
-reveal's plaintext will land (`destination`, the private temp directory), an
-attachment read's id (its vault-side name and size only once the session is
-open), an attachment put's local file name and size (the replaced
-attachment's name only once the session is open), and whether the shared
-session is locked. The blocked tool call waits
+as `vault_ask_pending` on the seat - bar the refusals that need no person: a
+`custom:` field with no name and a field that cannot be typed are refused
+before any card exists. A fill's origin check is the other case: an unlocked
+session refuses an origin that differs from the item's URI before any card
+exists, while a locked session defers the check until unlock and runs it
+before typing (a mismatch types nothing, leaves the session unlocked and
+draws no card); an item with no URI is refused with `the item has no URI, so
+there is nothing to check the tab against`. The draft (`VaultDraft`) draws no
+secret: the tool; on an open session it draws the item's name and id, while
+a locked card shows the id in place of the decrypted name for a card naming an
+existing item or folder (its summary names the id), a create or folder-create
+card draws the caller-supplied name, a folder-update card the folder id and
+the new name, and a search card its query, since none of those needs
+decrypted metadata; the field or masked diff, where a reveal's plaintext will
+land (`destination`, the private temp directory), an attachment read's id
+(its vault-side name and size only once the session is open), an attachment
+put's local file name and size (the replaced attachment's name only once the
+session is open), and whether the shared session is locked. The blocked tool call waits
 for `respond_vault_ask { key, id, answer }`; the answer is `approve`,
 `send_back` with a note, or `decline`, plus the unlock material when the card
 asked for it: the master password and 2FA code, or the refresh token and user
-key a platform authenticator released. **The unlock never approves the
-operation**: a locked card's approval unlocks the one shared session, settles
-that card, and registers the operation as a fresh `vault_ask_pending` under a
-new id - named with what the unlock made readable - and only its own approval
-runs the call. `needs_unlock` is stamped from the live session on every read,
-so the other parked cards re-base to ordinary approve cards, and the unlock
+key a platform authenticator released. **A locked card's approval unlocks
+the shared session and runs the operation in one step**: the answer carries
+the unlock material (the master password and 2FA code, or the refresh token
+and user key a platform authenticator released) and the blocked call waits
+for that one answer; when the unlock succeeds the operation runs directly,
+with no second card. The locked draft carries only what needs no keys (for
+an existing item or folder, the id in place of the decrypted name; a create
+or folder-create name, a folder-update id and new name, and a search query
+as above; the field, masked diff, destination, attachment local name and
+size, and a fill's tab origin). The item's name is decrypted after the
+unlock, so the audit JSONL line records it in `item_name` (the line's fields
+are `at`, `caller`, `tool`, `item_id`, `item_name`, `field`, `decision` and
+`result`, so the decrypted name reaches the audit line, never a summary), and
+the operation's own result carries it where the tool returns an item name
+(for example `vault__get`, `vault__update`, `vault__trash`, `vault__restore`,
+`vault__search`, `vault__folder_list` and `vault__folder_delete` carry names;
+`vault__create`, `vault__folder_create` and `vault__folder_update` return the
+caller-supplied name; `vault__fill` returns `{filled, field}`,
+`vault__attachment_get` `{path, size, sha256}` and `vault__attachment_put`
+the attachment file's own name only, so none of those three carries the item
+name; a single tool's result is the operation's own payload, while a batch
+result row's `summary` carries the refilled summary, as the batch section
+states). A fill's origin check on the locked path runs after the unlock
+before typing: a mismatch answers `the tab is on X but the item's URI is Y;
+nothing was typed` when the item has one distinct origin, or `the tab is on X
+but the item's URIs are Y, Z; nothing was typed` when it has several (origins
+are deduplicated, so URIs naming the same origin count once); an item with no
+URI answers `the item has no URI, so there is nothing to check the tab
+against`; it types nothing, leaves the session unlocked and draws no card. A refused unlock that a retype fixes settles the
+spent card as approved, records the failure class in the audit, and re-parks
+a failure card under a fresh id whose headline `summary` is the refusal
+sentence; the card re-parks from the draft as it was parked, so a card
+parked on an open session keeps the item name it already showed (its old
+summary is replaced by the refusal sentence) and a card parked while locked
+stays key-free. Its retry unlock runs the
+already-approved operation with no further approve card. The retry applies
+only to the `LoginRefused` (`the master password was refused; type it again
+to retry`), `ReleaseRefused` (`the device unlock was refused; enter the
+master password to retry`) and `Locked` (`the vault locked while the card
+waited; unlock it again to retry`) refusals; the `Locked` refusal class is
+the lock overtaking the unlock's own network work, distinct from the terminal
+`Locked` error (`the vault session is locked; the next call asks for the
+master password`); any other unlock failure
+(prelogin, sync, key or transport) ends the call with the tool row's error
+and parks no retry card. A card drawn
+unlocked that locks while it waits and is answered without unlock material
+re-parks a failure card naming the lock (`the vault locked while the card
+waited; unlock it again to retry`), whose retry unlock runs the operation;
+an approval carrying unlock material offered on the card itself opens the
+session in place and runs the operation. An approval carrying no unlock
+material on a card parked locked answers with the `Locked` error (`the vault
+session is locked; the next call asks for the master password`) and runs
+nothing. A second relock after that retry fails the call with the same
+`Locked` error. A single `vault__get` whose reveal root a lock cleared while
+the card waited is not re-prepared: the write fails with `the vault locked
+while the card waited; nothing was written` (only batch reveal slots are
+re-prepared and confirmed). A `[vault]` reload during or after the unlock fails the call
+with `the vault configuration changed while the call was parked; nothing ran`
+(the `SESSION_CHANGED` error) and runs nothing. A card id is
+spent as its answer lands, so a late or duplicate answer is refused and
+cannot run the operation twice or settle another card. A decline or a
+send-back runs nothing. `needs_unlock` is stamped from the live session on
+every read, so the other parked cards re-base to ordinary approve cards, and
+the unlock
 pushes a restamped `vault_ask_pending` for each parked card whose lock stamp
 (the `needs_unlock` value the parked frame carried) changes (a card whose
 stamp already matches the live state is not re-sent); a relock pushes the
@@ -302,9 +369,11 @@ cards' registry - a decryption failure under the key the session already
 holds (meaning the account rotated its keys), a manual lock, or an operation's
 completion that finds the session locked - while a failed refresh during
 prepare or a post-unlock refill locks without restamping parked cards, and
-the client follows that lock through `vault_lock_changed`.
-`vault_ask_resolved`
-names the ending. **The
+the client follows that lock through `vault_lock_changed`. The wire update
+`vault_ask_resolved` names the ending (`approved`, `sent_back`, `declined`
+or `abandoned`) and clears the card. The tracing log records
+`vault_ask_resolved` for an answered card and `vault_ask_abandoned` for an
+abandoned one. **The
 answer is a local channel**: it travels the same connection the card came
 over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
@@ -326,17 +395,32 @@ batch at prepare, naming its position and tool. While the shared session is
 locked, the checks that need the keys - item lookups, the fill origin match
 and the decrypted names the card draws - are deferred: the batch parks with
 what can be known without keys (the fill action still reads the tab's
-origin), the unlock refills the item names and summaries in the unlocking
-batch's re-parked card (a batch card restamped by another call's unlock keeps
-its as-parked rows), and a deferred check that fails at run fails only that
-item while the rest still run. A
+origin) and a row naming an existing item or folder draws the id in place of
+the decrypted name (a create or folder-create row draws the caller-supplied
+name, a folder-update row the folder id and the new name, and a search row
+its query; the field, destination, masked diff and fill origin still draw),
+the unlock refills the item names: the result rows' `summary`
+carries the refilled (decrypted) summary and each action's `result` is that
+tool's own payload (carrying the item name only where that tool returns one,
+as the single-call paragraph states), and the audit JSONL lines record
+the decrypted `item_name` (their fields are `at`, `caller`, `tool`,
+`item_id`, `item_name`, `field`, `decision` and `result`, so the line
+records the name, not a summary; a batch card restamped by another call's
+unlock keeps its as-parked rows), and a deferred check that fails at run - a fill's origin
+mismatch or an item with no URI among them - fails only that item while the
+rest still run. A
 valid batch parks as `vault_batch_ask_pending` on the seat, carrying one
 `VaultBatchDraft`: the `id` the answer is addressed by, the headline
 `summary` (the count line `N vault actions, applied in order`, or `1 vault
-action, applied in order` for one action, or the refusal sentence when a
-refused unlock re-parks it - `the master password was refused; type it again
-to retry`, `the vault locked while the card waited; unlock it again to retry`
-or `the device unlock was refused; enter the master password to retry`),
+action, applied in order` for one action; on the destination confirmation
+card below, `the reveal destination moved; approving runs the batch at the new destination`;
+or the refusal sentence when a refused unlock
+re-parks it - `the master password was refused; type it again to retry`, `the
+vault locked while the card waited; unlock it again to retry` or `the device
+unlock was refused; enter the master password to retry`, with the retry card
+re-parked from the rows as they were parked, so a card parked on an open
+session keeps its rows' item names and summaries while its headline becomes
+the refusal sentence, and a card parked while locked stays key-free),
 `actions` in the agent's order, and `needs_unlock` stamped from the live
 session as a single draft's is. Each action carries the same draw facts a
 single `VaultDraft` carries, without its own id or unlock stamp: `tool`,
@@ -346,21 +430,77 @@ no secret value. In the seat's `pending_asks` the ask's kind is `vault_batch`;
 its needs-you kind - the seat row's `pending` field, a
 `PendingInteractionKind` - stays `vault`. The blocked tool call waits for
 `respond_vault_ask { key, id, answer }` with the batch's id and the same
-answer shape as a single call, and `vault_ask_resolved` names the ending by
-that id, clearing a parked batch as it clears a single call. **The unlock is
-the single gate's, once for the whole batch**: a locked batch card's approval
-unlocks the shared session only, settles that card, and registers the batch
-as a fresh `vault_batch_ask_pending` under a new id whose rows gain the
-decrypted item names and summaries the unlock made readable (actions with no
-decryptable item stay as they were) while the headline stays the count line,
-and only that card's own approval runs the actions. If the session locks while
-that card waits, the client follows `vault_lock_changed` and draws the unlock
-fields on it: an approval carrying unlock material offered on the card itself
-(a typed master password with its 2FA code, or the refresh token and user key a
-platform authenticator released) opens the session in place and the
-already-approved batch runs; an approval carrying none re-parks
-the batch card as a failure card naming the lock, and its retry unlock runs the batch without a further
-batch-approval card. An
+answer shape as a single call, and the wire update `vault_ask_resolved`
+names the ending by that id (`approved`, `sent_back`, `declined` or
+`abandoned`), clearing a parked batch as it clears a single call. The tracing
+log records `vault_ask_resolved` for an answered card and
+`vault_ask_abandoned` for an abandoned one. **The unlock is the single
+gate's, once for the whole batch**: a locked batch card's approval unlocks
+the shared session and runs the actions in the agent's order, with no second
+batch card - except a destination confirmation when a reveal destination
+moved. The trigger is any lock or cleared reveal root that makes the vault
+ask gate re-prepare a batch `get`'s stale reveal directory (including a lock
+during or after the post-unlock refill), not only a lock during the batch
+card's wait. When
+that happens, the vault ask gate parks a second `vault_batch_ask_pending` card under a
+fresh `id` whose headline `summary` is
+`the reveal destination moved; approving runs the batch at the new destination`;
+the blocked call waits for
+`respond_vault_ask { key, id, answer }` addressed to that new `id` (not the
+original batch id). Its rows carry the refreshed destinations, names and
+summaries; the card parks on an unlocked session.
+Nothing has run before this card: the `get` runs only after the confirmation
+is approved, and when no destination changed there is no second card. A
+decline or send-back at the confirmation card runs nothing (the whole batch
+is audited `not run`). A retry card from it re-parks from the as-parked rows
+with the confirmed destinations, never the names or summaries the unlock
+refilled. A lock during the confirmation card's wait that clears the root
+fails the batch with the `Locked` error (`the vault session is locked; the
+next call asks for the master password`) before any action runs and never
+parks another confirmation card; when the card's own unlock opens the session
+but the refreshed destination moved again, the batch fails with `the reveal
+destination moved again; nothing ran` and the audit records the same. The locked
+card's rows carry only what needs no keys: a row naming an existing item or
+folder draws the id in place of the decrypted name (its summary names the
+id), a create or folder-create row draws the caller-supplied name, a
+folder-update row the folder id and the new name, a search row its query,
+and a folder-list row no item; the field, destination, masked diff and fill
+origin are still drawn. The refill after unlock supplies
+the decrypted item names: the result rows' `summary` carries the refilled
+summary and the audit lines record the decrypted `item_name` (a fill row's
+summary also carries the item's URI origins as `(the item's URI is X)` for
+one distinct origin or `(the item's URIs are X, Y)` for several; actions with
+no decryptable item stay as they were) while the
+headline stays the count line. If the session locks while the batch card
+waits, the client
+follows `vault_lock_changed` and draws the unlock fields on it: an approval
+carrying unlock material offered on the card itself (a typed master password
+with its 2FA code, or the refresh token and user key a platform authenticator
+released) opens the session in place and the already-approved batch runs; an
+approval carrying none on a card parked locked answers with the `Locked`
+error (`the vault session is locked; the next call asks for the master
+password`) and runs nothing, while a card drawn unlocked that locked while it
+waited re-parks the
+batch card as a failure card naming the lock (`the vault locked while the
+card waited; unlock it again to retry`), and its retry unlock runs the batch
+without a further batch-approval card. A second relock after that retry fails
+the batch with the same `Locked` error. As on a single call, a refused
+unlock that a retype fixes (`LoginRefused`, `ReleaseRefused` or `Locked`, the
+same three sentences a single call's retry card names; the `Locked` refusal
+class is the lock overtaking the unlock's own network work, distinct from the
+terminal `Locked` error) settles the spent card
+as approved, records the failure class in the audit, and re-parks a failure
+card naming the refusal whose retry unlock
+runs the batch without a further approval card; its retry card re-parks from
+the rows as they were parked (a card parked on an open session keeps its
+rows' item names and summaries, while its headline summary becomes the
+refusal sentence; a card parked while locked stays key-free); any other unlock failure
+(prelogin, sync, key or transport) ends the batch with the tool row's error
+and parks no retry card; a
+late or duplicate answer to a spent id is refused and cannot run the actions
+twice or settle another card. A `[vault]` reload during or after the unlock
+fails the batch with `the vault configuration changed while the call was
+parked; nothing ran` (the `SESSION_CHANGED` error) and runs nothing. An
 unlock pushes a restamped `vault_batch_ask_pending` for each parked batch card
 whose lock stamp changes (a card whose stamp already matches the live state is
 not re-sent); a relock pushes the restamped frame from the paths that rebase
@@ -401,7 +541,11 @@ batch lands in its own private subdirectory under the session's reveal root,
 so two gets in one batch keep both sets of files; the next reveal (single or
 batch) or a vault lock clears the previous plaintext, and a clean process
 exit removes the temp directory (a killed process leaves it under the temp
-root until the OS clears it).
+root until the OS clears it). A lock or cleared reveal root that makes the
+vault ask gate re-prepare a batch `get`'s stale reveal directory (including a
+lock during or after the post-unlock refill) parks the destination
+confirmation card above naming the new destination before the batch runs;
+when no destination changed there is no second card.
 
 **A device's enrolment is kept current, not created, over the socket.** No
 command creates one: a client that already holds a sealed row keeps it
