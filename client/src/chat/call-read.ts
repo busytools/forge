@@ -59,18 +59,22 @@ export function watchCallOutput(
 /**
  * The tail watches a column's open running call rows hold on one connection.
  *
- * A watch is connection-scoped: a reconnect is a new connection whose server
- * knows no watch for the row, so set's watched ids are re-armed when the
- * connection opens again. dispose stops listening and stops any watch still
- * held.
+ * A watch is connection-scoped and accepted only for a seat this connection
+ * subscribes: a reconnect is a new connection whose server knows no watch for
+ * the row, and a watch frame that crosses before the seat's re-subscribe is
+ * admitted is dropped. So set's watched ids are re-armed when the seat's own
+ * snapshot (an ask answer or a pushed record) says the subscription is
+ * admitted. dispose stops listening and stops any watch still held.
  */
 export function callOutputWatches(
-  connection: Pick<Connection, 'watchCallOutput' | 'onStatus'>,
+  connection: Pick<Connection, 'watchCallOutput' | 'onMessage'>,
   slot: SessionSlot,
 ): { set: (callId: string, watch: boolean) => void; dispose: () => void } {
   const watched = new Set<string>();
-  const stop = connection.onStatus((status) => {
-    if (status !== 'open') return;
+  const seat = subjectKey({ session: slot });
+  const stop = connection.onMessage((message) => {
+    if (message.kind !== 'snapshot') return;
+    if (subjectKey(message.subject) !== seat) return;
     for (const callId of watched) watchCallOutput(connection, slot, callId, true);
   });
   return {

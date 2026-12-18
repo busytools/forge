@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { callOutputWatches, readCallOutput } from './call-read';
 import { Outputs } from './outputs.svelte';
-import { subjectKey } from '../protocol';
-import type { Connection, ConnectionStatus } from '../socket';
+import { subjectKey, type ServerMessage } from '../protocol';
+import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 
 const slot: SessionSlot = { org: 'org', project: 'proj', label: 'seat' };
@@ -108,32 +108,38 @@ describe('reading a call output through the page wiring', () => {
 describe('watching a call output through the page wiring', () => {
   type Watch = { slot: SessionSlot; callId: string; watch: boolean };
 
-  /** A connection that records watches and lets a test announce status changes. */
+  /** A connection that records watches and lets a test emit a seat snapshot. */
   function watching(): {
-    connection: Pick<Connection, 'watchCallOutput' | 'onStatus'>;
+    connection: Pick<Connection, 'watchCallOutput' | 'onMessage'>;
     watches: Watch[];
-    status(next: ConnectionStatus): void;
+    snapshot(at?: SessionSlot, how?: 'ask' | 'push'): void;
   } {
     const watches: Watch[] = [];
-    const listeners = new Set<(status: ConnectionStatus) => void>();
+    const listeners = new Set<(message: ServerMessage) => void>();
     return {
       watches,
       connection: {
         watchCallOutput: (at, callId, watch) => {
           watches.push({ slot: at, callId, watch });
         },
-        onStatus: (fn) => {
+        onMessage: (fn) => {
           listeners.add(fn);
           return () => listeners.delete(fn);
         },
       },
-      status(next) {
-        for (const fn of [...listeners]) fn(next);
+      snapshot(at = slot, how = 'ask') {
+        const message: ServerMessage = {
+          kind: 'snapshot',
+          subject: { session: at },
+          ...(how === 'push' ? { push: 'session' } : { ask: 1 }),
+          data: {},
+        };
+        for (const fn of [...listeners]) fn(message);
       },
     };
   }
 
-  it('re-arms a watched row when the connection reopens and stops on dispose', () => {
+  it('re-arms watched rows when the seat answer lands and stops on dispose', () => {
     const conn = watching();
     const { connection, watches } = conn;
     const held = callOutputWatches(connection, slot);
@@ -147,10 +153,10 @@ describe('watching a call output through the page wiring', () => {
     ]);
 
     watches.length = 0;
-    conn.status('closed');
-    expect(watches, 'a drop sends nothing').toEqual([]);
-    conn.status('open');
-    expect(watches, 'a reopen re-arms the row still watched').toEqual([
+    conn.snapshot({ org: 'org', project: 'proj', label: 'other' });
+    expect(watches, 'another seat answer re-armed this seat').toEqual([]);
+    conn.snapshot();
+    expect(watches, 'the seat answer re-arms the row still watched once').toEqual([
       { slot, callId: 'tu-2', watch: true },
     ]);
 
@@ -160,7 +166,57 @@ describe('watching a call output through the page wiring', () => {
       { slot, callId: 'tu-2', watch: false },
     ]);
     watches.length = 0;
-    conn.status('open');
-    expect(watches, 'and a later reopen arms nothing: the listener is gone').toEqual([]);
+    conn.snapshot();
+    expect(watches, 'and a later answer arms nothing: the listener is gone').toEqual([]);
+  });
+
+  /**
+   * **A watch sent before the seat subscription is admitted is re-sent once
+   * the server answers it.** A reconnect sends the watch frame ahead of the
+   * re-subscribe's admission, where the server drops it, so the seat's own
+   * snapshot answer is the admission signal that re-arms the watched ids; a
+   * pushed record is the same admission for a sessionless seat.
+   */
+  it('re-sends the watch after the subscription admits the seat', () => {
+    const conn = watching();
+    const { connection, watches } = conn;
+    const held = callOutputWatches(connection, slot);
+
+    // The row starts watching while the seat is not yet admitted: this frame
+    // may be dropped by the server.
+    held.set('tu-1', true);
+    expect(watches, 'precondition: set sends its watch immediately').toEqual([
+      { slot, callId: 'tu-1', watch: true },
+    ]);
+
+    watches.length = 0;
+    conn.snapshot(slot, 'ask');
+    expect(watches, 'the answer after admission did not re-send the watch').toEqual([
+      { slot, callId: 'tu-1', watch: true },
+    ]);
+
+    // A set after admission sends exactly one frame; it does not wait for a
+    // snapshot that is not coming.
+    held.set('tu-2', true);
+    expect(watches, 'a set after admission sent its own watch').toEqual([
+      { slot, callId: 'tu-1', watch: true },
+      { slot, callId: 'tu-2', watch: true },
+    ]);
+
+    // A pushed record is an admission too (a sessionless seat's session
+    // appeared), and re-arms every watched id once each.
+    watches.length = 0;
+    conn.snapshot(slot, 'push');
+    expect(watches, 'the pushed record did not re-arm every watched id').toEqual([
+      { slot, callId: 'tu-1', watch: true },
+      { slot, callId: 'tu-2', watch: true },
+    ]);
+
+    watches.length = 0;
+    held.dispose();
+    expect(watches, 'dispose stops every watch it held').toEqual([
+      { slot, callId: 'tu-1', watch: false },
+      { slot, callId: 'tu-2', watch: false },
+    ]);
   });
 });
