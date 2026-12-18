@@ -1272,8 +1272,7 @@ function createSeat(
     moments: HeldMoment[];
     patches: HeldPatch[];
   }): boolean {
-    const restored =
-      held.takes.length > 0 || held.moments.length > 0 || held.patches.length > 0;
+    const restored = held.takes.length > 0 || held.moments.length > 0 || held.patches.length > 0;
     for (const take of held.takes) seat.heldTakes.push(take);
     for (const moment of held.moments) seat.heldMoments.push(moment);
     for (const patch of held.patches) seat.heldPatches.push(patch);

@@ -3594,9 +3594,11 @@ export class Chat {
           // rule `session/live.ts` keeps by epoch.
           const fresh = !this.held.loaded;
           const pushed = message.push !== undefined;
-          const header = (message.data as {
-            header?: { session_id?: unknown; seq?: unknown };
-          } | null)?.header;
+          const header = (
+            message.data as {
+              header?: { session_id?: unknown; seq?: unknown };
+            } | null
+          )?.header;
           const headerSeq = typeof header?.seq === 'number' ? header.seq : null;
           const occupant =
             typeof header?.session_id === 'string' && header.session_id !== ''
@@ -3733,7 +3735,7 @@ export class Chat {
           if (this.evictedReturn && this.inFlight === null) this.evictedReturnRead();
         }
         return;
-      case 'update':
+      case 'update': {
         // **Every frame folds for seats whose conversation is held** (the
         // maintainer, 2026-10-09): the state is lossless for every held seat,
         // and whether a seat is shown gates only what is DRAWN - the column
@@ -3789,6 +3791,7 @@ export class Chat {
         this.takeUpdate(message.update);
         if (seq !== null) this.noteFoldedFrame(seq, seq + span - 1);
         return;
+      }
       case 'seat_frames':
         // **A repaired stretch folds through the same path a live frame
         // does.** The server answers a range ask with the frames numbered in
@@ -3801,8 +3804,7 @@ export class Chat {
         for (const frame of message.frames) {
           const carried = frame as { seq?: unknown; span?: unknown };
           const frameSeq = typeof carried.seq === 'number' ? carried.seq : null;
-          const frameSpan =
-            typeof carried.span === 'number' && carried.span > 0 ? carried.span : 1;
+          const frameSpan = typeof carried.span === 'number' && carried.span > 0 ? carried.span : 1;
           // **A numbered frame Chat already folded is a forwarded duplicate.**
           // The gate passes below-expecting frames through for the seat
           // store's replay; folding one here again would append a

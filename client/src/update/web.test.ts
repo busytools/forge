@@ -17,14 +17,13 @@ describe('latestPublished', () => {
     });
 
     await expect(latestPublished()).resolves.toBe('1.0.117');
-    expect(mockFetch).toHaveBeenCalledWith(
-      '/latest.json',
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    );
     // Rooted, not relative: `./latest.json` from a session deep link would
     // resolve under the session's path, where the app's own fallback answers
     // 200 with the page - a silent null rather than an answer.
     const called: unknown = mockFetch.mock.calls[0]?.[0];
+    const options = mockFetch.mock.calls[0]?.[1] as { signal?: unknown } | undefined;
+    expect(called).toBe('/latest.json');
+    expect(options?.signal, 'the fetch carries no abort signal').toBeInstanceOf(AbortSignal);
     expect(
       new URL(String(called), 'https://forge.example.com/session/Org/Project/orchestrator')
         .pathname,
