@@ -840,7 +840,13 @@ describe('the app grid', () => {
     ).toEqual(['relative']);
     expect(slot, 'the composer takes flow height at the foot').toContain('flex: 0 1 auto');
     expect(slot, 'the composer can shrink to the room below the header').toContain('min-height: 0');
-    expect(slot, 'an over-tall composer scrolls internally').toContain('overflow-y: auto');
+    expect(slot, 'the composer is a shrinking flex column').toContain(
+      'display: flex; flex-direction: column',
+    );
+    expect(
+      slot,
+      'the composer must not be a scroll container: its popovers hang above it and would clip',
+    ).not.toContain('overflow-y: auto');
     expect(slot, 'the composer is its own stacking context').toContain('z-index: 7');
     expect(slot, 'the wrapper intercepts clicks meant for the conversation').toContain(
       'pointer-events: none',
@@ -899,6 +905,18 @@ describe('the app grid', () => {
     // carries either, so the page has no such wrapper around the composer.
     expect(sheet, 'the dead session body rule is back').not.toContain('#session-body');
     expect(sheet, 'the dead composer slot rule is back').not.toContain('#composer-slot');
+    const slotRule = body('.slot');
+    expect(slotRule, 'the card body slot scrolls an over-tall card').toContain(
+      'overflow-y: auto',
+    );
+    expect(slotRule, 'the card body slot can shrink inside the card').toContain('min-height: 0');
+    expect(slotRule, 'the card body slot takes the card remainder').toContain('flex: 0 1 auto');
+    expect(body('.surf'), 'the card shrinks inside the composer column').toContain(
+      'min-height: 0',
+    );
+    expect(body('.comp'), 'the comp shrinks inside the composer column').toContain(
+      'min-height: 0',
+    );
     const comp = [...sheet.matchAll(/^\s*\.comp\s*\{([^}]*)\}/gm)].map((hit) => hit[1] ?? '');
     expect(
       comp.some((rule) => rule.includes('pointer-events: auto')),

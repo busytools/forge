@@ -6305,6 +6305,16 @@ describe('the one body slot', () => {
     expect(sheetRule('.surf > .ac'), 'the popover is back in the flow').toContain(
       'position: absolute',
     );
+    // **The body slot is the only scroller**, so neither popover can be
+    // clipped by an ancestor that scrolls an over-tall card: the list is a
+    // child of `.surf` beside `.slot`, and the dictation panel a child of
+    // `.comp` beside `.surf`.
+    expect(sheetRule('.slot'), 'the card body slot stopped scrolling').toContain(
+      'overflow-y: auto',
+    );
+    expect(sheetRule('.session-page .composer'), 'the composer is a scroll container again')
+      .not.toContain('overflow-y: auto');
+    expect(document.querySelector('.slot .ac'), 'the list sits inside the scroller').toBeNull();
   });
 });
 

@@ -1573,13 +1573,16 @@ details[open] > summary .arw { transform: rotate(90deg); }
    conversation viewport shrinks as the composer grows and restores as it
    shrinks, and the scroller box ends at the composer top so no chat content
    draws under it. When the composer alone is taller than the room below the
-   header it takes that room and scrolls internally, keeping its bottom and
-   controls on screen. It stays its own stacking context (z-index 7) so its
-   floating popovers paint above the conversation and the queue pile, and its
-   right padding clears the 8px scrollbar gutter. */
+   header it takes that room and its body slot (`.slot`) scrolls internally;
+   the composer itself is NOT a scroll container, because both popovers (`.ac`
+   inside `.surf`, `.pop` inside `.comp`) hang above its top edge and would be
+   clipped by any overflow on an ancestor. It stays its own stacking context
+   (z-index 7) so its floating popovers paint above the conversation and the
+   queue pile, and its right padding clears the 8px scrollbar gutter. */
 .session-page main.chat { grid-column: 1; grid-row: 1; }
-.session-page .composer { position: relative; flex: 0 1 auto; min-height: 0;
-  overflow-y: auto; z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
+.session-page .composer { position: relative; display: flex; flex-direction: column;
+  flex: 0 1 auto; min-height: 0; z-index: 7; pointer-events: none;
+  padding: 0 8px 2px 0; }
 .comp { pointer-events: auto; }
 
 /* ---------- the command palette ---------- */
@@ -3128,7 +3131,7 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
    scroller: the row clips the frame before it is measured, and the +N is the
    door for whatever does not fit. */
 .live-row { position: relative; display: flex; align-items: center; gap: 2px;
-  flex-wrap: nowrap; padding: 5px 10px 5px 8px;
+  flex: none; flex-wrap: nowrap; padding: 5px 10px 5px 8px;
   border-bottom: 1px solid var(--line); overflow: hidden;
   font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
 /* The turn's figures lead, in the strip's own order and its own component. */
@@ -3236,7 +3239,8 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
    gutter; no top padding: the last row's own trailing space is the whole of
    the foot's gap, so the end reads like the middle. */
 .composer { padding: 0 8px 2px 0; }
-.comp { position: relative; display: flex; flex-direction: column; gap: 2px; }
+.comp { position: relative; display: flex; flex-direction: column; gap: 2px;
+  flex: 0 1 auto; min-height: 0; }
 /* The one surface: the strip lane, the prompt lane and the composer lane are
    children of this box and split by hairlines. Its ring is the box's state -
    recording, transcribing, the landed beat and an error each take it, and at
@@ -3250,7 +3254,7 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
   border: 1.5px solid var(--ctl); border-radius: 16px;
   background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));
   backdrop-filter: blur(10px); box-shadow: 0 14px 38px rgba(0,0,0,.42);
-  display: flex; flex-direction: column;
+  display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
   transition: border-color .3s ease; }
 /* The card draws its own hairlines where a row has one: the live row's border
    is the line under it, so the surface adds no separator of its own between
@@ -3295,8 +3299,13 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
 /* A lane of the surface now, not a box of its own: the ring lives on `.surf`. */
 /* The card's one body slot: exactly one of the field (with its notice above),
    an ask, a take's card or a blocked line. The row carries the padding,
-   because the row is the only thing in it that draws edge to edge. */
-.slot { display: flex; flex-direction: column; }
+   because the row is the only thing in it that draws edge to edge. **This is
+   the only scroller in the composer**: when the card is taller than the room
+   below the header the slot shrinks (`min-height: 0`) and scrolls its body
+   while the live row stays put; the popovers (`.ac` in `.surf`, `.pop` in
+   `.comp`) are outside it and never clipped. */
+.slot { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
+  overflow-y: auto; }
 /* The ask hidden under the reader's draft: still mounted, so nothing it holds
    is lost, and out of the page for the keyboard and the eye alike. */
 .ask-body { display: flex; flex-direction: column; }

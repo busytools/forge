@@ -208,8 +208,9 @@
   }
   .session-page main.chat { grid-column: 1; grid-row: 1; }
   .session-page.rail-static main.chat { grid-column: 2; grid-row: 1; }
-  .session-page .composer { position: relative; flex: 0 1 auto; min-height: 0;
-    overflow-y: auto; z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
+  .session-page .composer { position: relative; display: flex; flex-direction: column;
+    flex: 0 1 auto; min-height: 0; z-index: 7; pointer-events: none;
+    padding: 0 8px 2px 0; }
   /* The card takes the pointer; the transparent wrapper lets a click on the
      bare column reach the conversation. The drawing's mock state switcher
      stays clickable beside it. */
