@@ -6100,11 +6100,13 @@ export class Chat {
    * A prompt cancel or `not_sent` can drop the last held rows of a loaded
    * window through `dropEmptied`. The empty-page beat belonged to the rows
    * window and is cleared with them, whatever the seat's visibility or an ask
-   * in flight. If the floor cursor was already asked and came back unchanged
-   * (`askedFor`), the floor ends here the way a repeated-cursor landing ends
-   * it: the cursor and ask mark clear and no beat is armed, so the empty copy
-   * draws. Otherwise a shown seat with no ask in flight starts the below-floor
-   * read `takePage` walks on a landing.
+   * in flight. While that ask is in flight the floor end waits for its
+   * landing. When the window is floor-waiting and no ask is in flight, if
+   * `askedFor === cursor` - the older ask went out for this floor cursor, and
+   * may have come back or died with a dropped socket - the floor ends here the
+   * way an empty repeated-cursor landing ends it: the cursor and ask mark
+   * clear and no beat is armed, so the empty copy draws. Otherwise a shown
+   * seat starts the below-floor read `takePage` walks on a landing.
    */
   private wakeFloorWalk(): void {
     if (this.held.turns.length === 0) {
