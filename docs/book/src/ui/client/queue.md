@@ -64,8 +64,7 @@ the top 72px of the box the circle sits 14px under the box top, or 14px
 above the foot for a box under 72px tall. While the lift is unclamped the
 circle keeps its 14px clearance above the pile and the pile never covers
 it; the clamp is a guard for a short conversation box, and in that case the
-pile can cover the circle, since the pile stays stacked above it (z-index 7
-over 6).
+pile can cover the circle, since the pile paints over it (z-index 7 over 6).
 
 **The source chip names where a prompt came from**, in its own colour:
 you, `cron`, `gotify`, `slack`, `board` for the task board's chase, and

@@ -589,11 +589,12 @@ bottom on screen, with its controls reachable by scrolling the body slot,
 while the queue pile and the conversation's last rows stay alive. Layout owns
 the height: there is no measured resting-height reserve and no live box
 extent, so a seat opened straight onto a dock ask or a blocker is right
-from the first frame. The composer is its own stacking context above the
-conversation box's, so its own chrome - a dock ask card, a take's card, a
-notice, pasted images - stays on top of the queue pile and the follow
-circle. Open popovers - the autocomplete menu and the dictation panel -
-float above the composer and do not move the conversation.
+from the first frame. The composer is its own stacking context (z-index 7)
+so its own chrome - a dock ask card, a take's card, a notice, pasted images -
+paints in z-order above the queue pile and the follow circle; in flow it sits
+below them and cannot overlap them. Open popovers - the autocomplete menu and
+the dictation panel - float above the composer and do not move the
+conversation.
 
 **The queue pile sits in flow at the conversation box's foot.** The pile
 (including the ending-only line) is a flex child of the conversation box
@@ -615,8 +616,8 @@ the top 72px of the box the circle sits 14px under the box top, or 14px
 above the foot for a box under 72px tall. While the lift is unclamped the
 circle keeps its 14px clearance above the pile and the pile never covers
 it; the clamp is a guard for a short conversation box, and in that case the
-pile can cover the circle, since the pile stays stacked above it (z-index 7
-over 6), and the composer stays above both. With no pile the circle rests
+pile can cover the circle, since the pile paints over it (z-index 7 over 6),
+and the composer paints over both. With no pile the circle rests
 14px above the box's bottom edge, the composer top.
 A change to the composer's or the queue's height while following lands the
 foot at the new one; while parked the column restores the reader's row and

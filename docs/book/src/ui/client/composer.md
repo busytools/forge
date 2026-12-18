@@ -20,11 +20,12 @@ bottom on screen, with its controls reachable by scrolling the body slot,
 while the queue pile and the conversation's last rows stay alive. Layout owns
 the height: there is no measured resting-height reserve and no live box
 extent, so a seat opened straight onto a dock ask or a blocker is right
-from the first frame. The composer is its own stacking context above the
-conversation box's, so its own chrome (a dock ask card, a take's card, a
-notice, pasted images) stays above the queue pile and the follow circle;
-open popovers - the autocomplete menu and the dictation panel - float above
-the composer and move nothing. The queue pile is the conversation box's own
+from the first frame. The composer is its own stacking context (z-index 7)
+so its own chrome (a dock ask card, a take's card, a notice, pasted images)
+paints in z-order above the queue pile and the follow circle; in flow it sits
+below them and cannot overlap them. Open popovers - the autocomplete menu and
+the dictation panel - float above the composer and move nothing. The queue
+pile is the conversation box's own
 in-flow foot, below the scroller and above the composer: it takes its own
 height and shrinks the conversation viewport by that height plus its 8px
 bottom margin, capped at half the conversation box with its card list
@@ -32,8 +33,8 @@ scrolling internally (the queue page draws that). While
 a pile or ending line is drawn the 44px follow circle lifts above the
 pile's extent - the pile's height plus the 8px bottom margin plus the 14px
 clearance - clamped 14px inside the conversation box top (the 72px rule);
-the pile stays stacked above the circle, so a short clamped box lets the
-pile cover it. So composer chrome moves the conversation's viewport: at the bottom the
+the pile paints over the circle (z-index 7 over 6), so a short clamped box
+lets the pile cover it. So composer chrome moves the conversation's viewport: at the bottom the
 column follows the foot, and scrolled up it stays on its row.
 
 The draft is the reader's own state and this client holds it, per seat: a draft follows the
