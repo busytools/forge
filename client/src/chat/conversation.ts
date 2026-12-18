@@ -2511,17 +2511,20 @@ export class Chat {
     this.noteSession(data.header?.session_id);
     const conversation = (data.conversation ?? {}) as { turns?: unknown; cursor?: unknown };
     const rows = pageTurns(conversation.turns);
+    const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
+    const named = Object.hasOwn(conversation, 'cursor');
     // **A record whose page holds nothing is an answer, and it is asked about
     // the way the subscribe's own is.** Seeding nothing here left a return to
     // an empty seat on the band's read wait for good: a visited seat keeps its
-    // subscription, so no later snapshot would say anything else.
-    if (rows.length === 0) {
+    // subscription, so no later snapshot would say anything else. **An empty
+    // page carrying a floor cursor is taken like any other tail window**: the
+    // landing's floor walk reads the history below its floor, where asking
+    // the newest page would answer the same empty tail again.
+    if (rows.length === 0 && cursor === null) {
       this.evictedReturn = false;
       this.askedBySeed();
       return;
     }
-    const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
-    const named = Object.hasOwn(conversation, 'cursor');
     // The store's record is the seat's own answer, so its page may steer the
     // walk even with no ask in flight (see takePage's `asked`).
     this.takePage(rows, cursor, 'newest', true, 'seed', named);

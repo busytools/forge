@@ -15203,6 +15203,26 @@ describe('a conversation returned after eviction', () => {
     stop();
   });
 
+  it('an empty seeded tail walks its floor cursor', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [], cursor: '1' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    expect(server.more(), 'the empty seed walks its floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    const seeded = get(chat.value);
+    expect(seeded.loaded, 'the seed loaded the conversation').toBe(true);
+    expect(seeded.turns, 'with no rows yet').toEqual([]);
+    server.send(page([turn('t1', 'the history below the floor')], null));
+    expect(words(chat)).toContain('the history below the floor');
+    stop();
+  });
+
   it('an empty seeded return asks one page, not two', () => {
     const server = fakeConnection(
       seededStore({
