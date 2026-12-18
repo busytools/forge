@@ -1,11 +1,11 @@
 ---
 name: forge-loop-optimization
-description: "Decides how a hot loop is optimized - profile first, leave loop-invariant motion, strength reduction and unrolling to the compiler, fix aliasing and loop shape before reaching for intrinsics, and validate every speedup on production data. Use when a change touches a hot loop, when a review sees a hand-unrolled loop, or when the user says optimize the loop. Not for the complexity review itself (forge-performance-review), not for a live profile, which is a measurement."
+description: "Decides how a hot loop is optimized - profile first, leave loop-invariant motion, strength reduction and unrolling to the compiler, fix aliasing and loop shape before reaching for intrinsics, and validate every speedup on production data. Use when a change touches a hot loop, when a review sees a hand-unrolled loop, or when the user says optimize the loop. Not for the complexity review itself (forge-performance-reviewer), not for a live profile, which is a measurement."
 ---
 
 # forge-loop-optimization
 
-Not for the complexity review itself (forge-performance-review), not for a live profile, which is a measurement.
+Not for the complexity review itself (forge-performance-reviewer), not for a live profile, which is a measurement.
 
 Board: none.
 

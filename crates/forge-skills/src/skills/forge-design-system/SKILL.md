@@ -23,7 +23,7 @@ writes: the token set.
 
 ## Step 3
 
-Write the component specs the page composes: variants, sizes, and every state (default, hover, focus, active, disabled, loading, error) with its token values. Record the contrast pair each text and control token must meet: 4.5:1 for text, 3:1 for boundaries and focus.
+Write the component specs the page composes: variants, sizes, and every state (default, hover, focus, active, disabled, loading, error) with its token values. Motion tokens: easing curves are `cubic-bezier(0.23, 1, 0.32, 1)` for UI ease-out, `cubic-bezier(0.77, 0, 0.175, 1)` for on-screen ease-in-out and `cubic-bezier(0.32, 0.72, 0, 1)` for drawers; durations are press feedback 100-160ms, tooltips and small popovers 125-200ms, dropdowns and selects 150-250ms, modals and drawers 200-500ms, and UI motion under 300ms except documented modals, drawers, sheets and toasts. The craft detail and spring configs live in forge-animate and forge-design-eng. Record the contrast pair each text and control token must meet: 4.5:1 for text, 3:1 for boundaries and focus.
 
 writes: the specs.
 

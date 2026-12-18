@@ -1,11 +1,11 @@
 ---
 name: forge-plugin-review
-description: "Reviews a plugin or extension set in tiers - a quick branch gate, a standard PR score, a full release audit - scoped to the plugins a diff affects and the ones that depend on them. Use when a plugin tree changes, when the user says plugin review, or before a release that ships extensions. Not for one skill's quality (forge-skills-eval), not for hooks alone (forge-hooks-eval), not for the skill portfolio (forge-skill-portfolio-review)."
+description: "Reviews a plugin or extension set in tiers - a quick branch gate, a standard PR score, a full release audit - scoped to the plugins a diff affects and the ones that depend on them. Use when a plugin tree changes, when the user says plugin review, or before a release that ships extensions. Not for one skill's quality alone, not for hooks alone (forge-hooks-eval), not for evaluating the shipped skill set itself."
 ---
 
 # forge-plugin-review
 
-Not for one skill's quality (forge-skills-eval), not for hooks alone (forge-hooks-eval), not for the skill portfolio (forge-skill-portfolio-review).
+Not for one skill's quality alone, not for hooks alone (forge-hooks-eval), not for evaluating the shipped skill set itself.
 
 Board: none.
 

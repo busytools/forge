@@ -219,6 +219,7 @@ pub fn start_core(config_dir: &Path, project: Option<&str>) -> anyhow::Result<Ar
     }
 
     install_shipped_skills(config_dir);
+    retire_shipped_skills(config_dir);
     install_shipped_agents(config_dir);
     // **The runtime's own silence is reported from outside it.** The watchdog
     // arms itself with one beat and runs on an OS thread of its own, so a
@@ -278,6 +279,42 @@ fn install_shipped_skills(config_dir: &Path) {
                     consequence = skill_failure_consequence(skill.name),
                     %error,
                     "the skill could not be installed",
+                );
+            }
+        }
+    }
+}
+
+/// Remove the installed directories of shipped skills this build retired.
+///
+/// **Only names in `forge_workspace::retired_skills()` are ever touched.** A
+/// removed directory logs at info; an absent or refused name adds no second
+/// line (`Refused` already warned inside `retire_skill`); a removal error
+/// warns and the boot carries on.
+fn retire_shipped_skills(config_dir: &Path) {
+    for name in forge_workspace::retired_skills() {
+        let dir = forge_workspace::skill_dir(config_dir, name);
+        match forge_workspace::retire_skill(config_dir, name) {
+            Ok(forge_workspace::RetireOutcome::Removed) => {
+                tracing::info!(
+                    target: "forge_workspace::skills",
+                    event_name = "skill_retired",
+                    skill = name,
+                    path = %dir.display(),
+                    "a retired skill directory was removed at boot",
+                );
+            }
+            Ok(
+                forge_workspace::RetireOutcome::Absent | forge_workspace::RetireOutcome::Refused,
+            ) => {}
+            Err(error) => {
+                tracing::warn!(
+                    target: "forge_workspace::skills",
+                    event_name = "skill_retire_failed",
+                    skill = name,
+                    path = %dir.display(),
+                    %error,
+                    "the retired skill directory could not be removed",
                 );
             }
         }
@@ -1135,8 +1172,8 @@ mod tests {
     use super::{
         BLOCKING_DRAIN_GRACE, BOOT_WAVE_WAIT, close_runtime, close_runtime_within,
         install_crypto_provider, install_shipped_agents, install_shipped_skills, panic_record,
-        run_startup_gate, start_boot_wave, start_config_watch, start_subsystems, stop_result,
-        wait_for_accounts,
+        retire_shipped_skills, run_startup_gate, start_boot_wave, start_config_watch,
+        start_subsystems, stop_result, wait_for_accounts,
     };
     #[cfg(target_os = "macos")]
     use super::{configure_fleet_profiles, reap_then_prune};
@@ -1346,6 +1383,130 @@ mod tests {
             "the refusal is a warning naming the skill: {events:?}",
         );
         assert!(!outside.path().join("SKILL.md").exists(), "nothing is written through it");
+    }
+
+    /// **A retired skill's installed directory is removed at boot.** A
+    /// planted retired directory with nested files goes, a live shipped skill
+    /// stays byte-identical, a user's own skill directory is untouched, and
+    /// the removal logs at info; a second sweep finds nothing and logs
+    /// nothing.
+    #[test]
+    fn the_boot_retires_removed_skills_and_logs_the_removal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let retired = *forge_workspace::retired_skills().first().expect("a retired skill");
+        let retired_dir = forge_workspace::skill_dir(dir.path(), retired);
+        std::fs::create_dir_all(retired_dir.join("scripts/office")).expect("nested dirs");
+        std::fs::write(retired_dir.join("SKILL.md"), "old skill").expect("file");
+        std::fs::write(retired_dir.join("scripts/office/x.py"), "print(1)").expect("nested file");
+        let user_dir = forge_workspace::skill_dir(dir.path(), "my-own-skill");
+        std::fs::create_dir_all(&user_dir).expect("user dir");
+        std::fs::write(user_dir.join("SKILL.md"), "mine").expect("user file");
+
+        let events = crate::test_support::logged(|| {
+            install_shipped_skills(dir.path());
+            retire_shipped_skills(dir.path());
+        });
+
+        assert!(!retired_dir.exists(), "the retired skill directory is removed");
+        let handoff = std::fs::read(forge_workspace::skill_path(dir.path(), "forge-handoff"))
+            .expect("the live shipped skill stays");
+        let asset = forge_workspace::shipped_skills()
+            .iter()
+            .find(|skill| skill.name == "forge-handoff")
+            .expect("shipped handoff");
+        let skill_md = asset
+            .files
+            .iter()
+            .find_map(|(name, contents)| (*name == "SKILL.md").then_some(*contents))
+            .expect("handoff SKILL.md");
+        assert_eq!(handoff, skill_md.as_bytes(), "a live shipped skill is untouched");
+        assert_eq!(
+            std::fs::read(user_dir.join("SKILL.md")).expect("read"),
+            b"mine",
+            "a user's own skill directory is untouched",
+        );
+        assert!(
+            events.iter().any(|(level, fields)| {
+                *level == tracing::Level::INFO
+                    && fields.contains("event_name=\"skill_retired\"")
+                    && fields.contains(&format!("skill=\"{retired}\""))
+            }),
+            "the removal is logged at info: {events:?}",
+        );
+
+        let second = crate::test_support::logged(|| retire_shipped_skills(dir.path()));
+        assert!(
+            !second.iter().any(|(_, fields)| fields.contains("event_name=\"skill_retired\"")),
+            "a second sweep finds nothing and logs nothing: {second:?}",
+        );
+    }
+
+    /// A symlinked retired directory is refused and left alone at boot, with
+    /// the WARN naming the skill and no info line claiming a removal.
+    #[test]
+    fn a_symlinked_retired_skill_directory_is_refused_at_boot() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        let retired = *forge_workspace::retired_skills().first().expect("a retired skill");
+        std::fs::write(outside.path().join("keep.md"), "outside").expect("file");
+        std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
+        symlink(outside.path(), forge_workspace::skill_dir(dir.path(), retired)).expect("symlink");
+
+        let events = crate::test_support::logged(|| retire_shipped_skills(dir.path()));
+        assert!(
+            events.iter().any(|(level, fields)| {
+                *level == tracing::Level::WARN
+                    && fields.contains("event_name=\"skill_retire_refused\"")
+                    && fields.contains(&format!("skill=\"{retired}\""))
+            }),
+            "the refusal is a warning naming the skill: {events:?}",
+        );
+        assert!(
+            !events.iter().any(|(_, fields)| fields.contains("event_name=\"skill_retired\"")),
+            "a refused directory adds no info line: {events:?}",
+        );
+        assert!(outside.path().join("keep.md").exists(), "the link target is untouched");
+        assert!(
+            std::fs::symlink_metadata(forge_workspace::skill_dir(dir.path(), retired))
+                .expect("stat")
+                .file_type()
+                .is_symlink(),
+            "the link itself is left",
+        );
+    }
+
+    /// A removal that fails warns and the sweep carries on to the next retired
+    /// name rather than failing the boot.
+    #[test]
+    fn a_failed_retire_warns_and_the_boot_continues() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut retired = forge_workspace::retired_skills().iter().copied();
+        let failing = retired.next().expect("a retired skill");
+        let next = retired.next().expect("another retired skill");
+        let failing_dir = forge_workspace::skill_dir(dir.path(), failing);
+        let blocked = failing_dir.join("scripts");
+        std::fs::create_dir_all(&blocked).expect("nested dir");
+        std::fs::write(blocked.join("x.py"), "print(1)").expect("file");
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).expect("mode");
+        let next_dir = forge_workspace::skill_dir(dir.path(), next);
+        std::fs::create_dir_all(&next_dir).expect("next dir");
+        std::fs::write(next_dir.join("SKILL.md"), "old").expect("file");
+
+        let events = crate::test_support::logged(|| retire_shipped_skills(dir.path()));
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).expect("mode");
+
+        assert!(
+            events.iter().any(|(level, fields)| {
+                *level == tracing::Level::WARN
+                    && fields.contains("event_name=\"skill_retire_failed\"")
+                    && fields.contains(&format!("skill=\"{failing}\""))
+            }),
+            "the failed removal warns naming the skill: {events:?}",
+        );
+        assert!(failing_dir.exists(), "the directory stays for a later boot");
+        assert!(!next_dir.exists(), "the sweep carries on to the next retired name");
     }
 
     /// **The agent definitions install at boot, byte-identically**, and a
