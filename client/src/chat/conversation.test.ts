@@ -14060,6 +14060,43 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     }
   });
 
+  it('keeps the floor while its cursor ask is in flight and lets the landing end it', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('p1', 'first queued')], 'c0'));
+    expect(server.more(), 'precondition: the fresh fill asks above the page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
+    ]);
+    server.update({
+      prompt_queued: {
+        key: ORCHESTRATOR,
+        uuid: 'u-first queued',
+        source: 'you',
+        text: 'first queued',
+      },
+    });
+    server.update({
+      prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'u-first queued', cancelled: true },
+    });
+    const waiting = get(chat.value);
+    expect(waiting.turns, 'the cancelled row leaves no turns').toEqual([]);
+    expect(waiting.cursor, 'the floor stays while its ask is in flight').toBe('c0');
+    expect(waiting.askedFor, 'the in-flight ask marks the floor cursor').toBe('c0');
+    expect(floorWaiting(waiting), 'the shortened window stays floor-waiting').toBe(true);
+    expect(server.more(), 'and the fold sends no second ask').toHaveLength(1);
+
+    server.send(page([], 'c0'));
+    const ended = get(chat.value);
+    expect(ended.turns, 'nothing to draw').toEqual([]);
+    expect(ended.cursor, 'the in-flight landing ends the floor').toBeNull();
+    expect(ended.askedFor, 'and its ask mark clears').toBeNull();
+    expect(ended.reaskAt, 'with no retry beat armed').toBeNull();
+    expect(floorWaiting(ended), 'the empty copy is reachable').toBe(false);
+    expect(server.more(), 'and no further ask goes out').toHaveLength(1);
+    stop();
+  });
+
   it('adopts the floor cursor and walks it when an empty newest tail lands over a complete short window', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
