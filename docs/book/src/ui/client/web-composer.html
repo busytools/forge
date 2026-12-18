@@ -2418,8 +2418,9 @@ stands above it; the order the states are read in is the one a reader has to be 
       cursor (a below-floor read; the session page defines the tail window, its floor and
       the read). It holds the body like every other narrative state, so the line takes the
       box rather than sitting above a live field; it ends when rows land, the read is
-      refused, or the floor ends - a below-floor read answers no rows and no cursor, or
-      repeats the cursor it was asked with.</p>
+      refused, or the floor ends - an empty below-floor read (no rows) answers no
+      cursor or repeats the cursor it was asked with. A repeated-cursor page that
+      carries rows does not end the floor.</p>
     </div>
     <div class="col">
       <div class="lab">a command in flight <span class="h">53px</span></div>

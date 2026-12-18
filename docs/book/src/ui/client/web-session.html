@@ -3954,8 +3954,9 @@ branch main, nothing to commit</div>
   none of them. A thread's <span class="mono">not running</span> takes the same body but draws
   no sweep, because a stop is not progress. The read wait holds the body like the rest: the
   line takes the box rather than sitting above a live field, and ends when rows land, the read
-  is refused, or the floor ends - a below-floor read answers no rows and no cursor, or repeats
-  the cursor it was asked with. A row the column already holds - a send carried across a
+  is refused, or the floor ends - an empty below-floor read (no rows) answers no cursor or
+  repeats the cursor it was asked with. A repeated-cursor page that carries rows does not end
+  the floor. A row the column already holds - a send carried across a
   reload, or one the takeover bar sent - still draws above as the reader's own, so words
   already on their way are never invisible. A command the core answers itself draws no row:
   its answer is the feedback.</p>

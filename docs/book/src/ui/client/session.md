@@ -544,9 +544,11 @@ the server from the transcript's newest rows. While the client holds a loaded
 zero-turn window with a non-null cursor and no refusal - floor-waiting - the
 column draws the loading column, its state mark is not `empty`, and the
 composer band draws the read wait, `Reading the conversation...`. The read wait
-ends when rows land, the read is refused, or the floor ends - a below-floor
-read answers no rows and no cursor, or repeats the cursor it was asked with.
-Only an empty page with no cursor draws the empty copy. A
+ends when rows land, the read is refused, or the floor ends - an empty
+below-floor read (no rows) answers no cursor or repeats the cursor it was asked
+with. A repeated-cursor page that carries rows does not end the floor, even
+when its rows draw nothing and the window stays at zero turns. Only an empty
+page with no cursor draws the empty copy. A
 return to such a seat may show rows a moment later than a held seat, and
 scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
 flight, owed, or refused and retried, or while older pages remain loadable,
