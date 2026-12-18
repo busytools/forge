@@ -176,10 +176,22 @@ describe('the system bars', () => {
 
   it('scopes the page inset to page roots so a component modifier cannot pick it up', () => {
     const code = sheet.replace(/\/\*[\s\S]*?\*\//g, ' ');
-    expect(
-      [...code.matchAll(/^\s*\.wrap\s*\{/gm)],
-      'a bare .wrap rule reaches every .wrap modifier',
-    ).toHaveLength(0);
+    // Every selector compound naming the `wrap` class must be `main.wrap`: a
+    // bare `.wrap` in a selector list, as a descendant, or with a pseudo-class
+    // reaches component modifiers again. At-rule heads (`@media ... {`) are
+    // skipped; keyframe stops carry no `wrap` class.
+    const offenders: string[] = [];
+    for (const match of code.matchAll(/([^{}]+)\{/g)) {
+      const selector = (match[1] ?? '').trim();
+      if (selector === '' || selector.startsWith('@')) continue;
+      for (const part of selector.split(',')) {
+        const compound = part.trim();
+        if (/(^|[^\w-])\.wrap(?![\w-])/.test(compound) && compound !== 'main.wrap') {
+          offenders.push(compound);
+        }
+      }
+    }
+    expect(offenders, 'a selector other than main.wrap reaches a .wrap class').toEqual([]);
     expect(rulesFor('main.wrap').length, 'main.wrap carries both tiers').toBeGreaterThan(1);
   });
 
