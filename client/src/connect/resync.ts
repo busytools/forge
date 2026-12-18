@@ -13,7 +13,7 @@
  * glance at another window leave the document visible and probe nothing.
  */
 
-import { observeForeground } from '../foreground';
+import { platform } from '../platform';
 import type { Connection } from '../socket';
 
 /**
@@ -76,11 +76,9 @@ export function watchReturn(connection: Connection): () => void {
   }
 
   // **A mobile resume is its own signal.** Android's window focus is
-  // unreliable (`asks.rs`), so the shell emits a resume the page listens for
-  // - and a page reachable only from a shell must not load the Tauri API
-  // where there is none.
-  const stopForeground = observeForeground('return probe', freshen);
-  if (stopForeground !== null) stops.push(stopForeground);
+  // unreliable, so the shell emits a resume the page listens for; a browser
+  // platform's arm is a no-op because its own visibility governs.
+  stops.push(platform().onForeground(freshen));
 
   return () => {
     stopped = true;

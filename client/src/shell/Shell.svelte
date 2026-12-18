@@ -16,20 +16,11 @@
   } from '../connect/remembered';
   import { watchHome, type HomeRead } from '../home/live';
   import { watchVaultEnrolment } from '../biometric/vault-enrolment';
-  import {
-    askState,
-    deliverAsk,
-    deliverWait,
-    launchSeat,
-    notifiesFromThePage,
-    rising,
-    waitsRising,
-    waitRows,
-    watchNotificationClicks,
-  } from '../notify';
+  import { askState, deliverAsk, deliverWait, rising, waitsRising, waitRows } from '../notify';
   import { rememberBoot } from '../composer/landing';
   import { launchShare, pendingShare, readyForShares, watchShares } from '../share/pending';
   import { noteSeatClick, setPerfSocket } from '../perf';
+  import { platform } from '../platform';
   import { skewMessage, subjectKey, type Skew } from '../protocol';
   import { currentRoute, goTo, hrefFor, parseRoute, shownSeat, type Route } from '../routes';
   import { forgetClosed, removedLanding, watchReleases, watchRemovals } from '../session/close';
@@ -229,7 +220,7 @@
     // **A share that launched the app is asked for the same way**, and it
     // outranks the tap: the person shared a file into forge, which is the
     // page they are waiting for.
-    const [target, share] = await Promise.all([launchSeat(), launchShare()]);
+    const [target, share] = await Promise.all([platform().takeLaunchRoute(), launchShare()]);
     // What a connection taken while this is in flight is measured against.
     const held = connection;
     // The parameter first, then the memory: both are this launch's target.
@@ -391,12 +382,9 @@
    * An ask that arrives while the person is not looking at its seat becomes a
    * notification.
    *
-   * **A page with no shell raises it here**; a shell's Rust half raises the
-   * same rule itself, because a parked or frozen page stops running this
-   * effect exactly when a notification matters.
+   * The page runs the rule on every client; the active platform delivers it.
    */
   $effect(() => {
-    if (!notifiesFromThePage()) return;
     const wire = home.wire;
     if (wire === null) return;
     const notices = rising(asks, wire.boot_id, wire.agents, shownSeat(route), looking);
@@ -410,16 +398,7 @@
 
   /** A shell's notification click names its seat; the page owns the route. */
   $effect(() => {
-    let stop: (() => void) | null = null;
-    let live = true;
-    void watchNotificationClicks().then((off) => {
-      if (live) stop = off;
-      else off();
-    });
-    return () => {
-      live = false;
-      stop?.();
-    };
+    return platform().onNotificationRoute((route) => goTo(route));
   });
 
   /**

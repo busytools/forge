@@ -12,6 +12,7 @@ import { rememberedAddress, rememberAddress, serverParameter } from '../connect/
 import { homeWire } from '../dev/fixture.data';
 import { goTo } from '../routes';
 import { noteSeatClick } from '../perf';
+import { setPlatform } from '../platform';
 import { PROTOCOL_VERSION, subjectKey, type Subject } from '../protocol';
 import { closeSeat, closingSeat } from '../session/close';
 import { pendingShare } from '../share/pending';
@@ -452,6 +453,7 @@ function appliedFont(): string {
 
 beforeEach(() => {
   Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: Socket });
+  setPlatform(null);
   order.length = 0;
   listenHold.current = null;
   readyHold.current = null;
@@ -473,6 +475,7 @@ afterEach(async () => {
   // which is what unlistens through them.
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
   Reflect.deleteProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__');
+  setPlatform(null);
   pendingShare.set(null);
   settingsFrame.set({ status: 'waiting' });
   localStorage.clear();

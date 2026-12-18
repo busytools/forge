@@ -8,13 +8,15 @@
  * draw the pages.
  */
 
+import { platform } from '../platform';
+
 /**
  * Whether a PDF needs pdf.js here. Both halves are injectable so the gate
  * is testable without pretending to be a phone.
  */
 export function needsPdfJs(
   userAgent: string = navigator.userAgent,
-  inShell: boolean = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window,
+  inShell: boolean = platform().needsPdfJs(),
 ): boolean {
   // The shell check matters: Chrome on Android renders PDFs natively, so an
   // Android BROWSER is not a surface that needs pdf.js - only the app.

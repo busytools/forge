@@ -3,16 +3,16 @@
  *
  * Browser plumbing, kept out of `capture.ts` so the encoding and the ring
  * stay testable with no audio stack in the test run. The desktop's own
- * capture is `mic-shell.ts`; what lives here is the browser's, plus the one
- * list a panel asks for, whichever half can answer it.
+ * capture is `platform/mic-tauri.ts`; what lives here is the browser's, plus
+ * the device list and silence reads the platforms answer.
  */
 
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { platform } from '../platform';
 
 import { FrameChunker, SAMPLE_RATE } from './capture.svelte';
 
 /** An input this client can record from. */
-export interface Input {
+export interface MicDevice {
   /** Stable identity, which is what a pick persists. */
   id: string;
   /** Human label for a picker. Empty until the browser's origin has been
@@ -21,23 +21,14 @@ export interface Input {
 }
 
 /**
- * Every input this client can record from.
+ * Every input this client can record from, as the active platform lists
+ * them.
  *
- * On the desktop that is the shell's own list, because the shell is what
- * opens the device there: its ids are the ones a take resolves, and the
- * browser's own ids mean nothing to it. In a browser it is
- * `enumerateDevices`, which needs no permission - the LABELS do, so a fresh
- * origin lists unnamed rows until a take has been granted once.
+ * `enumerateDevices` needs no permission - the LABELS do, so a fresh origin
+ * lists unnamed rows until a take has been granted once.
  */
-export async function inputs(): Promise<Input[]> {
-  if (isTauri()) {
-    const listed = await invoke<{ id: string; label: string }[]>('client_mic_devices');
-    return listed.map((held) => ({ id: held.id, label: held.label }));
-  }
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  return devices
-    .filter((device) => device.kind === 'audioinput')
-    .map((device) => ({ id: device.deviceId, label: device.label }));
+export async function inputs(): Promise<MicDevice[]> {
+  return platform().micDevices();
 }
 
 /** Why a walk of the inputs came back empty-handed. */
@@ -71,9 +62,8 @@ export interface MicSilence {
  * so a read that fails draws the line without one.
  */
 export async function micSilence(): Promise<MicSilence | null> {
-  if (!isTauri()) return null;
   try {
-    return await invoke<MicSilence | null>('client_mic_state');
+    return await platform().micSilence();
   } catch {
     return null;
   }

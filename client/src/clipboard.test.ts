@@ -10,6 +10,7 @@ const { writeText } = vi.hoisted(() => ({ writeText: vi.fn() }));
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText }));
 
 import { copyToClipboard } from './clipboard';
+import { setPlatform } from './platform';
 
 /** Pretend this page runs inside the shell, so the plugin path is taken. */
 function inShell(on: boolean): void {
@@ -54,6 +55,7 @@ beforeEach(() => {
   writeText.mockReset();
   writeText.mockResolvedValue(undefined);
   inShell(false);
+  setPlatform(null);
   delete (navigator as unknown as { clipboard?: unknown }).clipboard;
   Reflect.deleteProperty(document, 'execCommand');
   document.body.innerHTML = '';
@@ -61,6 +63,7 @@ beforeEach(() => {
 
 afterEach(() => {
   inShell(false);
+  setPlatform(null);
   delete (navigator as unknown as { clipboard?: unknown }).clipboard;
   Reflect.deleteProperty(document, 'execCommand');
   document.body.innerHTML = '';

@@ -1,10 +1,7 @@
-import { isTauri } from '@tauri-apps/api/core';
 import { get, writable } from 'svelte/store';
 
-import { CLIENT_VERSION } from '../protocol';
+import { platform } from '../platform';
 import { checkForUpdate, installUpdate, restartApp } from './check';
-import { isNewer } from './version';
-import { latestPublished } from './web';
 
 /**
  * What the client's own update is doing, as the home header draws it: one
@@ -39,7 +36,7 @@ export const updateState = writable<UpdateState>({ stage: 'checking' });
 
 /** The launch check. The shell calls this once; a call of its own checks again. */
 export async function watchUpdate(): Promise<void> {
-  if (isTauri()) {
+  if (platform().hasNativeUpdater()) {
     try {
       const version = await checkForUpdate();
       updateState.set(version === null ? { stage: 'current' } : { stage: 'available', version });
@@ -54,11 +51,7 @@ export async function watchUpdate(): Promise<void> {
   // A browser installs nothing: what it can say is which build it is - the
   // line draws that from the build itself - and which release the app beside
   // it names, when that one is newer. The next load carries it.
-  const published = await latestPublished();
-  updateState.set({
-    stage: 'web',
-    latest: published !== null && isNewer(published, CLIENT_VERSION) ? published : null,
-  });
+  updateState.set({ stage: 'web', latest: await checkForUpdate() });
 }
 
 /**

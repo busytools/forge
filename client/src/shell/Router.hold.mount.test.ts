@@ -45,6 +45,8 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: shell.listen }));
 
 import { installResizeObserver } from '../chat/testing/viewport';
 import { homeWire } from '../dev/fixture.data';
+import { setPlatform } from '../platform';
+import { tauriPlatform } from '../platform/tauri';
 import { PROTOCOL_VERSION, type Subject } from '../protocol';
 import type { Route } from '../routes';
 import type { Connection, ConnectionStatus } from '../socket';
@@ -65,12 +67,14 @@ afterEach(async () => {
   if (app !== null) await unmount(app);
   app = null;
   document.body.innerHTML = '';
+  setPlatform(null);
 });
 
 beforeEach(() => {
   shell.holds.length = 0;
   shell.hidden.length = 0;
   shell.hearing.length = 0;
+  setPlatform(tauriPlatform);
 });
 
 /** One store that has been subscribed and never answered, which draws empty. */

@@ -3,16 +3,8 @@ import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { homeWire } from './dev/fixture.data';
-import {
-  askState,
-  askWords,
-  notifiesFromThePage,
-  rising,
-  waitsRising,
-  waitRows,
-  waitWords,
-  type AskState,
-} from './notify';
+import { askState, rising, waitsRising, waitRows, type AskState } from './notify';
+import { askWords, waitWords } from './notify/format';
 import type { AgentRow, HomeWire, PendingKind } from './wire/home';
 import type { SessionSlot } from './wire/types';
 
@@ -358,8 +350,8 @@ describe('a cold start from a notification', () => {
   it('asks the shell for the seat the tap named', async () => {
     vi.resetModules();
     const invoke = shellAnswers(OTHER);
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat()).toEqual({ name: 'session', slot: OTHER });
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute()).toEqual({ name: 'session', slot: OTHER });
     expect(invoke).toHaveBeenCalledWith('client_tap_seat');
   });
 
@@ -368,8 +360,8 @@ describe('a cold start from a notification', () => {
   it('opens the board when the tap named a wait', async () => {
     vi.resetModules();
     shellAnswers({ ...OTHER, board: true });
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat()).toEqual({
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute()).toEqual({
       name: 'board',
       org: OTHER.org,
       project: OTHER.project,
@@ -388,9 +380,9 @@ describe('a cold start from a notification', () => {
         return Promise.resolve(() => undefined);
       },
     }));
-    const fresh = await import('./notify');
+    const fresh = await import('./platform');
     const routes = await import('./routes');
-    await fresh.watchNotificationClicks();
+    const stop = fresh.platform().onNotificationRoute((route) => routes.goTo(route));
     const handler = handlers[0];
     if (handler === undefined) throw new Error('the click listener was not registered');
     handler({ payload: { ...OTHER, board: true } });
@@ -404,6 +396,7 @@ describe('a cold start from a notification', () => {
       name: 'session',
       slot: OTHER,
     });
+    stop();
     vi.doUnmock('@tauri-apps/api/event');
   });
 
@@ -412,8 +405,8 @@ describe('a cold start from a notification', () => {
   it('names nothing when no tap launched the app', async () => {
     vi.resetModules();
     shellAnswers(null);
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat()).toBeNull();
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute()).toBeNull();
   });
 
   /// **A shell that cannot answer is still a launch**: the page carries on as
@@ -424,8 +417,8 @@ describe('a cold start from a notification', () => {
     const invoke = vi.fn(() => Promise.reject(new Error('the command is not there')));
     vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat(), 'a refused ask names no seat').toBeNull();
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute(), 'a refused ask names no seat').toBeNull();
     expect(warned, 'and the refusal is not silent').toHaveBeenCalled();
   });
 
@@ -434,8 +427,8 @@ describe('a cold start from a notification', () => {
     vi.resetModules();
     const invoke = vi.fn();
     vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat(), 'a page with no shell has no seat').toBeNull();
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute(), 'a page with no shell has no seat').toBeNull();
     expect(invoke, 'a page with no shell asked nothing').not.toHaveBeenCalled();
   });
 });
@@ -648,15 +641,24 @@ describe('delivering an ask', () => {
     });
   });
 
-  /// **A shell's page raises none**: its Rust half does, so the page does not
-  /// run the watcher that could not run while it is parked.
-  it('leaves the raising to the shell where there is one', () => {
+  /// **The page rule runs on every client; the active platform delivers it.**
+  it('delivers an ask through the shell where there is one', async () => {
+    vi.resetModules();
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    const invoke = vi.fn(() => Promise.resolve(null));
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     try {
-      expect(notifiesFromThePage()).toBe(false);
+      const fresh = await import('./notify');
+      fresh.deliverAsk({ slot: OTHER, kind: 'question' });
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith('client_notify', {
+          seat: OTHER,
+          notice: { kind: 'ask', ask: 'question' },
+        }),
+      );
     } finally {
       Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+      vi.doUnmock('@tauri-apps/api/core');
     }
-    expect(notifiesFromThePage(), 'a page with no shell raises its own').toBe(true);
   });
 });

@@ -47,7 +47,7 @@ import {
 import { dropAsks, retireFor } from '../ask-ledger';
 import { playPacket } from '../browser/audio';
 import { journalRefusal, journalUpdate } from '../eviction-journal';
-import { observeForeground } from '../foreground';
+import { platform } from '../platform';
 import { cannotPaint } from '../paint';
 import {
   noteAsk,
@@ -657,10 +657,10 @@ class RustConnection implements Connection {
     // that the page is back; the interval keeps saying visible until a
     // visibility change says hidden, and the first beat that carries it is
     // the one the shell reconciles a spell on.
-    const stopResume = observeForeground('the page resume', () => {
+    const stopResume = platform().onForeground(() => {
       this.resumed = true;
     });
-    if (stopResume !== null) this.stops.push(stopResume);
+    this.stops.push(stopResume);
     const hid = (): void => {
       if (cannotPaint()) this.resumed = false;
     };

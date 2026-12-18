@@ -2,11 +2,11 @@
  * The desktop's microphone: the shell's own capture, framed in Rust.
  *
  * The page does not open a device here. The shell does, natively through
- * `forge-capture`, and hands the frames
- * back as `client://mic` events - the bytes of the very frames the browser's
- * capture sends, so the server and the take feed see no difference at all.
- * This side owns the take around them exactly as it does for a browser's
- * microphone: one take path, two sources.
+ * `forge-capture`, and hands the frames back as `client://mic` events - the
+ * bytes of the very frames the browser's capture sends, so the server and
+ * the take feed see no difference at all. This side owns the take around
+ * them exactly as it does for a browser's microphone: one take path, two
+ * sources.
  *
  * **Why it is not `getUserMedia`.** The webview's capture pays the browser's
  * own pipeline - a permission round trip, an audio graph, a resampling
@@ -16,11 +16,13 @@
  * the press.
  */
 
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
+import { report } from '../report';
 import { mintPromptId } from '../wire/ids';
-import type { MicSource } from './take';
+import type { MicDevice, MicSilence } from '../composer/mic';
+import type { MicSource } from '../composer/take';
 
 /**
  * This page load's own id, stated on the hold and the press.
@@ -144,6 +146,27 @@ export function openShellMic(device: string | null): Promise<MicSource> {
   return ShellMic.open(device);
 }
 
+/** The inputs this machine can record from, through the shell's own list. */
+export async function micDevices(): Promise<MicDevice[]> {
+  const listed = await invoke<{ id: string; label: string }[]>('client_mic_devices');
+  return listed.map((held) => ({ id: held.id, label: held.label }));
+}
+
+/**
+ * What the platform says about this app's capture, or `null` where it says
+ * nothing: no reader on this platform or a shell that is not there.
+ *
+ * Never throws: a cause is an embellishment on a line that is already owed,
+ * so a read that fails draws the line without one.
+ */
+export async function micSilence(): Promise<MicSilence | null> {
+  try {
+    return await invoke<MicSilence | null>('client_mic_state');
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Keep the picked input open and warm in the shell, so the next press
  * records from the press.
@@ -158,17 +181,19 @@ export function openShellMic(device: string | null): Promise<MicSource> {
  * A hold that will not open is not drawn: the shell logs it, and the next
  * press opens the device itself, exactly as it did before there was a hold.
  */
-export async function holdShellMic(device: string | null): Promise<void> {
-  if (!isTauri()) return;
+export async function holdShellMic(
+  device: string | null,
+  hidden: boolean,
+): Promise<MicDevice | null> {
   try {
     // **The page's own visibility rides the hold**, so the shell's hidden
     // flag and the hold are one reading: a hold can never land between the
-    // page hiding and the shell learning it. Read off `globalThis`: the web
-    // leg has a document, and a test run of this module may not.
-    const hidden = globalThis.document?.hidden ?? false;
-    await invoke('client_mic_hold', { device, page, hidden });
+    // page hiding and the shell learning it.
+    const held = await invoke<MicDevice | null>('client_mic_hold', { device, page, hidden });
+    return held ?? null;
   } catch {
     // The shell's own log carries why; the press falls back to a cold open.
+    return null;
   }
 }
 
@@ -184,13 +209,10 @@ export async function holdShellMic(device: string | null): Promise<void> {
  * The screen's own lock is the shell's to read, and it applies the same rule
  * there; see `onShellMicAwake` for the other half.
  */
-export async function setShellMicHidden(hidden: boolean): Promise<void> {
-  if (!isTauri()) return;
-  try {
-    await invoke('client_mic_hidden', { hidden });
-  } catch {
+export function setShellMicHidden(hidden: boolean): void {
+  void invoke('client_mic_hidden', { hidden }).catch(() => {
     // The shell is gone, and the hold went with it.
-  }
+  });
 }
 
 /**
@@ -202,9 +224,21 @@ export async function setShellMicHidden(hidden: boolean): Promise<void> {
  * a device behind the home or board page. `awake` is asked to hold for the
  * route it is on, and does nothing where dictation is not offered.
  */
-export async function onShellMicAwake(awake: () => void): Promise<UnlistenFn> {
-  if (!isTauri()) return () => {};
-  return listen(MIC_AWAKE, () => {
+export function onShellMicAwake(awake: () => void): () => void {
+  let closed = false;
+  let stop: UnlistenFn | null = null;
+  void listen(MIC_AWAKE, () => {
     awake();
-  });
+  })
+    .then((off) => {
+      if (closed) off();
+      else stop = off;
+    })
+    .catch((why: unknown) => {
+      report('the microphone wake route did not open', why);
+    });
+  return () => {
+    closed = true;
+    stop?.();
+  };
 }

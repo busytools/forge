@@ -25,7 +25,7 @@ describe('the shell capture on a plain-http origin', () => {
     try {
       // Imported here rather than at the top, so the module is evaluated
       // with the stub in place - which is the whole of what this pins.
-      const shell = await import('./mic-shell');
+      const shell = await import('../platform/mic-tauri');
       expect(
         typeof shell.openShellMic,
         'a throw at this module load renders nothing at all: the shell draws off a graph that includes it',

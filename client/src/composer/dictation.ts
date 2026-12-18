@@ -7,10 +7,8 @@
  * values are the reference's, the form is the web's own.
  */
 
-import { isTauri } from '@tauri-apps/api/core';
-
+import { platform } from '../platform';
 import type { Mode } from './dictate-key';
-import { holdShellMic } from './mic-shell';
 import { axesFrom, type DictateAxes } from '../session/wire';
 import type { DictateContext, DictateStructure, DictateStyling } from '../session/wire';
 
@@ -92,11 +90,15 @@ const axesKey = (seat: string): string => `forge.dictate.axes.${seat}`;
  * The pick's key, per capture leg.
  *
  * A browser names its inputs and the shell names the device itself, so an id
- * kept by one means nothing to the other: the desktop reads and writes under
- * its own key rather than handing the shell an id it cannot resolve.
+ * kept by one means nothing to the other: the platforms key their own pick
+ * so neither is handed an id it cannot resolve.
  */
-const deviceKey = (seat: string): string =>
-  isTauri() ? `forge.dictate.device.shell.${seat}` : `forge.dictate.device.${seat}`;
+const deviceKey = (seat: string): string => platform().dictationDeviceKey(seat);
+
+/** Whether the page is behind another window right now, as the hold states it. */
+function hiddenNow(): boolean {
+  return globalThis.document?.hidden ?? false;
+}
 
 /** What this seat dictates with: its own edits over the greeting's defaults. */
 export function axesFor(seat: string, defaults: DictateAxes): DictateAxes {
@@ -125,7 +127,7 @@ export function deviceFor(seat: string): string | null {
  */
 export function rememberDevice(seat: string, device: string | null): void {
   keep(deviceKey(seat), device);
-  void holdShellMic(device);
+  void platform().holdMic(device, hiddenNow());
 }
 
 /**
@@ -138,7 +140,7 @@ export function rememberDevice(seat: string, device: string | null): void {
  * says so in its own log.
  */
 export function holdDeviceFor(seat: string): void {
-  void holdShellMic(deviceFor(seat));
+  void platform().holdMic(deviceFor(seat), hiddenNow());
 }
 
 /**

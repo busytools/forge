@@ -8,7 +8,7 @@
  * touches a file.
  */
 
-import { canHost } from '../browser/host';
+import { shareUploadThroughHost } from '../platform';
 import type { SessionSlot } from '../wire/types';
 
 /** The most one share may carry, enforced by the shell and the server too. */
@@ -81,15 +81,8 @@ export type UploadFn = (
  * the server whether it still holds that upload and continues from its
  * offsets, or begins a new one and says which it did on the channel.
  */
-export const uploadShare: UploadFn = async (seat, files, uploadId, onProgress) => {
-  if (!canHost()) {
-    throw new Error('sharing a file needs the app');
-  }
-  const { Channel, invoke } = await import('@tauri-apps/api/core');
-  const channel = new Channel<ShareProgress>();
-  channel.onmessage = onProgress;
-  return invoke<Uploaded>('client_share_upload', { seat, files, uploadId, channel });
-};
+export const uploadShare: UploadFn = (seat, files, uploadId, onProgress) =>
+  shareUploadThroughHost(seat, files, uploadId, onProgress);
 
 /**
  * The prompt a share sends: the person's words, a blank line, then one

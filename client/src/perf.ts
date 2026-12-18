@@ -23,12 +23,10 @@
  * into a render path.
  */
 
-import { invoke, isTauri } from '@tauri-apps/api/core';
-
 import { observeAttention, pageWatched } from './attention';
-import { observeForeground } from './foreground';
 import { HEARTBEAT_TICK_MS } from './heartbeat';
 import { cannotPaint } from './paint';
+import { platform } from './platform';
 import { CLIENT_VERSION, seatOfSubject, subjectKey } from './protocol';
 import type { Subject } from './protocol';
 import type { Route } from './routes';
@@ -713,49 +711,42 @@ export function setPerfSocket(sink: ((records: PerfRecord[]) => boolean) | null)
 }
 
 /**
- * The web build's write: one batch over the socket per turn.
+ * Send one batch over the registered socket sink, answering whether it went.
+ *
+ * The web platform's `recordPerf` calls this; a page with no connection
+ * bound answers `false`.
+ */
+export function recordToSocket(records: PerfRecord[]): boolean {
+  return socketSink?.(records) ?? false;
+}
+
+/**
+ * The client's write: one batch per turn through the active platform.
  *
  * **A batch with no live connection is dropped, not queued**: the log is a
  * diagnostic, and a page that hoards records through an outage is measuring
- * its own backlog rather than the frames.
+ * its own backlog rather than the frames. The opening line is the one
+ * exception: it describes the run, so it is held until a connection exists
+ * rather than going out with a batch nobody carries.
  */
-function sinkToSocket(records: PerfRecord[]): void {
+function sinkToPlatform(records: PerfRecord[]): void {
   pendingWrites.push(...records);
-  // **The opening line is not a loss**: it describes the run, so it is held
-  // until a connection exists rather than going out with a batch nobody
-  // carries.
-  if (startLine === null) {
-    startLine = pendingWrites.find((record) => record.kind === 'run_started') ?? null;
-  }
   if (writeQueued) return;
   writeQueued = true;
   queueMicrotask(() => {
     writeQueued = false;
     const batch = pendingWrites;
     pendingWrites = [];
-    socketSink?.(batch);
+    const sent = platform().recordPerf(batch);
+    if (!sent && startLine === null) {
+      startLine = batch.find((record) => record.kind === 'run_started') ?? null;
+    }
   });
 }
 
 /** The sink this build writes through. */
 export function perfSink(): (records: PerfRecord[]) => void {
-  return isTauri() ? sinkToShell : sinkToSocket;
-}
-
-/** The shell's write: one invoke per turn, fire-and-forget. */
-function sinkToShell(records: PerfRecord[]): void {
-  pendingWrites.push(...records);
-  if (writeQueued) return;
-  writeQueued = true;
-  queueMicrotask(() => {
-    writeQueued = false;
-    const batch = pendingWrites;
-    pendingWrites = [];
-    void invoke('client_perf', { records: batch }).catch(() => {
-      // A refused write is a lost record, not a broken page: the shell may be
-      // gone, and a perf sink that threw would take a render path with it.
-    });
-  });
+  return sinkToPlatform;
 }
 
 /**
@@ -771,14 +762,13 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
   const now = options.now ?? (() => performance.now());
   const slowFrameMs = options.slowFrameMs ?? SLOW_FRAME_MS;
   const summaryIntervalMs = options.summaryIntervalMs ?? SUMMARY_INTERVAL_MS;
-  const sink = options.sink ?? sinkToShell;
+  const sink = options.sink ?? sinkToPlatform;
   const version = options.version ?? CLIENT_VERSION;
   const schedule = options.schedule ?? nextFrame;
   const observe = options.observeLongTasks ?? observeLongTasks;
   const heartbeat = options.observeHeartbeat ?? observeHeartbeat;
   const attention = options.observeAttention ?? observeAttention;
-  const foreground =
-    options.observeForeground ?? ((cb: () => void) => observeForeground('frame probe', cb));
+  const foreground = options.observeForeground ?? ((cb: () => void) => platform().onForeground(cb));
   const defer =
     options.defer ??
     ((cb: () => void): void => {

@@ -29,6 +29,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 import { currentRoute, goTo } from '../routes';
+import { setPlatform } from '../platform';
 import { launchShare, pendingShare, readyForShares, watchShares } from './pending';
 
 const globals = window as unknown as Record<string, unknown>;
@@ -53,6 +54,7 @@ afterEach(() => {
   pendingShare.set(null);
   currentRoute.set({ name: 'home' });
   delete globals['__TAURI_INTERNALS__'];
+  setPlatform(null);
 });
 
 describe('a share into a running app', () => {

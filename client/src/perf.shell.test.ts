@@ -28,6 +28,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 import { perfProbe } from './perf';
+import { setPlatform } from './platform';
 
 describe('the frame probe under a shell', () => {
   it('arms from the shell resume after a hidden period', async () => {
@@ -68,6 +69,7 @@ describe('the frame probe under a shell', () => {
     } finally {
       probe.stop();
       delete globals['__TAURI_INTERNALS__'];
+      setPlatform(null);
       hidden.mockRestore();
       focus.mockRestore();
     }

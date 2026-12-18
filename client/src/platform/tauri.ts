@@ -1,0 +1,335 @@
+/**
+ * The Tauri shell's Platform: every capability a page inside the client
+ * shell answers with the shell's commands, events and plugins.
+ *
+ * Every member is implemented here explicitly; there is no base class and no
+ * default.
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { writeText as writeClipboard } from '@tauri-apps/plugin-clipboard-manager';
+
+import { reasonOf } from '../biometric/reason';
+import { routeFrom } from '../notify/format';
+import { report } from '../report';
+import { seqOf, shareOf } from '../share/wire';
+import {
+  holdShellMic,
+  micDevices as shellMicDevices,
+  micSilence as shellMicSilence,
+  onShellMicAwake,
+  openShellMic,
+  setShellMicHidden,
+} from './mic-tauri';
+import type { Availability, Release } from '../biometric/index';
+import type { MicDevice, MicSilence } from '../composer/mic';
+import type { MicSource } from '../composer/take';
+import type { AskNotice, WaitNotice } from '../notify';
+import type { PerfRecord } from '../perf';
+import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
+import type { Route } from '../routes';
+import type { Shared } from '../share/pending';
+import type { SharedFile, ShareProgress, Uploaded } from '../share/upload';
+import type { SessionSlot } from '../wire/types';
+import type { Platform } from './index';
+
+/** How long the readiness announcement waits for the intake, at most. */
+const READY_CAP_MS = 2000;
+
+/**
+ * The share listener's registration, settled `true` when it is up and
+ * `false` when it could not be installed.
+ *
+ * **A listener that could not be registered is not announced as ready**: the
+ * announcement flips the intake's latch, and flipping it with no listener is
+ * the swallow the latch exists to prevent. The registration is started by
+ * `onShare` and awaited by `shareReady` so the order cannot race.
+ */
+let shareListening: Promise<boolean> | null = null;
+
+/** One notification as the shell's command carries it. */
+function noticePayloadOf(
+  notice: AskNotice | WaitNotice,
+): { kind: 'ask'; ask: AskNotice['kind'] } | { kind: 'wait'; words: string; more: number } {
+  return 'words' in notice
+    ? { kind: 'wait', words: notice.words, more: notice.more }
+    : { kind: 'ask', ask: notice.kind };
+}
+
+/**
+ * Tell the shell's share intake the pushed share arrived.
+ *
+ * **A push is not proof of receipt**: the shell drops an emit into a page with
+ * no listener, so the intake holds the share until this arrives. Best-effort;
+ * an ack that cannot be sent leaves the share to the next ask, which shows it
+ * again rather than losing it.
+ */
+async function ackShare(seq: number): Promise<void> {
+  try {
+    await invoke('client_share_ack', { seq });
+  } catch (why) {
+    console.warn('the share intake was not told the push arrived', why);
+  }
+}
+
+/**
+ * The shell's share-upload channel command, until the driver moves to
+ * TypeScript over the page socket. Not a Platform capability; it is deleted
+ * with that move.
+ */
+export async function tauriShareUpload(
+  seat: SessionSlot,
+  files: SharedFile[],
+  uploadId: number | null,
+  onProgress: (progress: ShareProgress) => void,
+): Promise<Uploaded> {
+  const { Channel, invoke: invokeCommand } = await import('@tauri-apps/api/core');
+  const channel = new Channel<ShareProgress>();
+  channel.onmessage = onProgress;
+  return invokeCommand<Uploaded>('client_share_upload', { seat, files, uploadId, channel });
+}
+
+export const tauriPlatform: Platform = {
+  notify(notice: AskNotice | WaitNotice): void {
+    void invoke('client_notify', {
+      seat: notice.slot,
+      notice: noticePayloadOf(notice),
+    }).catch((why: unknown) => {
+      report('the notification could not be delivered', why);
+    });
+  },
+
+  onNotificationRoute(cb: (route: Route) => void): () => void {
+    let closed = false;
+    let stop: UnlistenFn | null = null;
+    void listen<unknown>('client://notification', (event) => {
+      const route = routeFrom(event.payload);
+      if (route !== null) cb(route);
+    })
+      .then((off) => {
+        if (closed) off();
+        else stop = off;
+      })
+      .catch((why: unknown) => {
+        report('the notification click listener could not be installed', why);
+      });
+    return () => {
+      closed = true;
+      stop?.();
+    };
+  },
+
+  async takeLaunchRoute(): Promise<Route | null> {
+    try {
+      return routeFrom(await invoke<unknown>('client_tap_seat'));
+    } catch (why) {
+      // **A seat the shell cannot answer is still a launch**: the page routes
+      // as if no tap opened it, rather than holding the launch on the command.
+      console.warn('the launch seat could not be read', why);
+      return null;
+    }
+  },
+
+  async chooseFiles(options): Promise<BrowserFileWire[]> {
+    return await invoke<BrowserFileWire[]>('client_pick_files', {
+      id: options.id,
+      multiple: options.multiple,
+    });
+  },
+
+  async saveDownload(download: BrowserDownloadWire): Promise<string | null> {
+    await invoke('client_save_download', { ...download });
+    return null;
+  },
+
+  micDevices(): Promise<MicDevice[]> {
+    return shellMicDevices();
+  },
+
+  micSilence(): Promise<MicSilence | null> {
+    return shellMicSilence();
+  },
+
+  openMic(device: string | null): Promise<MicSource> {
+    return openShellMic(device);
+  },
+
+  holdMic(device: string | null, hidden: boolean): Promise<MicDevice | null> {
+    return holdShellMic(device, hidden);
+  },
+
+  hiddenMic(hidden: boolean): void {
+    setShellMicHidden(hidden);
+  },
+
+  onMicAwake(cb: () => void): () => void {
+    return onShellMicAwake(cb);
+  },
+
+  async copyText(text: string): Promise<void> {
+    try {
+      await writeClipboard(text);
+    } catch (why) {
+      console.debug('the shell clipboard refused the landed words', why);
+    }
+  },
+
+  onForeground(cb: () => void): () => void {
+    let closed = false;
+    let stop: UnlistenFn | null = null;
+    void listen('client://foreground', () => {
+      cb();
+    })
+      .then((off) => {
+        if (closed) off();
+        else stop = off;
+      })
+      .catch((why: unknown) => {
+        report('the foreground listener could not be installed', why);
+      });
+    return () => {
+      closed = true;
+      stop?.();
+    };
+  },
+
+  looking(): boolean {
+    // A running Tauri page that receives updates is foreground; suspension
+    // stops it.
+    return true;
+  },
+
+  async biometricAvailability(): Promise<Availability> {
+    try {
+      return await invoke<Availability>('biometric_availability');
+    } catch (why) {
+      return { available: false, biometric: false, reason: reasonOf(why) };
+    }
+  },
+
+  async biometricRelease(purpose: string): Promise<Release> {
+    try {
+      return await invoke<Release>('biometric_release', { purpose });
+    } catch (why) {
+      // A cancelled passkey prompt or a refused one reaches here as its own
+      // error; the card draws the platform's words and keeps the password.
+      return { outcome: 'refused', reason: reasonOf(why) };
+    }
+  },
+
+  async biometricRemove(purpose: string): Promise<void> {
+    await invoke<void>('biometric_remove', { purpose });
+  },
+
+  async shareTake(): Promise<Shared | null> {
+    return shareOf(await invoke<unknown>('client_share_take'));
+  },
+
+  onShare(cb: (shared: Shared) => void): () => void {
+    let closed = false;
+    let stop: UnlistenFn | null = null;
+    shareListening = listen<unknown>('client://share', (event) => {
+      // **Received is what the intake needs to know**, whether or not the
+      // sheet opens: the payload reached this page, so the intake may stop
+      // holding it for the next ask.
+      const seq = seqOf(event.payload);
+      if (seq !== null) void ackShare(seq);
+      const shared = shareOf(event.payload);
+      if (shared !== null) cb(shared);
+    })
+      .then((off) => {
+        if (closed) off();
+        else stop = off;
+        return true;
+      })
+      .catch((why: unknown) => {
+        console.warn('the share listener could not be registered', why);
+        return false;
+      });
+    return () => {
+      closed = true;
+      stop?.();
+    };
+  },
+
+  async shareReady(): Promise<void> {
+    if (shareListening !== null && !(await shareListening)) return;
+    try {
+      const announced = invoke('client_share_ready').catch((why: unknown) => {
+        console.warn('the share intake was not told the page is listening', why);
+      });
+      // **A hung intake must not hold the launch.** The announcement is a
+      // two-line plugin command; if it has not answered in two seconds the
+      // page launches anyway and every warm share waits in the intake's
+      // buffer for the next ask, which is the safe side of a missing
+      // announcement. **A late failure is still said**: the race below has
+      // already settled by then, so the warning rides the promise rather
+      // than the await.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const capped = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, READY_CAP_MS);
+      });
+      try {
+        await Promise.race([announced, capped]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    } catch (why) {
+      console.warn('the share intake was not told the page is listening', why);
+    }
+  },
+
+  shareAck(seq: number): Promise<void> {
+    return ackShare(seq);
+  },
+
+  async shareRead(
+    path: string,
+    offset: number,
+    length: number,
+  ): Promise<{ data: string; size: number }> {
+    const body = await invoke<{ data: string; size: number }>('client_share_read', {
+      path,
+      offset,
+      length,
+    });
+    return { data: body.data, size: body.size };
+  },
+
+  async checkUpdate(): Promise<string | null> {
+    return await invoke<string | null>('check_update');
+  },
+
+  async installUpdate(): Promise<'restart' | 'browser'> {
+    const stage = await invoke<string>('install_update');
+    if (stage !== 'restart' && stage !== 'browser') {
+      throw new Error(`the shell answered an unknown update stage: ${stage}`);
+    }
+    return stage;
+  },
+
+  async restartApp(): Promise<void> {
+    await invoke('restart_app');
+  },
+
+  hasNativeUpdater(): boolean {
+    return true;
+  },
+
+  recordPerf(records: PerfRecord[]): boolean {
+    void invoke('client_perf', { records }).catch(() => {
+      // A refused write is a lost record, not a broken page: the shell may be
+      // gone, and a perf sink that threw would take a render path with it.
+    });
+    return true;
+  },
+
+  needsPdfJs(): boolean {
+    return /Android/i.test(navigator.userAgent);
+  },
+
+  dictationDeviceKey(seat: string): string {
+    return `forge.dictate.device.shell.${seat}`;
+  },
+};

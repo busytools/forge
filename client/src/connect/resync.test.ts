@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PROTOCOL_VERSION } from '../protocol';
+import { setPlatform } from '../platform';
 import type { Connection, ConnectionStatus } from '../socket';
 import { resync, watchReturn } from './resync';
 
@@ -131,12 +132,14 @@ describe('the return probe', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     setHidden(false);
+    setPlatform(null);
   });
 
   afterEach(() => {
     vi.useRealTimers();
     setHidden(false);
     inShell(false);
+    setPlatform(null);
     foreground.length = 0;
     stops.length = 0;
   });

@@ -12,11 +12,11 @@
  * starting another.
  */
 
-import { isTauri } from '@tauri-apps/api/core';
 import { onDestroy, untrack } from 'svelte';
 
 import { onModifier, onModifierChord } from '../browser/link';
 import { surface } from '../browser/surface.svelte';
+import { platform } from '../platform';
 import type { DictateAxes } from '../session/wire';
 import { report } from '../socket';
 import type { SessionSlot } from '../wire/types';
@@ -36,8 +36,7 @@ import {
 } from './dictate-key';
 import { rememberDefaultDevice } from './dictation';
 import type { Surface } from './wire';
-import { Microphone, micSilence, silenceCause, type MicSilence } from './mic';
-import { openShellMic } from './mic-shell';
+import { micSilence, silenceCause, type MicSilence } from './mic';
 import { busyLine, LocalTake, type MicSource, type TakeConnection } from './take';
 import type { Take } from './wire';
 
@@ -50,7 +49,7 @@ import type { Take } from './wire';
  * device the same way; everything after the open is one path.
  */
 export function openCapture(device: string | null): Promise<MicSource> {
-  return isTauri() ? openShellMic(device) : Microphone.open(device);
+  return platform().openMic(device);
 }
 
 /** What registering the push-to-talk key needs of one surface. */

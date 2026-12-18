@@ -1,11 +1,11 @@
-import { isTauri } from '@tauri-apps/api/core';
 import { get } from 'svelte/store';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CLIENT_VERSION } from '../protocol';
+import { setPlatform } from '../platform';
+import { fakePlatform } from '../platform/testing';
 import { checkForUpdate, installUpdate, restartApp } from './check';
 import { install, restart, updateState, watchUpdate } from './state';
-import { latestPublished } from './web';
 import { versionParts } from './version';
 
 vi.mock('./check', () => ({
@@ -14,19 +14,9 @@ vi.mock('./check', () => ({
   restartApp: vi.fn(),
 }));
 
-vi.mock('./web', () => ({
-  latestPublished: vi.fn(),
-}));
-
-vi.mock('@tauri-apps/api/core', () => ({
-  isTauri: vi.fn(),
-}));
-
 const mockCheck = vi.mocked(checkForUpdate);
 const mockInstall = vi.mocked(installUpdate);
 const mockRestart = vi.mocked(restartApp);
-const mockPublished = vi.mocked(latestPublished);
-const mockIsTauri = vi.mocked(isTauri);
 
 /** The store's value at import, before any test resets it: the launch state. */
 const initial = get(updateState);
@@ -39,9 +29,18 @@ function nextRelease(): string {
   return `${major}.${minor}.${(patch ?? 0) + 1}`;
 }
 
+/** Select the platform whose updater a case is about. */
+function native(hasNativeUpdater: boolean): void {
+  setPlatform(fakePlatform({ hasNativeUpdater: () => hasNativeUpdater }));
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   updateState.set({ stage: 'checking' });
+});
+
+afterEach(() => {
+  setPlatform(null);
 });
 
 describe('watchUpdate', () => {
@@ -55,7 +54,7 @@ describe('watchUpdate', () => {
   });
 
   it('stays on the check while it is in flight', () => {
-    mockIsTauri.mockReturnValue(true);
+    native(true);
     mockCheck.mockImplementation(() => new Promise(() => {}));
 
     void watchUpdate();
@@ -65,7 +64,7 @@ describe('watchUpdate', () => {
   });
 
   it('names the version an update would install, in a shell', async () => {
-    mockIsTauri.mockReturnValue(true);
+    native(true);
     mockCheck.mockResolvedValue('1.0.116');
 
     await watchUpdate();
@@ -74,7 +73,7 @@ describe('watchUpdate', () => {
   });
 
   it('stays current when the build is', async () => {
-    mockIsTauri.mockReturnValue(true);
+    native(true);
     mockCheck.mockResolvedValue(null);
 
     await watchUpdate();
@@ -87,7 +86,7 @@ describe('watchUpdate', () => {
    * that failed carries the shell's own words to the header.
    */
   it("draws a check that could not run, in the shell's words", async () => {
-    mockIsTauri.mockReturnValue(true);
+    native(true);
     mockCheck.mockRejectedValue('No command check found for plugin FileNamePlugin');
 
     await watchUpdate();
@@ -99,7 +98,7 @@ describe('watchUpdate', () => {
   });
 
   it('carries a non-string rejection the same way', async () => {
-    mockIsTauri.mockReturnValue(true);
+    native(true);
     mockCheck.mockRejectedValue(new Error('offline'));
 
     await watchUpdate();
@@ -113,18 +112,17 @@ describe('watchUpdate', () => {
    * release - which is only a fact, because the next load carries it.
    */
   it('names the published release outside a shell, when it is newer', async () => {
-    mockIsTauri.mockReturnValue(false);
-    mockPublished.mockResolvedValue(nextRelease());
+    native(false);
+    mockCheck.mockResolvedValue(nextRelease());
 
     await watchUpdate();
 
     expect(get(updateState)).toEqual({ stage: 'web', latest: nextRelease() });
-    expect(mockCheck, 'a browser reached a shell command').not.toHaveBeenCalled();
   });
 
   it('names no release when the published one is not newer', async () => {
-    mockIsTauri.mockReturnValue(false);
-    mockPublished.mockResolvedValue(CLIENT_VERSION);
+    native(false);
+    mockCheck.mockResolvedValue(null);
 
     await watchUpdate();
 
@@ -132,8 +130,8 @@ describe('watchUpdate', () => {
   });
 
   it('names no release when nothing served a manifest', async () => {
-    mockIsTauri.mockReturnValue(false);
-    mockPublished.mockResolvedValue(null);
+    native(false);
+    mockCheck.mockResolvedValue(null);
 
     await watchUpdate();
 
