@@ -2869,8 +2869,12 @@ export class Chat {
         // read is that below-floor read, not a newest page that would answer
         // the same tail.
         if (this.missed && this.held.loaded) {
-          if (floorWaiting(this.held) || this.adoptedFloorWalkOwed()) this.older();
-          else this.ask(null);
+          if (floorWaiting(this.held) || this.adoptedFloorWalkOwed()) {
+            if (!this.older()) {
+              this.returnWanted = true;
+              this.returnWantedFloor = true;
+            }
+          } else this.ask(null);
         }
       }
     });
