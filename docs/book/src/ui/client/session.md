@@ -525,11 +525,14 @@ catch up what arrived while it was not folding; when that starting page
 carries at most one drawn row (whatever its state) and a cursor for older
 history, the column first asks for the page above it. A page with no drawn row
 and a cursor for older history is not an empty seat. That page is the server's
-tail window: the server's held copy of the seat, rebuilt from a window whose
-front is a cut - after memory eviction over the budget, a held copy that fell
-behind the window's reach, or a handoff or catch-up. It holds only frames from
-that point on, and a page reaching its front carries a cursor naming the history
-below instead of the `null` that marks the conversation's first page. That
+tail window: the server's held copy of the seat, either rebuilt from a window
+(the server's bounded recent-frame window) whose front is a cut - after memory
+eviction over the budget, or because the copy fell behind that window's reach -
+or never rebuilt, its own window having shed its front over the cap; a handoff,
+catch-up or evicted return delivers that cursor-bearing page to the column. It
+holds only frames from that point on, and a page reaching its front carries a
+cursor naming the history below instead of the `null` that marks the
+conversation's first page. That
 cursor names the server floor, the tail window's oldest edge. History older
 than the floor lives only in the session transcript and draws above the tail
 window in the column; the server calls the read below the floor because its
