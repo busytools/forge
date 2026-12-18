@@ -14,6 +14,10 @@
 //! key only when the event and the application's key window are the main
 //! webview window with no sheet attached, so the file picker, the save panel
 //! and the download refusal alert keep Cmd+A/X/C/V/Z/W for themselves.
+//!
+//! **The page keyboard flag is cleared when the window is destroyed or the
+//! app exits**, because a webview that is gone can no longer report that it
+//! released the keyboard.
 
 #![allow(
     unsafe_code,
@@ -46,6 +50,16 @@ const KEYBOARD_EVENT: &str = "client://browser-keyboard";
 /// the page. The monitor runs on the main thread and the page's event lands
 /// on Tauri's event thread, so the flag is the only shared state.
 static PAGE_KEYBOARD: AtomicBool = AtomicBool::new(false);
+
+/// Clear the page-keyboard flag when its window or the app goes away.
+///
+/// **A dead page can no longer release the monitor**: after the webview is
+/// destroyed or the app exits the page's own `false` never arrives, and a
+/// stale `true` would keep claiming the app's chords with nothing listening.
+/// The shell calls this from its run-event handler.
+pub(crate) fn reset_keyboard() {
+    PAGE_KEYBOARD.store(false, Ordering::Relaxed);
+}
 
 /// The takeover's command chords, as the monitor names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,8 +279,11 @@ fn lossy_text(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use super::{
-        CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, claims, lossy_text, route,
+        CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, PAGE_KEYBOARD, claims, lossy_text,
+        reset_keyboard, route,
     };
 
     /// **Only EXACTLY Command is the takeover's**, and only the eight chords
@@ -340,6 +357,18 @@ mod tests {
         assert!(!claims(true, true, true), "a sheet on the main window keeps its own chords");
         assert!(!claims(true, false, false), "the page canvas does not hold the keyboard");
         assert!(!claims(false, true, true), "a sheet on another window is never the page's");
+    }
+
+    /// **A destroyed window or an exiting app clears the page flag**: after
+    /// the webview is gone no page can report `false`, so a stale `true` would
+    /// keep claiming the app's chords with nothing listening.
+    #[test]
+    fn resetting_the_keyboard_releases_the_monitor() {
+        PAGE_KEYBOARD.store(true, Ordering::Relaxed);
+        assert!(claims(true, false, PAGE_KEYBOARD.load(Ordering::Relaxed)));
+        reset_keyboard();
+        assert!(!PAGE_KEYBOARD.load(Ordering::Relaxed), "the reset clears the page keyboard");
+        assert!(!claims(true, false, PAGE_KEYBOARD.load(Ordering::Relaxed)));
     }
 
     /// **An invalid UTF-8 string never panics the monitor**: the pasteboard

@@ -457,6 +457,18 @@ pub fn run() -> u8 {
     };
 
     app.run(|handle, event| {
+        // **A destroyed window or an exiting app takes the page keyboard with
+        // it**: no page is left to report that it released the chords, and a
+        // stale flag would keep the monitor claiming them with nothing
+        // listening.
+        #[cfg(target_os = "macos")]
+        match &event {
+            tauri::RunEvent::Exit => crate::chords::reset_keyboard(),
+            tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Destroyed, .. } => {
+                crate::chords::reset_keyboard();
+            }
+            _ => {}
+        }
         // The held microphone goes with the client too, so the indicator is
         // out the moment the window is; a crash and a SIGKILL release it the
         // way the OS releases any process's device.
