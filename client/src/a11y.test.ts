@@ -323,13 +323,15 @@ describe('axe over the rendered pages', () => {
     ).toEqual([]);
     const lockedBatch = draw(record({ pending_asks: [vaultBatchAsk({ needs_unlock: true })] }));
     expect(await idsOf(lockedBatch), 'a locked vault batch with its unlock fields').toEqual([]);
-    expect(lockedBatch, 'the locked batch draws no item lines').not.toContain('item:');
+    expect(
+      lockedBatch,
+      'the locked batch names the caller-supplied folder-create name',
+    ).toContain('item: Finance');
     expect(
       lockedBatch.replaceAll('cipher-bank', ''),
       'nor any decrypted item name beyond its cipher id',
     ).not.toContain('bank');
     expect(lockedBatch, 'nor the other decrypted names').not.toContain('old forum');
-    expect(lockedBatch).not.toContain('Finance');
     expect(lockedBatch, 'and names the ids the core sent').toContain('id: cipher-bank');
     expect(
       await idsOf(draw(record({ pending_asks: [vaultBatchAsk({ actions: [] })] }))),

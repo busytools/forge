@@ -226,8 +226,9 @@ export function vaultAsk(over: Record<string, unknown> = {}): unknown {
  *
  * The request is the batch draft itself: the core sends it beside `kind`, and
  * every field on it is safe to draw - no secret value has a key here. A locked
- * fixture carries id-only summaries and no item names, matching the core's
- * key-free draft; the unlocked one keeps the named items.
+ * fixture carries id-only summaries and no item names for existing items,
+ * matching the core's key-free draft; the caller-supplied folder-create name
+ * is key-free too and stays. The unlocked one keeps the named items.
  */
 export function vaultBatchAsk(over: Record<string, unknown> = {}): unknown {
   const locked = over['needs_unlock'] === true;
@@ -254,9 +255,9 @@ export function vaultBatchAsk(over: Record<string, unknown> = {}): unknown {
             },
             {
               tool: 'vault__folder_create',
-              summary: "create folder 'cipher-folder'",
-              item_id: 'cipher-folder',
-              item_name: null,
+              summary: "create folder 'Finance'",
+              item_id: null,
+              item_name: 'Finance',
             },
           ]
         : [
