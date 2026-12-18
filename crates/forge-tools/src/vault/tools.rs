@@ -207,15 +207,20 @@ impl VaultTools {
          vault is locked, checks that need the keys (item lookups, a fill's origin) \
          are deferred while the vault is locked and checked when the action runs; a \
          deferred check that fails fails only that item while the rest still run. \
-         Approving a locked card unlocks only: the batch card returns under a fresh \
-         id with each row's item name and summary filled where the unlock made them \
-         readable, and its own approval runs the actions. If the session locks while \
-         that card waits, the card draws the unlock fields: an approval carrying \
-         unlock material offered on the card itself (a typed master password or a \
-         device unlock) opens the session in place and the actions run; an approval \
-         carrying no unlock material re-parks a card naming the lock and asking for \
-         the unlock again, and its retry runs the already-approved actions without \
-         another approval card. The call is held; the card \
+         Approving a locked card unlocks the shared session and runs the actions in \
+         one step, with no second card; the locked card's rows carry only what needs \
+         no keys (each fill action still reads the tab's origin), and the result rows \
+         and audit lines gain the decrypted item names and summaries after the \
+         unlock. If the session locks while the card waits, the card draws the unlock \
+         fields: an approval carrying unlock material offered on the card itself (a \
+         typed master password or a device unlock) opens the session in place and the \
+         actions run; an approval carrying no unlock material on a card parked locked \
+         answers locked and runs nothing, while a card drawn unlocked that locked \
+         while it waited re-parks a card naming the lock and asking for the unlock \
+         again, and its retry runs the already-approved actions without another \
+         approval card. A refused unlock re-parks a card naming the refusal, and its \
+         retry unlock runs the already-approved actions without another approval card. \
+         The call is held; the card \
          is the approval for this call, so never pre-ask the same decision in chat \
          first."
     }
@@ -1759,6 +1764,12 @@ mod tests {
         assert!(description.contains("`is_error` is true when any action failed"), "{description}");
         assert!(description.contains("partial application"), "{description}");
         assert!(description.contains("inside each action's `args`"), "{description}");
+        assert!(
+            description.contains("Approving a locked card unlocks the shared session and runs"),
+            "{description}"
+        );
+        assert!(!description.contains("unlocks only"), "{description}");
+        assert!(!description.contains("fresh id"), "{description}");
     }
 
     /// Every single tool's description points at `vault__batch`.
