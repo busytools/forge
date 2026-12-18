@@ -3064,9 +3064,12 @@ export class Chat {
    * subscription outlives the page, so the frames never stopped and what is
    * held is current; the read a return used to make was the old subscription's
    * compensation. **The floor-waiting return is the read-on-return case**: a
-   * loaded zero-turn window above a floor walks its below-floor read here,
-   * and only here - an unshown seat pulls nothing (row 193d9eac), so the
-   * hidden-seat gate holds the floor read until this return. A seat evicted
+   * loaded zero-turn window above a floor walks its below-floor read on the
+   * return, never while hidden - an unshown seat pulls nothing (row 193d9eac),
+   * so the hidden-seat gate holds the floor read until this return. With an
+   * ask already in flight this branch sends nothing: the landing that settles
+   * that ask runs `takePage`'s post-fold floor walk while the seat is shown,
+   * and that is the read. A seat evicted
    * from the held set has no Chat until shown again, and its return starts a
    * fresh Chat that seeds from the store and settles its owed read through
    * `evictedReturnRead`.
