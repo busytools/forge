@@ -7409,7 +7409,7 @@ describe('the remembered row heights and the resized viewport', () => {
     );
   });
 
-  it('hands focus to the zero-row hold box when a zero-row update unmounts the focused circle', async () => {
+  it('hands focus from the circle through the zero-row hold box to the returning list', async () => {
     const server = stub();
     await parkedWith(server, 's1');
     const circle = document.querySelector<HTMLButtonElement>('button.follow');
@@ -7418,10 +7418,19 @@ describe('the remembered row heights and the resized viewport', () => {
     flushSync();
     expect(document.activeElement, 'the circle holds focus').toBe(circle);
 
-    // The successor occupant's handoff record carries one turn that folds to
-    // no rows: the list and its button unmount in the same landing, and
-    // focus returns to the hold box.
-    server.handoff('s2', [
+    // The successor occupant's handoff record empties the held record: the
+    // list and its button unmount and the !loaded hold box takes the focus.
+    server.handoff('s2', []);
+    await settle();
+    const loaded = document.querySelector<HTMLElement>('.conv');
+    if (loaded === null) throw new Error('the !loaded branch drew no conversation box');
+    expect(document.querySelector('button.follow'), 'no list draws a circle').toBeNull();
+    expect(loaded.hasAttribute('tabindex'), 'the !loaded box is a focus target').toBe(true);
+    expect(document.activeElement, 'the !loaded hold box takes the handback').toBe(loaded);
+
+    // The successor's first page carries one turn that folds to no rows: the
+    // zero-row hold branch replaces the box and takes the focus on.
+    server.page([
       {
         key: 't-zero',
         messages: [
@@ -7443,20 +7452,17 @@ describe('the remembered row heights and the resized viewport', () => {
     await settle();
     const hold = document.querySelector<HTMLElement>('.conv');
     if (hold === null) throw new Error('the zero-row branch drew no conversation box');
-    expect(
-      document.querySelector('button.follow'),
-      'the zero-row branch draws no circle',
-    ).toBeNull();
-    expect(hold.hasAttribute('tabindex'), 'the hold box is a programmatic focus target').toBe(true);
+    expect(hold, 'the zero-row branch mounted a new box').not.toBe(loaded);
+    expect(hold.textContent, 'the zero-row branch draws its hold line').toContain(
+      'Nothing to show here',
+    );
+    expect(hold.hasAttribute('tabindex'), 'the zero-row hold box is a focus target').toBe(true);
     expect(hold.getAttribute('tabindex')).toBe('-1');
-    expect(
-      document.activeElement,
-      'unmounting the focused circle hands focus to the hold box',
-    ).toBe(hold);
+    expect(document.activeElement, 'the zero-row hold box takes the handback').toBe(hold);
 
     // Rows return: the hold box gives its focus to the list it is replaced
     // by, so the keyboard is not dropped on the document body.
-    server.page([spoken('t1'), spoken('t2')]);
+    server.page([spoken('t4'), spoken('t5')]);
     await settle();
     const conv = document.querySelector<HTMLElement>('.conv');
     if (conv === null) throw new Error('the list re-mounted no scroller');
@@ -7495,7 +7501,7 @@ describe('the remembered row heights and the resized viewport', () => {
     }
   });
 
-  it('hands focus through replaced and refused hold boxes', async () => {
+  it('hands focus through replaced and refused hold boxes and holds nothing after a blur', async () => {
     const server = stub();
     await parkedWith(server, 's1');
     const circle = document.querySelector<HTMLButtonElement>('button.follow');
@@ -7524,9 +7530,65 @@ describe('the remembered row heights and the resized viewport', () => {
     expect(refused, 'the refused branch mounted a new box').not.toBe(loaded);
     expect(refused.hasAttribute('tabindex'), 'the refused box is a focus target').toBe(true);
     expect(document.activeElement, 'the refusal hold box takes the handback').toBe(refused);
+
+    // Moving focus to another control clears the hold box's hold: a list
+    // landing then must not take focus back from that control.
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    try {
+      input.focus();
+      flushSync();
+      expect(document.activeElement, 'precondition: focus moved to another control').toBe(input);
+      server.page([spoken('t4')]);
+      await settle();
+      expect(document.querySelector('.hold'), 'the hold box went with the list landing').toBeNull();
+      expect(document.activeElement, 'a blurred hold box hands nothing back').toBe(input);
+    } finally {
+      input.remove();
+    }
   });
 
-  it('hands focus to the waking hold box when waking empties the list', async () => {
+  it('does not hand focus back from a hold box that never held focus', async () => {
+    const server = stub();
+    await parkedWith(server, 's1');
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (circle === null) throw new Error('the parked reader drew no follow circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'the circle holds focus').toBe(circle);
+
+    // First cycle: the focused circle hands focus to the successor's hold
+    // box, which hands it on to the returning list.
+    server.handoff('s2', []);
+    await settle();
+    const hold = document.querySelector<HTMLElement>('.conv');
+    if (hold === null) throw new Error('the handoff drew no hold box');
+    expect(document.activeElement, 'precondition: the hold box holds focus').toBe(hold);
+    server.page([spoken('t4')]);
+    await settle();
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the returning list drew no scroller');
+    expect(document.activeElement, 'precondition: the returning list took focus').toBe(conv);
+
+    // The reader moves focus to another control; a later hold box that never
+    // held focus must not hand focus back when it leaves.
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    try {
+      input.focus();
+      flushSync();
+      server.replaced('s2');
+      await settle();
+      expect(document.activeElement, 'precondition: the replacement left focus alone').toBe(input);
+      server.page([spoken('t5')]);
+      await settle();
+      expect(document.activeElement, 'a never-focused hold box hands nothing back').toBe(input);
+    } finally {
+      input.remove();
+    }
+  });
+
+  it('hands focus to the waking hold box when waking replaces the empty hold', async () => {
     const server = stub();
     clear();
     clearObservers();
@@ -7537,28 +7599,30 @@ describe('the remembered row heights and the resized viewport', () => {
     }) as unknown as { flip: () => void };
     app = column;
     flushSync();
-    server.session('s1');
-    server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
+    server.page([]);
     await settle();
-    layOut(40);
-    readerAt(50);
-    await settle();
-    const circle = document.querySelector<HTMLButtonElement>('button.follow');
-    if (circle === null) throw new Error('the parked reader drew no follow circle');
-    circle.focus();
+    const empty = document.querySelector<HTMLElement>('.conv');
+    if (empty === null) throw new Error('the empty seat drew no conversation box');
+    expect(empty.textContent, 'precondition: the empty seat draws its hold line').toContain(
+      'Nothing said yet',
+    );
+    expect(empty.hasAttribute('tabindex'), 'the empty hold box is a focus target').toBe(true);
+    empty.focus();
     flushSync();
-    expect(document.activeElement, 'the circle holds focus').toBe(circle);
+    expect(document.activeElement, 'precondition: the empty hold box holds focus').toBe(empty);
 
-    // The seat starts waking as its record empties: the waking hold branch
-    // replaces the list and takes the handback.
+    // The seat starts waking: the waking branch replaces the hold with its own
+    // empty box, which takes the handback and draws no hold line.
     column.flip();
     flushSync();
-    server.replaced('s1');
-    await settle();
     const waking = document.querySelector<HTMLElement>('.conv');
     if (waking === null) throw new Error('the waking branch drew no conversation box');
-    expect(document.querySelector('button.follow'), 'the waking branch draws no circle').toBeNull();
+    expect(waking, 'the waking branch mounted a new box').not.toBe(empty);
+    expect(waking.textContent, 'the waking branch draws no hold line').not.toContain(
+      'Nothing said yet',
+    );
     expect(waking.hasAttribute('tabindex'), 'the waking box is a focus target').toBe(true);
+    expect(waking.getAttribute('tabindex')).toBe('-1');
     expect(document.activeElement, 'the waking hold box takes the handback').toBe(waking);
   });
 
