@@ -52,13 +52,6 @@
   .bt.arrow svg { width: 15px; height: 15px; }
   .bt.off { opacity: .45; }
   .btitle { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
-  /* The pane chord's hint, drawn only where a native page holds the keys: the
-     title row names the keys that bring the keyboard into the bar. */
-  .bhint { display: inline-flex; align-items: center; gap: 4px;
-    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
-    white-space: nowrap; }
-  .bhint kbd { font-family: inherit; font-size: inherit; color: inherit;
-    border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; }
   .bacts { margin-left: auto; display: flex; gap: 8px; }
   /* The parked ask's words, on the bar that answers it: the card carrying them
      is behind the page, so this row is where they are read. */
@@ -192,7 +185,6 @@
           <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </span>
         <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bhint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
         <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
         <span class="bacts">
           <span class="bt">take control</span>
@@ -232,9 +224,10 @@
     and history arrows reach the page; a watcher's arrows are drawn disabled, and the server
     refuses a move from anyone but the holder. The server pushes who holds the role, so another
     surface says take control rather than guessing. The gestures land as trusted input, and the person's own cursor is
-    drawn by the page, not by the client. The two arrows are the page's own history: back was
-    enabled by the link that reached this page, forward has nowhere to go yet, and Cmd+[ and
-    Cmd+] are their keys. The ask's own words sit under the bar because the hand-off's card is
+    drawn by the page, not by the client. The two arrows are the page's own history and are
+    click-only: back was enabled by the link that reached this page, forward has nowhere to go
+    yet, and the bar maps no keyboard chord for them. The ask's own words sit under the bar
+    because the hand-off's card is
     drawn in the chat behind this page. A window that follows the surface in is the ask's too
     while its opener chain reaches the ask's tab, so the answers stay on the bar; a page raised
     for another seat is lowered when that seat is left, so it never covers the seat whose ask is
@@ -612,13 +605,14 @@
         <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
       </div>
       <div class="stage" style="display:flex;align-items:center;justify-content:center;background:var(--s1)">
-        <span class="mono" style="color:var(--bad)">the browser did not start in time - try again</span>
+        <span class="mono" style="color:var(--bad)">the browser host exited (signal 9; pid 1234); the next call brings it back</span>
       </div>
     </div>
-    <div class="tnote">a failure draws the server's own sentence - the port, the profile, the
-    framework, or a page area that could not be placed - and the hand-off stays parked until
-    Done, Not now or send feedback once the note has words; <b>try again</b> asks for the
-    surface once more, and the bar's label still names the page the hand-off raised.</div>
+    <div class="tnote">a failure draws the server's own sentence - the host's death or stopped-answering
+    sentence, <b>the tab or window N is not open</b>, or a refused hand-off page's <b>the page the
+    hand-off named (X) is gone from profile ...</b> - and the hand-off stays parked until Done, Not
+    now or send feedback once the note has words; <b>try again</b> asks for the surface once more,
+    and the bar's label still names the page the hand-off raised.</div>
   </div>
 </div>
 </body>

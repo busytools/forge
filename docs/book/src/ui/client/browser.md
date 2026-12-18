@@ -51,23 +51,23 @@ at 393 and 430 points.
 web page all hold the socket in the page and drive the server's browser over
 it: attach, list, detach, control, navigate, resize, input, audio and the tab
 list are the socket's own messages and binary frames, and the canvas is the
-picture. The thin Tauri shell adds only the OS-native surfaces - the native
-file picker and save dialog - through its own commands. No client has a
-WebView engine or an in-process node any more.
+picture. The thin Tauri host adds only the OS-native surfaces the browser
+needs - the native file picker and save dialog - through its own commands. No
+client has a WebView engine or an in-process node any more.
 
 ## What it draws
 
 | Region | Shows | Read from |
 |---|---|---|
 | The hand-off's card | `browser hand-off · tab N`; **Open browser**, **Done** and **Not now** before the takeover; while it is up, the card says the browser is open over the window and leaves the actions to the bar. **Words a lowered takeover handed to the chat are named here**, since the composer is behind this card until the ask is answered | the `browser_hand_off` ask, and the page's own surface state |
-| The takeover's bar | **back to chat**, the page's **back** and **forward** arrows, the title - `the browser · <org>/<name>` while no ask rides, `browser hand-off · tab N` with a parked hand-off (the bare `browser hand-off` appears only when a delivered frame's tab is one this page cannot read, and the bar's page label then names no page until a tab is known) - the **page it shows** as a static label: `tab N · title`, or `window N · title` when a popup followed the surface in, and `· title` alone while the bar's title already names that tab (a row with no title keeps `tab N · owner`); while the surface is opening - and whenever the surface has no list that carries the row, a failed or unread one included - the label is the bare `tab N` until the pushed list supplies its title - **the pane chord's hint** while the page holds the keyboard, **take control** / **release control**, **Done**, **send feedback** once the note has words, and **Not now**; **try again** while the surface is in its failed state. **No picker**: it never lists the profile's other pages | the page's surface state, and the parked hand-off |
+| The takeover's bar | **back to chat**, the page's **back** and **forward** arrows, the title - `the browser · <org>/<name>` while no ask rides, `browser hand-off · tab N` with a parked hand-off (the bare `browser hand-off` appears only when a delivered frame's tab is one this page cannot read, and the bar's page label then names no page until a tab is known) - the **page it shows** as a static label: `tab N · title`, or `window N · title` when a popup followed the surface in, and `· title` alone while the bar's title already names that tab (a row with no title keeps `tab N · owner`); while the surface is opening - and whenever the surface has no list that carries the row, a failed or unread one included - the label is the bare `tab N` until the pushed list supplies its title - **take control** / **release control**, **Done**, **send feedback** once the note has words, and **Not now**; **try again** while the surface is in its failed state. **No picker**: it never lists the profile's other pages | the page's surface state, and the parked hand-off |
 | The ask on the bar | this seat's parked hand-off: its own words under the bar row; the bar's title names the tab the ask parked on, while its page label names whatever page is in front, a followed window included. Shown whenever the page is this seat's; **Done and Not now are offered only while that page is up on the tab the hand-off named, or on a person window that page opened** (live, or failed with its host gone), **send feedback joins them once the note has words**, and the note line is drawn in every phase; **a page raised for another seat is lowered when that seat is left** | the `browser_hand_off` ask, and the page's own surface state |
 | The note line | a text field and the dock's own **mic**, open whenever the ask is parked: the note is optional for **Done** and **Not now**, and **send feedback** is offered once it has words, the words going to the agent as a prompt and the hand-off ending as *feedback* - they spoke, so nothing is recorded as a decline. A take begun at the bar's mic, or by the push-to-talk key wherever the caret is, lands in this line, and a take already running ends on that same key. **The line holds those words in every phase the takeover stands** - opening, failed, or showing a window the surface followed in - and showing them is not answering, so only the answers wait for the page. **Lowering the takeover hands them to the chat's draft**, and the hand-off's card says so; **an answer does not** - the words left for the agent, so the line clears and the draft gets nothing. **A take replaces the field with the dock's own card**, and the card takes the line: it grows to everything the mic leaves, so its graph is the row's meter rather than a pill in an empty row. **A slow open says so in a line above the row**: one brief enough to be the press itself draws no line, and a longer one says the microphone is opening. **An answer whose note the connection never took says so in that same line**, in the refusal tone - `Not sent - the connection is down.` - and the words stay in the field: the bar does not clear what did not leave, and the hand-off stays parked for the retry. The card draws from this page's own take, which exists only once the capture has opened, and the composer's own band is behind the picture | the page's own state, and the take it is opening; the prompt rides the socket |
 | The surface | the viewed tab's page, filling the window under the bar: no window, no browser tab strip and no browser chrome | the server's relayed frames for that tab, drawn on the page's canvas on every client |
-| The download refusal | the platform's refusal words when a download carried an error or was dropped before it was read, drawn over the picture until the next download or the takeover's close | the platform save's answer |
+| The download refusal | on the web, the platform's refusal words when a download carried an error or was dropped before it was read, drawn over the picture until the next download or the takeover's close; on the desktop and Android a refusal is the native alert or dialog `client_save_download` raises (`NSAlert` on macOS, the dialog plugin on Android), and the page draws no line | the platform save's answer on the web, and the native command's dialog on the desktop and Android |
 | The slot's badge | the strip pill for this seat, drawn even with no tab: the person's door, and only a door - the browser icon, a mark, a state word and a go word. States are **off** / **start** (the read landed and found no tab), **reading** / **show** while the tab list has not answered, **the browser could not be read** / **show** with the bad cross when the read was refused, **idle** / **show**, **in use** / **show**, **waiting for you** / **show** (a hand-off waits), **a dialog is waiting** / **show**, and an unknown state drawn as the server's own word / **show**. **There is no hide**: the takeover covers the row, and **back to chat** lowers it. The mark is an idle dot for off, reading, idle and an unknown word; an accent ring in use; a warn dot while it waits (held, or a dialog waiting); and the bad cross for a refused read; the hover names the profile and the connection once the first list answers, adding `closing in Nm` while the host is up (a zero deadline reads `closing now`) - before that it is `the server's browser`, and a refused read's hover carries the server's sentence - and the accessible name carries the state too - `show the browser, waiting for you`, or `start the browser` on a listing with no tab; a press on **start** begins the slot's tab, or reopens the remembered page while the listing still carries it. **No page count, no list**: another session's tab and the person's windows are not pages of the slot | the slot's own status, and the profile's connection |
 | The states | `opening the browser…`, the server's sentence when it failed, the host's own death sentence - `the browser host exited (signal 9; pid 1234); the next call brings it back` - when a host dies under the surface (the cause is a signal or an exit code), and the page's own error page when a load fails | the page's surface state, and the server's failure frame |
-| A refusal | the server's own words: `the tab or window N is not open`, the host is not answering, a page area that could not be placed, or - for a hand-off - `the page the hand-off named (X) is gone from profile ...` with the tabs open now, which its **try again** reaches too. **A take the bar's mic pressed and could not open says why above the note row**: the composer's own notice row is behind the picture while the takeover is up | the attach's answer, the surface's failure frame, and the take's own line |
+| A refusal | the server's own words: `the tab or window N is not open`, a host or driver sentence when it stopped answering or exited, or - for a hand-off - `the page the hand-off named (X) is gone from profile ...` with the tabs open now, which its **try again** reaches too. **A take the bar's mic pressed and could not open says why above the note row**: the composer's own notice row is behind the picture while the takeover is up | the attach's answer, the surface's failure frame, and the take's own line |
 
 ## The rules
 
@@ -297,30 +297,31 @@ Every client's canvas sends the same gestures from its own pointer events. A
 gesture's point is scaled from the surface's layout into the page's
 viewport, which need not be the same size.
 Widgets that gate on trusted input commit, which is the whole reason the
-events are replayed rather than synthesised in the page. **The desktop's
-editing chords belong to the page while the takeover is up.** The page canvas
-holds the keyboard on every client: Cmd+A, X, C, V and Z reach the page -
-Cmd+V as a text paste - Cmd+W lowers the takeover the way back to chat does,
-and Cmd+[ and Cmd+] move through the page's history. With the bar's own note
-field focused, the keys edit the note as they do everywhere else, and every
-other Command chord belongs to the app.
+events are replayed rather than synthesised in the page. **The canvas's
+keyboard and editing chords are the remote page's once this surface holds
+control.** The canvas is not focusable: a hidden text field carries the
+keyboard and IME while the surface holds the controller role, and a mouse
+press on the picture refocuses it. From there, named keys, any key with
+Control, Meta or Alt held, and printable ASCII or IME text cross as remote
+key and text events **only while this surface holds control**. So Cmd+A,
+Cmd+X, Cmd+C, Cmd+V and Cmd+Z are sent to the remote page as key events
+carrying their modifier flags (the server turns A, X, C and Z into Chromium's
+editing commands). **This client maps no page chord of its own**: Cmd+W does
+not lower the takeover (back to chat does), Cmd+[ and Cmd+] do not move the
+page's history (the bar's arrows are click-only), and no pane chord moves the
+keyboard between the page and the bar. With the bar's own note field focused,
+the keys edit the note as they do everywhere else.
 
-**The keyboard moves between the page and the bar on the pane chords.**
-Cmd+Option+Down or Cmd+Option+Up moves it to the other pane - the two keys
-macOS Chrome uses to cycle between its toolbar and its page, and with two
-panes either direction lands on the other one. **While the page holds the
-keys the bar names the chord**: the title row carries `Cmd` `Opt` `Down` and
-the region declares both chords as `aria-keyshortcuts`, so a keyboard reader
-can find the door it cannot see. The hint goes once the chord has been used.
 The bar is a document above the picture, not part of it, so with the keyboard
 there Tab stays inside the bar (it wraps at both ends), its buttons take
-Enter and Space, and the note field types as any field does. **The bar
-holds the DOM focus only while it has the keys**: on open the canvas page
-keeps them, so no ring sits on a control the keyboard cannot reach, and
-clicking the picture takes them back the way the chord does. A focus that
-lands in the bar - the push-to-talk key's line, a take's landing - brings
-the keys with it too. A failed page has no picture to hold them, so the bar
-takes them.
+Enter and Space, and the note field types as any field does. **The bar takes
+the DOM focus when the takeover opens and again when the surface fails**: a
+failed page has no picture and no field to hold the keyboard. Holding control
+puts focus in the hidden field when the picture is pressed; a fine pointer's
+surface effect focuses it as soon as this surface holds the role. A focus
+that lands in the bar from the page - the push-to-talk key's line, a take's
+landing - takes the keyboard there. Nothing announces a pane chord or sets
+`aria-keyshortcuts`: there is only one pane, this document.
 
 **The arrows are the page's own history.** The server reads
 `Page.getNavigationHistory` over the same CDP connection that carries the
@@ -336,9 +337,9 @@ history is the page's own, and the arrows are its only map.
 no window of its own, so the page's chooser - captured by the driver's
 Playwright when one is attached, or CEF's own dialog when none is - goes to
 the controlling client as a `browser_file_dialog`, and the page opens its
-platform's picker: on the desktop the native panel through
-`client_pick_files`, on the phone the native file browser, and on the web an
-in-page prompt with a Choose button and a hidden file input. **Each
+platform's picker: on the desktop and Android the native dialog through
+`client_pick_files`, and on the web an in-page prompt with a Choose button
+and a hidden file input. **Each
 driver is scoped to its session's one page**, so the chooser it captures is
 that page's and there is no background tab to leave alone; a person window
 has no driver, and its ask is CEF's own dialog, raised by the window's tab.
@@ -355,15 +356,20 @@ clipboard and context menus are not part of this cut.
 
 **A page's download is saved by the controlling client.** The host writes
 the file beside the profile and announces it as a `browser_download`; the
-page hands it to its platform's save door - the native save dialog on the
-desktop through `client_save_download`, a Blob anchor download on the web -
-and draws the refusal line over the takeover when the save reports an error
-or the offer was dropped. A file past 32 MiB is refused in words rather than
-handed over, and **only the controller of that tab is sent one**. **A drop the
-backlog lost names the profile rather than a tab**: that notice carries no
-tab, says how many finished downloads were dropped and that the profile's
-backlog holds at most four at a time, and its title reads one loss or many
-from the count.
+page hands it to its platform's save door - on the desktop and Android the
+native save dialog and write through `client_save_download`, and on the web a
+Blob anchor download. **On the desktop and Android a refusal is the native
+alert or dialog** (`NSAlert` on macOS, the dialog plugin on Android) and the
+page gets `null`, so no line is drawn in the takeover; a dismissed save is
+silent. **On the web the page draws the refusal line over the picture** when
+the offer carried an error or was dropped before it was read, or when the
+save fails: `the download was not saved`, `a download was dropped before it
+was read`, or the plural for a count. A file past 32 MiB is refused in words
+rather than handed over, and **only the controller of that tab is sent one**.
+**A drop the backlog lost names the profile rather than a tab**: that notice
+carries no tab, says how many finished downloads were dropped and that the
+profile's backlog holds at most four at a time, and its title reads one loss
+or many from the count.
 
 **The page's sound plays at the controlling client, for the viewed tab.** The
 host relays what the page plays as PCM packets beside the frames, each
