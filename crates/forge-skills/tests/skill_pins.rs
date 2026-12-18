@@ -19,6 +19,22 @@ fn skill_named(name: &str) -> Option<&'static ShippedSkill> {
     shipped_skills().iter().find(|skill| skill.name == name)
 }
 
+/// One shipped skill's frontmatter `description:` line, trimmed.
+fn description(name: &str) -> Option<&'static str> {
+    let text = body(name)?;
+    let frontmatter = text.strip_prefix("---\n")?.split("\n---").next()?;
+    frontmatter.lines().find_map(|line| line.strip_prefix("description: ")).map(str::trim)
+}
+
+/// The prose of one skill body's `## <step>` section, trimmed.
+fn step_section<'a>(body: &'a str, step: &str) -> Option<&'a str> {
+    let marker = format!("## {step}\n");
+    let start = body.find(&marker)? + marker.len();
+    let rest = &body[start..];
+    let end = rest.find("\n## ").unwrap_or(rest.len());
+    Some(rest[..end].trim())
+}
+
 /// The `SKILL.md` body of one shipped skill.
 fn body(name: &str) -> Option<&'static str> {
     skill_named(name)?
@@ -167,6 +183,30 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         ),
         "the sweep's first read carries the waiting rows: {body}",
     );
+}
+
+/// **The board sweep's Thread caller rule.** A thread may advance its own
+/// row's waits through the sweep by messaging the orchestrator; it acts
+/// only on rows it owns, never attests a user look, never closes an epic,
+/// and stops at the Thread caller rule while the orchestrator runs the
+/// full sweep.
+#[test]
+fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
+    let body = body("forge-board-sweep").expect("the board sweep ships SKILL.md");
+    for clause in [
+        "Threads also use it to advance their own row's waits by messaging the orchestrator.",
+        "## Thread caller",
+        "acts only on rows it owns",
+        "never attests a user look",
+        "never closes an epic",
+        "The orchestrator runs the full sweep",
+        "Steps 2, 4 and 5 below are the orchestrator's sweep; a thread stops at this rule.",
+    ] {
+        assert!(
+            body.contains(clause),
+            "the board sweep drops the Thread caller rule ({clause}): {body}",
+        );
+    }
 }
 
 /// The `forge-*` compounds the shipped-surface guard allows, because they
@@ -610,6 +650,16 @@ fn allowed_shipped_extension(file: &str) -> bool {
     ["md", "sh", "py", "js", "xsd", "xml"].iter().any(|ext| has_extension(file, ext))
 }
 
+/// Whether `value` is one non-empty path component naming no parent or
+/// hidden entry.
+fn safe_single_component(value: &str) -> bool {
+    !value.is_empty()
+        && !value.contains('/')
+        && value != "."
+        && value != ".."
+        && !value.starts_with('.')
+}
+
 /// **The guard is a shipped-surface rule, not a review-loop rule.** Every
 /// skill forge installs must pass it, so a path (`/tmp`), a shipped
 /// command (`/handoff`) or the ordinary word `logs` in prose cannot be
@@ -660,6 +710,61 @@ fn every_shipped_skill_file_has_an_allowed_extension() {
                 file,
             );
         }
+    }
+}
+
+/// **Every shipped agent definition passes the shipped-surface rules and
+/// installs as one safe markdown file.** The content carries no personal or
+/// banned user-scope reference and no upstream attribution; the file name
+/// is one safe component with an allowed extension. Controls trip each
+/// helper before the clean answer is believed.
+#[test]
+fn every_shipped_agent_passes_the_surface_rules_and_installs_safely() {
+    assert!(
+        personal_or_banned_violations("built for Ved at /Users/x")
+            .iter()
+            .any(|violation| violation.contains("'Ved'")),
+        "the personal guard catches a personal name",
+    );
+    assert!(
+        banned_user_scope_references("Load superpowers:brainstorming.")
+            .iter()
+            .any(|(name, _)| *name == "brainstorming"),
+        "the user-scope guard catches a namespaced user-scope skill",
+    );
+    for bad in ["../escape.md", ".hidden.md", "nested/file.md", "", "..", "."] {
+        assert!(!safe_single_component(bad), "'{bad}' is not a safe single component");
+    }
+    assert!(safe_single_component("forge-design-reviewer.md"));
+    assert_eq!(shipped_agents().len(), 30, "the thirty shipped agents are all checked");
+    for agent in shipped_agents() {
+        let personal = personal_or_banned_violations(agent.contents);
+        assert!(
+            personal.is_empty(),
+            "{} breaks the personal or banned-surface rules: {personal:?}",
+            agent.name,
+        );
+        let references = banned_user_scope_references(agent.contents);
+        assert!(references.is_empty(), "{} names a user-scope skill: {references:?}", agent.name);
+        for token in ["Emil", "Kowalski", "aiforui", "emilkowal", "easing.dev", "easings.co"] {
+            assert!(
+                !agent.contents.contains(token),
+                "{} carries upstream attribution '{token}'",
+                agent.name,
+            );
+        }
+        assert!(
+            has_extension(agent.file, "md"),
+            "{} installs as '{}', outside the .md allowlist",
+            agent.name,
+            agent.file,
+        );
+        assert!(
+            safe_single_component(agent.file),
+            "{} installs as '{}', not a safe single component",
+            agent.name,
+            agent.file,
+        );
     }
 }
 
@@ -793,9 +898,8 @@ fn every_new_shipped_skill_has_a_description_and_neighbours() {
     assert_eq!(checked, 97, "the ninety-seven registered assets are all checked");
 }
 
-/// The skill assets that ship in the source tree: the fourteen core
-/// assets this cut registers and the authored portfolio the next batch
-/// installs. A neighbour may name either.
+/// The ninety-seven registered skill assets that ship in the source tree.
+/// A neighbour may name any of them.
 fn skill_asset_names() -> std::io::Result<Vec<String>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skills");
     let mut names = Vec::new();
@@ -1402,7 +1506,7 @@ fn the_orchestrator_skill_delegates_live_mutations_and_evaluation() {
         .expect("the design reviewer agent ships");
     assert!(
         design_reviewer.contents.contains(
-            "when a UI cut reaches the orchestrator's anchor read - the cut's thread runs it"
+            "when a UI cut reaches the orchestrator's anchor (forge-anchor) - the cut's thread runs it"
         ),
         "the design reviewer agent names the cut's thread, not the orchestrator, as its runner",
     );
@@ -1446,6 +1550,42 @@ fn shipped_assets_carry_no_upstream_attribution() {
                     file,
                 );
             }
+        }
+    }
+}
+
+/// **The skipped portfolio names do not reappear.** `ask-emil`,
+/// `ask-sonner` and `animation-vocabulary` were skipped from the import, so
+/// no shipped asset, agent, or skill directory carries one of them.
+#[test]
+fn skipped_portfolio_names_do_not_reappear() {
+    let skipped = ["ask-emil", "ask-sonner", "animation-vocabulary"];
+    for name in skipped {
+        assert!(
+            !shipped_skills().iter().any(|skill| skill.name == name),
+            "'{name}' is a skipped name, not a shipped skill",
+        );
+        let asset_names = skill_asset_names().expect("the skill asset directory");
+        assert!(
+            !asset_names.iter().any(|dir| dir == name),
+            "a skipped skill directory '{name}' is back",
+        );
+        for skill in shipped_skills() {
+            for (file, contents) in skill.files {
+                assert!(
+                    !contents.contains(name),
+                    "{}/{} names the skipped skill '{name}'",
+                    skill.name,
+                    file,
+                );
+            }
+        }
+        for agent in shipped_agents() {
+            assert!(
+                !agent.contents.contains(name),
+                "{} names the skipped skill '{name}'",
+                agent.name,
+            );
         }
     }
 }
@@ -1526,6 +1666,26 @@ fn retired_skill_names_are_safe_single_components() {
         assert!(!retired.contains('/'), "'{retired}' is not a single path component");
         assert!(*retired != "." && *retired != "..", "'{retired}' escapes its directory");
         assert!(!retired.starts_with('.'), "'{retired}' is a hidden name");
+    }
+}
+
+/// Every shipped skill name and every shipped agent name is one safe
+/// directory or file component.
+#[test]
+fn shipped_skill_and_agent_names_are_safe_single_components() {
+    for skill in shipped_skills() {
+        assert!(
+            safe_single_component(skill.name),
+            "'{}' is not a safe single component",
+            skill.name,
+        );
+    }
+    for agent in shipped_agents() {
+        assert!(
+            safe_single_component(agent.name),
+            "'{}' is not a safe single component",
+            agent.name,
+        );
     }
 }
 
@@ -1743,14 +1903,28 @@ fn folded_leaf_checks_live_in_the_agent_contracts() {
                 "revise the expectation",
                 "your caller",
                 "A coverage percentage is not the bar",
+                "fixed sleep",
+                "mock of an internal",
+                "order dependency",
+                "Not for running the tests (the build), not for mutation campaigns \
+                 (forge-mutation-testing).",
             ],
         ),
         (
             "forge-rust-soundness-reviewer",
-            &["transmute_copy", "unsafe impl Send", "git dependency without a pinned rev"],
+            &[
+                "transmute_copy",
+                "unsafe impl Send",
+                "git dependency without a pinned rev",
+                "repr(packed)",
+                "static mut",
+            ],
         ),
         ("forge-rust-concurrency-reviewer", &["`async fn` with no `await`", "`#[cfg(test)]`"]),
-        ("forge-rust-api-reviewer", &["lossy `as` cast", "SQL assembled from strings"]),
+        (
+            "forge-rust-api-reviewer",
+            &["lossy `as` cast", "SQL assembled from strings", "exact float equality"],
+        ),
         (
             "forge-shell-reviewer",
             &[
@@ -1785,6 +1959,7 @@ fn folded_leaf_checks_live_in_the_agent_contracts() {
                 "recursion with repeated work",
                 "Use when a diff grows a hot path or the user asks why it is slow",
                 "Not for live profiling",
+                "a list materialized just to feed a reducer that could consume items as they arrive",
             ],
         ),
         (
@@ -1801,7 +1976,7 @@ fn folded_leaf_checks_live_in_the_agent_contracts() {
             &[
                 "screenshot per state",
                 "Back closing every overlay",
-                "when a UI cut reaches the orchestrator's anchor read - the cut's thread runs it",
+                "when a UI cut reaches the orchestrator's anchor (forge-anchor) - the cut's thread runs it",
             ],
         ),
     ];
@@ -1858,11 +2033,12 @@ fn imported_skills_carry_the_d2_adaptation() {
 /// forge-document-conversion, and carry no per-skill licence frontmatter.**
 #[test]
 fn document_skills_route_to_each_other_and_carry_no_licence_frontmatter() {
-    let cases: [(&str, [&str; 4]); 4] = [
+    let cases: [(&str, [&str; 4]); 5] = [
         ("forge-docx", ["forge-pdf", "forge-pptx", "forge-xlsx", "forge-document-conversion"]),
         ("forge-pdf", ["forge-docx", "forge-pptx", "forge-xlsx", "forge-document-conversion"]),
         ("forge-pptx", ["forge-docx", "forge-pdf", "forge-xlsx", "forge-document-conversion"]),
         ("forge-xlsx", ["forge-docx", "forge-pdf", "forge-pptx", "forge-document-conversion"]),
+        ("forge-document-conversion", ["forge-docx", "forge-pdf", "forge-pptx", "forge-xlsx"]),
     ];
     for (name, neighbours) in cases {
         let text = skill_file(name, "SKILL.md").expect("the document skill ships SKILL.md");
@@ -1920,6 +2096,94 @@ fn shared_office_files_are_identical_across_office_skills() {
     }
 }
 
+/// **The D3 cross-links name the motion, UI-quality and research neighbours
+/// beside the skills that own the work.**
+#[test]
+fn design_skills_cross_link_the_motion_and_ui_quality_family() {
+    let dataviz = body("forge-dataviz").expect("forge-dataviz ships SKILL.md");
+    let dataviz_description =
+        description("forge-dataviz").expect("forge-dataviz has a description");
+    let motion_clause = ", not for general motion craft (forge-animate)";
+    assert!(
+        dataviz_description.contains(motion_clause),
+        "forge-dataviz's description drops '{motion_clause}': {dataviz_description}",
+    );
+    assert!(
+        dataviz.contains(motion_clause),
+        "forge-dataviz's body drops '{motion_clause}': {dataviz}",
+    );
+    assert!(
+        dataviz.contains("For chart motion, use forge-animate."),
+        "forge-dataviz names forge-animate for chart motion: {dataviz}",
+    );
+
+    let design_system = body("forge-design-system").expect("forge-design-system ships SKILL.md");
+    for clause in ["Motion tokens: easing", "forge-animate and forge-design-eng"] {
+        assert!(design_system.contains(clause), "forge-design-system drops '{clause}'");
+    }
+
+    let ui_build = body("forge-ui-build").expect("forge-ui-build ships SKILL.md");
+    for clause in
+        ["Press feedback uses", "prefers-reduced-motion", "forge-animate and forge-design-eng"]
+    {
+        assert!(ui_build.contains(clause), "forge-ui-build drops '{clause}'");
+    }
+
+    let touch = body("forge-touch-and-mobile").expect("forge-touch-and-mobile ships SKILL.md");
+    assert!(
+        touch.contains("use forge-mobile-native"),
+        "forge-touch-and-mobile points at forge-mobile-native: {touch}",
+    );
+
+    let drawing_first = body("forge-drawing-first").expect("forge-drawing-first ships SKILL.md");
+    for clause in ["forge-prototype", "forge-ui-research"] {
+        assert!(drawing_first.contains(clause), "forge-drawing-first drops '{clause}'");
+    }
+
+    let ux_review = body("forge-ux-review").expect("forge-ux-review ships SKILL.md");
+    assert!(
+        ux_review.contains(
+            "Point motion findings at forge-review-animations, forge-interrupt-ui and \
+             forge-animation-performance."
+        ),
+        "forge-ux-review drops the motion findings cross-link: {ux_review}",
+    );
+
+    let design_direction =
+        body("forge-design-direction").expect("forge-design-direction ships SKILL.md");
+    let family = design_direction
+        .split("## Motion and UI-quality family")
+        .nth(1)
+        .expect("forge-design-direction carries the Motion and UI-quality family section");
+    for name in [
+        "forge-design-eng",
+        "forge-animate",
+        "forge-choreograph",
+        "forge-gestures",
+        "forge-interrupt-ui",
+        "forge-animation-performance",
+        "forge-review-animations",
+        "forge-improve-animations",
+        "forge-remove-animations",
+        "forge-find-animation-opportunities",
+        "forge-break-ui",
+        "forge-fix-layout-shift",
+        "forge-mobile-native",
+        "forge-ui-research",
+        "forge-prototype",
+        "forge-learn-taste",
+        "forge-pick-ui-library",
+        "forge-apple-design",
+        "forge-animate-expo",
+        "forge-write-swift",
+    ] {
+        assert!(
+            family.contains(name),
+            "forge-design-direction's Motion and UI-quality family drops '{name}'",
+        );
+    }
+}
+
 /// **The F1 UI-branch pins.** The thread and build skills route UI work
 /// through the design reviewer and motion leaves; the review skill's UI
 /// row names every UI and motion leaf.
@@ -1932,6 +2196,23 @@ fn ui_branch_pins_ride_thread_build_and_review() {
     ] {
         assert!(thread.contains(clause), "forge-thread drops '{clause}'");
     }
+    let thread_step2 =
+        step_section(thread, "Step 2").expect("forge-thread carries a Step 2 section");
+    for name in [
+        "forge-design-direction",
+        "forge-drawing-first",
+        "forge-design-system",
+        "forge-ui-build",
+        "forge-touch-and-mobile",
+        "forge-accessibility",
+        "forge-ux-review",
+        "forge-dataviz",
+        "forge-design-reviewer",
+        "forge-design-eng",
+        "forge-animate",
+    ] {
+        assert!(thread_step2.contains(name), "forge-thread Step 2 drops '{name}': {thread_step2}");
+    }
     let build = body("forge-build").expect("the build skill ships SKILL.md");
     for clause in [
         "prove the rendered states with the forge-design-reviewer agent",
@@ -1939,6 +2220,33 @@ fn ui_branch_pins_ride_thread_build_and_review() {
         "forge-docx, forge-pdf, forge-pptx or forge-xlsx",
     ] {
         assert!(build.contains(clause), "forge-build drops '{clause}'");
+    }
+    let build_step3 = step_section(build, "Step 3").expect("forge-build carries a Step 3 section");
+    for name in [
+        "forge-ui-build",
+        "forge-design-system",
+        "forge-touch-and-mobile",
+        "forge-accessibility",
+        "forge-design-direction",
+        "forge-drawing-first",
+        "forge-ux-review",
+        "forge-design-reviewer",
+        "forge-dataviz",
+        "forge-design-eng",
+        "forge-animate",
+    ] {
+        assert!(build_step3.contains(name), "forge-build Step 3 drops '{name}': {build_step3}");
+    }
+    let document_sentence = build_step3
+        .split(". ")
+        .find(|sentence| sentence.starts_with("For a document deliverable"))
+        .expect("forge-build Step 3 carries the document sentence");
+    for name in ["forge-docx", "forge-pdf", "forge-pptx", "forge-xlsx", "forge-document-conversion"]
+    {
+        assert!(
+            document_sentence.contains(name),
+            "forge-build's document sentence drops '{name}': {document_sentence}",
+        );
     }
     let review = body("forge-review").expect("the review skill ships SKILL.md");
     let ui_row = review

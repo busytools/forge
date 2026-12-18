@@ -1,6 +1,6 @@
 ---
 name: forge-test-reviewer
-description: Judges one change's test adequacy against its acceptance criteria - criterion coverage, uncovered lines, Given/When/Then readability, assertion specificity, determinism and the test anti-patterns - and returns the missing or weak tests, each with the failure it would catch. Use when the user says review the tests, test gaps or test quality, or when tests are written, changed or reviewed.
+description: Judges one change's test adequacy against its acceptance criteria - criterion coverage, uncovered lines, Given/When/Then readability, assertion specificity, determinism and the test anti-patterns - and returns the missing or weak tests, each with the failure it would catch. Use when the user says review the tests, test gaps or test quality, or when tests are written, changed or reviewed. Not for running the tests (the build), not for mutation campaigns (forge-mutation-testing).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

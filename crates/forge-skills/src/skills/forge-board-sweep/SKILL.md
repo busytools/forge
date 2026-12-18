@@ -1,6 +1,6 @@
 ---
 name: forge-board-sweep
-description: "Sweeps the board and reports one line: the rows that moved, the waits answered, the epics to close, the next three orchestrator-owned backlog rows. Use when the orchestrator starts a session, when the drive nudges, when the user says status, 'where are we' or 'sweep the board'. Threads also use it to settle their own row's waits. Not for a single row's edit (tasks__update)."
+description: "Sweeps the board and reports one line: the rows that moved, the waits answered, the epics to close, the next three orchestrator-owned backlog rows. Use when the orchestrator starts a session, when the drive nudges, when the user says status, 'where are we' or 'sweep the board'. Threads also use it to advance their own row's waits by messaging the orchestrator. Not for a single row's edit (tasks__update)."
 ---
 
 # forge-board-sweep
@@ -11,7 +11,7 @@ Board: reads the board.
 
 ## Thread caller
 
-A thread invoking this skill acts only on rows it owns: it advances its own row's waits by messaging its orchestrator (the orchestrator answers orchestrator and user waits), never attests a user look, never closes an epic, and never touches another owner's rows. The orchestrator runs the full sweep.
+A thread invoking this skill acts only on rows it owns: it advances its own row's waits by messaging its orchestrator (the orchestrator answers orchestrator and user waits), never attests a user look, never closes an epic, and never touches another owner's rows. The orchestrator runs the full sweep. Steps 2, 4 and 5 below are the orchestrator's sweep; a thread stops at this rule.
 
 ## Step 1
 

@@ -1,6 +1,6 @@
 ---
 name: forge-design-reviewer
-description: Reviews a rendered interface as a person sees it - every state, 1600 and 430 widths, contrast, target size, labels and the proof per state - and returns the measured delta. Use when the user says design review or check the states, or when a UI cut reaches the orchestrator's anchor read - the cut's thread runs it. Not for the code-level UI lenses (forge-ux-review), not for the accessibility standard alone (forge-accessibility).
+description: Reviews a rendered interface as a person sees it - every state, 1600 and 430 widths, contrast, target size, labels and the proof per state - and returns the measured delta. Use when the user says design review or check the states, or when a UI cut reaches the orchestrator's anchor (forge-anchor) - the cut's thread runs it. Not for the code-level UI lenses (forge-ux-review), not for the accessibility standard alone (forge-accessibility).
 tools: Read, Grep, Glob, Bash, mcp__forge__browser_navigate, mcp__forge__browser_snapshot, mcp__forge__browser_take_screenshot, mcp__forge__browser_find, mcp__forge__browser_click, mcp__forge__browser_fill_form, mcp__forge__browser_select_option, mcp__forge__browser_press_key, mcp__forge__browser_resize, mcp__forge__browser_emulate_media, mcp__forge__browser_wait_for, mcp__forge__browser_evaluate
 model: inherit
 effort: inherit

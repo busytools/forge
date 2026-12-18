@@ -5,7 +5,7 @@ description: "Find and fix every layout shift in an app - content that jumps whe
 
 # forge-fix-layout-shift
 
-Not for motion that feels wrong (forge-review-animations), not for dropped frames (forge-animation-performance), not for worst-case data (forge-break-ui).
+Not for motion that feels wrong (forge-review-animations), not for dropped frames (forge-animation-performance), not for worst-case data (forge-break-ui), not for visual polish (forge-design-eng).
 
 Board: the shift audit, the before/after videos (or DevTools captures when no browser is available) and the fixes on the row; an audit-only run records no fixes.
 
@@ -48,7 +48,7 @@ Measure every route at both widths on the throttled connection. With a browser a
 
 1. **Opens a fresh context.** 390x844 with `isMobile` and `hasTouch`, or 1440x900. Turn on `recordVideo`, and pass the saved `storageState` if there is one.
 2. **Installs the observer before any page script runs**, with `page.addInitScript` (below).
-3. **Throttles through a CDP session.** `Network.setCacheDisabled` to true; `Network.emulateNetworkConditions` with DevTools' Slow 4G: 562.5ms latency, 1.6 Mbps down and 750 Kbps up, each x 0.9 and given in bytes per second; and `Emulation.setCPUThrottlingRate` at 4 on mobile.
+3. **Throttles through a Chrome DevTools Protocol (CDP) session.** `Network.setCacheDisabled` to true; `Network.emulateNetworkConditions` with DevTools' Slow 4G: 562.5ms latency, 1.6 Mbps down and 750 Kbps up, each x 0.9 and given in bytes per second; and `Emulation.setCPUThrottlingRate` at 4 on mobile.
 4. **Loads and waits.** `goto` with `waitUntil: "load"`, then `networkidle`, then 3 more seconds. Late shifts land in those 3 seconds.
 5. **Collects** `window.__shifts` and saves the video as `out/layout-shift/<label>/<route>-<width>.webm`.
 

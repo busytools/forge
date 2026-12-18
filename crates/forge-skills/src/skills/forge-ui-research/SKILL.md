@@ -38,7 +38,7 @@ Cover all four kinds. Direct competitors alone only tell you how to look like th
 | Two or three products known for doing exactly this well | The bar, and the conventions people already know |
 | One from somewhere else that has the same problem: a native app, the OS, a game, a physical object | The idea your competitors don't have |
 | One open-source implementation | Exact values, and the edge cases someone already hit |
-| The accessibility pattern (WAI-ARIA APG) or platform guideline | The keyboard and focus behavior people expect |
+| The accessibility pattern (WAI-ARIA Authoring Practices Guide (APG)) or platform guideline | The keyboard and focus behavior people expect |
 
 ### 3. Use each one
 

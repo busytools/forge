@@ -5,7 +5,7 @@ description: "Pick the library for a frontend task from a curated list - primiti
 
 # forge-pick-ui-library
 
-Not for the visual direction (forge-design-direction), not for the design tokens (forge-design-system), not for animation craft (forge-design-eng).
+Not for the visual direction (forge-design-direction), not for the design tokens (forge-design-system), not for animation craft (forge-design-eng), not for implementing the component (forge-ui-build).
 
 Board: the chosen library, its role and the alternatives left out on the row.
 

@@ -318,7 +318,7 @@ with open("encrypted.pdf", "wb") as output:
 
 ## Dependencies
 
-Prerequisites on the user's machine: Python packages `pypdf`, `pdfplumber`, `reportlab`, `pandas`, `pytesseract` and `pdf2image` (OCR only); system tools Poppler (`pdftotext`, `pdftoppm`, `pdfimages`), `qpdf`, and optionally `pdftk`.
+Prerequisites on the user's machine: Python 3.10 or newer; Python packages `pypdf`, `pdfplumber`, `reportlab`, `pandas`, `pytesseract` and `pdf2image` (for OCR and form-image conversion: `scripts/convert_pdf_to_images.py` imports it unconditionally); system tools Poppler (`pdftotext`, `pdftoppm`, `pdfimages`), `qpdf`, ImageMagick (`magick`/`convert`, for FORMS.md Approach B crop refinement), and optionally `pdftk`. Optional reference-only packages, installed on demand when those reference flows are used: `pypdfium2`, Pillow (`PIL`) and `numpy` for REFERENCE.md; npm `pdf-lib` and `pdfjs-dist` for REFERENCE-JS.md.
 
 Check each import with `python3`; if a package is missing, install it in a virtual environment or an isolated directory outside the user's repository (never in the target project's cwd), or ask the user - never `pip install` into the target project silently. Check that each system tool is installed on the user's machine before relying on it, and use the Python library path when a tool is absent.
 

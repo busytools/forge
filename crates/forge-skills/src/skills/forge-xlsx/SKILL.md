@@ -104,6 +104,6 @@ lone edited cell mid-row is the commonest silent error · guard denominators tha
 
 ## Dependencies
 
-Prerequisites on the user's machine: Python packages `openpyxl`, `pandas` and `markitdown`; system tool LibreOffice (`soffice`).
+Prerequisites on the user's machine: Python 3.10 or newer; Python packages `openpyxl`, `pandas`, `markitdown` and `defusedxml` (`scripts/recalc.py` imports it); system tool LibreOffice (`soffice`).
 
 Check each import with `python3` and that `markitdown` is on PATH; if a package is missing, install it in a virtual environment or an isolated directory outside the user's repository (never in the target project's cwd), or ask the user - never `pip install` into the target project silently. With LibreOffice installed, run conversions through `scripts/office/soffice.py` (which `scripts/recalc.py` calls), which sets a temporary headless profile and temp dir; bare `soffice` can hang headless.

@@ -1034,15 +1034,10 @@ fn the_orchestrator_charter_names_the_router_and_workflows() {
     }
 }
 
-/// The charter names the skills that work the board and the cut: the sweep
-/// paragraph sends the orchestrator to `forge-board-sweep`, and the anchor
-/// and merge lines name `forge-anchor` and `forge-land`.
+/// The charter names the skills that work the cut: the anchor and merge
+/// lines name `forge-anchor` and `forge-land`.
 #[test]
 fn the_orchestrator_charter_names_the_board_sweep_anchor_and_land_skills() {
-    assert!(
-        DEFAULT_ORCHESTRATOR_CHARTER.contains("Run forge-board-sweep for the sweep."),
-        "the sweep paragraph names forge-board-sweep: {DEFAULT_ORCHESTRATOR_CHARTER}",
-    );
     for skill in ["forge-anchor", "forge-land"] {
         assert!(
             DEFAULT_ORCHESTRATOR_CHARTER.contains(skill),

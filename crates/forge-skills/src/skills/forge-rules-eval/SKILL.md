@@ -1,11 +1,11 @@
 ---
 name: forge-rules-eval
-description: "Evaluates a rules directory against a fixed rubric - frontmatter validity, glob specificity, actionable content, organization and token efficiency - and returns the score with the fixes. Use when rules change, when the user says review the rules, or when a rule is proposed. Not for a single skill's description alone, not for shipped agent definitions (forge-plugin-review); evaluating the shipped skill set is maintainer work outside the shipped skills."
+description: "Evaluates a rules directory against a fixed rubric - frontmatter validity, glob specificity, actionable content, organization and token efficiency - and returns the score with the fixes. Use when rules change, when the user says review the rules, or when a rule is proposed. Not for a single skill's description alone (maintainer work outside the shipped skills), not for shipped agent definitions (forge-plugin-review); evaluating the shipped skill set is maintainer work outside the shipped skills."
 ---
 
 # forge-rules-eval
 
-Not for a single skill's description alone, not for shipped agent definitions (forge-plugin-review); evaluating the shipped skill set is maintainer work outside the shipped skills.
+Not for a single skill's description alone (maintainer work outside the shipped skills), not for shipped agent definitions (forge-plugin-review); evaluating the shipped skill set is maintainer work outside the shipped skills.
 
 Board: none.
 
