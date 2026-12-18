@@ -13997,6 +13997,31 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
+  it('adopts the floor cursor and walks it when an empty newest tail lands over a complete short window', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'the only turn')], null));
+    expect(server.more(), 'precondition: the complete short window asks nothing').toEqual([]);
+    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+
+    server.send(page([], '1'));
+    const held = get(chat.value);
+    expect(
+      held.turns.map((row) => row.key),
+      'the held row stays above the tail',
+    ).toEqual(['t1']);
+    expect(held.cursor, 'the empty newest tail adopts its floor cursor').toBe('1');
+    expect(server.more(), 'and the walk asks below that floor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+
+    server.send(page([turn('t0', 'earlier history')], null));
+    expect(words(chat), 'the history above the window lands').toContain('earlier history');
+    stop();
+  });
+
   it('does not walk an empty snapshot with the fresh fill when a live turn is already held', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);

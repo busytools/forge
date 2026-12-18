@@ -4577,7 +4577,15 @@ export class Chat {
       // walk pays the cut with the whole newest page - ~1 MB re-encoded on
       // the server and parsed here, three times in 35 s on the measured seat.
       // The column's own fill and retry pay when the seat is shown.
-      if (asked && direction === 'newest' && !reachesHeld && this.shown && pageRows.length > 0) {
+      const rowsWithoutCursor =
+        pageRows.length === 0 && held.turns.length > 0 && held.cursor === null;
+      if (
+        asked &&
+        direction === 'newest' &&
+        !reachesHeld &&
+        this.shown &&
+        (pageRows.length > 0 || rowsWithoutCursor)
+      ) {
         // **A target that spent its budget is not walked again.** Only the
         // newest carriable turn bounds the gap; if that one is spent, stepping
         // to an older one would fetch past the bound, so the walk stays off.
@@ -4784,10 +4792,17 @@ export class Chat {
       }
       if (!crossing && first && turns[0] !== undefined) this.seedFloor = turns[0].key;
       // **A newest landing that brings no page rows is no new anchor on a
-      // loaded window.** Taking its cursor would overwrite the cursor a floor
-      // walk set (or a null ended floor) with the rebuilt tail's own cursor,
-      // and the next walk would ask that floor again.
-      const emptyNewest = held.loaded && direction === 'newest' && pageRows.length === 0;
+      // loaded window that has a handle to protect.** Taking its cursor would
+      // overwrite the cursor a floor walk set (or a null ended floor) with the
+      // rebuilt tail's own cursor, and the next walk would ask that floor
+      // again. A window that holds rows and has no cursor yet has no anchor to
+      // protect: the empty tail's floor cursor is its only handle above those
+      // rows, so it is adopted and walked.
+      const emptyNewest =
+        held.loaded &&
+        direction === 'newest' &&
+        pageRows.length === 0 &&
+        (held.cursor !== null || held.turns.length === 0);
       return this.answered({
         ...healed,
         loaded: true,
