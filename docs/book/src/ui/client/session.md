@@ -592,7 +592,7 @@ nothing sits under it in flow. When the
 composer alone is taller than
 the room below the header - a very tall card or a short viewport - it
 shrinks into the room left after the conversation box's minimum height
-(`min(180px, 30dvh)`) and its body slot scrolls internally, keeping its
+(`min(180px, 50dvh)`) and its body slot scrolls internally, keeping its
 bottom on screen, with its controls reachable by scrolling the body slot,
 while the queue pile and the conversation's last rows stay alive. Layout owns
 the composer's height: no script-measured composer height is reserved or
