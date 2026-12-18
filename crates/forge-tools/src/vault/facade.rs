@@ -8,6 +8,13 @@
 //! runs the operation, and only a refused unlock or a lock under the
 //! approval re-parks a retry card. The card draws only what the draft
 //! carries; no secret value is put on it.
+//!
+//! The one exception is a destination confirmation card: a batch `get` whose
+//! refreshed reveal destination moved parks a second `vault_batch_ask_pending`
+//! under a fresh id naming the moved destination before any action runs, and
+//! its decline or send-back runs nothing. Retry cards from that confirmation
+//! re-park from the as-parked rows with the confirmed destinations, and a
+//! lock during its wait fails the batch as `Locked` before any action runs.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -470,7 +477,13 @@ pub trait VaultFacade: Send + Sync {
     /// shared session is locked the card's approval unlocks it and runs the
     /// batch directly, with no second card; the locked card shows only what
     /// needs no keys and the result rows are refilled with the names the
-    /// unlock made readable. The call returns `Err` when the batch is refused
+    /// unlock made readable. The one exception is a destination confirmation
+    /// card: when a refreshed batch `get` reveal destination moved, a second
+    /// `vault_batch_ask_pending` parks under a fresh id naming the moved
+    /// destination, its decline or send-back runs nothing, its retry cards
+    /// re-park from the as-parked rows with the confirmed destinations, and a
+    /// lock during its wait fails the batch as `Locked` before any action
+    /// runs. The call returns `Err` when the batch is refused
     /// at prepare, declined, sent back, torn down or loses the session, and
     /// an approved batch returns `Ok(VaultBatchOutcome)` whose per-item rows
     /// carry their own `Ok`/`Err(String)` results (a partial application is
@@ -480,6 +493,43 @@ pub trait VaultFacade: Send + Sync {
         caller: &SessionSlot,
         actions: Vec<VaultAction>,
     ) -> Result<VaultBatchOutcome, VaultToolError>;
+}
+
+/// What a batch destination confirmation needs to park and resolve.
+struct BatchConfirmation {
+    /// The rows the confirmation card draws: refreshed rows when the session
+    /// was unlocked when it parked, as-parked rows when it parked locked.
+    rows: Vec<VaultBatchItem>,
+    /// The as-parked rows with only each destination moved to the confirmed
+    /// one: every retry card and the post-unlock destination check use these.
+    retry_rows: Vec<VaultBatchItem>,
+    /// Whether the shared session was locked when the confirmation parked.
+    parked_locked: bool,
+}
+
+/// Build a destination confirmation's rows from the as-parked snapshot and
+/// the refreshed drafts: retry rows never carry a name or summary a refill
+/// decrypted, and a confirmation parked on a locked session is key-free too.
+fn batch_confirmation(
+    items: &[PreparedAction],
+    parked_rows: &[VaultBatchItem],
+    parked_locked: bool,
+) -> BatchConfirmation {
+    let retry_rows: Vec<VaultBatchItem> = parked_rows
+        .iter()
+        .zip(items.iter())
+        .map(|(parked, item)| {
+            let mut row = parked.clone();
+            row.destination.clone_from(&item.draft.destination);
+            row
+        })
+        .collect();
+    let rows = if parked_locked {
+        retry_rows.clone()
+    } else {
+        items.iter().map(|item| VaultBatchItem::from_draft(&item.draft)).collect()
+    };
+    BatchConfirmation { rows, retry_rows, parked_locked }
 }
 
 /// The production facade: a weak host, so it reads the current `[vault]`
@@ -1233,7 +1283,12 @@ impl ProdVaultFacade {
     /// is the whole gate**: an approval on a locked batch unlocks the shared
     /// session and runs the actions directly, with no second card. A refused
     /// unlock or a relock re-parks a retry card whose unlock runs the
-    /// already-approved actions.
+    /// already-approved actions. The one exception is a refreshed batch `get`
+    /// destination that moved while the card waited: a confirmation card
+    /// parks under a fresh id naming the moved destination, its decline or
+    /// send-back runs nothing, its retry cards re-park from the as-parked
+    /// rows with the confirmed destinations, and a lock during its wait fails
+    /// the batch as `Locked` before any action runs.
     async fn gate_batch(
         &self,
         caller: &SessionSlot,
@@ -1430,124 +1485,117 @@ impl ProdVaultFacade {
         // **A destination the approved card never named is never written.**
         // A lock clears the reveal root, and `refresh_batch_slots` prepares
         // fresh slots the approved card did not draw. Any changed destination
-        // parks one confirmation card naming the refreshed rows; once that
-        // card is approved the destination is fixed, and a later lock that
-        // clears the root simply makes `write_at` refuse the get row safely.
+        // parks one confirmation card under a fresh id; once that card is
+        // approved the destination is fixed, and a lock during its wait fails
+        // the batch as locked before any action runs.
         let destination_changed = items
             .iter()
             .zip(parked_rows.iter())
             .any(|(item, parked)| item.draft.destination != parked.destination);
         if destination_changed {
-            let confirm_rows: Vec<VaultBatchItem> =
-                items.iter().map(|item| VaultBatchItem::from_draft(&item.draft)).collect();
-            let confirm_draft = VaultBatchDraft::new(confirm_rows.clone());
-            let Some((confirm_id, confirm_receiver)) =
-                self.asks.register_batch_intent(intent, caller, confirm_draft, session.is_locked())
-            else {
-                Self::audit_batch(
-                    session,
-                    caller,
-                    items,
-                    "approve",
-                    "failed: the session went away before the card was shown",
-                );
-                return Err(VaultToolError::Abandoned);
-            };
-            let mut confirm_guard = SettleOnDrop {
-                asks: Arc::clone(&self.asks),
-                id: confirm_id,
-                caller: caller.clone(),
-                armed: true,
-            };
-            let Ok(mut confirm_answer) = confirm_receiver.await else {
-                return Err(VaultToolError::Abandoned);
-            };
-            match &confirm_answer.decision {
-                VaultAskDecision::Decline => {
-                    confirm_guard.armed = false;
-                    self.asks.settle(confirm_id, caller, VaultAskEnding::Declined);
-                    Self::audit_batch(session, caller, items, "decline", "not run");
-                    return Err(VaultToolError::Rejected);
-                }
-                VaultAskDecision::SendBack { note } => {
-                    confirm_guard.armed = false;
-                    self.asks.settle(confirm_id, caller, VaultAskEnding::SentBack);
-                    Self::audit_batch(session, caller, items, "send_back", "not run");
-                    return Err(VaultToolError::SentBack { note: note.clone() });
-                }
-                VaultAskDecision::Approve => {}
-            }
-            if self.reloaded(session) {
-                wipe_answer(&mut confirm_answer);
-                Self::audit_batch(
-                    session,
-                    caller,
-                    items,
-                    "approve",
-                    "failed: the vault configuration changed",
-                );
+            let confirm_parked_locked = session.is_locked();
+            let confirmation = batch_confirmation(items, &parked_rows, confirm_parked_locked);
+            self.confirm_batch_destination(caller, intent, session, items, confirmation).await?;
+        }
+        // Every path through the confirmation (or past it) still holds a live
+        // intent and the same session before any action runs.
+        self.run_still_live_batch(session, caller, intent, items)?;
+        Self::batch_approved(session, caller, items)
+    }
+
+    /// Park the destination confirmation card for a batch `get` whose
+    /// refreshed slot landed somewhere the approved card did not name, and
+    /// await its answer. Decline and send-back run nothing; an approval
+    /// settles the confirmation and continues. A refusal or a lock under the
+    /// card re-parks retry cards from the as-parked rows with the confirmed
+    /// destinations, never from the refilled rows; a lock during its wait
+    /// that moves the destination again fails the batch as `Locked` before
+    /// any action runs.
+    async fn confirm_batch_destination(
+        &self,
+        caller: &SessionSlot,
+        intent: &CallIntent,
+        session: &Arc<VaultSession>,
+        items: &mut [PreparedAction],
+        confirmation: BatchConfirmation,
+    ) -> Result<(), VaultToolError> {
+        let BatchConfirmation {
+            rows: confirm_rows,
+            retry_rows: confirm_retry_rows,
+            parked_locked: confirm_parked_locked,
+        } = confirmation;
+        let mut confirm_draft = VaultBatchDraft::new(confirm_rows.clone());
+        CONFIRM_DESTINATION_MOVED.clone_into(&mut confirm_draft.summary);
+        let Some((confirm_id, confirm_receiver)) =
+            self.asks.register_batch_intent(intent, caller, confirm_draft, confirm_parked_locked)
+        else {
+            Self::audit_batch(
+                session,
+                caller,
+                items,
+                "approve",
+                "failed: the session went away before the card was shown",
+            );
+            return Err(VaultToolError::Abandoned);
+        };
+        let mut confirm_guard = SettleOnDrop {
+            asks: Arc::clone(&self.asks),
+            id: confirm_id,
+            caller: caller.clone(),
+            armed: true,
+        };
+        let Ok(mut confirm_answer) = confirm_receiver.await else {
+            return Err(VaultToolError::Abandoned);
+        };
+        match &confirm_answer.decision {
+            VaultAskDecision::Decline => {
                 confirm_guard.armed = false;
-                self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
-                return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                self.asks.settle(confirm_id, caller, VaultAskEnding::Declined);
+                Self::audit_batch(session, caller, items, "decline", "not run");
+                return Err(VaultToolError::Rejected);
             }
-            if session.is_locked() {
-                match open_with_answer(session, &mut confirm_answer).await {
-                    Some(Ok(())) => {
-                        confirm_guard.armed = false;
-                        self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
-                        self.asks.rebase();
-                        self.run_still_live_batch(session, caller, intent, items)?;
-                    }
-                    None => {
-                        Self::audit_batch(
-                            session,
-                            caller,
-                            items,
-                            "approve",
-                            "failed: the session locked after the operation was approved; the door was lost",
-                        );
-                        wipe_answer(&mut confirm_answer);
-                        confirm_guard.armed = false;
-                        self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
-                        self.unlock_again_batch(
-                            session,
-                            caller,
-                            intent,
-                            items,
-                            &confirm_rows,
-                            LOCKED_UNDER_CARD,
-                        )
-                        .await?;
-                        self.asks.rebase();
-                        self.run_still_live_batch(session, caller, intent, items)?;
-                    }
-                    Some(Err(error)) => {
-                        Self::audit_batch(
-                            session,
-                            caller,
-                            items,
-                            "approve",
-                            &format!("failed: {}", reason_class(&error)),
-                        );
-                        confirm_guard.armed = false;
-                        self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
-                        let Some(sentence) = refusal_sentence(&error) else {
-                            return Err(VaultToolError::Vault(error));
-                        };
-                        self.unlock_again_batch(
-                            session,
-                            caller,
-                            intent,
-                            items,
-                            &confirm_rows,
-                            sentence,
-                        )
-                        .await?;
-                        self.asks.rebase();
-                        self.run_still_live_batch(session, caller, intent, items)?;
-                    }
+            VaultAskDecision::SendBack { note } => {
+                confirm_guard.armed = false;
+                self.asks.settle(confirm_id, caller, VaultAskEnding::SentBack);
+                Self::audit_batch(session, caller, items, "send_back", "not run");
+                return Err(VaultToolError::SentBack { note: note.clone() });
+            }
+            VaultAskDecision::Approve => {}
+        }
+        if self.reloaded(session) {
+            wipe_answer(&mut confirm_answer);
+            Self::audit_batch(
+                session,
+                caller,
+                items,
+                "approve",
+                "failed: the vault configuration changed",
+            );
+            confirm_guard.armed = false;
+            self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+            return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+        }
+        if session.is_locked() {
+            match open_with_answer(session, &mut confirm_answer).await {
+                Some(Ok(())) => {
+                    confirm_guard.armed = false;
+                    self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+                    self.asks.rebase();
+                    self.run_still_live_batch(session, caller, intent, items)?;
                 }
-                if session.is_locked() {
+                None if confirm_parked_locked => {
+                    Self::audit_batch(
+                        session,
+                        caller,
+                        items,
+                        "approve",
+                        "failed: a locked session was approved without the master password",
+                    );
+                    confirm_guard.armed = false;
+                    self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+                    return Err(VaultToolError::Locked);
+                }
+                None => {
                     Self::audit_batch(
                         session,
                         caller,
@@ -1555,15 +1603,77 @@ impl ProdVaultFacade {
                         "approve",
                         "failed: the session locked after the operation was approved; the door was lost",
                     );
-                    return Err(VaultToolError::Locked);
+                    wipe_answer(&mut confirm_answer);
+                    confirm_guard.armed = false;
+                    self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+                    self.unlock_again_batch(
+                        session,
+                        caller,
+                        intent,
+                        items,
+                        &confirm_retry_rows,
+                        LOCKED_UNDER_CARD,
+                    )
+                    .await?;
+                    self.asks.rebase();
+                    self.run_still_live_batch(session, caller, intent, items)?;
                 }
-            } else {
-                wipe_answer(&mut confirm_answer);
-                confirm_guard.armed = false;
-                self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+                Some(Err(error)) => {
+                    Self::audit_batch(
+                        session,
+                        caller,
+                        items,
+                        "approve",
+                        &format!("failed: {}", reason_class(&error)),
+                    );
+                    confirm_guard.armed = false;
+                    self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+                    let Some(sentence) = refusal_sentence(&error) else {
+                        return Err(VaultToolError::Vault(error));
+                    };
+                    self.unlock_again_batch(
+                        session,
+                        caller,
+                        intent,
+                        items,
+                        &confirm_retry_rows,
+                        sentence,
+                    )
+                    .await?;
+                    self.asks.rebase();
+                    self.run_still_live_batch(session, caller, intent, items)?;
+                }
             }
+        } else {
+            wipe_answer(&mut confirm_answer);
+            confirm_guard.armed = false;
+            self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
         }
-        Self::batch_approved(session, caller, items)
+        // **A destination the confirmation card never named is never run.**
+        // A lock during the confirmation's wait clears the reveal root; the
+        // refresh prepares a slot the card did not draw, so a lock or a
+        // moved destination fails the batch as locked before any action runs.
+        // Never hand `batch_approved` a dead slot.
+        if let Err(error) = Self::refresh_batch_slots(session, items) {
+            Self::audit_batch(session, caller, items, "approve", &audit_outcome(&error));
+            return Err(error);
+        }
+        if session.is_locked()
+            || items
+                .iter()
+                .zip(confirm_rows.iter())
+                .any(|(item, confirm)| item.draft.destination != confirm.destination)
+        {
+            Self::audit_batch(
+                session,
+                caller,
+                items,
+                "approve",
+                "failed: the session locked after the operation was approved; the door was lost",
+            );
+            return Err(VaultToolError::Locked);
+        }
+        Ok(())
     }
 
     /// Ask for the unlock material again on a failure card, until the session
@@ -3231,6 +3341,11 @@ fn audit_outcome(error: &VaultToolError) -> String {
         other => format!("failed: {other}"),
     }
 }
+
+/// The headline a destination confirmation card carries: a refreshed batch
+/// `get` slot landed somewhere the approved card did not name.
+const CONFIRM_DESTINATION_MOVED: &str =
+    "the reveal destination moved; approving runs the batch at the new destination";
 
 /// The failure card a refused master password re-parks: the person retypes
 /// it on the same dock.
