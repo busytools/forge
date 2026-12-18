@@ -1275,6 +1275,23 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     );
   });
 
+  /// **An open modal owns the keyboard**: a page failure under the file
+  /// prompt must not steal focus to the bar behind the dialog.
+  it('leaves the keyboard in an open modal dialog when the page fails', async () => {
+    await canvasBar('live');
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.tabIndex = -1;
+    document.body.appendChild(modal);
+    modal.focus();
+    flushSync();
+    expect(document.activeElement).toBe(modal);
+    surface.phase = 'failed';
+    flushSync();
+    expect(document.activeElement, 'the modal keeps the keyboard').toBe(modal);
+  });
+
   it('keeps the keyboard when the chord has no page to hand it to', async () => {
     const target = await canvasBar('failed');
     const bar = target.querySelector('.takeover-bar');

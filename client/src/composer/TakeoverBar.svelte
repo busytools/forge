@@ -309,6 +309,9 @@
     if (surface.phase !== 'failed') return;
     const bar = barEl;
     if (bar === null) return;
+    // **An open modal owns the keyboard**: a failure under the file prompt
+    // must not pull focus out of the dialog to the bar behind it.
+    if (document.querySelector('[aria-modal="true"]') !== null) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && bar.contains(active)) return;
     bar.focus({ preventScroll: true });
