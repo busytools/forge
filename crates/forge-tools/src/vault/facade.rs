@@ -671,8 +671,8 @@ impl ProdVaultFacade {
         let tool = prepared.tool;
         // Remember whether this card parked locked, and keep the draft
         // exactly as the person saw it: every retry card re-parks from this
-        // snapshot, never from the refilled draft, so a retry never shows
-        // decrypted metadata on a locked card.
+        // snapshot, never from the refilled draft, so a retry never shows a
+        // name or summary the unlock refilled.
         let parked_locked = session.is_locked();
         let parked_draft = prepared.draft.clone();
         let Some((id, receiver)) =
@@ -685,7 +685,7 @@ impl ProdVaultFacade {
                 prepared.draft.item_name.as_deref(),
                 prepared.draft.field.as_deref(),
                 "approve",
-                "failed: the session went away before the operation card was shown",
+                "failed: the session went away before the card was shown",
             );
             return Err(VaultToolError::Abandoned);
         };
@@ -1041,9 +1041,9 @@ impl ProdVaultFacade {
         }
     }
 
-    /// Rebuild a prepared call's card once an unlock has named the item and
-    /// made the item's facts readable: the same refill the single gate always
-    /// did, per action.
+    /// Fill a prepared action's draft once an unlock has named the item and
+    /// made its facts readable: the name and summary feed the audit line and
+    /// the tool or batch result, and no card is re-emitted.
     async fn refill_action(&self, session: &Arc<VaultSession>, prepared: &mut PreparedAction) {
         match &prepared.state {
             PreparedState::Get { id, fields, .. } => {
@@ -1236,8 +1236,8 @@ impl ProdVaultFacade {
         items: &mut [PreparedAction],
     ) -> Result<BatchApproval, VaultToolError> {
         // The as-parked rows: every retry card re-parks from this snapshot,
-        // never from the refilled item drafts, so a retry never shows
-        // decrypted metadata on a locked card.
+        // never from the refilled item drafts, so a retry never shows a name
+        // or summary the unlock refilled.
         let parked_rows: Vec<VaultBatchItem> =
             items.iter().map(|item| VaultBatchItem::from_draft(&item.draft)).collect();
         let draft = VaultBatchDraft::new(parked_rows.clone());
@@ -1250,7 +1250,7 @@ impl ProdVaultFacade {
                 caller,
                 items,
                 "approve",
-                "failed: the session went away before the operation card was shown",
+                "failed: the session went away before the card was shown",
             );
             return Err(VaultToolError::Abandoned);
         };
@@ -8130,7 +8130,7 @@ mod tests {
         );
 
         // The unlock runs the first read in one step and restamps the second
-        // card as an ordinary approve card; no operation card re-parks.
+        // card as an ordinary approve card; no further card re-parks.
         let restamped = loop {
             let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
                 .await
