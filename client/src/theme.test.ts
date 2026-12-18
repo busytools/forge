@@ -76,9 +76,6 @@ describe('the palette', () => {
       '--d',
       // The band's open clock, declared on the load rule rather than at root.
       '--arrive',
-      // The resting composer height, written inline on the session page
-      // rather than declared in the sheet.
-      '--composer-rest',
     ];
     // The stacks arrive beside the palette rather than inside it, from
     // `[client] font` through `fontStack`.

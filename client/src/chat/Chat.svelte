@@ -37,8 +37,8 @@
     turnSizesFor,
     type Place,
   } from './conversations';
-  import { composerRest } from '../composer/rest.svelte';
   import { pileExtent } from './pile-extent.svelte';
+  import { followBottom } from './follow-lift';
   import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
@@ -184,12 +184,26 @@
    */
   let viewport: HTMLElement | null = $state(null);
   /**
-   * The conversation box's height in pixels, as the scroll viewport measures
-   * it. Zero until the viewport attaches or reports; the follow lift stays
-   * unclamped while it is zero, so a column with no layout yet keeps the plain
-   * offset.
+   * The conversation viewport's height in pixels, as the scroll viewport
+   * measures it; `null` until the viewport attaches or its observer first
+   * reads. A measured zero is a real measurement (an in-flow queue pile can
+   * shrink the viewport to zero) and clamps the follow lift; only `null`
+   * means there is no measurement yet and keeps the plain offset.
    */
-  let viewHeight = $state(0);
+  let viewHeight = $state<number | null>(null);
+  /**
+   * The conversation box's (`.conv-body`) measured height and the band above
+   * the scroller (the box's 2px top inset plus any in-flow status lines), or
+   * `null` when no box ancestor is mounted (a bare Chat in a test). Their
+   * difference is the clear room the follow circle may occupy: a box that
+   * reports layout with a room under 63px (including a room collapsed to zero
+   * or negative by status lines) hides the circle rather than spilling over a
+   * status line or the session header; a box reporting no layout (height 0,
+   * jsdom) leaves it drawn.
+   */
+  let boxHeight = $state<number | null>(null);
+  let bandHeight = $state(0);
+  const roomHeight = $derived(boxHeight === null ? null : boxHeight - bandHeight);
   /**
    * The viewport's own top padding, read once where it is bound.
    *
@@ -217,8 +231,7 @@
   /**
    * The seat the held conversation belongs to, which the list's key and the
    * row-height stores (`rowSizes`, `rowHeights`) read instead of the `seat`
-   * prop. The composer reserve reads the prop on purpose, matching the page's
-   * `--composer-rest` attribute for the seat being shown.
+   * prop.
    *
    * **Not the prop itself**: a prop change renders the template before the
    * seat effect hands the arriving conversation over, so reading the prop
@@ -925,24 +938,44 @@
   /** The queue pile's height for this seat, which the follow circle clears. */
   const pileHeight = $derived(pileExtent.of(seat));
   /**
-   * Lifts the follow circle above a queue pile drawn in its band: the pile's
-   * top sits its own height above the composer's live box plus the 8px gap,
-   * and the circle keeps the 14px gap it uses above the composer. No pile
-   * drawn leaves the stylesheet's own `bottom` in charge.
+   * Lifts the follow circle above a queue pile drawn in flow above the
+   * composer: the pile's box sits its own height above the composer top plus
+   * the 8px gap, and the circle keeps the 14px gap it uses above the
+   * composer. No pile drawn leaves the stylesheet's own `bottom: 14px` in
+   * charge.
    *
-   * **Clamped to the conversation box once its height is measured**, so a pile
-   * deeper than the column cannot lift the circle past the box's top edge and
-   * over the session header: the clamp keeps the circle 14px under the box
-   * top, the same gap it keeps above the composer. The `Math.max(14, ...)`
-   * floor engages when the box is under 72px tall (the 44px circle plus the
-   * two 14px gaps), so the bottom offset never drops below the 14px bottom
-   * gap. An unmeasured box keeps the needed offset as before.
+   * **Clamped to the clear room below any status lines**, which is the
+   * shrunk scroller viewport (`viewHeight`) plus the pile and its 8px bottom
+   * margin, or the measured `.conv-body` height less the band above the
+   * scroller when the box is mounted: a pile deeper than the column cannot
+   * lift the circle past the conversation's top edge, over a status line or
+   * over the session header, keeping the circle 14px under that edge. The
+   * `Math.max(14, ...)` floor engages when the room is under 72px tall (the
+   * 44px circle plus the two 14px gaps), so the bottom offset never drops
+   * below the 14px bottom gap. A measured zero viewport still clamps; an
+   * unmeasured one (`viewHeight === null`, before the scroller attaches) keeps
+   * the plain offset.
    */
-  const followLift = $derived.by(() => {
-    if (pileHeight <= 0) return undefined;
-    const needed = composerRest.liveOf(seat) + 8 + pileHeight + 14;
-    if (viewHeight <= 0) return `bottom: ${needed}px`;
-    return `bottom: ${Math.max(14, Math.min(needed, viewHeight - 44 - 14))}px`;
+  const followLift = $derived(followBottom(pileHeight, viewHeight, roomHeight));
+  /** Whether a laid-out conversation box leaves a room too short to hold the
+   * 44px follow circle with its 14px foot gap and the badge's 5px overhang
+   * (including a room collapsed to zero or negative by status lines); the
+   * circle is not drawn there rather than landing over a status line or the
+   * session header. A box reporting no layout (height 0) does not hide it. */
+  const followHidden = $derived(
+    boxHeight !== null && boxHeight > 0 && roomHeight !== null && roomHeight < 63,
+  );
+  /** Whether the follow button holds keyboard focus, so hiding it (the room
+   * dropping below its minimum, or the button's own activation unmounting it)
+   * can hand focus back to the conversation instead of dropping it on the
+   * document body. */
+  let followFocused = $state(false);
+  $effect(() => {
+    if (!followFocused) return;
+    if (followHidden || !parked) {
+      followFocused = false;
+      viewport?.focus();
+    }
   });
 
   /** Stop the glide in flight, if any, without touching where it reached. */
@@ -1076,8 +1109,6 @@
   const rowSizes = $derived(turnSizesFor(connection, shownSeat));
   /** The seat's measured item heights by row key, for the list's cache seed. */
   const rowHeights = $derived(rowHeightsFor(connection, shownSeat));
-  /** The resting composer height per seat, which the scroller reserves. */
-  const reserve = $derived(composerRest.of(seat));
   /**
    * The cache seed for the current list mount, built once per list key.
    *
@@ -1259,7 +1290,14 @@
 
   function scrollViewport(node: HTMLElement): () => void {
     viewport = node;
+    // Programmatic focus target for the follow circle's handback: WebKit does
+    // not focus a plain scroll container, and -1 keeps this element out of
+    // the Tab sequence where the browser would otherwise make it a stop.
+    node.tabIndex = -1;
     viewHeight = node.clientHeight;
+    const holder = node.closest<HTMLElement>('.conv-body');
+    boxHeight = holder === null ? null : holder.clientHeight;
+    bandHeight = holder === null ? 0 : node.offsetTop;
     padTop = Number.parseFloat(getComputedStyle(node).paddingTop) || 0;
     // A token armed against a previous viewport must not eat this one's first event.
     pinEcho = null;
@@ -1389,6 +1427,9 @@
     const content = node.firstElementChild;
     const watcher = new ResizeObserver(() => {
       viewHeight = node.clientHeight;
+      const holder = node.closest<HTMLElement>('.conv-body');
+      boxHeight = holder === null ? null : holder.clientHeight;
+      bandHeight = holder === null ? 0 : node.offsetTop;
       // **A returning list has not measured when this first arrives**: the
       // delivery can report an estimate that fits while the drawn rows
       // overflow, and a re-arm here would carry the reader to the foot under
@@ -1428,6 +1469,7 @@
     });
     watcher.observe(node);
     if (content !== null) watcher.observe(content);
+    if (holder !== null) watcher.observe(holder);
     // **Rows enter here, once per key.** The observer is on the scroller
     // rather than on the newest turn's wrapper because the wrapper itself is
     // re-created with the list's window; a key already in `arrived` is a row
@@ -1501,7 +1543,9 @@
       // A glide aimed at the element that is going must not write into it.
       stopGlide();
       viewport = null;
-      viewHeight = 0;
+      viewHeight = null;
+      boxHeight = null;
+      bandHeight = 0;
     };
   }
 
@@ -2812,7 +2856,7 @@
   const follows = $derived(
     held.turns.length === 0
       ? null
-      : `${seat}:${held.turns.length}:${rowSizes.sizeOf(newest) ?? ''}:${reserve}`,
+      : `${seat}:${held.turns.length}:${rowSizes.sizeOf(newest) ?? ''}`,
   );
 
   /**
@@ -3084,18 +3128,15 @@
    *
    * **The element's own room, not the list's report of it.** What can lag
    * behind the browser is the content the list has measured, and a column
-   * whose room changed - the composer overlay's resting height moving the
-   * reserve - must pin on that change at once rather than wait for a
+   * whose room changed must pin on that change at once rather than wait for a
    * measurement nothing moved.
    *
-   * The column carries a bottom padding of the resting composer height, which
-   * the browser's scrollable end counts and the list's measured content does
-   * not: the term is the list's measured content plus that reserve, and
-   * `padTop` is the pane's top padding the same way.
+   * `padTop` is the pane's top padding, which the browser's scrollable end
+   * counts and the list's measured content does not.
    */
   function modelFoot(): number | null {
     if (list === null || viewport === null) return null;
-    return Math.max(0, list.getScrollSize() + reserve - viewport.clientHeight) + padTop;
+    return Math.max(0, list.getScrollSize() - viewport.clientHeight) + padTop;
   }
 
   /** The ask already answered, so a repeat of the same token is not acted on twice. */
@@ -4099,7 +4140,7 @@
        a reader parked with the follow still on has no other door, and the
        click is the whole way back - at the foot and following again, in one
        move. -->
-  {#if parked}
+  {#if parked && !followHidden}
     <button
       class="follow"
       type="button"
@@ -4110,6 +4151,8 @@
             badge === 1 ? 'turn' : 'turns'
           }`}
       style={followLift}
+      onfocus={() => (followFocused = true)}
+      onblur={() => (followFocused = false)}
       onclick={() => {
         // The press is a jump, so the finish the column was gliding to is not
         // the reader's: the write below takes the viewport at once.
