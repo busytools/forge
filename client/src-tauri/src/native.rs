@@ -7,7 +7,6 @@
 
 #[cfg(any(target_os = "android", test))]
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use forge_primitives::browser::{MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES};
@@ -31,11 +30,18 @@ struct PendingPicker {
     answer: tokio::sync::oneshot::Sender<Vec<BrowserFileWire>>,
 }
 
+/// The picker's one lock-protected state: the pending ask and whether a
+/// native panel is open for it.
+#[derive(Default)]
+struct PickerState {
+    pending: Option<PendingPicker>,
+    open: bool,
+}
+
 /// The one open picker panel, and the newest ask its answer belongs to.
 #[derive(Default)]
 pub struct Picker {
-    pending: Mutex<Option<PendingPicker>>,
-    open: AtomicBool,
+    state: Mutex<PickerState>,
 }
 
 impl Picker {
@@ -54,32 +60,55 @@ impl Picker {
             let _ = id;
             PendingPicker { answer: sender }
         };
-        let previous = self.pending.lock().unwrap_or_else(PoisonError::into_inner).replace(pending);
+        let (previous, opening) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let previous = state.pending.replace(pending);
+            let opening = !state.open;
+            state.open = true;
+            (previous, opening)
+        };
         if let Some(previous) = previous {
             let _ = previous.answer.send(Vec::new());
         }
-        let opening = !self.open.swap(true, Ordering::AcqRel);
         (receiver, opening)
     }
-}
 
-/// Take the pending ask, if one is waiting for an answer.
-fn take_pending(picker: &Picker) -> Option<PendingPicker> {
-    picker.pending.lock().unwrap_or_else(PoisonError::into_inner).take()
-}
+    /// Close the panel and take the ask it answers under one lock, so a
+    /// `begin` cannot interleave between the closed flag and the taken ask
+    /// and cross-deliver a selection. With `only` set, answers only the
+    /// pending ask whose id matches.
+    fn complete(&self, only: Option<u64>, files: Vec<BrowserFileWire>) -> bool {
+        let pending = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            #[cfg(any(test, all(target_os = "macos", feature = "look-driver")))]
+            if let Some(id) = only
+                && state.pending.as_ref().is_none_or(|entry| entry.id != id)
+            {
+                return false;
+            }
+            #[cfg(not(any(test, all(target_os = "macos", feature = "look-driver"))))]
+            let _ = only;
+            state.open = false;
+            state.pending.take()
+        };
+        if let Some(pending) = pending {
+            let _ = pending.answer.send(files);
+        }
+        true
+    }
 
-/// Answer one taken pending ask, if there was one.
-fn finish_pending(pending: Option<PendingPicker>, files: Vec<BrowserFileWire>) {
-    if let Some(pending) = pending {
-        let _ = pending.answer.send(files);
+    /// Whether the pending ask is the one `id` names.
+    #[cfg(any(test, all(target_os = "macos", feature = "look-driver")))]
+    fn pending_matches(&self, id: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.pending.as_ref().is_some_and(|entry| entry.id == id)
     }
 }
 
 /// Answer the pending ask with `files`, as the dialog task's end does.
 #[cfg(test)]
 fn answer_pending(picker: &Picker, files: Vec<BrowserFileWire>) {
-    picker.open.store(false, Ordering::Release);
-    finish_pending(take_pending(picker), files);
+    picker.complete(None, files);
 }
 
 /// Open the native picker for one dialog id and answer with the chosen
@@ -116,13 +145,11 @@ pub async fn client_pick_files(
                 });
                 rx.await.ok().flatten()
             };
-            picker.open.store(false, Ordering::Release);
-            let pending = take_pending(&picker);
             let files = match chosen {
                 Some(paths) => read_picked_files(&app, paths).unwrap_or_default(),
                 None => Vec::new(),
             };
-            finish_pending(pending, files);
+            picker.complete(None, files);
         });
     }
     Ok(receiver.await.unwrap_or_default())
@@ -294,18 +321,13 @@ pub(crate) fn resolve_picker<R: tauri::Runtime>(
     use tauri::Manager as _;
 
     let picker = app.try_state::<Arc<Picker>>().ok_or_else(|| "the picker is not up".to_owned())?;
-    let pending = {
-        let mut held = picker.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        match held.as_ref() {
-            Some(entry) if entry.id == id => held.take(),
-            _ => None,
-        }
-    };
-    let Some(pending) = pending else {
+    if !picker.pending_matches(id) {
         return Err(format!("no pending picker names {id}"));
-    };
+    }
     let files = read_picked_files(app, paths).unwrap_or_default();
-    let _ = pending.answer.send(files);
+    if !picker.complete(Some(id), files) {
+        return Err(format!("no pending picker names {id}"));
+    }
     Ok(())
 }
 
@@ -673,6 +695,79 @@ mod tests {
             vec![BrowserFileWire { name: "cv.pdf".to_owned(), data: "aGVsbG8=".to_owned() }];
         answer_pending(&picker, files.clone());
         assert_eq!(latest.await.expect("the newest ask answers"), files);
+    }
+
+    /// **A finish racing a new ask cannot cross-deliver selections**: the
+    /// panel's answer goes to the ask it belongs to, never to an ask a
+    /// concurrent begin has just installed under a still-open panel, and the
+    /// opened state agrees with which ask took the answer.
+    #[test]
+    fn a_finish_racing_a_begin_never_cross_delivers() {
+        use std::sync::Barrier;
+
+        for _ in 0..500 {
+            let picker = Arc::new(Picker::new());
+            let (first, opening) = picker.begin(1);
+            assert!(opening, "the first ask opens the panel");
+            let files =
+                vec![BrowserFileWire { name: "cv.pdf".to_owned(), data: "aGVsbG8=".to_owned() }];
+            let barrier = Arc::new(Barrier::new(2));
+            let finish_picker = Arc::clone(&picker);
+            let finish_barrier = Arc::clone(&barrier);
+            let finish_files = files.clone();
+            let finish = std::thread::spawn(move || {
+                finish_barrier.wait();
+                answer_pending(&finish_picker, finish_files);
+            });
+            let begin_picker = Arc::clone(&picker);
+            let begin_barrier = Arc::clone(&barrier);
+            let begin = std::thread::spawn(move || {
+                begin_barrier.wait();
+                begin_picker.begin(2)
+            });
+            finish.join().expect("the finishing thread joins");
+            let (mut second, opening_second) = begin.join().expect("the beginning thread joins");
+            if opening_second {
+                assert_eq!(
+                    first.blocking_recv().expect("the first ask answers"),
+                    files,
+                    "a finish before the next ask answered the ask that held the panel",
+                );
+                assert!(
+                    matches!(
+                        second.try_recv(),
+                        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                    ),
+                    "the next ask opened its own panel, so the finished panel did not answer it",
+                );
+            } else {
+                assert_eq!(
+                    first.blocking_recv().expect("the first ask answers"),
+                    Vec::<BrowserFileWire>::new(),
+                    "the superseded ask answers empty",
+                );
+                assert_eq!(
+                    second.blocking_recv().expect("the newest ask answers"),
+                    files,
+                    "the open panel answers the newest ask with its selection",
+                );
+            }
+        }
+    }
+
+    /// **The look driver's pick closes the panel**: the next ask opens a
+    /// panel of its own rather than believing one is still open.
+    #[test]
+    fn resolve_picker_leaves_the_panel_closed_for_the_next_ask() {
+        let app = mock_app();
+        let picker = Arc::new(Picker::new());
+        tauri::Manager::manage(&app, Arc::clone(&picker));
+        let (receiver, opening) = picker.begin(3);
+        assert!(opening, "the first ask opens the panel");
+        resolve_picker(&app, 3, Vec::new()).expect("the matching pending ask is answered");
+        assert_eq!(receiver.blocking_recv().expect("answers"), Vec::<BrowserFileWire>::new());
+        let (_next, opening) = picker.begin(4);
+        assert!(opening, "the closed panel lets the next ask open one");
     }
 
     /// **The look driver's pick resolves the matching pending ask and
