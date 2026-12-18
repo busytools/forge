@@ -349,6 +349,28 @@ describe('the queue pile', () => {
     );
   });
 
+  it('scrolls a tall stack of ending lines inside the capped pile', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    for (const id of ['r1', 'r2', 'r3']) {
+      echoes.post(seat, id, `refused ${id}`, false, echoes.mint());
+    }
+    for (const id of ['r1', 'r2', 'r3']) echoes.refuse(seat, id, 'the socket closed');
+    draw([], connection);
+
+    const ends = host.querySelector('.qends');
+    expect(ends, 'the endings sit in their own scroll region').not.toBeNull();
+    expect(ends?.querySelectorAll('.ended'), 'every ending draws').toHaveLength(3);
+    expect(
+      ends?.querySelectorAll('.retry'),
+      'every refused ending keeps its retry control',
+    ).toHaveLength(3);
+    const rule = /\.qends\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(rule, 'the endings region scrolls inside the cap').toContain('overflow-y: auto');
+    expect(rule, 'the endings region can shrink inside the pile').toContain('min-height: 0');
+    expect(rule, 'the endings region takes the pile remainder').toContain('flex: 0 1 auto');
+  });
+
   it('parks the card list at its foot as the walk moves so the face card stays visible', () => {
     const { connection } = recording();
     draw(rows('oldest', 'middle', 'newest', 'fourth'), connection);

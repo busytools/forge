@@ -476,28 +476,36 @@
         {/each}
       </div>
     </div>
-    {#each refused as ending, at (`refused-${at}`)}
-      <!-- **A retry needs words to send.** A refused image-only press has
-           none, and a button whose handler returns at once reads as broken;
-           the line alone says what happened. -->
-      {#if retryable(ending.source) && ending.text !== ''}
-        <div class="ended">
-          {endingLine(ending, endingWords)}
-          <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
-            retry
-          </button>
-        </div>
-      {:else}
-        <div class="ended">{endingLine(ending, endingWords)}</div>
-      {/if}
-    {/each}
-    {#if line !== null}
-      <div class="ended">
-        {line}
-        {#if ended !== null && retryable(ended.source) && ended.text !== ''}
-          <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
-            retry
-          </button>
+    {#if refused.length > 0 || line !== null}
+      <div class="qends">
+        {#each refused as ending, at (`refused-${at}`)}
+          <!-- **A retry needs words to send.** A refused image-only press has
+               none, and a button whose handler returns at once reads as broken;
+               the line alone says what happened. -->
+          {#if retryable(ending.source) && ending.text !== ''}
+            <div class="ended">
+              {endingLine(ending, endingWords)}
+              <button
+                class="retry"
+                type="button"
+                onclick={() => retry(ending.text, ending.source)}
+              >
+                retry
+              </button>
+            </div>
+          {:else}
+            <div class="ended">{endingLine(ending, endingWords)}</div>
+          {/if}
+        {/each}
+        {#if line !== null}
+          <div class="ended">
+            {line}
+            {#if ended !== null && retryable(ended.source) && ended.text !== ''}
+              <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
+                retry
+              </button>
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
@@ -508,29 +516,31 @@
        delivered. It rides the same in-flow pile so the conversation viewport
        shrinks as it appears and restores as it leaves. -->
   <div class="pile endings" bind:this={pileRoot}>
-    {#each refused as ending, at (`refused-${at}`)}
-      <!-- A retry needs words to send, here as on the drawn pile above. -->
-      {#if retryable(ending.source) && ending.text !== ''}
-        <div class="ended">
-          {endingLine(ending, endingWords)}
-          <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
-            retry
-          </button>
-        </div>
-      {:else}
-        <div class="ended">{endingLine(ending, endingWords)}</div>
-      {/if}
-    {/each}
-    {#if line !== null}
-      <div class="ended">
-        {line}
-        {#if ended !== null && retryable(ended.source) && ended.text !== ''}
-          <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
-            retry
-          </button>
+    <div class="qends">
+      {#each refused as ending, at (`refused-${at}`)}
+        <!-- A retry needs words to send, here as on the drawn pile above. -->
+        {#if retryable(ending.source) && ending.text !== ''}
+          <div class="ended">
+            {endingLine(ending, endingWords)}
+            <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
+              retry
+            </button>
+          </div>
+        {:else}
+          <div class="ended">{endingLine(ending, endingWords)}</div>
         {/if}
-      </div>
-    {/if}
+      {/each}
+      {#if line !== null}
+        <div class="ended">
+          {line}
+          {#if ended !== null && retryable(ended.source) && ended.text !== ''}
+            <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
+              retry
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
   </div>
 {/if}
 
@@ -539,13 +549,25 @@
      list: it takes its rendered height, so the conversation viewport shrinks
      as it appears and restores as it leaves. A pile taller than half the
      conversation box is capped there (`max-height: 50%` resolves against
-     `.conv-body`) and its `.qlist` scrolls the cards internally while the
-     `queued N` header stays visible. Its 8px right margin keeps the gutter
-     clear and its 8px bottom margin is the gap above the composer. It paints
-     above the follow circle (z-index 7 over 6) so a deep clamped pile covers
-     it; the composer's own stacking context (z-index 7) paints above both. */
+     `.conv-body`); its `.qlist` scrolls the cards internally while the
+     `queued N` header stays visible, and its `.qends` scrolls the ending
+     lines and their retry controls, so nothing is clipped by the cap. Its 8px
+     right margin keeps the gutter clear and its 8px bottom margin is the gap
+     above the composer. It paints above the follow circle (z-index 7 over 6)
+     so a deep clamped pile covers it; the composer's own stacking context
+     (z-index 7) paints above both. */
   .qlist {
     outline: none;
+    overflow-y: auto;
+    min-height: 0;
+    flex: 0 1 auto;
+  }
+  /* The ending lines (refused sends and the queue-ended line) scroll inside
+     the capped pile the same way the cards do, so a tall stack of endings
+     never loses its lower lines or their retry controls. */
+  .qends {
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
     min-height: 0;
     flex: 0 1 auto;
