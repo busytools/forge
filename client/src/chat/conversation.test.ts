@@ -14239,6 +14239,115 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
+  it('walks the adopted floor cursor on return after a hidden empty newest tail', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const keys = turnRange(0, 24).map((row) => row.key);
+    server.send(page(turnRange(0, 24), null));
+    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+    chat.leaving();
+    server.send(page([], '1'));
+    const held = get(chat.value);
+    expect(
+      held.turns.map((row) => row.key),
+      'precondition: the hidden empty tail keeps the rows',
+    ).toEqual(keys);
+    expect(held.cursor, 'the hidden empty tail adopts its floor cursor').toBe('1');
+    expect(server.more(), 'a hidden seat asks nothing for the empty tail').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+
+    chat.showing();
+    expect(server.more(), 'the return walks the adopted floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    server.send(page(turnRange(5, 24), '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the below-floor page lands in the held order',
+    ).toEqual(keys);
+    expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
+    stop();
+  });
+
+  it('keeps the adopted-floor placement when a dropped socket clears the ask', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const keys = turnRange(0, 24).map((row) => row.key);
+    server.send(page(turnRange(0, 24), null));
+    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+    server.send(page([], '1'));
+    expect(server.more(), 'precondition: the empty tail walks its floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+
+    server.reach('closed');
+    server.reach('open');
+    expect(server.more().at(-1), 'the reconnect asks the newest page').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+      turns: MORE_TURNS,
+    });
+    server.send(page([], '1'));
+    expect(get(chat.value).cursor, 'the empty tail keeps the adopted floor cursor').toBe('1');
+
+    expect(chat.older(), 'the reader pulls the page below the floor').toBe(true);
+    server.send(page(turnRange(5, 24), '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the below-floor page lands in the held order after the drop',
+    ).toEqual(keys);
+    expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
+    stop();
+  });
+
+  it('keeps the adopted-floor retry on the floor cursor after a refusal', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      const keys = turnRange(0, 24).map((row) => row.key);
+      server.send(page(turnRange(0, 24), null));
+      expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+      server.send(page([], '1'));
+      expect(server.more(), 'precondition: the empty tail walks its floor cursor').toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      ]);
+
+      server.refuse(
+        'more',
+        'the conversation is not held yet; asking again may find it',
+        ORCHESTRATOR,
+      );
+      vi.advanceTimersByTime(2_000);
+      expect(server.more().at(-1), 'the retry walks the adopted floor cursor').toEqual({
+        kind: 'more',
+        conversation: ORCHESTRATOR,
+        before: '1',
+        turns: MORE_TURNS,
+      });
+      server.send(page(turnRange(5, 24), '2'));
+      const landed = get(chat.value);
+      expect(
+        landed.turns.map((row) => row.key),
+        'the below-floor page lands in the held order after the refusal',
+      ).toEqual(keys);
+      expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps a refused below-floor retry on the floor cursor after a rows window dropped inside its beat', () => {
     vi.useFakeTimers();
     try {
