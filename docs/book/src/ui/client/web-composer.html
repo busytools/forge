@@ -504,9 +504,11 @@
      (z-index 6) and below the composer's own stacking context; while a pile
      or ending line is drawn the 44px follow circle lifts above the pile's
      extent - the pile's own height plus its 8px bottom margin plus the
-     circle's 14px clearance - clamped 14px inside the conversation box top
-     (the 72px rule). Once a short box clamps it, the pile can cover the
-     circle since the pile paints over it. */
+     circle's 14px clearance - clamped 14px inside the conversation box top:
+     when the pile's top reaches the top 72px of the box (the 44px circle plus
+     two 14px gaps) the circle sits 14px under the box top, or 14px above the
+     foot for a box under 72px tall. Once a short box clamps it, the pile can
+     cover the circle since the pile paints over it. */
   .queue-pile { position: relative; flex: 0 1 auto; min-height: 0;
     max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
     gap: 4px; z-index: 7; margin: 0 8px 8px 0; }

@@ -32,8 +32,11 @@ bottom margin, capped at half the conversation box with its card list
 scrolling internally (the queue page draws that). While
 a pile or ending line is drawn the 44px follow circle lifts above the
 pile's extent - the pile's height plus the 8px bottom margin plus the 14px
-clearance - clamped 14px inside the conversation box top (the 72px rule);
-the pile paints over the circle (z-index 7 over 6), so a short clamped box
+clearance - clamped 14px inside the conversation box top: when the pile's
+top reaches the top 72px of the box (the 44px circle plus two 14px gaps) the
+circle sits 14px under the box top, or 14px above the foot for a box under
+72px tall; the pile paints over the circle (z-index 7 over 6), so a short
+clamped box
 lets the pile cover it. So composer chrome moves the conversation's viewport: at the bottom the
 column follows the foot, and scrolled up it stays on its row.
 
