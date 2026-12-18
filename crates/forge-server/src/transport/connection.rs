@@ -192,6 +192,9 @@ struct Watching {
     /// How many encodes are in flight per subject. A push and a subscribe
     /// read may overlap on one seat; the last one out replays the capture.
     encode_depth: HashMap<Subject, u32>,
+    /// The read generation owning each in-flight encode of a subject, so an
+    /// answer or a release ends only its own encode and never another's.
+    encode_owners: HashMap<Subject, Vec<u64>>,
     /// Subscribe entries admitted once each that cannot answer yet.
     pending: Vec<Pending>,
     /// Whole-record pushes owed per watched seat.
@@ -340,10 +343,12 @@ impl Watching {
         version
     }
 
-    /// Begin holding `subject`'s frames and deltas behind an encode.
-    fn begin_encode(&mut self, subject: &Subject) {
+    /// Begin holding `subject`'s frames and deltas behind an encode owned by
+    /// `generation`.
+    fn begin_encode(&mut self, subject: &Subject, generation: u64) {
         let depth = self.encode_depth.entry(subject.clone()).or_insert(0);
         *depth = depth.saturating_add(1);
+        self.encode_owners.entry(subject.clone()).or_default().push(generation);
         self.reading.insert(subject.clone());
         self.captures.entry(subject.clone()).or_default();
     }
@@ -351,17 +356,25 @@ impl Watching {
     /// End one encode for `subject`, handing back what was held once the last
     /// overlapping encode ends. **A patch must never overtake the read of the
     /// same subject**, so `reading` stays set until the depth reaches zero.
-    fn end_encode(&mut self, subject: &Subject) -> Capture {
+    /// **Only the generation that owns an encode can end it**: a release of a
+    /// different owner's wait leaves the encode and its capture untouched.
+    fn end_encode(&mut self, subject: &Subject, generation: u64) -> Option<Capture> {
+        let owners = self.encode_owners.get_mut(subject)?;
+        let at = owners.iter().position(|owner| *owner == generation)?;
+        owners.remove(at);
+        if owners.is_empty() {
+            self.encode_owners.remove(subject);
+        }
         let remaining = self.encode_depth.get_mut(subject).map_or(0, |depth| {
             *depth = depth.saturating_sub(1);
             *depth
         });
         if remaining > 0 {
-            return Capture::default();
+            return Some(Capture::default());
         }
         self.encode_depth.remove(subject);
         self.reading.remove(subject);
-        self.captures.remove(subject).unwrap_or_default()
+        Some(self.captures.remove(subject).unwrap_or_default())
     }
 
     /// The subject whose capture should hold `update`: a seat's capture wins
@@ -2645,7 +2658,7 @@ fn start_push(
         },
         push_record(encode_state, encode_subject, encode_slot, deadline),
     );
-    watching.begin_encode(subject);
+    watching.begin_encode(subject, generation);
     if let Some(push) = watching.pushes.get_mut(slot) {
         push.inflight = Some(generation);
         push.task = Some(task);
@@ -2662,7 +2675,9 @@ fn prune_push(watching: &mut Watching, slot: &SessionSlot) {
         if let Some(task) = &push.task {
             task.abort();
         }
-        watching.end_encode(&Subject::Session(slot.clone()));
+        if let Some(generation) = push.inflight {
+            let _ = watching.end_encode(&Subject::Session(slot.clone()), generation);
+        }
     }
 }
 
@@ -2709,14 +2724,16 @@ where
         // **The in-flight record answers a superseded occupant.** Abort its
         // task, drop its answer by generation, and hand back what it held so
         // this seal crosses ahead of the record that answers it.
-        if let Some(push) = watching.pushes.get_mut(slot) {
+        let aborted = watching.pushes.get_mut(slot).and_then(|push| {
             if let Some(task) = push.task.take() {
                 task.abort();
             }
-            push.inflight = None;
             push.occupant = Some(occupant.clone());
-        }
-        let capture = watching.end_encode(&subject);
+            push.inflight.take()
+        });
+        let capture = aborted
+            .and_then(|generation| watching.end_encode(&subject, generation))
+            .unwrap_or_default();
         deliver_capture(socket, state, watching, held, seal_pending, settles, reads, capture, true)
             .await?;
         start_push(watching, state, reads, &subject);
@@ -4343,7 +4360,7 @@ where
         return Ok(());
     }
     let generation = reads.next_read();
-    watching.begin_encode(&subject);
+    watching.begin_encode(&subject, generation);
     let encode_state = Arc::clone(state);
     let encode_subject = subject.clone();
     let task = spawn_read_within(
@@ -4460,7 +4477,7 @@ where
         PendingState::Settling { deadline, .. } => Some(*deadline),
         PendingState::Sessionless => None,
     });
-    let capture = watching.end_encode(&done.subject);
+    let capture = watching.end_encode(&done.subject, done.generation).unwrap_or_default();
     match done.outcome {
         Ok((data, timings)) => {
             if let Some(at) = pending_at {
@@ -4713,7 +4730,7 @@ where
     }
     let subject = Subject::Session(done.seat.clone());
     // The encode is over however it ended.
-    let capture = watching.end_encode(&subject);
+    let capture = watching.end_encode(&subject, done.generation).unwrap_or_default();
     match done.outcome {
         Ok((data, _timings)) => {
             let encoded = data
@@ -5440,8 +5457,8 @@ where
             // lands before its answer is deferred behind the answer
             // (`mark_patches` walks this set) rather than patched against
             // the base the answer is about to replace.
-            watching.begin_encode(&what);
             let generation = reads.next_read();
+            watching.begin_encode(&what, generation);
             let state = Arc::clone(state);
             let encode_subject = what.clone();
             let task = spawn_read(
@@ -6185,13 +6202,16 @@ where
             if let Some(at) = watching.pending.iter().position(|pending| pending.subject == what) {
                 let pending = watching.pending.remove(at);
                 let answered = matches!(pending.state, PendingState::Sessionless);
-                // A sessionless watch holds no capture; a settling re-read in
-                // flight held the seat's frames behind a capture.
-                let capture = if matches!(pending.state, PendingState::Settling { .. }) {
-                    watching.end_encode(&what)
-                } else {
-                    Capture::default()
+                // A sessionless or waiter-state pending owns no encode; only a
+                // settling re-read in flight holds the seat's frames behind a
+                // capture, and only that generation's encode may be ended.
+                let owned = match pending.state {
+                    PendingState::Settling { inflight: Some(generation), .. } => Some(generation),
+                    _ => None,
                 };
+                let capture = owned
+                    .and_then(|generation| watching.end_encode(&what, generation))
+                    .unwrap_or_default();
                 release_admitted(watching, holds, &what);
                 if let Subject::Session(slot) = &what {
                     prune_push(watching, slot);
@@ -6249,7 +6269,8 @@ where
             if reads.one.as_ref().is_some_and(|read| read.subject == what) {
                 let released_session = matches!(what, Subject::Session(_));
                 let Some(read) = reads.one.take() else { return Ok(()) };
-                let capture = watching.end_encode(&what);
+                let capture =
+                    watching.end_encode(&what, read.generation).unwrap_or_default();
                 release_admitted(watching, holds, &what);
                 if let Subject::Session(slot) = &what {
                     prune_push(watching, slot);
@@ -14888,6 +14909,280 @@ mod tests {
                 Some(occupant),
                 "the push carries the occupant both seals named",
             );
+        }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **Releasing a waiter-state pending subscribe does not steal another
+    /// encode's capture.** The duplicate subscribe's read stays captured and
+    /// replays after its snapshot, not live while it is still encoding.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_release_keeps_another_encodes_capture() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        let seat = orchestrator();
+        let occupant = "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45";
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        let seal = connected_seal(&seat, occupant, vec![a_said_row("u1", "hello")]);
+        fleet.emit(seal.clone());
+        fleet.emit(a_chat_update(&seat, a_said_row("u2", "after the seal")));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        // The first subscribe fails UnsettledCopy and becomes a waiter-state
+        // pending (no encode owned).
+        advance_and_settle(wire::CATCH_UP_WAIT + wire::SEAL_WAIT + Duration::from_millis(10)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Error { .. } | ServerMessage::Snapshot { .. }
+            )),
+            "precondition: the first subscribe is waiting on its copy",
+        );
+
+        // A duplicate subscribe begins its own encode and parks at the read
+        // hold; a frame landing now is held by that encode.
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the second subscribe goes");
+        hold.entered.notified().await;
+        fleet.emit(a_chat_update(&seat, a_said_row("held-by-second", "held by second")));
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+
+        // Releasing the waiter-state pending must leave the second encode's
+        // capture alone. The released ask answers, then the copy becomes
+        // current so the second read answers its snapshot and replays the
+        // held frame after it.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe {
+                    what: Subject::Session(seat.clone()),
+                })
+                .expect("the unsubscribe encodes")
+                .into(),
+            ))
+            .expect("the unsubscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Error { what, ask: Some(1), .. } if what == "subscribe"
+                ))
+            },
+            "the released pending answered",
+        )
+        .await;
+        state.conversations.apply_at(&seal, Some(1), Some(1));
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        state.conversations.consumed(&seat, want);
+        hold.release.add_permits(1);
+        until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                let snapshot = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot { subject: Subject::Session(slot), ask: Some(2), .. }
+                        if slot == &seat
+                ));
+                let held = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "held-by-second"))
+                ));
+                snapshot && held
+            },
+            "the duplicate subscribe answered and replayed its capture",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let snapshot_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot { subject: Subject::Session(slot), ask: Some(2), .. }
+                        if slot == &seat
+                ))
+                .expect("the snapshot crossed");
+            let held_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "held-by-second"))
+                ))
+                .expect("the held frame crossed");
+            assert!(
+                snapshot_at < held_at,
+                "the held frame replays after the snapshot, not ahead of it",
+            );
+        }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **Releasing a settling pending behind a push encode keeps the push's
+    /// capture and order.** The push still crosses before the frame it held.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_release_keeps_a_push_encodes_capture_and_order() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        let seat = orchestrator();
+        let occupant = "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45";
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        // The replacement seal starts a push encode parked at the read hold.
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        let seal = connected_seal(&seat, occupant, vec![a_said_row("u1", "hello")]);
+        fleet.emit(seal.clone());
+        hold.entered.notified().await;
+        // A frame landing while the push encodes is held by its capture.
+        fleet.emit(a_chat_update(
+            &seat,
+            a_said_row("held-behind-push", "captured during push"),
+        ));
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+
+        // A duplicate subscribe's read fails UnsettledCopy and waits as a
+        // waiter-state pending (no encode owned) while the push still runs.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the duplicate subscribe goes");
+        advance_and_settle(wire::CATCH_UP_WAIT + wire::SEAL_WAIT + Duration::from_millis(10)).await;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+
+        // Releasing the waiter-state pending must not end the push's encode.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe {
+                    what: Subject::Session(seat.clone()),
+                })
+                .expect("the unsubscribe encodes")
+                .into(),
+            ))
+            .expect("the unsubscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Error { what, ask: Some(2), .. } if what == "subscribe"
+                ))
+            },
+            "the settled waiter was released",
+        )
+        .await;
+        // The held copy becomes current so the push's encode can finish once
+        // its read hold is released.
+        state.conversations.apply_at(&seal, Some(1), Some(1));
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        state.conversations.consumed(&seat, want);
+        hold.release.add_permits(4);
+        until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                let push = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        push: Some(SnapshotPush::Replacement),
+                        ..
+                    } if slot == &seat
+                ));
+                let held = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "held-behind-push"))
+                ));
+                push && held
+            },
+            "the push and its captured frame crossed",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let seal_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::Connected { key, .. } if key == &seat)
+                ))
+                .expect("the trigger seal crossed");
+            let push_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        push: Some(SnapshotPush::Replacement),
+                        ..
+                    } if slot == &seat
+                ))
+                .expect("the push crossed");
+            let held_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "held-behind-push"))
+                ))
+                .expect("the captured frame crossed");
+            assert!(seal_at < push_at, "the seal crosses before the push");
+            assert!(push_at < held_at, "the captured frame waits behind the push");
         }
         drop(to_server);
         let _ = driven.await;
