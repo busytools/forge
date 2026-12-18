@@ -382,7 +382,7 @@
       ...vaultAsk.request,
       id: 'vault-2',
       tool: 'vault__update',
-      summary: "change the login for 'bank'",
+      summary: "change password on 'cipher-id'",
       item_name: null,
       field: null,
       masked_diff: 'password: ********',

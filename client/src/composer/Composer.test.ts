@@ -8658,6 +8658,10 @@ describe('the dock', () => {
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
     });
 
+    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
+    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
+    expect(drawn(), 'only the id the core named').toContain('cipher-id');
+
     const twoFactor = [...document.querySelectorAll<HTMLInputElement>('.dock .unlock input')][1];
     if (twoFactor === undefined) throw new Error('the locked card drew no 2FA field');
     twoFactor.dispatchEvent(
@@ -8974,6 +8978,10 @@ describe('the dock', () => {
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
     });
 
+    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
+    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
+    expect(drawn(), 'only the id the core named').toContain('cipher-id');
+
     const password = document.querySelector('.dock input[type="password"]');
     if (!(password instanceof HTMLInputElement)) {
       throw new Error('the locked card drew no masked password field');
@@ -9151,6 +9159,10 @@ describe('the dock', () => {
     const harness = open({
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
     });
+
+    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
+    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
+    expect(drawn(), 'only the id the core named').toContain('cipher-id');
 
     const password = document.querySelector('.dock input[type="password"]');
     if (!(password instanceof HTMLInputElement)) {
