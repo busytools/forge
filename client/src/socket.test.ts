@@ -14,6 +14,7 @@ import { noteAsk } from './ask-ledger';
 import { pendingAsksFor } from './ask-ledger.testing';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
+  browserAudioFrame,
   connect,
   DIAL_BOUND_MS,
   inflate,
@@ -3109,6 +3110,54 @@ describe('the browser viewer', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('the browser audio packet decode', () => {
+  /** One packet's bytes, starting at `at` in its own buffer. */
+  function packetAt(samples: number[], at: number): Uint8Array {
+    const backing = new ArrayBuffer(at + 14 + samples.length * 2);
+    const bytes = new Uint8Array(backing, at);
+    const view = new DataView(backing, at);
+    view.setUint8(0, 2);
+    view.setUint16(1, 5, true);
+    view.setUint16(3, 2, true);
+    view.setUint32(5, 7, true);
+    view.setUint32(9, 48000, true);
+    view.setUint8(13, 2);
+    samples.forEach((sample, index) => view.setInt16(14 + index * 2, sample, true));
+    return bytes;
+  }
+
+  /**
+   * **An aligned payload is a view over the packet's own buffer.** The header
+   * is 14 bytes over the wire's ArrayBuffer, so the normal case reads the
+   * samples in place rather than copying them through DataView one at a time.
+   */
+  it('views an aligned payload over the packet buffer', () => {
+    const bytes = packetAt([0, 16384, -16384, 32767], 0);
+    const decoded = browserAudioFrame(bytes);
+    expect(decoded, 'the packet did not decode').not.toBeNull();
+    expect([...(decoded?.samples ?? [])]).toEqual([0, 16384, -16384, 32767]);
+    expect(decoded?.samples.buffer, 'the samples were copied off the wire buffer').toBe(
+      bytes.buffer,
+    );
+    expect(decoded?.samples.byteOffset).toBe(14);
+  });
+
+  /**
+   * **An unaligned slice still decodes**: a view whose sample payload is not
+   * two-byte aligned cannot be an Int16Array over the buffer, so the DataView
+   * fallback reads it sample by sample.
+   */
+  it('decodes an unaligned slice through the DataView fallback', () => {
+    const bytes = packetAt([0, 16384, -16384, 32767], 1);
+    const decoded = browserAudioFrame(bytes);
+    expect(decoded, 'the packet did not decode').not.toBeNull();
+    expect([...(decoded?.samples ?? [])]).toEqual([0, 16384, -16384, 32767]);
+    expect(decoded?.samples.buffer, 'the unaligned samples read the packet buffer').not.toBe(
+      bytes.buffer,
+    );
   });
 });
 

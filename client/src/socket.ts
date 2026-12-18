@@ -802,7 +802,7 @@ interface BrowserAudioPacket {
  * A short header, an invalid rate or channel count, or an empty packet is
  * `null`, so the caller reports it rather than dropping it silently.
  */
-function browserAudioFrame(bytes: Uint8Array): BrowserAudioPacket | null {
+export function browserAudioFrame(bytes: Uint8Array): BrowserAudioPacket | null {
   if (bytes.length < BROWSER_AUDIO_HEADER_BYTES || bytes[0] !== BROWSER_AUDIO_TAG) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const sampleRate = view.getUint32(9, true);
@@ -810,11 +810,19 @@ function browserAudioFrame(bytes: Uint8Array): BrowserAudioPacket | null {
   if (sampleRate <= 0 || channels <= 0) return null;
   const count = Math.floor((bytes.length - BROWSER_AUDIO_HEADER_BYTES) / 2);
   if (count <= 0) return null;
-  const samples = new Int16Array(count);
-  // Reading through the DataView handles a view that is not two-byte aligned
-  // and the wire's little-endian order on any host.
-  for (let at = 0; at < count; at += 1) {
-    samples[at] = view.getInt16(BROWSER_AUDIO_HEADER_BYTES + at * 2, true);
+  const start = bytes.byteOffset + BROWSER_AUDIO_HEADER_BYTES;
+  let samples: Int16Array;
+  if (start % 2 === 0) {
+    // The header is 14 bytes over the wire's ArrayBuffer, so a two-byte
+    // aligned payload is the normal case and reads in place as a view.
+    samples = new Int16Array(bytes.buffer, start, count);
+  } else {
+    // Reading through the DataView handles a slice that is not two-byte
+    // aligned and the wire's little-endian order on any host.
+    samples = new Int16Array(count);
+    for (let at = 0; at < count; at += 1) {
+      samples[at] = view.getInt16(BROWSER_AUDIO_HEADER_BYTES + at * 2, true);
+    }
   }
   return {
     profile: view.getUint16(1, true),
