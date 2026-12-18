@@ -155,50 +155,63 @@ secret value at all, so nothing the card draws can reveal one; a read answers wi
 a private temp file, and the value reaches that file only after an approval. One card covers
 one item read: `vault__get`'s `fields` list brings the password, the computed TOTP code and
 the notes under a single approval, each answered as its own path. A card parked while the
-session is locked carries what can be known without the keys - the item's id, the field or
-the masked diff, the reveal's destination, an attachment read's id and destination, an
-attachment put's local file name and size - and gains an existing item's name when the
-unlock re-parks it. A read's vault-side attachment name and size appear only when the
+session is locked carries only what can be known without the keys - the item's id, the field
+or the masked diff, the reveal's destination, an attachment read's id and destination, an
+attachment put's local file name and size, and a fill's tab origin - and draws no item name.
+The item's name and the summary built from it are decrypted after the unlock, for the result
+and the audit line only. A read's vault-side attachment name and size appear only when the
 session was already open as the call parked.
 
-**The unlock is the first of two phases.** Approving a locked card unlocks the shared session
-and nothing else: a fresh card comes back under a fresh id, now named with the item's
-decrypted name and carrying the fields and the destination, and its own `Approve` is what runs
-the operation. A decline or a send-back at either phase runs nothing, and a decline of the
-operation leaves the unlock the person gave standing. Where the device holds a biometric
-enrolment the locked card leads with the gesture - `Unlock with this device`, or `Unlock with
-the device password` where the gate's fallback is the password - with `use the Vaultwarden
-password` one link beneath it; the gesture is the first phase like any other unlock, and Enter
-runs it. **A refused gesture never settles the call**: the card stands, says the platform's
-own reason under the button, and the password it offers is still one click away. **A lock
-frame turns an open pre-unlock card back into the unlock card**: where the device holds an
-enrolment it offers the gesture again with the Vaultwarden password one link beneath, and
-otherwise it asks for the password. The frame is the only announcement the idle lock makes: a
-quiet session with no read in between has no frame yet, so its first approve can still answer
-Locked, and an agent retry parks the call as the unlock card. An operation card the frame
+**Approving a locked card unlocks the shared session and runs the operation in one step.**
+The answer carries the unlock material - the master password and its optional 2FA code, or
+the refresh token and user key a device gesture released - and the blocked call waits for that
+one answer; when the unlock succeeds the operation runs directly, with no second card. The
+locked card carries only key-free facts (the item id, field, masked diff, destination,
+attachment local name and size, and a fill's tab origin), and the item's name and summary are
+decrypted after the unlock only for the result and the audit line (a fill's summary then also
+carries the item's URI origins). A fill's origin check runs
+after the unlock before typing: a mismatch refuses with `the tab is on X but the item's URI is
+Y; nothing was typed`, types nothing, leaves the session unlocked and draws no card. Where the
+device holds a biometric enrolment the locked card leads with the gesture - `Unlock and
+approve with this device`, or `Unlock and approve with the device password` where the gate's
+fallback is the password - with `use the Vaultwarden password` one link beneath it; the
+helper line under the unlock block reads `Unlocking approves and runs this call.` and Enter
+runs the gesture, its hint reading `Enter unlocks and approves with this device` (or `the
+device password` on that fallback). **A refused gesture never settles the call**: the card
+stands, says the platform's own reason under the button, and the password it offers is still
+one click away. **A lock frame turns a waiting card into the unlock card**: where the device
+holds an enrolment it offers the gesture again with the Vaultwarden password one link beneath,
+and otherwise it asks for the password. The frame is the only announcement the idle lock
+makes: a quiet session with no read in between has no frame yet, so its first approve can
+still answer Locked, and an agent retry parks the call as the unlock card. A card the frame
 reaches draws the unlock fields too; an approval carrying unlock material opens the session
-in place and runs the operation, while an approval carrying none comes back as the failure
-card below, because the operation's own approval already landed. Without an enrolment, or where the
-platform has no gate, the card is the password one: a masked master-password field and an
-optional 2FA code, with `Approve` unavailable until the password is entered, because the
-approval is what performs the unlock. Its verbs are `Approve`, `Send back with a note` and
-`Decline` - the gesture taking the Approve's place where it leads - and the send-back opens
-the same words field a held post's does. **The card stands until the core's own read takes
-it.** A press does not stand the vault card down: it stays, says the answer is on its way,
-and only the seat's pending read dropping the ask takes it away, so a press whose frame never
-crossed leaves the parked call on screen. A refusal, or a press that could not send, says why
-on the card and the verbs answer again.
+in place and runs the operation, while an approval carrying none on a card parked unlocked
+re-parks the failure card below, because the card's approval of the operation already landed;
+on a card parked locked, an approval carrying none answers locked and runs nothing. Without
+an enrolment, or where the platform has no gate, the card is the password one: a masked
+master-password field and an optional 2FA code, with `Approve` unavailable until the password
+is entered, because the approval is what performs the unlock. Its verbs are `Approve`, `Send
+back with a note` and `Decline` - the gesture taking the Approve's place where it leads - and
+the send-back opens the same words field a held post's does. **The card stands until the
+core's own read takes it.** A press does not stand the vault card down: it stays, says the
+answer is on its way, and only the seat's pending read dropping the ask takes it away, so a
+press whose frame never crossed leaves the parked call on screen. A refusal, or a press that
+could not send, says why on the card and the verbs answer again.
 
 **A refused unlock re-parks the call as a failure card.** A wrong master password, a refused
-device unlock, or a session that locked while the card waited, settles the spent card and
-parks the call again under a fresh id: its line names the failure and asks for the unlock
-again - the password field, or the device gesture where the card leads with it - so the retry
-happens where the person is. The retry opens the session. When the session re-locks while an
-operation card waits, the card draws the unlock fields: an approval carrying unlock material
-opens the session in place and runs the operation, while an approval carrying none re-parks
-the failure card naming the lock, whose retry unlock runs the operation the card approved
-without a further operation-approval card. A failed write draws no such card: the card is
-spent, and the conversation's
+device unlock, or a session that locked while the card waited settles the spent card as
+approved, records the failure class in the audit, and parks the call again under a fresh id:
+its line names the failure (`the master password was refused; type it again to retry`, `the
+device unlock was refused; enter the master password to retry`, or `the vault locked while
+the card waited; unlock it again to retry`) and asks for the unlock again - the password
+field, or the device gesture where the card leads with it - so the retry happens where the
+person is. The retry card re-parks from the draft as it was parked, never from a refilled
+one, so it shows only the key-free facts; its unlock runs the already-approved operation with
+no further approval card. A second relock after that retry fails the call as locked (`Locked`)
+rather than looping. A `[vault]` reload during or after the unlock answers session changed and runs
+nothing; a card id is spent as its answer lands, so a late or duplicate answer is refused. A
+decline or a send-back runs nothing. A failed write draws no failure card: the card is spent,
+and the conversation's
 tool row carries the refusal with the words that say what ran - nothing, when nothing of the
 write was applied, or that a success reply could not be read and a retry must check first.
 
@@ -217,26 +230,38 @@ attempted in this order after approval, and if one fails the rest still run and 
 names each item applied or failed. The verbs are `Approve all N` (or `Approve` when the batch
 holds one action), `Send back with a note` and `Decline`; one decision covers every row, so
 there is no per-row tick box, and a send-back carries one note for the whole batch. A locked
-batch card draws what can be known without the keys, the unlock fields or the device gesture,
-and the line that approving unlocks the shared session first; on the password form its verb
-keeps the batch's approve label (`Approve all N`, or `Approve` for one action) while its press
-only unlocks; where the device gesture leads, that button takes the Approve verb's place.
+batch card draws key-free rows (each row's summary names its item id, and a fill row still
+names the tab's origin) and the unlock fields or the device gesture; the helper line under
+the unlock block reads `Unlocking approves and runs every action, in this order.` and, where
+the device gesture leads, that button takes the Approve verb's place and reads `Unlock and
+approve with this device` (`Unlock and approve with the device password` on the password
+fallback), with the Enter hint `Enter unlocks and approves with this device`. On the password
+form its verb keeps the batch's approve label (`Approve all N`, or `Approve` for one action),
+unavailable until the password is entered, because approving unlocks the shared session and
+runs every action in this order, with no second batch card. The rows' decrypted item names
+and summaries appear after unlock in the result rows and the audit lines (a fill row's summary
+also carries the item's URI origins; actions with no decryptable item stay as they were),
+while the headline stays the count line; a fill whose
+tab origin does not match the item's URI after unlock fails only that item while the rest
+still run. A refused unlock re-parks the batch card as a failure card whose headline is the
+refusal sentence (`the master password was refused; type it again to retry`, `the vault
+locked while the card waited; unlock it again to retry`, or `the device unlock was refused;
+enter the master password to retry`), with the unlock asked again where the person is; the
+retry card re-parks from the as-parked key-free rows, and its retry unlock runs the batch
+with no further approval card. If the session locks while the card waits, the card draws the
+unlock fields: an approval carrying unlock material offered on the card itself (a typed
+master password or the device gesture) opens the session in place and the already-approved
+batch runs; an approval carrying no unlock material on a card parked locked answers locked
+and runs nothing, while a card drawn unlocked that locked while it waited re-parks the
+failure card naming the lock (`the vault locked while the card waited; unlock it again to
+retry`), whose retry unlock runs the batch. A second relock after that retry fails the batch
+as locked (`Locked`). A `[vault]` reload during or after the unlock answers session changed and runs
+nothing; a decline or a send-back runs nothing, and a card id is spent as its answer lands,
+so a late or duplicate answer is refused.
 A batch whose action list cannot be read draws the alert `this batch carries no readable
 actions` with Approve and Send back with a note unavailable; Decline and Escape still answer it
-and run nothing, and the tab hints are not drawn.
-The batch card returns under a fresh id whose rows gain the decrypted item names and
-summaries the unlock made readable (actions with no decryptable item stay as they were),
-while the headline stays the count line, and the fresh card's own approval runs the actions.
-If the session locks while that card waits, the card draws the unlock fields: an approval
-carrying unlock material offered on the card itself (a typed master password or the device
-gesture) opens the session in place and the already-approved batch runs; an approval carrying
-none re-parks the failure card naming the lock, and its retry unlock runs the batch without a
-further batch-approval card. A refused unlock
-re-parks the batch card as a failure card whose headline is the refusal sentence (`the master password was refused;
-type it again to retry`, `the vault locked while the card waited; unlock it again to retry`,
-or `the device unlock was refused; enter the master password to retry`), with the unlock
-asked again where the person is. The same Svelte `Dock` component draws the card on the
-desktop app, the Android app and the web client.
+and run nothing, and the tab hints are not drawn. The same Svelte `Dock` component draws the
+card on the desktop app, the Android app and the web client.
 
 ## The five lists
 

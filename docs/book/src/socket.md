@@ -288,12 +288,35 @@ session is locked. The blocked tool call waits
 for `respond_vault_ask { key, id, answer }`; the answer is `approve`,
 `send_back` with a note, or `decline`, plus the unlock material when the card
 asked for it: the master password and 2FA code, or the refresh token and user
-key a platform authenticator released. **The unlock never approves the
-operation**: a locked card's approval unlocks the one shared session, settles
-that card, and registers the operation as a fresh `vault_ask_pending` under a
-new id - named with what the unlock made readable - and only its own approval
-runs the call. `needs_unlock` is stamped from the live session on every read,
-so the other parked cards re-base to ordinary approve cards, and the unlock
+key a platform authenticator released. **A locked card's approval unlocks
+the shared session and runs the operation in one step**: the answer carries
+the unlock material (the master password and 2FA code, or the refresh token
+and user key a platform authenticator released) and the blocked call waits
+for that one answer; when the unlock succeeds the operation runs directly,
+with no second card. The locked draft carries only what needs no keys (the
+item id, field, masked diff, destination, attachment local name and size, and
+a fill's tab origin); the item's name and summary are decrypted after the
+unlock for the audit line and the result (a fill's summary then also carries
+the item's URI origins as `(the item's URI is ...)`). A fill's origin check
+runs after the unlock before typing: a mismatch answers `the tab is on X but
+the item's URI is Y; nothing was typed`, types nothing, leaves the session
+unlocked and draws no card. A refused unlock settles the
+spent card as approved, records the failure class in the audit, and re-parks
+a failure card under a fresh id naming the refusal; its retry unlock runs the
+already-approved operation with no further approve card. A card drawn
+unlocked that locks while it waits and is answered without unlock material
+re-parks a failure card naming the lock (`the vault locked while the card
+waited; unlock it again to retry`), whose retry unlock runs the operation;
+an approval carrying unlock material offered on the card itself opens the
+session in place and runs the operation. An approval carrying no unlock
+material on a card parked locked answers locked and runs nothing. A second
+relock after that retry fails the call as `Locked`. A `[vault]` reload during
+or after the unlock answers session changed and runs nothing. A card id is
+spent as its answer lands, so a late or duplicate answer is refused and
+cannot run the operation twice or settle another card. A decline or a
+send-back runs nothing. `needs_unlock` is stamped from the live session on
+every read, so the other parked cards re-base to ordinary approve cards, and
+the unlock
 pushes a restamped `vault_ask_pending` for each parked card whose lock stamp
 (the `needs_unlock` value the parked frame carried) changes (a card whose
 stamp already matches the live state is not re-sent); a relock pushes the
@@ -303,8 +326,8 @@ holds (meaning the account rotated its keys), a manual lock, or an operation's
 completion that finds the session locked - while a failed refresh during
 prepare or a post-unlock refill locks without restamping parked cards, and
 the client follows that lock through `vault_lock_changed`.
-`vault_ask_resolved`
-names the ending. **The
+`vault_ask_resolved` names the ending (`approved`, `sent_back` or
+`declined`), and `vault_ask_abandoned` names an abandoned card. **The
 answer is a local channel**: it travels the same connection the card came
 over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
@@ -326,10 +349,10 @@ batch at prepare, naming its position and tool. While the shared session is
 locked, the checks that need the keys - item lookups, the fill origin match
 and the decrypted names the card draws - are deferred: the batch parks with
 what can be known without keys (the fill action still reads the tab's
-origin), the unlock refills the item names and summaries in the unlocking
-batch's re-parked card (a batch card restamped by another call's unlock keeps
-its as-parked rows), and a deferred check that fails at run fails only that
-item while the rest still run. A
+origin), the unlock refills the item names and summaries in the result rows
+and audit lines (a batch card restamped by another call's unlock keeps its
+as-parked rows), and a deferred check that fails at run - a fill's origin
+mismatch among them - fails only that item while the rest still run. A
 valid batch parks as `vault_batch_ask_pending` on the seat, carrying one
 `VaultBatchDraft`: the `id` the answer is addressed by, the headline
 `summary` (the count line `N vault actions, applied in order`, or `1 vault
@@ -347,20 +370,29 @@ its needs-you kind - the seat row's `pending` field, a
 `PendingInteractionKind` - stays `vault`. The blocked tool call waits for
 `respond_vault_ask { key, id, answer }` with the batch's id and the same
 answer shape as a single call, and `vault_ask_resolved` names the ending by
-that id, clearing a parked batch as it clears a single call. **The unlock is
-the single gate's, once for the whole batch**: a locked batch card's approval
-unlocks the shared session only, settles that card, and registers the batch
-as a fresh `vault_batch_ask_pending` under a new id whose rows gain the
-decrypted item names and summaries the unlock made readable (actions with no
-decryptable item stay as they were) while the headline stays the count line,
-and only that card's own approval runs the actions. If the session locks while
-that card waits, the client follows `vault_lock_changed` and draws the unlock
-fields on it: an approval carrying unlock material offered on the card itself
-(a typed master password with its 2FA code, or the refresh token and user key a
-platform authenticator released) opens the session in place and the
-already-approved batch runs; an approval carrying none re-parks
-the batch card as a failure card naming the lock, and its retry unlock runs the batch without a further
-batch-approval card. An
+that id, clearing a parked batch as it clears a single call
+(`vault_ask_abandoned` names an abandoned one). **The unlock is the single
+gate's, once for the whole batch**: a locked batch card's approval unlocks
+the shared session and runs the actions in the agent's order, with no second
+batch card; the locked card's rows carry only what needs no keys (each fill
+action still reads the tab's origin), and the refill after unlock supplies
+the decrypted item names and summaries for the result rows and audit lines
+(a fill row's summary also carries the item's URI origins as `(the item's URI
+is ...)`; actions with no decryptable item stay as they were) while the
+headline stays the count line. If the session locks while that card waits, the client
+follows `vault_lock_changed` and draws the unlock fields on it: an approval
+carrying unlock material offered on the card itself (a typed master password
+with its 2FA code, or the refresh token and user key a platform authenticator
+released) opens the session in place and the already-approved batch runs; an
+approval carrying none on a card parked locked answers locked and runs
+nothing, while a card drawn unlocked that locked while it waited re-parks the
+batch card as a failure card naming the lock (`the vault locked while the
+card waited; unlock it again to retry`), and its retry unlock runs the batch
+without a further batch-approval card. A second relock after that retry fails
+the batch as `Locked`. A refused unlock re-parks a failure card naming the
+refusal whose retry unlock runs the batch without a further approval card; a
+late or duplicate answer to a spent id is refused and cannot run the actions
+twice or settle another card. An
 unlock pushes a restamped `vault_batch_ask_pending` for each parked batch card
 whose lock stamp changes (a card whose stamp already matches the live state is
 not re-sent); a relock pushes the restamped frame from the paths that rebase

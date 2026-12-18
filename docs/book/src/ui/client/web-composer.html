@@ -989,7 +989,7 @@ on the folded bar.</p>
           <div class="d-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault_update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q">change the login for 'bank'</div>
+          <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">the change, with every secret value masked</div>
           <div class="wv mono">password: ********</div>
@@ -997,6 +997,7 @@ on the folded bar.</p>
             <span class="fld"><span class="ph">master password</span></span>
             <span class="fld"><span class="ph">2FA code (optional)</span></span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn p off">Approve</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
           <div class="keys"><span><span class="k">tab</span> between the fields and the verbs</span>
@@ -1005,12 +1006,16 @@ on the folded bar.</p>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">A locked card cannot name the item - naming it needs
-      the keys - so it draws the id, the masked diff and an attachment's name, then the masked
-      master-password field and the optional 2FA code. Approve waits, drawn unavailable, until the
-      password is entered. The draft carries no secret value; the password rides only the unlock.</p>
+      the keys - so it draws the id, the masked diff and an attachment's local file name and size,
+      then the unlock block; the helper line says <code>Unlocking approves and runs this call.</code>
+      and approving unlocks the shared session and runs the operation in one step, with no second
+      card. On the password form <code>Approve</code> waits, drawn unavailable, until the password
+      is entered. The draft carries no secret value; the password rides only the unlock. The item's
+      name and the summary built from it are decrypted after the unlock, for the result and the
+      audit line only (a fill's summary then also carries the item's URI origins).</p>
     </div>
     <div class="col">
-      <div class="lab">held vault call, the operation <span class="h">386px</span></div>
+      <div class="lab">held vault call, unlocked <span class="h">386px</span></div>
       <div class="comp"><div class="surf">
         <div class="live-row">
           <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
@@ -1035,10 +1040,10 @@ on the folded bar.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">The unlock was the first phase: a fresh card comes
-      back under a fresh id, named with the item the unlock made readable, and this approval is
-      the one that runs the read. One card carries the whole field list, and the destination is
-      named before any plaintext is written.</p>
+      <p class="note" style="margin:8px 0 0">An already-open session needs no unlock: this is an
+      ordinary approve card, named with the item the open session made readable, and an approval
+      runs the call. One card carries the whole field list, and the destination is named before
+      any plaintext is written.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, a refused unlock <span class="h">386px</span></div>
@@ -1055,7 +1060,6 @@ on the folded bar.</p>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">the master password was refused; type it again to retry</div>
-          <div class="desc">item: bank</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">field: password, totp</div>
           <div class="desc mono">writes to: /tmp/forge-vault-1</div>
@@ -1063,6 +1067,7 @@ on the folded bar.</p>
             <span class="fld"><span class="ph">master password</span></span>
             <span class="fld"><span class="ph">2FA code (optional)</span></span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn p off">Approve</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
           <div class="keys"><span><span class="k">tab</span> between the fields and the verbs</span>
@@ -1071,15 +1076,18 @@ on the folded bar.</p>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">A refused unlock does not leave the card gone with a
-      tool-row error. The spent card settles and the call re-parks under a fresh id whose line
-      names the failure - the master password was refused, the device unlock was refused, or
-      the vault locked while the card waited - with the unlock asked again, by the password
-      field or the device gesture where the card leads with it: the retry happens where the
-      person is. A session that locks under an operation card whose approval carries unlock
-      material opens in place and runs the operation already approved; an approval with no
-      unlock material comes back the same way, and its retry runs the operation already
-      approved. A failed write draws no such card; its card is spent and the tool row says what,
-      if anything, ran.</p>
+      tool-row error. The spent card settles as approved, the failure class is recorded in the
+      audit, and the call re-parks under a fresh id whose line names the failure - the master
+      password was refused, the device unlock was refused, or the vault locked while the card
+      waited - with the unlock asked again, by the password field or the device gesture where
+      the card leads with it: the retry happens where the person is. The retry card re-parks from
+      the draft as it was parked, so it names no item the unlock never opened; its unlock runs
+      the already-approved operation with no further approval card. A session that locks under a
+      card approved while open re-parks the failure card naming the lock, and an approval
+      carrying unlock material offered on the card itself opens the session in place and runs
+      the operation, while an approval with no unlock material on a card drawn locked answers
+      locked and runs nothing. A second relock fails the call as locked. A failed write draws no
+      such card; its card is spent and the tool row says what, if anything, ran.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, the answer on its way <span class="h">386px</span></div>
@@ -1212,25 +1220,29 @@ on the folded bar.</p>
           <div class="d-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault_update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q">change the login for 'bank'</div>
+          <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">the change, with every secret value masked</div>
           <div class="wv mono">password: ********</div>
           <div class="unlock">
-            <span class="btn p bio">Unlock with this device</span>
+            <span class="btn p bio">Unlock and approve with this device</span>
             <span class="btn link">use the Vaultwarden password</span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">&#9166;</span> unlocks with this device</span>
+          <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
             <span><span class="k">tab</span> to the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">Where the device holds an enrolment, the gesture is
       the card's primary action and Enter runs it; the master password is one link beneath it, so
-      a broken sensor is a working path away. The gesture is the first phase: the unlock material
-      it releases rides only that approval, and the operation is a second card.</p>
+      a broken sensor is a working path away. The gesture button reads <code>Unlock and approve
+      with this device</code> and its approval unlocks the shared session and runs the operation
+      in one step: the unlock material it releases rides that one answer, and there is no second
+      card. The item's name and summary appear after the unlock in the result and the audit line
+      only.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; the gesture refused <span class="h">340px</span></div>
@@ -1246,18 +1258,19 @@ on the folded bar.</p>
           <div class="d-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault_update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q">change the login for 'bank'</div>
+          <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">the change, with every secret value masked</div>
           <div class="wv mono">password: ********</div>
           <div class="unlock">
-            <span class="btn p bio">Unlock with this device</span>
+            <span class="btn p bio">Unlock and approve with this device</span>
             <span class="btn link">use the Vaultwarden password</span>
             <span class="desc why">the gesture was cancelled</span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">&#9166;</span> unlocks with this device</span>
+          <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
             <span><span class="k">tab</span> to the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
@@ -1280,7 +1293,7 @@ on the folded bar.</p>
           <div class="d-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault_update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q">change the login for 'bank'</div>
+          <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">the change, with every secret value masked</div>
           <div class="wv mono">password: ********</div>
@@ -1288,9 +1301,10 @@ on the folded bar.</p>
             <span class="btn p bio off">waiting for this device&hellip;</span>
             <span class="btn link">use the Vaultwarden password</span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">&#9166;</span> unlocks with this device</span>
+          <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
             <span><span class="k">tab</span> to the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
@@ -1434,13 +1448,11 @@ on the folded bar.</p>
           </div>
           <div class="desc">Every item is attempted in this order after approval. If one fails,
             the rest still run and the result names each item applied or failed.</div>
-          <div class="desc">Approving unlocks the shared session first; the batch card returns
-            under a fresh id whose rows gain the decrypted item names and summaries, and its
-            own approval runs them.</div>
           <div class="unlock">
             <span class="fld"><span class="ph">master password</span></span>
             <span class="fld"><span class="ph">2FA code (optional)</span></span>
           </div>
+          <div class="desc">Unlocking approves and runs every action, in this order.</div>
           <div class="acts"><span class="btn p off">Approve all 2</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
           <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the fields</span>
@@ -1448,14 +1460,23 @@ on the folded bar.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">The unlock rule is unchanged: a locked batch
-      card's approval unlocks the shared session and nothing else. The verb keeps the
-      <span class="mono">Approve all 2</span> label while its press only unlocks, as the
-      unlock line above it says. A fresh batch card comes back under a new id whose rows
-      gain the decrypted item names and summaries the unlock made readable (actions with no
-      decryptable item stay as they were), while the headline stays the count line, and its
-      own <span class="mono">Approve all 2</span> runs the batch. A refused unlock re-parks
-      the batch card as a failure card the same way a single call's does.</p>
+      <p class="note" style="margin:8px 0 0">A locked batch card's approval unlocks the shared
+      session and runs every action in this order, with no second batch card. The rows carry only
+      what needs no keys: each row's summary names its item id and a fill row still names the
+      tab's origin; the decrypted item names and summaries appear after unlock in the result
+      rows and the audit lines (a fill row's summary also carries the item's URI origins;
+      actions with no decryptable item stay as they were), while the headline stays the count
+      line. On the password form the verb keeps the <span
+      class="mono">Approve all 2</span> label, unavailable until the password is entered, because
+      the approval is what performs the unlock; the helper line says <code>Unlocking approves and
+      runs every action, in this order.</code> A refused unlock settles the spent card and
+      re-parks a failure card under a fresh id whose headline is the refusal sentence, re-parked
+      from the key-free rows it drew; its retry unlock runs the batch with no further approval
+      card. If the session locks while the card waits, the card draws the unlock fields: an
+      approval carrying unlock material opens the session in place and the already-approved batch
+      runs; an approval carrying no unlock material on a card parked locked answers locked and
+      runs nothing, while a card drawn unlocked that locked while it waited re-parks the failure
+      card naming the lock, whose retry unlock runs the batch.</p>
     </div>
   </div>
   <div class="row">
@@ -1596,7 +1617,7 @@ on the folded bar.</p>
       <p class="note" style="margin:8px 0 0">A press does not stand the batch card down: it stays
       with the answer on its way, every verb drawn unavailable, until the seat's pending read
       drops the ask. A send that could not cross draws its reason as the alert line under the
-      unlock block and the verbs answer again; a refusal the core answers re-parks the card
+      unlock block and the verbs answer again; a refusal the core answers re-parks a retry card
       under a fresh id with the refusal sentence as its headline. A crossing that hears nothing
       for the bound says the answer may still go through and offers only the timed-out verb
       again.</p>
@@ -1635,13 +1656,11 @@ on the folded bar.</p>
           </div>
           <div class="desc">Every item is attempted in this order after approval. If one fails,
             the rest still run and the result names each item applied or failed.</div>
-          <div class="desc">Approving unlocks the shared session first; the batch card returns
-            under a fresh id whose rows gain the decrypted item names and summaries, and its
-            own approval runs them.</div>
           <div class="unlock">
             <span class="fld"><span class="ph">master password</span></span>
             <span class="fld"><span class="ph">2FA code (optional)</span></span>
           </div>
+          <div class="desc">Unlocking approves and runs every action, in this order.</div>
           <div class="acts"><span class="btn p off">Approve all 2</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
           <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the fields</span>
@@ -1650,18 +1669,22 @@ on the folded bar.</p>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">A refused unlock does not leave the batch gone with a
-      tool-row error. The spent card settles and the batch re-parks under a fresh id whose
-      failure sentence is its headline - the master password was refused, the device unlock
-      was refused, or the vault locked while the card waited - with the unlock asked again,
-      by the password field or the device gesture where the card leads with it. The alert
-      line under the unlock block is where a refusal the card itself raises draws - a press
-      that could not send, a timed-out answer, a refused gesture - and every verb answers
-      again once the card is waiting. If the session locks while the batch card waits, the
-      card draws the unlock fields: an approval carrying unlock material offered on the card
-      itself (a typed master password or the device gesture) opens the session in place and the
-      batch already approved runs, while an approval with no unlock material re-parks the
-      failure card naming the lock, and its retry unlock runs the batch without a further
-      batch-approval card.</p>
+      tool-row error. The spent card settles as approved, the failure class is recorded in the
+      audit, and the batch re-parks under a fresh id whose failure sentence is its headline - the
+      master password was refused, the device unlock was refused, or the vault locked while the
+      card waited - with the unlock asked again, by the password field or the device gesture
+      where the card leads with it. The retry card re-parks from the key-free rows as they were
+      parked, so it names no item the unlock never opened, and its retry unlock runs the batch
+      with no further approval card. The alert line under the unlock block is where a refusal the
+      card itself raises draws - a press that could not send, a timed-out answer, a refused
+      gesture - and every verb answers again once the card is waiting. If the session locks while
+      the batch card waits, the card draws the unlock fields: an approval carrying unlock
+      material offered on the card itself (a typed master password or the device gesture) opens
+      the session in place and the batch already approved runs, while an approval with no unlock
+      material on a card parked locked answers locked and runs nothing; a card drawn unlocked
+      that locked while it waited re-parks the failure card naming the lock, and its retry unlock
+      runs the batch without a further batch-approval card. A second relock fails the batch as
+      locked.</p>
     </div>
   </div>
   <div class="row">
@@ -1747,25 +1770,25 @@ on the folded bar.</p>
           </div>
           <div class="desc">Every item is attempted in this order after approval. If one fails,
             the rest still run and the result names each item applied or failed.</div>
-          <div class="desc">Approving unlocks the shared session first; the batch card returns
-            under a fresh id whose rows gain the decrypted item names and summaries, and its
-            own approval runs them.</div>
           <div class="unlock">
-            <span class="btn p bio">Unlock with this device</span>
+            <span class="btn p bio">Unlock and approve with this device</span>
             <span class="btn link">use the Vaultwarden password</span>
           </div>
+          <div class="desc">Unlocking approves and runs every action, in this order.</div>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">&#9166;</span> unlocks with this device</span>
+          <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
             <span><span class="k">tab</span> to the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">Where the device holds an enrolment, the gesture is
       the card's primary action and Enter runs it; the master password is one link beneath it,
-      so a broken sensor is a working path away. The gesture is the first phase: the unlock
-      material it releases rides only that approval, and the batch is a second card. The list
-      stays the same read-only list, and its scroll keys reach it from the keyboard.</p>
+      so a broken sensor is a working path away. The gesture button reads <code>Unlock and
+      approve with this device</code> and its approval unlocks the shared session and runs every
+      action in this order, with no second batch card; the unlock material it releases rides that
+      one answer. The list stays the same read-only list, and its scroll keys reach it from the
+      keyboard.</p>
     </div>
   </div>
   <div class="row">

@@ -866,9 +866,10 @@ Preparation needs the vault's keys only for item lookups, the fill origin
 match and the names the card draws. While the shared session is locked those
 checks are deferred: the batch parks with what can be known without keys (the
 fill action still reads the tab's origin), the unlock refills the decrypted
-item names and summaries in the unlocking batch's re-parked card (a batch card
-restamped by another call's unlock keeps its as-parked rows), and a deferred
-check that fails at run fails only that item while the rest still run.
+item names and summaries for the result rows and the audit lines (a batch
+card restamped by another call's unlock keeps its as-parked rows), and a
+deferred check that fails at run fails only that item while the rest still
+run.
 
 The batch card lists every action in the agent's order, with the count line
 - `N vault actions, applied in order`, or `1 vault action, applied in order`
@@ -897,20 +898,27 @@ A failed read or a refused fill returns the operation's plain error text. The
 class is in the prose, not a JSON key. A declined or sent-back batch returns a
 plain refusal error, not a `results` list.
 
-A locked batch card's approval unlocks the shared session only: the batch
-card returns under a fresh id whose rows gain the decrypted item names and
-summaries the unlock made readable (actions with no decryptable item stay as
-they were) while the headline stays the count line, and its own approval runs
-the actions. If the session locks while that card waits, the card draws the
+A locked batch card's approval unlocks the shared session and runs the
+actions in order, with no second card. The locked card's rows carry only what
+needs no keys (each fill action still reads the tab's origin); after the
+unlock the refill supplies the decrypted item names and summaries for the
+result rows and the audit lines (a fill row's summary also carries the item's
+URI origins as `(the item's URI is ...)`; actions with no decryptable item
+stay as they were), while the headline stays the count line. A refused unlock re-parks
+a failure card whose headline is the refusal sentence: `the master password
+was refused; type it again to retry`, `the vault locked while the card waited;
+unlock it again to retry`, or `the device unlock was refused; enter the
+master password to retry`; its retry unlock runs the batch without a further
+approval card. If the session locks while the card waits, the card draws the
 unlock fields: an approval carrying unlock material offered on the card itself
 (a typed master password or the device gesture) opens the session in place and
-the already-approved batch runs; an approval carrying none re-parks the
-failure card naming the lock, and its retry
-unlock runs the batch without a further batch-approval card. A refused unlock re-parks the batch
-card as a failure card whose headline is the refusal sentence: `the master password was
-refused; type it again to retry`, `the vault locked while the card waited;
-unlock it again to retry`, or `the device unlock was refused; enter the
-master password to retry`.
+the already-approved batch runs; an approval carrying no unlock material on a
+card parked locked answers locked and runs nothing, while a card drawn
+unlocked that locked while it waited re-parks the failure card naming the lock
+(`the vault locked while the card waited; unlock it again to retry`), whose
+retry unlock runs the batch. A second relock after that retry fails the batch
+as `Locked`. A card id is spent as its answer lands, so a late or duplicate
+answer is refused.
 
 A `vault__get` action with `fields` in a batch lands in its own private
 subdirectory under the session's reveal root, so two gets in one batch keep
@@ -928,10 +936,11 @@ before its card is shown writes a failed line for each action; and one
 abandoned by a seat teardown while its card is parked writes no per-action
 line, as a single call does);
 the lines carry no batch id or action index, so one batch's lines
-are correlated by caller, time and tool. The unlock-phase approval writes no
-per-action line (the unlock itself appends its own `event: "unlock"`
-lifecycle line to the same file): only the operation approval, a decline, a
-send-back or a failure writes the per-action lines. The file rotates at 10 MB
+are correlated by caller, time and tool. The approval that carries the unlock
+also approves the operation, so it writes the per-action lines on the
+operation's outcome, and the unlock itself still appends its own
+`event: "unlock"` lifecycle line to the same file; a decline, a send-back or a
+failure writes the per-action lines on the same terms. The file rotates at 10 MB
 into `.1` through `.6`, so the six most
 recent chunks and the current file are kept.
 
