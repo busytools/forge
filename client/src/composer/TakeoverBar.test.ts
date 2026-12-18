@@ -156,11 +156,43 @@ describe("the takeover bar's history arrows", () => {
     } finally {
       setPlatform(null);
     }
-    setPlatform(fakePlatform({ shellBrowserChords: () => true }));
+    setPlatform(fakePlatform({ shellBrowserChords: () => Promise.resolve(true) }));
     try {
       const shell = await bar({ can_back: true, can_forward: true }, () => {});
+      await Promise.resolve();
+      flushSync();
       expect(arrow(shell, 'back').title).toBe('back (Cmd+[)');
       expect(arrow(shell, 'forward').title).toBe('forward (Cmd+])');
+    } finally {
+      setPlatform(null);
+    }
+  });
+
+  /// **The shell answers asynchronously and may refuse**: until the answer
+  /// resolves true, or when it resolves false or rejects, the arrows stay
+  /// plain rather than naming chords the shell's monitor does not claim.
+  it('leaves the chords unnamed until the shell resolves and when it refuses', async () => {
+    setPlatform(fakePlatform({ shellBrowserChords: () => Promise.resolve(false) }));
+    try {
+      const plain = await bar({ can_back: true, can_forward: true }, () => {});
+      await Promise.resolve();
+      flushSync();
+      expect(arrow(plain, 'back').title).toBe('back');
+      expect(arrow(plain, 'forward').title).toBe('forward');
+    } finally {
+      setPlatform(null);
+    }
+    setPlatform(
+      fakePlatform({
+        shellBrowserChords: () => Promise.reject(new Error('the monitor did not install')),
+      }),
+    );
+    try {
+      const refused = await bar({ can_back: true, can_forward: true }, () => {});
+      await Promise.resolve();
+      flushSync();
+      expect(arrow(refused, 'back').title).toBe('back');
+      expect(arrow(refused, 'forward').title).toBe('forward');
     } finally {
       setPlatform(null);
     }

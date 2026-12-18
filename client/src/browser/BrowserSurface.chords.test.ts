@@ -164,7 +164,7 @@ describe('the takeover command chords on the page field', () => {
   /// them would advertise chords that close its tab or walk its history; only
   /// the macOS shell claims them, through its own key monitor.
   it('leaves the browser-reserved Cmd+W, Cmd+[ and Cmd+] to the host on the DOM', () => {
-    installPlatform({ shellBrowserChords: () => false });
+    installPlatform({ shellBrowserChords: () => Promise.resolve(false) });
     const { ime, events } = open();
     const chords = [
       ['w', 'KeyW'],
@@ -288,7 +288,7 @@ describe('the takeover pane chords on the page field', () => {
 
 describe('the shell-forwarded chords', () => {
   it('lowers on Cmd+W and moves history on Cmd+[ and Cmd+] when the shell forwards them', async () => {
-    installPlatform({ shellBrowserChords: () => true });
+    installPlatform({ shellBrowserChords: () => Promise.resolve(true) });
     const { events } = open();
     if (chordSink === null) throw new Error('the surface registered no chord listener');
     chordSink({ chord: '[', text: null });

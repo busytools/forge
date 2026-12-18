@@ -180,6 +180,12 @@ describe('the Tauri platform', () => {
     expect(tauri.emit).toHaveBeenCalledWith('client://browser-keyboard', { active: false });
   });
 
+  it('asks the shell whether its key monitor installed the browser chords', async () => {
+    tauri.invoke.mockResolvedValueOnce(true);
+    await expect(tauriPlatform.shellBrowserChords()).resolves.toBe(true);
+    expect(tauri.invoke).toHaveBeenCalledWith('client_browser_chords');
+  });
+
   it('resolves the keyboard tell once the shell accepted it', async () => {
     await expect(tauriPlatform.setBrowserKeyboard(true)).resolves.toBeUndefined();
   });
@@ -206,8 +212,8 @@ describe('the web platform', () => {
     stop();
   });
 
-  it('leaves the browser-reserved chords to the host, with no shell to claim them', () => {
-    expect(webPlatform.shellBrowserChords()).toBe(false);
+  it('leaves the browser-reserved chords to the host, with no shell to claim them', async () => {
+    await expect(webPlatform.shellBrowserChords()).resolves.toBe(false);
   });
 
   it('refuses a share chunk read with the app-only sentence', async () => {
@@ -237,7 +243,7 @@ describe('the fake platform', () => {
     const fake = fakePlatform();
     const stop = fake.onBrowserChord(() => undefined);
     expect(fake.calls.at(-1)?.method).toBe('onBrowserChord');
-    expect(fake.shellBrowserChords()).toBe(false);
+    await expect(fake.shellBrowserChords()).resolves.toBe(false);
     expect(fake.calls.at(-1)).toEqual({ method: 'shellBrowserChords', args: [] });
     await fake.setBrowserKeyboard(true);
     expect(fake.calls.at(-1)).toEqual({ method: 'setBrowserKeyboard', args: [true] });

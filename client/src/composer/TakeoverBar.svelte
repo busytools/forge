@@ -140,9 +140,10 @@
   /** The element that had the keyboard before the bar took it. */
   let restoreTo: HTMLElement | null = null;
 
-  /** Whether the host claims the browser-reserved Command chords, so the
-   *  history arrows may name them. */
-  const shellChords = platform().shellBrowserChords();
+  /** Whether the shell's key monitor is installed and claims the
+   *  browser-reserved Command chords, so the history arrows may name them:
+   *  false until the shell answers, and false when the ask is refused. */
+  let shellChords = $state(false);
 
   /** Every stop Tab may take inside the bar; a disabled control is not one. */
   function stops(): HTMLElement[] {
@@ -271,6 +272,16 @@
     // land in the chat behind the page; a fine pointer's surface takes it to
     // the page field once it holds control.
     bar?.focus({ preventScroll: true });
+    // **The shell's answer names the chords the arrows may advertise**: the
+    // command is asked once and a refusal leaves them unnamed.
+    void platform()
+      .shellBrowserChords()
+      .then((claimed) => {
+        shellChords = claimed;
+      })
+      .catch(() => {
+        shellChords = false;
+      });
     // **Everything behind the bar is inert, and the bar is inside that page**:
     // the walk marks each sibling on the bar's own path, so the chat, rail
     // and composer stop being tabbable while the picture covers them. **The

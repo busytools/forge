@@ -177,9 +177,9 @@ export const webPlatform: Platform = {
     return () => {};
   },
 
-  shellBrowserChords(): boolean {
+  shellBrowserChords(): Promise<boolean> {
     // The browser tab keeps Cmd+W, Cmd+[ and Cmd+] for itself.
-    return false;
+    return Promise.resolve(false);
   },
 
   async setBrowserKeyboard(): Promise<void> {

@@ -71,9 +71,9 @@ export function fakePlatform(overrides: Partial<Platform> = {}): FakePlatform {
       return overrides.onBrowserChord?.(cb) ?? (() => {});
     },
 
-    shellBrowserChords(): boolean {
+    async shellBrowserChords(): Promise<boolean> {
       record('shellBrowserChords');
-      return overrides.shellBrowserChords?.() ?? false;
+      return (await overrides.shellBrowserChords?.()) ?? false;
     },
 
     async setBrowserKeyboard(active: boolean): Promise<void> {
