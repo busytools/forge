@@ -10,9 +10,9 @@ queue](./queue.md)'s page. The drawing it is held against is
 composer is the last flex child of the column's `<main class="chat">`
 element, below the conversation box, so the conversation's viewport shrinks
 as the composer grows and restores as it shrinks, and the scroller ends at
-the composer top: no chat content draws under it. Its right padding leaves
-the scrollbar's 8px gutter clear, so the composer never covers or
-intercepts the column's scrollbar. When the composer alone is taller than
+the composer top: no chat content draws under it. Its 8px right padding
+matches the conversation's own 8px right padding, lining the card up with
+the conversation's content edge. When the composer alone is taller than
 the room below the header - a very tall card or a short viewport - it
 shrinks into the room left below the conversation box's 128px floor
 (`min(128px, 25dvh)`) and its body slot scrolls internally, keeping its

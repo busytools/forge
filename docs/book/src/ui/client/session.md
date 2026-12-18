@@ -579,9 +579,10 @@ column's `<main class="chat">` element, below the conversation box:
 `position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto`. The
 conversation viewport shrinks as the composer grows and restores as it
 shrinks, so the scroller box and its scrollbar end at the composer top and
-no chat content draws under the composer. The composer's right padding
-leaves the scrollbar's 8px gutter clear, so its surface never covers or
-intercepts the column's scrollbar. When the composer alone is taller than
+no chat content draws under the composer. The composer's 8px right padding
+matches the conversation's own 8px right padding, so the card lines up with
+the conversation's content edge; nothing sits under it in flow. When the
+composer alone is taller than
 the room below the header - a very tall card or a short viewport - it
 shrinks into the room left below the conversation box's 128px floor
 (`min(128px, 25dvh)`) and its body slot scrolls internally, keeping its
@@ -602,8 +603,8 @@ after the scroller: `position: relative; flex: 0 1 auto; min-height: 0;
 max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
 z-index: 7; margin: 0 8px 8px 0`. It takes its own height, shrinking the
 conversation viewport by the pile's height plus its 8px bottom margin, and
-the viewport restores when the pile leaves; the 8px right margin clears
-the scrollbar's gutter. A pile deeper than half the conversation box is
+the viewport restores when the pile leaves; the 8px right margin matches the
+conversation's content edge. A pile deeper than half the conversation box is
 capped there: its card list scrolls internally while the `queued N` header
 stays visible, the keyboard walk parks the card list at its foot so the
 face card stays visible, and every waiting prompt stays reachable. While a

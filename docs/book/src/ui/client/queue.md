@@ -46,8 +46,8 @@ smudge, and every queued prompt keeps a strip of its own.
 flow at the foot of the conversation box, below the scroller and above the
 composer, so it takes its own height: the conversation viewport shrinks by
 the pile's height plus its 8px bottom margin when it appears and restores
-when it leaves. Its 8px right margin stops at the scrollbar's gutter so the
-column's scrollbar stays clear. A pile deeper than half the conversation box
+when it leaves. Its 8px right margin matches the conversation's content edge.
+A pile deeper than half the conversation box
 is capped there, so the conversation keeps the rest - the other half less the
 pile's 8px bottom margin - and the composer stays fully on screen: its card
 list scrolls internally while the `queued N`
