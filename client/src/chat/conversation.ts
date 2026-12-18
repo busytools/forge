@@ -601,11 +601,17 @@ function newestStampMs(messages: readonly unknown[]): number | null {
  * When the page's stamps contradict its order, page order wins among the
  * drawn turns, so a drawn turn can sit past held rows its own stamp would
  * have put it before rather than jump ahead of the drawn turn before it.
+ *
+ * `unstampedKeyFallback` widens the key arm to any two unstamped turns, even
+ * when one carries a held origin the other lacks. The adopted-floor landing
+ * can place unstamped rows on either side of the held window, where the key
+ * is the only order left; crossing placement keeps the narrower rule.
  */
 function placeCrossing(
   heldOrder: readonly Turn[],
   drawn: readonly Turn[],
   originTurns: readonly Turn[],
+  unstampedKeyFallback = false,
 ): Turn[] {
   const heldAt = new Map<string, number>();
   originTurns.forEach((turn, index) => {
@@ -642,8 +648,7 @@ function placeCrossing(
       } else if (
         entry.stamp === null &&
         other.stamp === null &&
-        entry.origin === null &&
-        other.origin === null
+        (unstampedKeyFallback || (entry.origin === null && other.origin === null))
       ) {
         before = entry.turn.key < other.turn.key;
       } else {
@@ -2030,6 +2035,7 @@ export class Chat {
     // Every pending ask this conversation sent is settled by the forget, so no
     // late answer of its own may drain a later ask's debt.
     this.owed.clear();
+    this.adoptedFloorBefore = null;
     const column = this.takeColumnAsks();
     // The cursor it went out for is answered by nothing, so the fill may ask
     // it again: the reconnect's own newest page can spell it unchanged.
@@ -2198,6 +2204,24 @@ export class Chat {
    * a newest ask - does not arm the restore's older-outcome comparison.
    */
   private lastOlderAsk: string | null = null;
+  /**
+   * The cursor the adopted-floor below-floor read went out for, or `null`.
+   *
+   * **An adopted-floor page is not guaranteed older than every held row.** A
+   * newest read over an uncursed rows window can answer with an empty tail
+   * page; `takePage` adopts its floor cursor and sends a plain below-floor
+   * `older` read. The server answers `before=<floor>` from the transcript's
+   * newest rows (up to `MORE_TURNS` turns), so the page can repeat the newest
+   * held rows and leave older held rows outside it, or sit above older held
+   * rows. That landing therefore places its rows into the held order instead
+   * of prepending them above everything held (see `placeCrossing`).
+   *
+   * Cleared on its landing, a dropped socket, a refusal, a swap, a stop, or
+   * any other non-crossing landing, so it cannot steer another page. A
+   * crossing landing belongs to an earlier ask and leaves the mark for the
+   * ask still in flight.
+   */
+  private adoptedFloorBefore: string | null = null;
   /**
    * The outcome of the last older page landing that answered an older ask,
    * read and cleared once by the restore effect.
@@ -2791,6 +2815,7 @@ export class Chat {
         // a landing read against it would mark the fill's stop on a page the
         // fill never asked for.
         this.askedBefore = null;
+        this.adoptedFloorBefore = null;
         this.lastOlderLanding = null;
         // A held return-want dies with the socket: the reconnect answers with
         // an ask of its own, and firing the want after it would be a second
@@ -2877,6 +2902,7 @@ export class Chat {
       this.deferredAsk = false;
       this.evictedReturn = false;
       this.snapshotExpected = false;
+      this.adoptedFloorBefore = null;
       this.settledPending = [];
       this.pendingReread = false;
       this.pendingReplay = null;
@@ -3138,6 +3164,12 @@ export class Chat {
   /** The seat's page has gone: the draw stops, the fold does not. */
   leaving(): void {
     this.shown = false;
+    // The adopted-floor mark belongs to the below-floor read. It stays while
+    // that ask is in flight, because its hidden landing still folds into the
+    // held window; otherwise it clears so it cannot steer another page.
+    if (this.inFlight !== 'older' || this.askedBefore !== this.adoptedFloorBefore) {
+      this.adoptedFloorBefore = null;
+    }
     // **A walk belongs to the seat's reader** (row 193d9eac): one armed when
     // the page goes would step pages on hidden landings - the whole newest
     // page when a cut stands - for rows nobody draws. It closes with the
@@ -3666,6 +3698,7 @@ export class Chat {
         // than riding a second ask at the same refused core.
         this.returnWanted = false;
         this.evictedReturn = false;
+        this.adoptedFloorBefore = null;
         this.fold((held) => ({
           ...held,
           refused: message.why,
@@ -4050,6 +4083,16 @@ export class Chat {
     // A landed page is the refusal's ask answered: the timer that would ask
     // again is owed nothing, and the page's cursor is what the walk uses.
     const askedBefore = crossing ? crossingBefore : this.askedBefore;
+    // A landing answers the adopted-floor read only when it is the plain
+    // older page asked for that floor cursor. Any other non-crossing landing
+    // clears the mark; a crossing answer belongs to an earlier ask and leaves
+    // it for the ask still in flight.
+    const adoptedFloorLanding =
+      !crossing &&
+      direction === 'older' &&
+      this.adoptedFloorBefore !== null &&
+      askedBefore === this.adoptedFloorBefore;
+    if (!crossing) this.adoptedFloorBefore = null;
     if (!crossing) {
       this.askedBefore = null;
       this.clearRetry();
@@ -4135,10 +4178,12 @@ export class Chat {
     };
     const floorBefore = floorWaiting(this.held);
     // **An empty newest tail over uncursed rows adopts its floor cursor as a
-    // plain older read.** Those rows are newer than the history below the
-    // floor and carry no handle of their own, so the below-floor page lands on
-    // the normal older path above them - no gap-walk target, no automatic
-    // chain.
+    // plain below-floor older read.** Those rows carry no handle of their own,
+    // so the floor cursor is adopted and the below-floor read goes out with no
+    // gap-walk target and no automatic chain. The page that answers it can
+    // repeat held rows or sit above older held rows (the server answers from
+    // the transcript's newest rows), so its landing places its rows into the
+    // held order rather than prepending them above everything held.
     const adoptedFloor =
       !crossing &&
       this.held.loaded &&
@@ -4745,7 +4790,9 @@ export class Chat {
       // way an older landing can order the two is a record capped shorter
       // than the page's copy (a turn past the ceiling), where the settle does
       // not fire and the live turn outlives its row. That is bounded by the
-      // cap and left as the older landing's own order.
+      // cap and left as the older landing's own order. The adopted-floor
+      // landing is the exception to the older-page assumption and places its
+      // page into the held order through `placeCrossing` below.
       const keptByKey = new Map(
         [...rest, ...overtaken, ...restrained].map((turn) => [turn.key, turn]),
       );
@@ -4780,21 +4827,31 @@ export class Chat {
       const turns = crossingMismatch
         ? placeCrossing(heldForPage, drawn, healed.turns)
         : direction === 'older'
-          ? this.walkTo !== null && this.walkBelow !== null
+          ? adoptedFloorLanding
             ? [
-                // **A walk page lands in the middle, not at the front.**
-                // The plain older landing prepends above everything held,
-                // which is true for a scroll (its page is older than all of
-                // it) and false for a walk (its page is newer than the held
-                // tail it walks toward). The tail's keys split the held
-                // turns, and the page lands between them - so the recovered
-                // stretch draws where it happened, not above the history.
-                ...rest.filter((turn) => this.walkBelow?.has(turn.key) === true),
-                ...drawn,
-                ...rest.filter((turn) => this.walkBelow?.has(turn.key) !== true),
+                // **The adopted-floor page places into the held order.** The
+                // server answers its below-floor read from the transcript's
+                // newest rows, so the page can repeat held rows or sit above
+                // older held rows; placing it into the settled rows keeps the
+                // history in order, and in-play rows stay at the tail.
+                ...placeCrossing(rest, drawn, healed.turns, true),
                 ...loose,
               ]
-            : [...drawn, ...rest, ...loose]
+            : this.walkTo !== null && this.walkBelow !== null
+              ? [
+                  // **A walk page lands in the middle, not at the front.**
+                  // The plain older landing prepends above everything held,
+                  // which is true for a scroll (its page is older than all of
+                  // it) and false for a walk (its page is newer than the held
+                  // tail it walks toward). The tail's keys split the held
+                  // turns, and the page lands between them - so the recovered
+                  // stretch draws where it happened, not above the history.
+                  ...rest.filter((turn) => this.walkBelow?.has(turn.key) === true),
+                  ...drawn,
+                  ...rest.filter((turn) => this.walkBelow?.has(turn.key) !== true),
+                  ...loose,
+                ]
+              : [...drawn, ...rest, ...loose]
           : [...aboveHeld, ...drawn, ...loose];
       // **A newest page that landed whole pays a standing cut.** It was asked
       // for with no cursor (or arrived as the catch-up), so the page as it
@@ -5010,12 +5067,16 @@ export class Chat {
     // re-asking it here would fetch the same answer.
     const floorWalk =
       !crossing && floorWaiting(this.held) && this.held.askedFor !== this.held.cursor;
-    // **An empty newest tail over uncursed rows sends its plain older read
-    // here.** The adopted floor cursor sits below the held rows rather than
-    // above them, so the landing prepends above without a gap-walk target or
-    // an automatic chain.
+    // **An empty newest tail over uncursed rows sends its plain below-floor
+    // older read here.** Its landing places the page into the held order (see
+    // `adoptedFloorBefore`) with no gap-walk target or automatic chain.
     if ((walk.fill || floorWalk || adoptedFloor) && this.shown) {
-      this.older();
+      const sent = this.older();
+      // Mark the adopted-floor read so its landing places the page into the
+      // held order rather than prepending it above everything held.
+      if (sent && adoptedFloor && this.inFlight === 'older' && this.askedBefore !== null) {
+        this.adoptedFloorBefore = this.askedBefore;
+      }
     }
     this.drainSettled();
     this.applyPendingReplay();
@@ -5526,6 +5587,7 @@ export class Chat {
     this.walkCutPaid = false;
     this.walkSpent.clear();
     this.askedBefore = null;
+    this.adoptedFloorBefore = null;
     this.lastOlderAsk = null;
     this.lastOlderLanding = null;
     // A return's want is about a conversation that is gone.

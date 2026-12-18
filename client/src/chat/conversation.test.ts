@@ -110,6 +110,10 @@ const turn = (key: string | null, ...texts: string[]): PageTurn => ({
   })),
 });
 
+/** Turns `from` through `to`, oldest first, each keyed by its number. */
+const turnRange = (from: number, to: number): PageTurn[] =>
+  Array.from({ length: to - from + 1 }, (_, at) => turn(`t${from + at}`, `words ${from + at}`));
+
 /** One page row whose frames carry stamps, which is what the age guard reads. */
 const rowAt = (key: string, text: string, when: string): PageTurn => ({
   key,
@@ -14140,6 +14144,98 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     expect(chat.older(), 'nothing more is asked above a null cursor').toBe(false);
     expect(server.more(), 'and no extra ask went out').toHaveLength(3);
     expect(words(chat), 'the history above the window lands').toContain('earlier history');
+    stop();
+  });
+
+  it('keeps the held order when the adopted-floor page repeats the newest held rows', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const window = turnRange(0, 24);
+    const keys = window.map((row) => row.key);
+    server.send(page(window, null));
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'precondition: the complete window holds every turn',
+    ).toEqual(keys);
+    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+    expect(server.more(), 'precondition: the newest read went out').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+
+    server.send(page([], '1'));
+    expect(server.more(), 'the empty tail adopts its floor and reads below it').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+
+    // The server answers `before="1"` from the transcript's newest turns: the
+    // newest twenty rows repeat and the oldest five stay outside the page.
+    server.send(page(turnRange(5, 24), '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the repeated rows keep their places instead of prepending above the oldest five',
+    ).toEqual(keys);
+    expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
+    expect(server.more(), 'the landing arms no extra ask of its own').toHaveLength(2);
+    stop();
+  });
+
+  it('keeps the held rows before a newer adopted-floor page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const keys = turnRange(0, 24).map((row) => row.key);
+    server.send(page(turnRange(0, 4), null));
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'precondition: the complete short window holds five turns',
+    ).toEqual(keys.slice(0, 5));
+    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+    server.send(page([], '1'));
+    expect(server.more(), 'the empty tail adopts its floor and reads below it').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+
+    // The transcript's newest twenty turns are all newer than the held five.
+    server.send(page(turnRange(5, 24), '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the newer page lands after the older held rows, not above them',
+    ).toEqual(keys);
+    expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
+    expect(server.more(), 'the landing arms no extra ask of its own').toHaveLength(2);
+    stop();
+  });
+
+  it('keeps a live tail last when the adopted-floor page repeats the newest held rows', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const keys = turnRange(0, 24).map((row) => row.key);
+    server.send(page(turnRange(0, 24), null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('live tail') } });
+    const liveKey = get(chat.value).turns.at(-1)?.key;
+    expect(liveKey, 'precondition: the live turn is the held tail').toBe('live:u-live tail');
+    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+    server.send(page([], '1'));
+    expect(server.more(), 'the empty tail adopts its floor and reads below it').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+
+    server.send(page(turnRange(5, 24), '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the live tail stays the last row',
+    ).toEqual([...keys, 'live:u-live tail']);
+    expect(landed.turns.at(-1)?.live, 'and is still the live turn').toBe(true);
+    expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
+    expect(server.more(), 'the landing arms no extra ask of its own').toHaveLength(2);
     stop();
   });
 
