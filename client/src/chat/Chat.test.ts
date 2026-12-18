@@ -716,6 +716,45 @@ describe('the chat column as it draws', () => {
     });
   });
 
+  it('shows a working state on the zero-turn retry control until its answer lands', () => {
+    const server = stub();
+    draw({}, server);
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    const press = retry();
+    expect(press, 'the refused empty conversation offered no retry control').toBeDefined();
+    press?.click();
+    flushSync();
+
+    expect(retry()?.disabled, 'the retry control stayed enabled while its ask was in flight').toBe(
+      true,
+    );
+    expect(drawn(), 'the retry control drew no working state').toContain('Retrying…');
+    expect(
+      document.querySelector('[role="status"]')?.textContent,
+      'the working state is not announced',
+    ).toContain('Retrying…');
+
+    // The same refusal comes back: the control returns and reads as a fresh
+    // answer rather than the prior refusal standing through the ask.
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+    expect(retry()?.disabled, 'the retry control did not return after the refusal').toBe(false);
+    expect(drawn(), 'the refusal sentence did not return').toContain(
+      'forge holds no session for that seat',
+    );
+    expect(drawn(), 'the working state outlived the answer').not.toContain('Retrying…');
+
+    const before = server.asks.length;
+    retry()?.click();
+    flushSync();
+    expect(server.asks.length, 'a repeated press did not ask again').toBe(before + 1);
+    expect(retry()?.disabled, 'the repeated retry ask drew no working state').toBe(true);
+  });
+
   it('keeps the conversation drawn when a page is refused', () => {
     // **A refusal is about an ASK, not about the conversation.** A page asked
     // for before the seat's conversation is held is refused with words that

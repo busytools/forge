@@ -1062,6 +1062,12 @@
    * which is what the column's passes stand aside for.
    */
   const compensating = $derived(outstanding > 0 || settling);
+  /**
+   * Whether the zero-turn refusal's retry ask is still in flight: the
+   * column's count of its own asks, which `retryRefused` arms and a landing or
+   * refusal settles.
+   */
+  const retrying = $derived(outstanding > 0);
 
   /**
    * Whether the change that built this list moved its head, which is the only
@@ -3818,6 +3824,21 @@
   }
 
   /**
+   * Ask the newest page again from a refused conversation's retry control.
+   *
+   * The refusal belongs to the ask, not to the conversation; the zero-turn
+   * state has no list to scroll and `older()` refuses a null cursor, so this
+   * is the reader's door back to the page. The ask is a column ask, so
+   * `outstanding` draws its working state and the landing or refusal settles it.
+   */
+  function retryRefused(): void {
+    const chat = working;
+    if (chat === null || !chat.refresh()) return;
+    chat.markColumnAsk();
+    outstanding += 1;
+  }
+
+  /**
    * Ask for the turns above, holding the reader's place while they arrive.
    *
    * **The count is the caller's**: the reader's own pull is sized by what the
@@ -3831,20 +3852,6 @@
    * that moves the head, and it comes with that change (see `shift`). An ask
    * that never went arms nothing, because no change follows it.
    */
-  /**
-   * Ask the newest page again from a refused conversation's retry control.
-   *
-   * The refusal belongs to the ask, not to the conversation; the zero-turn
-   * state has no list to scroll and `older()` refuses a null cursor, so this
-   * is the reader's door back to the page.
-   */
-  function retryRefused(): void {
-    const chat = working;
-    if (chat === null || !chat.refresh()) return;
-    chat.markColumnAsk();
-    outstanding += 1;
-  }
-
   function loadOlder(turns: number): boolean {
     const chat = working;
     if (chat === null || chat.older(turns) !== true) return false;
@@ -3880,11 +3887,18 @@
        to the ask rather than to the conversation - replacing the list would
        take the reader's own history away and unmount the thing whose scroll
        asks again. The zero-turn state draws no list, so its retry control is
-       the reader's own door to ask the page again; a reopen re-asks too. -->
+       the reader's own door to ask the page again; a reopen re-asks too.
+       While that ask is in flight the prior refusal gives way to a working
+       line and the control is disabled, so an identical refusal landing after
+       it reads as a fresh answer rather than no response at all. -->
   <div class="conv">
     <p class="hold off">
-      This forge would not answer for this conversation: {held.refused}
-      <button class="chip" type="button" onclick={retryRefused}>Retry</button>
+      {#if retrying}
+        <span role="status">Retrying…</span>
+      {:else}
+        This forge would not answer for this conversation: {held.refused}
+      {/if}
+      <button class="chip" type="button" onclick={retryRefused} disabled={retrying}>Retry</button>
     </p>
   </div>
 {:else if !held.loaded}
