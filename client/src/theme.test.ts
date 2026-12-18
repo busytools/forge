@@ -163,15 +163,44 @@ describe('the system bars', () => {
     expect(panelLast, 'the palette panel drops the top band in its last top').toContain(
       'var(--safe-top)',
     );
-    // Every tier, not one: the phone's own `.wrap` rule overrides the padding
+    // Every tier, not one: the phone's own `main.wrap` rule overrides the padding
     // below 760px, and a tier left short a term is the page under a bar.
-    const wraps = rulesFor('.wrap');
-    expect(wraps.length, 'the sheet spells .wrap at more than one width').toBeGreaterThan(1);
+    const wraps = rulesFor('main.wrap');
+    expect(wraps.length, 'the sheet spells main.wrap at more than one width').toBeGreaterThan(1);
     for (const rule of wraps) {
       for (const band of ['top', 'right', 'bottom', 'left'] as const) {
-        expect(rule, `a .wrap tier drops the ${band} band`).toContain(`var(--safe-${band})`);
+        expect(rule, `a main.wrap tier drops the ${band} band`).toContain(`var(--safe-${band})`);
       }
     }
+  });
+
+  it('scopes the page inset to page roots so a component modifier cannot pick it up', () => {
+    const code = sheet.replace(/\/\*[\s\S]*?\*\//g, ' ');
+    const offendersIn = (source: string): string[] => {
+      const found: string[] = [];
+      for (const match of source.matchAll(/([^{}]+)\{/g)) {
+        const selector = (match[1] ?? '').trim();
+        if (selector === '' || selector.startsWith('@')) continue;
+        for (const part of selector.split(',')) {
+          const compound = part.trim();
+          if (/\.wrap(?![\w-])/.test(compound) && compound !== 'main.wrap') found.push(compound);
+        }
+      }
+      return found;
+    };
+    // The scan sees every shape that would reach a component modifier: a bare
+    // class, an attached one, a descendant or a pseudo-class. At-rule heads
+    // (`@media ... {`) are skipped; keyframe stops carry no `wrap` class.
+    expect(
+      offendersIn(
+        '.wrap { padding: 0 } div.wrap { padding: 0 } .x.wrap { padding: 0 } ' +
+          '.some .wrap { padding: 0 } main.wrap:hover { padding: 0 } main.wrap { padding: 0 } ' +
+          '.wrap-foo { padding: 0 } @media (max-width: 760px) { main.wrap { padding: 0 } }',
+      ),
+      'the scan catches a non-page-root .wrap selector and spares lookalikes',
+    ).toEqual(['.wrap', 'div.wrap', '.x.wrap', '.some .wrap', 'main.wrap:hover']);
+    expect(offendersIn(code), 'a selector other than main.wrap reaches a .wrap class').toEqual([]);
+    expect(rulesFor('main.wrap').length, 'main.wrap carries both tiers').toBeGreaterThan(1);
   });
 
   /**

@@ -390,6 +390,77 @@
     },
   };
 
+  // The reported vault batch: three searches, unlocked.
+  const vaultBatch = {
+    kind: 'vault_batch',
+    request: {
+      id: 'vault-batch-1',
+      summary: '3 vault actions, applied in order',
+      actions: [
+        { tool: 'vault__search', summary: "search for 'betterstack' (0 hits)" },
+        { tool: 'vault__search', summary: "search for 'gmail' (20 hits)" },
+        { tool: 'vault__search', summary: "search for 'backup codes' (3 hits)" },
+      ],
+      needs_unlock: false,
+    },
+  };
+
+  // A locked batch: key-free rows plus the unlock fields.
+  const vaultBatchLocked = {
+    kind: 'vault_batch',
+    request: {
+      id: 'vault-batch-2',
+      summary: '3 vault actions, applied in order',
+      actions: [
+        {
+          tool: 'vault__update',
+          summary: "change password, notes on 'cipher-bank'",
+          item_id: 'cipher-bank',
+          masked_diff: 'notes, password changed',
+        },
+        {
+          tool: 'vault__get',
+          summary: 'read password for item cipher-notes',
+          item_id: 'cipher-notes',
+          field: 'password',
+          destination: '/tmp/forge-vault-1/a-1',
+        },
+        {
+          tool: 'vault__attachment_put',
+          summary: "replace 'att-recovery' on 'cipher-bank' with 'codes.txt'",
+          item_id: 'cipher-bank',
+          attachment: { name: 'codes.txt', size: 2048, replaces: 'att-recovery' },
+        },
+      ],
+      needs_unlock: true,
+    },
+  };
+
+  // A mixed batch that shows the neutral and destructive chips together.
+  const vaultBatchMixed = {
+    kind: 'vault_batch',
+    request: {
+      id: 'vault-batch-3',
+      summary: '3 vault actions, applied in order',
+      actions: [
+        { tool: 'vault__search', summary: "search for 'bank' (1 hit)" },
+        {
+          tool: 'vault__update',
+          summary: "change name on 'bank'",
+          item_id: 'cipher-bank',
+          item_name: 'bank',
+        },
+        {
+          tool: 'vault__trash',
+          summary: "move 'old forum' to the trash",
+          item_id: 'cipher-forum',
+          item_name: 'old forum',
+        },
+      ],
+      needs_unlock: false,
+    },
+  };
+
   /** A held draft whose verbs are not a post's: one wording for every
    *  operation is the defect the copy exists to avoid. */
   const slackDelete = {
@@ -753,6 +824,15 @@
     {
       label: 'dock · vault unlock',
       props: { record: { ...blank(), pending_asks: [vaultLocked] } },
+    },
+    { label: 'dock · vault batch', props: { record: { ...blank(), pending_asks: [vaultBatch] } } },
+    {
+      label: 'dock · vault batch unlock',
+      props: { record: { ...blank(), pending_asks: [vaultBatchLocked] } },
+    },
+    {
+      label: 'dock · vault batch, mixed',
+      props: { record: { ...blank(), pending_asks: [vaultBatchMixed] } },
     },
     {
       label: 'dock · slack reply',

@@ -295,12 +295,17 @@ tool row carries the refusal with the words that say what ran - nothing, when no
 write was applied, or that a success reply could not be read and a retry must check first.
 
 **A held vault batch is one card for an ordered list of actions.** A `vault__batch` call parks
-one card whose head reads `vault · vault__batch` and carries the action count, with the count
-line - `N vault actions, applied in order`, or `1 vault action, applied in order` for one
-action - as its headline; the head's chevron folds the whole card to one bar like every other
-ask. The body is a bordered, read-only list of numbered rows in the agent's order, each row
-carrying the tool's wire name, the core's one-line summary and the same detail lines a single
-card draws - item and id on an open-session card (a locked card's row shows the id in place
+one card whose head carries the needs-you tag, the title `Vault batch`, the action count and
+the fold chevron, with the count line - `N vault actions, applied in order`, or `1 vault
+action, applied in order` for one action - as its headline; the head's chevron folds the
+whole card to one bar like every other ask. The body is a bordered, read-only list of
+numbered rows in the agent's order, each row carrying a human verb chip for the action's
+tool (`search`, `read`, `update`, `trash`, `upload`, `save file`, `new folder`,
+`rename folder`, `delete folder`, `list folders`, `create`, `fill`, `restore`; the
+destructive chips `trash` and `delete folder` draw in the failure tone; a tool not in the
+list draws its name with the `vault__` prefix dropped and underscores read as spaces, and an
+empty tool name draws no chip), the core's one-line summary and the same detail lines a
+single card draws - item and id on an open-session card (a locked card's row shows the id in place
 of the decrypted name for an existing item or folder, its summary naming the id; create and
 folder-create rows draw the caller-supplied name, folder-update the folder id and new name,
 and a search row its query, with field, destination, masked diff and fill origin still

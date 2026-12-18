@@ -94,7 +94,7 @@
 </script>
 
 <!-- A landmark, so every part of the page sits inside one. The sheet's
-     `.wrap` rule is a class, so this changes nothing it draws. -->
+     page inset is `main.wrap`, which this element is. -->
 <main class="wrap">
   <header class="top">
     <div class="brand">
