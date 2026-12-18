@@ -591,7 +591,7 @@ const STEPS: Step[] = [
     what: "the keyboard's way out",
     start: () =>
       onLower(() => {
-        // **The keyboard's way out.** A link that wraps a native overlay
+        // **The keyboard's way out.** A link that wraps a native layer
         // delivers its own lower gesture here (Cmd+W) while the surface is
         // up; the page lowers the surface the same way back-to-chat does -
         // the hand-off stays parked for the next answer.

@@ -110,33 +110,33 @@ export interface BrowserLink {
    *  layout is its own box, so it leaves this unset. */
   onRemeasure?: (fn: () => void) => Promise<() => void>;
   /**
-   * An optional platform hook: a native overlay's bare modifiers, its raw
-   * `keyCode` and whether it is now down.
+   * An optional platform hook: bare modifiers from a native layer that holds
+   * the keyboard, its raw `keyCode` and whether it is now down.
    *
-   * While a native overlay holds the keyboard the page gets no keydown at
-   * all, so a shell forwards what AppKit delivered and the page decides which
-   * side is its key. Today's wire link keeps the keyboard in this document
-   * and leaves this unset; the DOM window route hears the modifiers itself.
+   * While a native layer holds the keyboard the page gets no keydown at all,
+   * so a link forwards what the OS delivered and the page decides which side
+   * is its key. Today's wire link keeps the keyboard in this document and
+   * leaves this unset; the DOM window route hears the modifiers itself.
    */
   onModifier?: (fn: (press: { code: number; down: boolean }) => void) => Promise<() => void>;
   /**
-   * An optional platform hook: a key that arrived while a native overlay's
+   * An optional platform hook: a key that arrived while a native layer's
    * Command or Control was held.
    *
-   * While an overlay holds the keyboard the page sees no keydown for it, so
-   * without this a chord would leave the take its modifier's press began
-   * standing and submit it on release; a shell says only that the key arrived
+   * While a native layer holds the keyboard the page sees no keydown for it,
+   * so without this a chord would leave the take its modifier's press began
+   * standing and submit it on release; a link says only that the key arrived
    * and the page marks its own press. Today's wire link leaves this unset.
    */
   onModifierChord?: (fn: () => void) => Promise<() => void>;
   /**
    * An optional platform hook: whose keyboard it is, the native page's or
-   * this document's bar, for a link that wraps a native overlay.
+   * this document's bar, for a link that wraps a native layer.
    *
-   * While an overlay holds first responder the bar gets no keydown at all, so
-   * a shell reports when the pane chords moved the keyboard into the webview
-   * and when the picture took it back. Today's wire link leaves this unset:
-   * the keys never leave this document.
+   * While a native layer holds first responder the bar gets no keydown at
+   * all, so a link reports when the pane chords moved the keyboard into the
+   * webview and when the picture took it back. Today's wire link leaves this
+   * unset: the keys never leave this document.
    */
   onKeyboard?: (fn: (holder: 'bar' | 'page') => void) => Promise<() => void>;
 }
@@ -319,7 +319,7 @@ export function onRemeasure(fn: () => void): Promise<() => void> | null {
   return start === undefined ? null : start(fn);
 }
 
-/** An optional platform hook: a native overlay's bare modifiers, or `null`
+/** An optional platform hook: a native layer's bare modifiers, or `null`
  *  where the link has no such hook (today's wire link answers `null`). */
 export function onModifier(
   fn: (press: { code: number; down: boolean }) => void,
@@ -328,7 +328,7 @@ export function onModifier(
   return start === undefined ? null : start(fn);
 }
 
-/** An optional platform hook: a native overlay's chord signal, or `null`
+/** An optional platform hook: a native layer's chord signal, or `null`
  *  where the link has no such hook (today's wire link answers `null`). */
 export function onModifierChord(fn: () => void): Promise<() => void> | null {
   const start = browserLink().onModifierChord;

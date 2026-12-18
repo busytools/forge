@@ -3761,15 +3761,15 @@ export class Chat {
    *
    * `asked` says whether this landing may steer the walk. The answer to an
    * ask this conversation made may, and so may the seat's own record - a
-   * subscribe's snapshot, the desktop's catch-up, the store's seed - whose
-   * page is the seat's answer even with no ask in flight. A `more` answer
-   * with no ask in flight and no ledger token is an untracked page (see
-   * `case 'page'`) and may not: its direction is a guess, and the walk is the
-   * one thing that guess must not steer. Every caller passes this explicitly,
-   * so a new landing kind has to say which it is.
+   * subscribe's snapshot or pushed record, the store's seed - whose page is
+   * the seat's answer even with no ask in flight. A `more` answer with no ask
+   * in flight and no ledger token is an untracked page (see `case 'page'`)
+   * and may not: its direction is a guess, and the walk is the one thing that
+   * guess must not steer. Every caller passes this explicitly, so a new
+   * landing kind has to say which it is.
    *
    * `answer` says what kind of landing this is. `'page'` is a `more` answer;
-   * `'snapshot'` is a subscribe, catch-up or newer-record page; `'seed'` is
+   * `'snapshot'` is a subscribe, pushed or newer-record page; `'seed'` is
    * the store's record at start; and `'settled'` is the turn-end
    * `settled_turns` delta, which is folded by its own settle-only path
    * (`settlePage`) and not here.
@@ -4544,7 +4544,7 @@ export class Chat {
             : [...drawn, ...rest, ...loose]
           : [...aboveHeld, ...drawn, ...loose];
       // **A newest page that landed whole pays a standing cut.** It was asked
-      // for with no cursor (or arrived as the catch-up), so the page as it
+      // for with no cursor (or arrived in a snapshot), so the page as it
       // stands now is the whole newest window and the cut is over - including
       // an empty one, which must not send the next pull back for it forever.
       // **A cut's landing is a prepend to the column**: it restores rows above
@@ -4637,7 +4637,7 @@ export class Chat {
     });
     this.pruneClientRows(this.held.turns);
     // The restore reads its own older ask's landing outcome rather than
-    // comparing cursor values: a reconnect or catch-up page can land with the
+    // comparing cursor values: a reconnect or snapshot page can land with the
     // cursor unchanged without being the restore's answer.
     if (!crossing && answer === 'page' && direction === 'older') {
       const result: 'repeated' | 'failed' | 'progress' = emptied
@@ -5327,9 +5327,9 @@ export class Chat {
   private takeUpdate(update: SessionUpdate, replayed = false): void {
     // An update naming a seat that is not this one is another conversation's.
     // **A KEYLESS update is everyone's** - the service report is app-level
-    // and arrives on the connection's home read, which the shell always
-    // holds - so it passes this door and the arms below decide whether it
-    // draws here.
+    // and arrives on the connection's home read, which the page's connection
+    // always holds - so it passes this door and the arms below decide whether
+    // it draws here.
     const at = slotOf(update);
     if (at !== null && !sameSlot(at, this.slot)) return;
     const variant = variantOf(update);

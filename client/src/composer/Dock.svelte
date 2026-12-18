@@ -154,8 +154,8 @@
      */
     onanswer?: (toolId: string | null, carried?: 'dock' | 'feedback' | null) => void;
     /**
-     * The answer was marked and then its crossing failed - a write the shell
-     * took and lost. The composer takes the mark off the box that made the
+     * The answer was marked and then its crossing failed - a write the
+     * connection took and lost. The composer takes the mark off the box that made the
      * press (its slot and the prompt's own key), so the card is live to
      * answer again and the words are not spent for a send that never
      * happened.
@@ -692,7 +692,7 @@
    * `dispatch` throws synchronously when the socket is not open, which lands
    * in the click handler rather than in anything that draws: the loss is
    * reported and the caller does not mark the card. **A write the connection
-   * took and then lost is the promise's to say**: the shell's writer rejects
+   * took and then lost is the promise's to say**: the connection's writer rejects
    * it when the link went before the write, and `onfail` takes the mark back
    * off so the words are not spent for a send that never happened.
    */
@@ -1008,8 +1008,8 @@
    *  gets the words and nothing runs in the vault. */
   let vaultSentBack = $state(false);
   /** The verb whose crossing timed out, while it is still the only one that
-   *  may be sent: the shell's writer is FIFO, so a different decision pressed
-   *  now would queue behind the earlier answer. */
+   *  may be sent: the connection's writer is FIFO, so a different decision
+   *  pressed now would queue behind the earlier answer. */
   let vaultTimedOut = $state<'approve' | 'send_back' | 'decline' | null>(null);
   /** Whether a vault verb is waiting: an answer is crossing or awaiting the
    *  core, or another verb's timed-out answer is the only one that may go. */
@@ -1190,7 +1190,7 @@
     // both the button and Escape rather than stranding the card.
     if (vaultBatchEmpty && decision !== 'decline') return;
     // **After a timeout only the verb that timed out may be sent again.**
-    // The shell's writer is FIFO: a different decision pressed now would
+    // The connection's writer is FIFO: a different decision pressed now would
     // queue behind the earlier answer, so the earlier one could run while the
     // later choice was refused by name - the reader's last choice losing to
     // the one before it.
@@ -1275,7 +1275,7 @@
    * answered mark for ever. The bound is the queue's own 30 s "no word yet":
    * the frame may have crossed, so the card says the answer may still go
    * through and offers only the timed-out verb again - a different decision
-   * would queue behind the earlier answer on the shell's FIFO. A retry is
+   * would queue behind the earlier answer on the connection's FIFO. A retry is
    * safe: an answer that did land has resolved the ask, and the core refuses
    * the second one by name.
    */

@@ -314,18 +314,18 @@ export interface Wire {
   down: boolean;
   /**
    * Whether the socket died without this page hearing about it: `status()`
-   * still answers open, and the shell refuses the write instead of the call
-   * throwing here - the window a no-reply dispatch used to call success.
+   * still answers open, and the transport refuses the write instead of the
+   * call throwing here - the window a no-reply dispatch used to call success.
    */
   dead: boolean;
   /**
-   * Whether a dispatch never answers, as the shell's writer does when it is
-   * wedged: the frame may have crossed, and nothing at this end will say.
+   * Whether a dispatch never answers, as a wedged writer does: the frame may
+   * have crossed, and nothing at this end will say.
    */
   wedged: boolean;
   /**
-   * Whether a dispatch waits for `releaseDispatches`, as the shell's writer
-   * can answer after the connection already moved.
+   * Whether a dispatch waits for `releaseDispatches`, as a writer can answer
+   * after the connection already moved.
    */
   deferred: boolean;
   connection: Pick<

@@ -328,10 +328,10 @@ export interface PerfRecord {
   auto?: boolean;
   /** A `subscribe`: the declare flag the frame carried. */
   declare?: boolean;
-  /** A `subscribe`: how long the former desktop shell held it (its queue
-   *  plus the socket write) before it went (#2513). Every client's page
-   *  writes its own frames now, so nothing sets this; the field stays in the
-   *  shared schema and `ClientPerfRecord`. */
+  /** A `subscribe`: the former shell transport's queue-and-write wait before
+   *  it went (#2513). Every client's page writes its own frames now, so
+   *  nothing sets this; the field stays in the shared schema and
+   *  `ClientPerfRecord`. */
   write_waited_ms?: number;
   /** A `subscribe`: ms since the click that preceded it; absent when no
    *  click did, so a reconnect never invents one. */
@@ -362,10 +362,11 @@ export interface PerfRecord {
    */
   ask?: Ask | 'unsolicited';
   /**
-   * A `snapshot`: `wire` for a frame this page parsed from the socket, or
-   * `handoff` for the former desktop shell's stored-record hand-off, whose
-   * parse the shell never took - the zero-parse shape the default keeps for
-   * a caller that passes no origin.
+   * A `snapshot`: `wire` for a frame this page parsed from the socket.
+   * `handoff` stays in the shared log schema for records the retired shell
+   * hand-off wrote; every client parses its own frames now, so no current
+   * producer sets it (a caller passing no origin still falls back to the
+   * zero-parse shape on a coarse clock).
    */
   via?: 'wire' | 'handoff';
   /**
@@ -487,9 +488,9 @@ interface PerfProbe {
   /** A click on a seat, at the handler that takes it (#2513). */
   noteSeatClick(seat: string): void;
   /** A subscribe written to the socket, with the seat its subject names when
-   *  it names one (#2513). `write_waited_ms` is the former desktop shell's
-   *  queue-and-write time; every client writes its own frames now and passes
-   *  none. */
+   *  it names one (#2513). `write_waited_ms` is kept in the schema for the
+   *  retired shell transport's queue-and-write time; every client writes its
+   *  own frames now and passes none. */
   noteSubscribe(
     seat: string | null,
     declare: boolean,
@@ -1491,8 +1492,8 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
         parse_ms: parseMs,
         // **The transport says what the frame is**; the parse time is only
         // the fallback a direct caller has, because a browser's own parse can
-        // quantise to zero on a coarse clock and would read as a hand-off
-        // the browser cannot have (#aa9ff6bf).
+        // quantise to zero on a coarse clock and would read as a stored-record
+        // hand-off no current client sends (#aa9ff6bf).
         via: via ?? (parseMs === 0 ? 'handoff' : 'wire'),
         ...(subject === undefined ? {} : { subject }),
         ...(ask === undefined ? {} : { ask }),
@@ -1769,13 +1770,14 @@ export function noteSnapshot(
 ): void {
   const key = perfSubjectKey(subject);
   // A pushed whole record always crossed the wire, whatever the parse clock
-  // says; only a non-push snapshot falls back on the zero-parse handoff rule.
+  // says; only a non-push snapshot falls back on the zero-parse handoff rule
+  // the schema keeps for a caller that passes no origin.
   const origin = pushed ? (via ?? 'wire') : (via ?? (parseMs === 0 ? 'handoff' : 'wire'));
-  // **A hand-off spends nothing.** The former desktop shell handed its stored
-  // record over whether or not a page read was in flight, so it must not take
-  // the ask the wire answer owns - that answer would then read `unsolicited`
-  // and the pair would misstate itself (#aa9ff6bf). A wire answer is the one
-  // that spends.
+  // **A hand-off origin spends nothing.** The retired shell transport handed
+  // its stored record over whether or not a page read was in flight, so an
+  // origin the fallback marks `handoff` must not take the ask the wire answer
+  // owns - that answer would then read `unsolicited` and the pair would
+  // misstate itself (#aa9ff6bf). A wire answer is the one that spends.
   // **A pushed whole record spends nothing either**: the server pushed it on
   // a live subscription, so any outstanding ask still owns its own answer.
   // **A page frame is a `more` answer, not a whole read**: the server only

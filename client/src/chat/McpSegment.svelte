@@ -5,7 +5,7 @@
 
   /**
    * The MCP row in the strip above the composer: the servers this session's
-   * bridge reported, each with the status depth the wire carries - the tools a
+   * record reported, each with the status depth the wire carries - the tools a
    * connected server offers, the command or URL backing it, the reason a
    * failed one gives.
    *

@@ -43,9 +43,8 @@ export const VAULT_ENROLMENT_CLAIM_PROTOCOL = 40;
  * A refresh or an unsubscribe releases the ask already outstanding, and the
  * server answers that superseded read with this sentence. It is bookkeeping
  * rather than a fault of the subject: never a refusal of the seat the read
- * was for, and the subject's own answer may still be on its way. Both
- * transports and the page compare it: the shell filters it from its refusal
- * path, and the web socket and the ordering layers treat it as bookkeeping
+ * was for, and the subject's own answer may still be on its way. The page's
+ * socket and the ordering layers compare it: they treat it as bookkeeping
  * rather than a refusal.
  */
 export const RELEASED_BEFORE_ANSWER = 'the seat was released before its read answered';
@@ -512,7 +511,7 @@ export type ClientMessage =
       kind: 'browser_view';
       seat: SessionSlot;
       tab: number | null;
-      /** Answers the attach when the sender waits; the shell's does. */
+      /** Answers the attach when the sender waits; the page connection's does. */
       reply_to?: number | null;
     }
   /**
@@ -857,7 +856,7 @@ export type ServerMessage =
    */
   | ({ kind: 'browser_tabs' } & BrowserTabList)
   /**
-   * A page asked for a file: the shell opens its picker and answers
+   * A page asked for a file: the client opens its picker and answers
    * `browser_file_answer` under the same id.
    */
   | { kind: 'browser_file_dialog'; id: number; tab: number; multiple: boolean }

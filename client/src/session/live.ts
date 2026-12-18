@@ -131,8 +131,8 @@ interface Seat {
    *
    * **An anchor or a numbered seal can move the seat to another occupant
    * before the new record lands.** While this is set, record-backed frames
-   * are frozen by variant regardless of their number (the shell's folded
-   * record carries them and they advance no sequence); take frames are held
+   * are frozen by variant regardless of their number (the fresh record
+   * carries them and they advance no sequence); take frames are held
    * in `heldTakes`; record-ignored variants and `voice_audio` are skipped
    * unconditionally (other listeners on the connection receive frames from
    * the connection fanout independently, so nothing is dropped for them);
@@ -349,9 +349,9 @@ interface Seat {
    */
   notedRepoEvents: Range[];
   /**
-   * Bumped by every run reset - a numbered seal, a seat anchor, a handoff or
-   * fresh replacement/catch-up snapshot, an occupant change, a restarting
-   * answer, and an active `seat_range` refusal. Marks and range-ask entries
+   * Bumped by every run reset - a numbered seal, a pushed snapshot, an
+   * occupant change, a restarting answer, and an active `seat_range` refusal.
+   * Marks and range-ask entries
    * from before a reset carry an older generation and are refused.
    */
   generation: number;
@@ -862,9 +862,9 @@ function createSeat(
     //
     // **The connection holds the answer, not the store.** A seat whose want it
     // no longer carries has a store all the same, so a return is the moment to
-    // ask again (#3002): `holds` is the whole test, and only a transport that
-    // really carries the want (a shell's string subject across its retry)
-    // leaves it alone - a seat is the page's to re-open after a socket change.
+    // ask again (#3002): `holds` is the whole test, and a transport that
+    // still carries the want leaves it alone - a seat is the page's to
+    // re-open after a socket change.
     if (!connection.holds(subject)) open();
     if (seat.wire === null) read();
     return leaving;
@@ -1100,10 +1100,9 @@ function createSeat(
 
   /**
    * Whether an active refusal on a hidden page deferred its whole read to the
-   * return. The return asks it on either transport: the shell's anchors and
-   * catch-up may cover the seat, but a hide the shell's heartbeat never
-   * observed gets no reconcile, so the page serves the deferred want itself.
-   * A handoff, fresh answer or reset clears it earlier.
+   * return. The return asks it: no push or reconnect answer covers a hide the
+   * page's own listeners never observed, so the page serves the deferred want
+   * itself. A fresh answer or reset clears it earlier.
    */
   let deferredReread = false;
 
@@ -1140,7 +1139,7 @@ function createSeat(
    *
    * **Registered for the seat and taken back with it.** A handler left on the
    * document closes over this seat and, through it, the connection it was made
-   * on - and the shell replaces the connection when the address changes, so
+   * on - and the connection is replaced when the address changes, so
    * one left behind pins that connection's whole store for the page's life
    * (#2136).
    */
@@ -1225,9 +1224,8 @@ function createSeat(
    * run the seat left.
    *
    * `nullKeepsEpoch` is true for tracked snapshots only: a tracked header
-   * naming no occupant keeps the seat's epoch. It is false for handoff, fresh
-   * replacement and catch_up snapshots and for seat anchors, each of which
-   * naming no occupant starts its own null epoch.
+   * naming no occupant keeps the seat's epoch. It is false for a pushed
+   * snapshot, which naming no occupant starts its own null epoch.
    */
   function unanchoredOwed(epoch: string | null, nullKeepsEpoch: boolean): number | null {
     if (!seat.unanchored) return null;
@@ -1922,9 +1920,8 @@ function createSeat(
       // occupant id says: the server resets its counter for every
       // `Connected`/`SessionReplaced`, a same-occupant restart included, so
       // the epoch and counts move with it. `spawning` names no occupant and
-      // resets nothing. A seq-less seal is one the desktop shell stripped
-      // while parked - its anchor and records already hold where the stream
-      // stands - so it passes through without resetting the run.
+      // resets nothing. A seq-less seal carries no number to reset from, so
+      // it passes through without touching the run.
       const occupant = typeof payload['session_id'] === 'string' ? payload['session_id'] : null;
       if (name === 'session_replaced') {
         // The seat's own place settles here as well as in a live Chat's
@@ -1951,8 +1948,8 @@ function createSeat(
     }
 
     // **A stale wire freezes record-backed updates by variant, not by
-    // number.** Anything the shell's folded record rebuilds cannot draw onto
-    // the previous occupant's record, and advancing the sequence onto it
+    // number.** Anything the server's record rebuilds cannot draw onto the
+    // previous occupant's record, and advancing the sequence onto it
     // would make the fresh record look stale when it lands - the fresh record
     // carries it (a forged delivery-turn row with no number included).
     // Record-ignored variants and `voice_audio` are skipped unconditionally:
@@ -2101,12 +2098,12 @@ function createSeat(
         if (event.state === 'sent') {
           if (event.kind === 'subscribe') {
             seat.marks.push({ ask: event.ask, generation: seat.generation, seen: seat.seen });
-            // **A renewal ask carries the asking wait.** The read bound
-            // re-asks a loading seat with a replacement subscribe ask while
-            // the first is still out; the wait belongs to the newest ask
-            // sent, so the newest ask's answer ends the wait, a superseded
-            // ask's release leaves the wait on the renewal, and the
-            // renewal's own loss ends it.
+            // **A renewal ask carries the asking wait.** A second subscribe
+            // ask for a loading seat can go out while the first is still
+            // unanswered; the wait belongs to the newest ask sent, so the
+            // newest ask's answer ends the wait, a superseded ask's release
+            // leaves the wait on the renewal, and the renewal's own loss ends
+            // it.
             if (seat.asking) seat.askingAsk = event.ask;
           } else {
             seat.rangeAsks.set(event.ask, seat.generation);
@@ -2488,7 +2485,7 @@ function createSeat(
         return;
       }
       if (message.kind !== 'update') return;
-      // **The connection is not this seat's alone.** The shell holds the home
+      // **The connection is not this seat's alone.** The page holds the home
       // for its whole life, and the server filters per CONNECTION over the
       // union of the subjects watched, so every other seat's frames arrive
       // here too. This is the server's own covering rule for a session - a
@@ -2516,7 +2513,7 @@ function createSeat(
       if (next === 'closed') {
         // **The seat's lifetime ends where its connection's does.** A drop
         // leaves the same connection reconnecting and this seat drawing what
-        // it holds, so only a close - the shell replacing the socket on an
+        // it holds, so only a close - a new connection replacing it on an
         // address change - releases it.
         release();
         return;
@@ -2556,9 +2553,8 @@ function createSeat(
       // **Only the seat on screen comes back live.** The rest stay stale and
       // re-attach on their next click, which is the resume rule; the shown
       // seat's own answer is the whole record. **A seat the connection still
-      // holds is left alone** - a watch the shell never got to carry is its
-      // own re-ask at `client_connect` - and one it does not hold is reopened
-      // here, which is the page's own door (#3002).
+      // holds is left alone** - its want survived the drop - and one it does
+      // not hold is reopened here, which is the page's own door (#3002).
       if (shown && !connection.holds(subject)) open();
     });
   }

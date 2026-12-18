@@ -154,20 +154,19 @@ export function bindPushToTalk(wiring: PushToTalk): void {
 
   // **The page canvas keeps the keyboard in this document**, so a bare
   // modifier reaches the window route as an ordinary keydown. A link that
-  // wraps a native overlay instead delivers the raw side: its overlay holds
-  // the keyboard, so the page gets no keydown at all and the shell hears it
-  // as `flagsChanged:` and forwards the raw side through `onModifier`. It
-  // goes into the SAME handler pair the window registered - never a
-  // synthesized event with a listener of its own - so two deliveries of one
-  // press cannot act twice: `down()` sees the press already tracked and
-  // carries no instruction. Today's wire link leaves `onModifier` and
-  // `onModifierChord` unset, so the window route is the only one that hears
-  // the key.
+  // wraps a native layer instead delivers the raw side: its layer holds the
+  // keyboard, so the page gets no keydown at all and the link forwards the
+  // raw side through `onModifier`. It goes into the SAME handler pair the
+  // window registered - never a synthesized event with a listener of its own
+  // - so two deliveries of one press cannot act twice: `down()` sees the
+  // press already tracked and carries no instruction. Today's wire link
+  // leaves `onModifier` and `onModifierChord` unset, so the window route is
+  // the only one that hears the key.
   //
-  // **The chord's other key has to come with it** when an overlay forwards
+  // **The chord's other key has to come with it** when such a layer forwards
   // the keys to the driven page: the page sees none of them, so a
   // Command/Control chord would release a take its modifier began without
-  // ever marking it chorded - and the release would submit it. The shell
+  // ever marking it chorded - and the release would submit it. The link
   // says a key arrived under the held modifier (`onModifierChord`); the page
   // marks the press it already tracks. Today's wire link's window route hears
   // the other key itself.
@@ -206,11 +205,11 @@ export interface KeyEvent {
 }
 
 /**
- * One bare modifier from a link whose native overlay holds the keyboard,
+ * One bare modifier from a link whose native layer holds the keyboard,
  * through the key's own handlers.
  *
- * A shell that wraps a native overlay carries the raw `keyCode` and whether
- * it is now down; this page decides which side is bound. A modifier's DOM
+ * A link that wraps a native layer carries the raw `keyCode` and whether it
+ * is now down; this page decides which side is bound. A modifier's DOM
  * `key` rides along so the other side's Command or Control is consumed as a
  * bare modifier rather than chording a press in flight, exactly as the window
  * route consumes it. Today's wire link keeps the keyboard in this document
@@ -241,7 +240,7 @@ export function pushToTalkHandlers(wiring: PushToTalk): {
   down: (event: KeyEvent) => void;
   up: (event: KeyEvent) => void;
   /** **A key arrived under the bound modifier**, which a link with a native
-   *  overlay reports and the window route hears itself: the press in flight
+   *  layer reports and the window route hears itself: the press in flight
    *  is a chord, and its release discards the take it began. */
   chord: () => void;
   /** **Forget the press in flight**, which a window that lost focus and came

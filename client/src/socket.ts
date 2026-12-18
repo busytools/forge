@@ -161,7 +161,8 @@ export interface Connection {
   /**
    * Send a core command, answering whether it crossed.
    *
-   * The five commands whose outcome rides a reply promise that reply's body.
+   * The commands in `ANSWERS_THROUGH_A_REPLY` whose outcome rides a reply
+   * promise that reply's body.
    * Every other command promises `null` once the transport has taken it -
    * the frame handed to the socket - so a caller that clears state on send
    * clears only what actually left. A rejection on that path is a command
@@ -187,7 +188,7 @@ export interface Connection {
    * never have crossed (the socket write failed) or it may have crossed
    * with no usable answer (its connection closed, or the reply never came -
    * an older server answers a command it does not know with an `error`
-   * frame naming no reply). A caller that dispatches one of the five owes
+   * frame naming no reply). A caller that dispatches one of those commands owes
    * the returned promise an answer: nothing else carries the outcome.
    */
   dispatch(command: Command, at?: SessionSlot): Promise<unknown>;

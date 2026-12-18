@@ -6,8 +6,8 @@
  * and that open waits on it rather than colouring in after a plain draw.
  *
  * **This module is dynamically imported by the page** (`Reader.svelte`), so
- * CodeMirror and the bridge land in one lazy chunk and the main bundle keeps
- * them off its back. **Grammars load one file at a time** from shiki's own
+ * CodeMirror lands in one lazy chunk and the main bundle keeps
+ * it off its back. **Grammars load one file at a time** from shiki's own
  * lazy set (`format/highlight.ts`), so the reader carries the whole language
  * catalogue without downloading any of it up front.
  *

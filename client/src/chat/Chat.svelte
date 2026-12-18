@@ -299,7 +299,7 @@
    * has gone out.
    *
    * Compared only against the outcome the Chat records for that ask's own
-   * older-page landing, so a reconnect or catch-up page that leaves the cursor
+   * older-page landing, so a reconnect or snapshot page that leaves the cursor
    * unchanged is not mistaken for a repeated history.
    */
   let restoreCursor: string | null = null;
