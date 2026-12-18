@@ -4106,11 +4106,10 @@ export class Chat {
     // A landed page is the refusal's ask answered: the timer that would ask
     // again is owed nothing, and the page's cursor is what the walk uses.
     const askedBefore = crossing ? crossingBefore : this.askedBefore;
-    // A landing answers the adopted-floor read when it is the plain older
-    // page asked for the floor cursor the held window adopted; a crossing
-    // answer belongs to an earlier ask and leaves the record alone.
+    // A landing answers the adopted-floor read when it is the older page
+    // asked for the floor cursor the held window adopted, whether it is the
+    // live answer or a superseded ask's late crossing answer.
     const adoptedFloorLanding =
-      !crossing &&
       direction === 'older' &&
       this.adoptedFloorCursor !== null &&
       this.held.cursor === this.adoptedFloorCursor &&

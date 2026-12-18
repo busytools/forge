@@ -14348,6 +14348,37 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     }
   });
 
+  it('places a late adopted-floor answer after a catch-up supersedes it', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const keys = turnRange(0, 24).map((row) => row.key);
+    server.send(page(turnRange(0, 24), null));
+    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+    server.send(page([], '1'));
+    expect(server.more(), 'precondition: the empty tail walks its floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+
+    server.send(catchUp([], '1'));
+    const caught = get(chat.value);
+    expect(
+      caught.turns.map((row) => row.key),
+      'the catch-up keeps the held rows',
+    ).toEqual(keys);
+    expect(caught.cursor, 'and the floor cursor the adopted read went out for').toBe('1');
+
+    server.send(page(turnRange(5, 24), '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the superseded answer places its rows into the held order',
+    ).toEqual(keys);
+    expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
+    stop();
+  });
+
   it('keeps a refused below-floor retry on the floor cursor after a rows window dropped inside its beat', () => {
     vi.useFakeTimers();
     try {
