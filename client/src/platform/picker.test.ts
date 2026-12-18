@@ -83,6 +83,20 @@ describe('the web file picker', () => {
     expect(second.overlay.isConnected).toBe(false);
   });
 
+  /**
+   * **The prompt paints above every surface the page can draw**, the browser
+   * takeover's bar included: `.takeover-bar` is z-index 60 and `.pal` 70 in
+   * the app sheet, so the prompt takes the next step of that scale.
+   */
+  it('paints the prompt above the browser takeover bar', async () => {
+    const { answer, overlay, cancel } = opened();
+    const z = Number(overlay.style.zIndex);
+    expect(Number.isFinite(z), 'the prompt declares no z-index').toBe(true);
+    expect(z, 'the prompt paints beneath the takeover bar (z-index 60)').toBeGreaterThan(60);
+    cancel.click();
+    await expect(answer).resolves.toEqual([]);
+  });
+
   it('answers empty past the file count cap', async () => {
     const { answer, input } = opened();
     const files = Array.from({ length: MAX_UPLOAD_FILES + 1 }, (_, index) =>

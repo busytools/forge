@@ -50,6 +50,10 @@ export function chooseFilesPrompt(options: {
     const overlay = document.createElement('div');
     overlay.style.position = 'fixed';
     overlay.style.inset = '0';
+    // **Above the browser takeover's bar and the palette.** The app sheet's
+    // overlay scale tops out at `.takeover-bar` (60) and `.pal` (70); the
+    // prompt must paint and hit-test above both to be usable mid-takeover.
+    overlay.style.zIndex = '80';
     overlay.style.display = 'flex';
     overlay.style.alignItems = 'center';
     overlay.style.justifyContent = 'center';
