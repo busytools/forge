@@ -45,6 +45,7 @@ import { chooseFilesPrompt } from '../platform/picker';
 import type { BrowserDownloadWire, BrowserFileWire, ServerMessage } from '../protocol';
 import type { Connection } from '../socket';
 import BrowserSurface from './BrowserSurface.svelte';
+import { drawsCanvas } from './link';
 import { closeSurface, surface } from './surface.svelte';
 
 /** A connection that lets a test push server messages and reads its answers. */
@@ -109,6 +110,8 @@ beforeEach(() => {
   surface.profile = null;
   surface.editable = null;
   surface.downloadRefusal = null;
+  surface.pageKeys = false;
+  vi.mocked(drawsCanvas).mockReturnValue(false);
 });
 
 afterEach(() => {
@@ -191,6 +194,46 @@ describe('the browser surface file chooser', () => {
     expect(warn.mock.calls.flat().join(' ')).toContain('chooser');
   });
 
+  /// **A native chooser takes the keyboard away from the page**: the shell's
+  /// claim goes before the chooser opens and is told again once it closes.
+  it('clears the shell keyboard claim before the native chooser and retells it after', async () => {
+    vi.mocked(drawsCanvas).mockReturnValue(true);
+    let release: (files: BrowserFileWire[]) => void = () => {};
+    const fake = install({
+      chooseFiles: () =>
+        new Promise<BrowserFileWire[]>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const { connection, answers, emit } = stubConnection();
+    open(connection);
+    const ime = document.querySelector<HTMLInputElement>('input.surface-ime');
+    if (ime === null) throw new Error('the page has no keyboard field');
+    ime.focus();
+    flushSync();
+    const keyboard = (): boolean[] =>
+      fake.calls
+        .filter((call) => call.method === 'setBrowserKeyboard')
+        .map((call) => call.args[0] === true);
+    expect(keyboard().at(-1), 'precondition: the page holds the keyboard').toBe(true);
+
+    emit({ kind: 'browser_file_dialog', id: 4, tab: 2, multiple: false });
+    await Promise.resolve();
+    const order = fake.calls.map((call) => call.method);
+    const told = order.lastIndexOf('setBrowserKeyboard');
+    const chosen = order.indexOf('chooseFiles');
+    expect(chosen, 'the chooser was called').toBeGreaterThan(-1);
+    expect(told, 'the shell was told before the chooser').toBeLessThan(chosen);
+    expect(fake.calls[told]?.args, 'the claim was cleared first').toEqual([false]);
+
+    release([]);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    await vi.waitFor(() => {
+      flushSync();
+      expect(keyboard().at(-1), 'the claim is retold after the chooser').toBe(true);
+    });
+  });
+
   it('stops listening when the surface destroys', () => {
     install();
     const { connection, stopped } = stubConnection();
@@ -262,6 +305,54 @@ describe('the browser surface download', () => {
         lost: null,
       },
     ]);
+  });
+
+  /// **A native save dialog takes the keyboard away from the page too**: the
+  /// shell's claim goes before the save opens and is told again once it
+  /// closes.
+  it('clears the shell keyboard claim before the native save and retells it after', async () => {
+    vi.mocked(drawsCanvas).mockReturnValue(true);
+    let release: (refusal: string | null) => void = () => {};
+    const fake = install({
+      saveDownload: () =>
+        new Promise<string | null>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const { connection, emit } = stubConnection();
+    open(connection);
+    const ime = document.querySelector<HTMLInputElement>('input.surface-ime');
+    if (ime === null) throw new Error('the page has no keyboard field');
+    ime.focus();
+    flushSync();
+    const keyboard = (): boolean[] =>
+      fake.calls
+        .filter((call) => call.method === 'setBrowserKeyboard')
+        .map((call) => call.args[0] === true);
+    expect(keyboard().at(-1), 'precondition: the page holds the keyboard').toBe(true);
+
+    emit({
+      kind: 'browser_download',
+      tab: 2,
+      name: 'report.pdf',
+      data: 'AAEC',
+      error: null,
+      dropped: false,
+      lost: null,
+    });
+    await Promise.resolve();
+    const order = fake.calls.map((call) => call.method);
+    const told = order.lastIndexOf('setBrowserKeyboard');
+    const saved = order.indexOf('saveDownload');
+    expect(saved, 'the save was called').toBeGreaterThan(-1);
+    expect(told, 'the shell was told before the save').toBeLessThan(saved);
+    expect(fake.calls[told]?.args, 'the claim was cleared first').toEqual([false]);
+
+    release(null);
+    await vi.waitFor(() => {
+      flushSync();
+      expect(keyboard().at(-1), 'the claim is retold after the save').toBe(true);
+    });
   });
 
   it('draws a refusal line and clears it on the next download', async () => {

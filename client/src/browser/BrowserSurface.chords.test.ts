@@ -46,6 +46,11 @@ vi.mock('../perf', () => ({
   noteBrowserPaint: perf.paint,
 }));
 
+const reported = vi.hoisted(() => ({ report: vi.fn() }));
+vi.mock('../report', () => ({
+  report: reported.report,
+}));
+
 import BrowserSurface from './BrowserSurface.svelte';
 import type { BrowserChordEvent } from './chords';
 import { focusBar, hideBrowser, navigateBrowser } from './link';
@@ -136,6 +141,7 @@ beforeEach(() => {
   chordSink = null;
   perf.input.mockClear();
   perf.paint.mockClear();
+  reported.report.mockClear();
   vi.mocked(focusBar).mockClear();
   vi.mocked(navigateBrowser).mockClear();
   vi.mocked(hideBrowser).mockClear();
@@ -367,6 +373,69 @@ describe('the page keyboard state', () => {
 });
 
 describe('the shell keyboard state', () => {
+  it('reports no page keyboard while the window does not have focus', () => {
+    const fake = installPlatform();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    try {
+      const { ime } = open();
+      expect(document.activeElement, 'precondition: the field has DOM focus').toBe(ime);
+      expect(
+        keyboardStates(fake),
+        'an unfocused window must not tell the shell the page holds the keys',
+      ).not.toContain(true);
+      expect(surface.pageKeys).toBe(false);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it('tells the shell the page lost the keyboard when the window blurs', () => {
+    const fake = installPlatform();
+    open();
+    expect(keyboardStates(fake).at(-1)).toBe(true);
+    window.dispatchEvent(new Event('blur'));
+    flushSync();
+    expect(keyboardStates(fake).at(-1), 'the window lost focus').toBe(false);
+    expect(surface.pageKeys).toBe(false);
+  });
+
+  it('tells the shell the page lost the keyboard on pagehide and beforeunload', async () => {
+    for (const type of ['pagehide', 'beforeunload']) {
+      const fake = installPlatform();
+      open();
+      expect(keyboardStates(fake).at(-1), `${type} precondition: page held the keys`).toBe(true);
+      window.dispatchEvent(new Event(type));
+      flushSync();
+      expect(keyboardStates(fake).at(-1), `${type} sends false`).toBe(false);
+      const mounted = shown;
+      shown = null;
+      if (mounted !== null) await unmount(mounted);
+      flushSync();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('reports a refused keyboard tell and retries the next time', async () => {
+    const fake = installPlatform({
+      setBrowserKeyboard: (active) =>
+        active ? Promise.reject(new Error('emit failed')) : Promise.resolve(),
+    });
+    open();
+    await vi.waitFor(() =>
+      expect(reported.report).toHaveBeenCalledWith(
+        'the shell was not told whether the page holds the keyboard',
+        expect.any(Error),
+      ),
+    );
+    const attempts = (): number =>
+      fake.calls.filter((call) => call.method === 'setBrowserKeyboard' && call.args[0] === true)
+        .length;
+    const before = attempts();
+    document.dispatchEvent(new FocusEvent('focusin'));
+    flushSync();
+    expect(attempts(), 'the cleared latch retried the tell').toBeGreaterThan(before);
+  });
+
   it('tells the shell when the page field holds the keyboard and when it lets go', async () => {
     const fake = installPlatform();
     const { ime } = open();

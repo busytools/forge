@@ -41,9 +41,10 @@ export interface Platform {
   /**
    * Tell the shell whether the takeover's page canvas currently holds the
    * keyboard, so its key monitor claims the menu's chords only there. The
-   * web has no shell to tell.
+   * shell resolves once the event left and rejects when it could not; the
+   * web has no shell to tell and resolves at once.
    */
-  setBrowserKeyboard(active: boolean): void;
+  setBrowserKeyboard(active: boolean): Promise<void>;
   micDevices(): Promise<MicDevice[]>;
   micSilence(): Promise<MicSilence | null>;
   openMic(device: string | null): Promise<MicSource>;

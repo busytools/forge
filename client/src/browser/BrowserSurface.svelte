@@ -263,6 +263,7 @@
       holdsControl() &&
       imeEl !== null &&
       typeof document !== 'undefined' &&
+      document.hasFocus() &&
       document.activeElement === imeEl
     );
   }
@@ -276,12 +277,38 @@
     keyboardTick = untrack(() => keyboardTick) + 1;
   }
 
+  /**
+   * Send the shell one keyboard claim. **A failed tell clears the latch when
+   * it still names this state**, so the next focus change retries rather
+   * than the shell staying told the wrong thing.
+   */
+  function sendKeyboard(active: boolean): void {
+    sentKeyboard = active;
+    platform()
+      .setBrowserKeyboard(active)
+      .catch((why: unknown) => {
+        if (sentKeyboard === active) sentKeyboard = null;
+        report('the shell was not told whether the page holds the keyboard', why);
+      });
+  }
+
   function tellKeyboard(): void {
     const active = pageHasKeyboard();
     surface.pageKeys = active;
     if (sentKeyboard === active) return;
-    sentKeyboard = active;
-    platform().setBrowserKeyboard(active);
+    sendKeyboard(active);
+  }
+
+  /**
+   * Drop the shell's keyboard claim: before a native picker or save dialog
+   * opens, and when the window blurs or the page unloads. **The shell must
+   * never keep claiming the menu's chords while something else holds the
+   * keyboard.**
+   */
+  function clearKeyboardClaim(): void {
+    surface.pageKeys = false;
+    sentKeyboard = false;
+    sendKeyboard(false);
   }
 
   $effect(() => {
@@ -658,10 +685,16 @@
   /** Answer a page's file chooser with the picked files, or none on cancel or error. */
   async function answerFileDialog(id: number, multiple: boolean): Promise<void> {
     let files: BrowserFileWire[] = [];
+    // **A native chooser takes the keyboard away from the page**: the shell
+    // stops claiming the menu's chords while the panel is up and is told the
+    // page's state again once it closes.
+    clearKeyboardClaim();
     try {
       files = await platform().chooseFiles({ id, multiple });
     } catch (why) {
       report('a browser file chooser could not be read', why);
+    } finally {
+      bumpKeyboard();
     }
     // **A superseded prompt answers no dialog**: the server's outstanding ask
     // has moved to the newer dialog, so an answer for this stale id would be
@@ -673,6 +706,9 @@
   /** Save one finished download, drawing the refusal words the platform returns. */
   async function saveBrowserDownload(message: BrowserDownloadWire): Promise<void> {
     surface.downloadRefusal = null;
+    // **A native save panel takes the keyboard away from the page**: clear
+    // the shell's claim before it opens and tell it again after.
+    clearKeyboardClaim();
     try {
       const refusal = await platform().saveDownload({
         tab: message.tab ?? null,
@@ -686,6 +722,8 @@
     } catch (why) {
       report('a browser download could not be saved', why);
       surface.downloadRefusal = 'the download was not saved';
+    } finally {
+      bumpKeyboard();
     }
   }
 
@@ -763,13 +801,27 @@
     document.addEventListener('focusin', bumpKeyboard);
     document.addEventListener('focusout', bumpKeyboard);
     window.addEventListener('forge-page-focus', focusPagePane);
+    // **The shell must not keep claiming chords while the page is not the
+    // one with the keyboard**: a window blur, a pagehide or an unload drops
+    // the claim, and a window focus asks again once the page is back.
+    const lost = (): void => {
+      clearKeyboardClaim();
+    };
+    window.addEventListener('blur', lost);
+    window.addEventListener('pagehide', lost);
+    window.addEventListener('beforeunload', lost);
+    window.addEventListener('focus', bumpKeyboard);
     bumpKeyboard();
     return () => {
       document.removeEventListener('focusin', bumpKeyboard);
       document.removeEventListener('focusout', bumpKeyboard);
       window.removeEventListener('forge-page-focus', focusPagePane);
+      window.removeEventListener('blur', lost);
+      window.removeEventListener('pagehide', lost);
+      window.removeEventListener('beforeunload', lost);
+      window.removeEventListener('focus', bumpKeyboard);
       surface.pageKeys = false;
-      if (sentKeyboard === true) platform().setBrowserKeyboard(false);
+      if (sentKeyboard === true) sendKeyboard(false);
       sentKeyboard = null;
     };
   });

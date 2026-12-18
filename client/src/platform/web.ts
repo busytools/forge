@@ -182,7 +182,7 @@ export const webPlatform: Platform = {
     return false;
   },
 
-  setBrowserKeyboard(): void {
+  async setBrowserKeyboard(): Promise<void> {
     // The browser has no shell key monitor to tell.
   },
 
