@@ -71,7 +71,7 @@
 
 /* ---------- one scrollbar skin for every scroller on the page ----------
    The root viewport (the home page scrolls the document), the rail, the chat,
-   the composer card's body slot, the queue's card and ending lists, the
+   the composer card's body slot, the queue's pile body, the
    autocomplete, the segment list, the dictation popover, both text
    fields - the composer's and the dock's - and the dock's own scrollers, its
    option list, its preview panels, its batch list and its masked-diff blocks.

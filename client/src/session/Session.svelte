@@ -711,8 +711,7 @@
          (`.sess`, `.conv-body`) and the page-level siblings (rail, scrim,
          terminal surface), never `main.chat` itself, skipping any
          `.takeover` sibling by class. At page level the picture also stays
-         clear of the composer's `pointer-events: none` wrapper and the
-         gated chat subtree. -->
+         clear of the composer wrapper and the gated chat subtree. -->
     <BrowserSurface {connection} />
   {/if}
 
