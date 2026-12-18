@@ -1014,7 +1014,9 @@ on the folded bar.</p>
       name is decrypted after the unlock for the audit JSONL line's <span class="mono">item_name</span>
       (the line's fields are at, caller, tool, item_id, item_name, field, decision and result - never
       a summary) and the operation's own result payload (a batch result row's summary carries the
-      refilled summary, and a fill row's summary also carries the item's URI origins).</p>
+      refilled summary, and a fill row's summary also carries the item's URI origins as
+      <span class="mono">(the item's URI is X)</span> for one URI or
+      <span class="mono">(the item's URIs are X, Y)</span> for several).</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, unlocked <span class="h">386px</span></div>
@@ -1481,7 +1483,8 @@ on the folded bar.</p>
       tab's origin; after unlock the result rows' summary carries the refilled summary and the
       audit JSONL lines record the decrypted item_name (the line's fields are at, caller, tool,
       item_id, item_name, field, decision and result - never a summary; a fill row's summary
-      also carries the item's URI origins; actions with no decryptable item stay as they were),
+      also carries the item's URI origins as (the item's URI is X) for one URI or (the item's
+      URIs are X, Y) for several; actions with no decryptable item stay as they were),
       while the headline stays the count line. On the password form the verb keeps the <span
       class="mono">Approve all 2</span> label, unavailable until the password is entered, because
       the approval is what performs the unlock; the helper line says <code>Unlocking approves and

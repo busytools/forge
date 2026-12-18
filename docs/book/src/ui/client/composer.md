@@ -186,9 +186,12 @@ after the unlock for the audit line (its JSONL fields are `at`, `caller`, `tool`
 `item_name`, `field`, `decision` and `result`, so the decrypted name reaches the audit line,
 never a summary) and the operation's own result payload (for example `vault__folder_delete`
 names the folder after unlock); a batch result row's `summary` carries the refilled summary (a
-fill row's summary then also carries the item's URI origins). A fill's origin check runs
+fill row's summary then also carries the item's URI origins as `(the item's URI is X)` for one
+URI or `(the item's URIs are X, Y)` for several). A fill's origin check runs
 after the unlock before typing: a mismatch refuses with `the tab is on X but the item's URI is
-Y; nothing was typed`, types nothing, leaves the session unlocked and draws no card. Where the
+Y; nothing was typed` for an item with one URI, or `the tab is on X but the item's URIs are Y,
+Z; nothing was typed` for several; it types nothing, leaves the session unlocked and draws no
+card. Where the
 device holds a biometric enrolment the locked card leads with the gesture - `Unlock and
 approve with this device`, or `Unlock and approve with the device password` where the gate's
 fallback is the password - with `use the Vaultwarden password` one link beneath it; the
@@ -278,9 +281,10 @@ unavailable until the password is entered, because approving unlocks the shared 
 runs every action in this order, with no second batch card. After unlock the rows' decrypted
 item names appear in the result rows' `summary` (which carries the refilled summary) and in
 the audit JSONL lines' `item_name` fields (a fill row's summary also carries the item's URI
-origins; actions with no decryptable item stay as they were), while the headline stays the
+origins as `(the item's URI is X)` for one URI or `(the item's URIs are X, Y)` for several;
+actions with no decryptable item stay as they were), while the headline stays the
 count line; a fill whose
-tab origin does not match the item's URI after unlock fails only that item while the rest
+tab origin does not match the item's URI (or URIs) after unlock fails only that item while the rest
 still run. A locally refused platform gesture (cancelled or unavailable) sends nothing and
 leaves the batch card standing with the reason under the button and the password one link
 away; only a released-material refusal the server answers settles the spent card. As on a

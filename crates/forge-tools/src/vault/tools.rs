@@ -122,7 +122,8 @@ impl VaultTools {
                  reveal and a retype. `field` takes password, notes, totp (the computed code), \
                  custom:<name>, card.cardholder, card.number or card.code; a card's expiry is \
                  two values and is not a fill field. Refused when the tab's origin differs \
-                 from the item's URI, naming both. The call is held; the card names the item, \
+                 from the item's URI (or URIs, for an item with several), naming the tab \
+                 origin and the item's URI or URIs. The call is held; the card names the item, \
                  the field and the origin (a locked card draws only the item id until \
                  unlock). The card is the approval for this call, so never \
                  pre-ask the same decision in chat first."

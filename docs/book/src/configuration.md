@@ -908,7 +908,8 @@ needs no keys (each fill action still reads the tab's origin); after the
 unlock the refill supplies the decrypted item names - the result rows'
 `summary` carries the refilled summary and the audit JSONL lines record
 `item_name` (a fill row's summary also carries the item's URI origins as
-`(the item's URI is ...)`; actions with no decryptable item stay as they
+`(the item's URI is X)` for one URI or `(the item's URIs are X, Y)` for
+several; actions with no decryptable item stay as they
 were), while the headline stays the count line. A refused unlock that a retype
 fixes re-parks a failure card whose headline is the refusal sentence:
 `the master password was refused; type it again to retry` (`LoginRefused`),

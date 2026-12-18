@@ -306,8 +306,9 @@ names the folder after unlock; a single tool's result is the operation's own
 payload, while a batch result row's `summary` carries the refilled summary,
 as the batch section states). A fill's origin check
 runs after the unlock before typing: a mismatch answers `the tab is on X but
-the item's URI is Y; nothing was typed`, types nothing, leaves the session
-unlocked and draws no card. A refused unlock that a retype fixes settles the
+the item's URI is Y; nothing was typed` for an item with one URI, or `the tab
+is on X but the item's URIs are Y, Z; nothing was typed` for several; it
+types nothing, leaves the session unlocked and draws no card. A refused unlock that a retype fixes settles the
 spent card as approved, records the failure class in the audit, and re-parks
 a failure card under a fresh id naming the refusal; its retry unlock runs the
 already-approved operation with no further approve card. The retry applies
@@ -401,7 +402,8 @@ batch card; the locked card's rows carry only what needs no keys (each fill
 action still reads the tab's origin), and the refill after unlock supplies
 the decrypted item names: the result rows' `summary` carries the refilled
 summary and the audit lines record the decrypted `item_name` (a fill row's
-summary also carries the item's URI origins as `(the item's URI is ...)`;
+summary also carries the item's URI origins as `(the item's URI is X)` for
+one URI or `(the item's URIs are X, Y)` for several;
 actions with no decryptable item stay as they were) while the
 headline stays the count line. If the session locks while that card waits, the client
 follows `vault_lock_changed` and draws the unlock fields on it: an approval
