@@ -3450,6 +3450,23 @@ export class Chat {
           }
           return;
         }
+        // **A faulted pushed record after a swap clears the wait and asks the
+        // page.** The swap emptied the chat and left its page to the pushed
+        // record; the server naming the fault says that record is not coming,
+        // so the expectation is cleared and the newest-page read goes out -
+        // or is armed for the return when the seat is hidden.
+        if (message.what === 'snapshot_push') {
+          if (message.seat == null || subjectKey({ session: message.seat }) !== this.key) return;
+          this.snapshotExpected = false;
+          if (!this.shown) {
+            this.deferredAsk = true;
+            return;
+          }
+          if (this.inFlight !== null) return;
+          const sent = this.held.loaded ? this.refresh() : this.ask(null);
+          if (!sent) this.missed = true;
+          return;
+        }
         if (message.what !== 'more') return;
         // **And a refusal for ANOTHER seat is not this conversation's.** The
         // connection is shared, so every chat hears every error: a background

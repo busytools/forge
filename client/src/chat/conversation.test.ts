@@ -2930,6 +2930,49 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A faulted pushed record after a swap asks the page instead.** The
+   * `session_replaced` swap emptied the chat and left its page to the pushed
+   * record; when that push faults, the pending expectation is cleared and the
+   * newest-page read goes out rather than leaving the seat unloaded.
+   */
+  it('asks the page again when a pushed record faults after a swap', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('old', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
+    const before = newestReads(server);
+
+    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+
+    expect(newestReads(server), 'the faulted push asked a newest page').toBe(before + 1);
+    server.send(page([turn('n1', 'next words')], 'c1'));
+    expect(words(chat), 'the page the fault asked for draws').toContain('next words');
+    expect(get(chat.value).loaded, 'the conversation loaded again').toBe(true);
+    stop();
+  });
+
+  it('asks on return when a hidden swap push faults', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('old', [turn('t1', 'old words')], null));
+    chat.leaving();
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    const before = newestReads(server);
+
+    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+
+    expect(newestReads(server), 'a hidden seat asks nothing on the fault').toBe(before);
+    chat.showing();
+    expect(newestReads(server), 'the return asks the page instead of waiting on the push').toBe(
+      before + 1,
+    );
+    stop();
+  });
+
+  /**
    * **A snapshot with no conversation cursor is a malformed record.** It is
    * reported and asks no page; no read repairs a missing handle.
    */
