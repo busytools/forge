@@ -15,6 +15,7 @@ import { pendingAsksFor } from './ask-ledger.testing';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
   browserAudioFrame,
+  ChunkDrainTimeout,
   connect,
   DIAL_BOUND_MS,
   inflate,
@@ -4021,19 +4022,22 @@ describe('chunk sends', () => {
     connection.close();
   });
 
-  it('answers false after the 30 s deadline', async () => {
+  it('rejects with a drain timeout after the 30 s deadline', async () => {
     vi.useFakeTimers();
     const { connection, socket } = live();
     socket.bufferedAmount = 300 * 1024;
-    let result: boolean | null = null;
+    let rejected: unknown = null;
     const waiting = connection.sendChunk(new Uint8Array([1]));
-    void waiting.then((sent) => {
-      result = sent;
+    void waiting.catch((why: unknown) => {
+      rejected = why;
     });
     await vi.advanceTimersByTimeAsync(29_999);
-    expect(result, 'under the deadline').toBeNull();
+    expect(rejected, 'under the deadline').toBeNull();
     await vi.advanceTimersByTimeAsync(1);
-    expect(result).toBe(false);
+    expect(rejected, 'the timeout did not reject as a drain stall').toBeInstanceOf(
+      ChunkDrainTimeout,
+    );
+    expect((rejected as Error).message).toContain('did not drain');
     connection.close();
   });
 });

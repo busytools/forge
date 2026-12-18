@@ -10,7 +10,7 @@
  */
 
 import { platform } from '../platform';
-import type { Connection } from '../socket';
+import { ChunkDrainTimeout, type Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 
 /** The most one share may carry, enforced here and on the server too. */
@@ -221,7 +221,15 @@ async function sendFile(
       }
       const slice = bytes.subarray(at, Math.min(at + CHUNK, bytes.length));
       const frame = buildChunkFrame(uploadId, index, offset, slice);
-      const sent = await connection.sendChunk(frame);
+      let sent: boolean;
+      try {
+        sent = await connection.sendChunk(frame);
+      } catch (why) {
+        if (why instanceof ChunkDrainTimeout) {
+          throw new Error('the link did not drain the share in time');
+        }
+        throw why;
+      }
       if (!sent) throw new Error('the socket closed before the share finished');
       offset += slice.length;
       onProgress({ kind: 'progress', file: index, sent: offset, total: block.size });

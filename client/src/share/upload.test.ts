@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setPlatform } from '../platform';
 import { fakePlatform } from '../platform/testing';
 import type { Command } from '../protocol';
-import type { Connection } from '../socket';
+import { ChunkDrainTimeout, type Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { MAX_SHARE_BYTES, uploadShare, type SharedFile, type ShareProgress } from './upload';
 
@@ -417,6 +417,23 @@ describe('uploadShare', () => {
     await expect(
       uploadShare(connection, SLOT, [sharedFile('a.bin', 1)], null, () => {}),
     ).rejects.toThrow('the socket closed before the share finished');
+    expect(dispatched.map((call) => call.variant)).toEqual(['file_upload_begin']);
+  });
+
+  it('fails with a drain wording when the link stops draining the chunk', async () => {
+    const data = new Uint8Array([97]);
+    const { connection, dispatched } = harness({
+      shareRead: readerFor(data),
+      replies: {
+        file_upload_begin: () => ({ upload_id: 7, paths: ['/inbox/a.bin'] }),
+        file_upload_end: () => ({ paths: ['/inbox/a.bin'] }),
+      },
+      sendChunk: () => Promise.reject(new ChunkDrainTimeout()),
+    });
+
+    await expect(
+      uploadShare(connection, SLOT, [sharedFile('a.bin', 1)], null, () => {}),
+    ).rejects.toThrow('the link did not drain the share in time');
     expect(dispatched.map((call) => call.variant)).toEqual(['file_upload_begin']);
   });
 

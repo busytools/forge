@@ -53,6 +53,18 @@ import { playSamples } from './browser/audio';
 /** Where a connection is in its life. */
 export type ConnectionStatus = 'connecting' | 'open' | 'closed';
 
+/**
+ * A chunk send waited out its drain deadline without the write buffer
+ * falling below the mark. Distinct from a closed socket: the link is still
+ * open, it just did not drain in time.
+ */
+export class ChunkDrainTimeout extends Error {
+  constructor() {
+    super('the link did not drain a chunk in time');
+    this.name = 'ChunkDrainTimeout';
+  }
+}
+
 export interface Connection {
   /**
    * Watch a subject, and get the store it is answered into.
@@ -261,8 +273,8 @@ export interface Connection {
    * The bytes are handed to the socket at once. Resolves `true` when the
    * socket is open and its write buffer is at or below 256 KiB, or once a
    * shared 8 ms drain check sees it there; resolves `false` when the socket
-   * is not open, the write threw, the socket closed before it drained, or
-   * 30 s passed.
+   * is not open, the write threw, or the socket closed before it drained;
+   * rejects with a [`ChunkDrainTimeout`] when 30 s passed without draining.
    */
   sendChunk(bytes: Uint8Array): Promise<boolean>;
   /**
@@ -925,13 +937,17 @@ export function connect(
   const SEND_CHUNK_HIGH_WATER = 256 * 1024;
   /** How often a waiting chunk send rechecks the socket's write buffer. */
   const SEND_CHUNK_POLL_MS = 8;
-  /** The longest one chunk send waits for buffer drain before answering false. */
+  /** The longest one chunk send waits for buffer drain before timing out. */
   const SEND_CHUNK_TIMEOUT_MS = 30_000;
   /** The drain loop's timer and the socket it polls, or `null` when idle. */
   let drainTimer: ReturnType<typeof setInterval> | null = null;
   let drainSock: WebSocket | null = null;
   /** The chunk sends waiting for the write buffer to fall below the mark. */
-  let drainWaiters: { resolve: (sent: boolean) => void; deadline: number }[] = [];
+  let drainWaiters: {
+    resolve: (sent: boolean) => void;
+    reject: (why: unknown) => void;
+    deadline: number;
+  }[] = [];
 
   /** Resolve every waiting chunk send with the same drain verdict. */
   function stopDrain(sent: boolean): void {
@@ -958,7 +974,7 @@ export function connect(
     const waiting = drainWaiters;
     const keep: typeof drainWaiters = [];
     for (const waiter of waiting) {
-      if (now >= waiter.deadline) waiter.resolve(false);
+      if (now >= waiter.deadline) waiter.reject(new ChunkDrainTimeout());
       else keep.push(waiter);
     }
     drainWaiters = keep;
@@ -2292,8 +2308,8 @@ export function connect(
         drainWaiters = [];
         drainTimer = setInterval(drainTick, SEND_CHUNK_POLL_MS);
       }
-      return new Promise<boolean>((resolve) => {
-        drainWaiters.push({ resolve, deadline: Date.now() + SEND_CHUNK_TIMEOUT_MS });
+      return new Promise<boolean>((resolve, reject) => {
+        drainWaiters.push({ resolve, reject, deadline: Date.now() + SEND_CHUNK_TIMEOUT_MS });
       });
     },
     watchCallOutput(session, callId, watch) {
