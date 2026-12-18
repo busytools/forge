@@ -2905,6 +2905,31 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A reconnect answer naming an occupant this chat left is a return, not
+   * a stale answer.** The socket dropped after another client moved the seat
+   * back to a session this chat held before; the re-subscribe answer is newer
+   * than the leave and its page replaces the occupant the chat was left on.
+   */
+  it('swaps to a previously-left occupant named by a reconnect answer', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(page([], 'c0'));
+    server.send(catchUpOf('occupant-B', [turn('t2', 'current words')], 'c1'));
+    expect(words(chat), 'precondition: the pushed occupant draws').toContain('current words');
+
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occupant-A', [turn('t3', 'returned words')], 'c2'));
+
+    expect(get(chat.value).sessionId, 'the returned occupant is adopted').toBe('occupant-A');
+    expect(words(chat), 'the returned page is drawn').toContain('returned words');
+    expect(words(chat), 'the crossed occupant is gone').not.toContain('current words');
+    stop();
+  });
+
+  /**
    * **A snapshot with no conversation cursor is a malformed record.** It is
    * reported and asks no page; no read repairs a missing handle.
    */

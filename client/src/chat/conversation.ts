@@ -1869,15 +1869,29 @@ export class Chat {
   private snapshotExpected = false;
 
   /**
-   * The occupants this conversation has left, newest last, bounded at
+   * The occupants this conversation has left, each recorded with the
+   * connection generation it was left at, newest last, bounded at
    * [`LEFT_OCCUPANTS_KEPT`].
    *
    * **What tells a stale answer from a swap.** A push replacing the occupant
-   * records the id it left; an ask-bearing answer naming one of those ids
-   * ran before that push and is dropped. An id the conversation never held is
-   * a swap the page missed (a reconnect after an offline replacement).
+   * records the id it left at the generation then current; an ask-bearing
+   * answer naming one of those ids on that same connection ran before the
+   * leave and is dropped. A later connection generation means the socket
+   * dropped and reconnected since the leave, so an answer naming the id is
+   * the server's current record (a return to it) and is adopted. An id the
+   * conversation never held is a swap the page missed (a reconnect after an
+   * offline replacement).
    */
-  private leftOccupants = new Set<string>();
+  private leftOccupants = new Map<string, number>();
+
+  /**
+   * How many times the connection has left `open` since this chat started.
+   *
+   * **The ordering that separates a stale answer from a return.** Every
+   * non-open status is a dropped or replaced socket, so an answer on a later
+   * generation cannot predate a leave recorded on an earlier one.
+   */
+  private connectionEpoch = 0;
 
   /**
    * Turn-end deltas that arrived while the first page was still loading.
@@ -2363,7 +2377,8 @@ export class Chat {
   }
 
   /**
-   * Remember `id` as an occupant this conversation has left, newest last.
+   * Remember `id` as an occupant this conversation has left at the current
+   * connection generation, newest last.
    *
    * The ring evicts its oldest entry past [`LEFT_OCCUPANTS_KEPT`], so a seat
    * that swaps through many occupants keeps a bounded memory of the recent
@@ -2372,9 +2387,9 @@ export class Chat {
   private leaveOccupant(id: string | null): void {
     if (id === null) return;
     this.leftOccupants.delete(id);
-    this.leftOccupants.add(id);
+    this.leftOccupants.set(id, this.connectionEpoch);
     if (this.leftOccupants.size > LEFT_OCCUPANTS_KEPT) {
-      const oldest = this.leftOccupants.values().next().value;
+      const oldest = this.leftOccupants.keys().next().value;
       if (oldest !== undefined) this.leftOccupants.delete(oldest);
     }
   }
@@ -2668,6 +2683,10 @@ export class Chat {
       // answers with an ask of its own - so an ask this conversation was told
       // to forget is answered by nothing, and its count must not outlive it.
       if (status !== 'open') {
+        // **A new connection generation.** Anything left on the old socket
+        // is older than a leave recorded before this drop; an answer arriving
+        // later can name a left occupant as a return.
+        this.connectionEpoch += 1;
         // Anything the queue settles while the socket is down dies unheard,
         // so the next snapshot is the only word on those holds - `armed`
         // reads this rather than trusting every snapshot's listing.
@@ -3576,14 +3595,16 @@ export class Chat {
             if (this.evictedReturn && this.inFlight === null) this.evictedReturnRead();
             return;
           }
-          if (occupant !== null && !sameOccupant && !this.leftOccupants.has(occupant)) {
-            // **An answer naming an occupant this chat has not held is the
-            // swap a reconnect missed.** A reconnect after an offline `/new`,
-            // `/resume` or respawn answers the re-subscribe with the new
-            // occupant's record; without this the fresh page would be folded
-            // onto the occupant the chat left behind. An answer naming an
-            // occupant already in `leftOccupants` ran before a push this chat
-            // took, so it is dropped below.
+          // **An answer naming an occupant this chat has not held, or left
+          // on an earlier connection, is a swap or return.** A reconnect after
+          // an offline `/new`, `/resume` or respawn answers the re-subscribe
+          // with the new occupant's record; without this the fresh page would
+          // be folded onto the occupant the chat left behind. An answer naming
+          // an occupant left on THIS connection generation ran before the push
+          // that replaced it, so it is dropped below.
+          const leftAt = occupant === null ? undefined : this.leftOccupants.get(occupant);
+          const staleLeft = leftAt !== undefined && leftAt === this.connectionEpoch;
+          if (occupant !== null && !sameOccupant && !staleLeft) {
             this.replaced(occupant);
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
