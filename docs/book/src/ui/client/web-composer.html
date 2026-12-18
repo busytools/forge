@@ -504,10 +504,11 @@
      conversation box with its pile body scrolling the card list and any
      ending lines under the pinned header. In this
      specimen the card is the whole foot,
-     so the pile draws in column flow above it. In the shared stacking context
-     the pile's z-index 7 paints over the follow circle's base position
-     (z-index 6), and the composer's own z-index-7 stacking context, later in
-     tree order, paints above both; while a pile
+     so the pile draws in column flow above it. In the conversation box's
+     stacking context (the box creates none of its own) the pile's z-index 7
+     paints over the follow circle's base position (z-index 6), and the app's
+     `.session-page .composer` rule - the composer's own z-index-7 stacking
+     context, later in tree order - paints above both; while a pile
      or ending line is drawn the 44px follow circle lifts above the pile's
      extent - the pile's own height plus its 8px bottom margin plus the
      circle's 14px clearance - clamped 14px inside the room's top edge:
