@@ -864,11 +864,23 @@ batch at prepare, naming its position and tool.
 
 Preparation needs the vault's keys only for item lookups, the fill origin
 match and the names the card draws (an open-session card draws the item name
-and id; a card parked while the session is locked draws only the id, its
-summary naming it, and gains the decrypted name only after unlock). While the shared session is locked those
+and id; a locked card shows the id in place of the decrypted name for an
+existing item or folder, its summary naming the id, while a create or
+folder-create card draws the caller-supplied name, a folder-update card the
+folder id and the new name, and a search card its query, since none of those
+needs decrypted metadata; the field, destination, masked diff and fill origin
+are still drawn). The decrypted name appears after unlock in the audit line
+and in the operation's own result where the tool returns one (get, update,
+trash, restore, search, folder_list and folder_delete carry names; fill returns
+`{filled, field}`, attachment_get `{path, size, sha256}` and attachment_put
+the attachment file's own name only, so none of those three carries the item
+name). While the
+shared session is locked those
 checks are deferred: the batch parks with what can be known without keys (the
 fill action still reads the tab's origin), the unlock refills the decrypted
-item names: the result rows' `summary` carries the refilled summary and the
+item names: the result rows' `summary` carries the refilled summary and each
+action's `result` is that tool's own payload (carrying the name only where
+the tool returns one), and the
 audit JSONL lines record `item_name` (their fields are `at`, `caller`,
 `tool`, `item_id`, `item_name`, `field`, `decision` and `result`, never a
 summary); a batch card restamped by another call's unlock keeps its
@@ -903,25 +915,51 @@ class is in the prose, not a JSON key. A declined or sent-back batch returns a
 plain refusal error, not a `results` list.
 
 A locked batch card's approval unlocks the shared session and runs the
-actions in order, with no second card. **A destination confirmation is the one
-second card**: when a lock during the batch card's wait cleared a batch `get`'s
-reveal directory and the refresh re-prepares a new destination, the gate parks
-a fresh confirmation card naming the new destination (rows refreshed with
-names, summaries and new destination) before running; the `get` runs only
-after that card is approved, and when no destination changed there is no
-second card. The locked card's rows carry only what
-needs no keys (each fill action still reads the tab's origin); after the
-unlock the refill supplies the decrypted item names - the result rows'
+actions in order, with no second card. **A destination confirmation is the
+one additional approval card on a path where the first approval otherwise
+runs the batch**: the trigger is any lock or cleared reveal root that makes
+the refresh re-prepare a batch `get`'s reveal directory (including a lock
+during or after the post-unlock refill), not only a lock during the batch
+card's wait. When that happens, the gate parks a second
+`vault_batch_ask_pending` card under a fresh `id` whose headline `summary`
+is
+`the reveal destination moved; approving runs the batch at the new destination`;
+the blocked call waits for `respond_vault_ask { key, id, answer }` addressed
+to that new `id` (not the original batch id). Its rows
+carry the refreshed destinations, and their names and summaries are
+refreshed too when the batch was parked on an unlocked session; when the
+batch was parked locked the rows stay key-free. Nothing has run before this
+card: the `get` runs only after that card is approved, and when no
+destination changed there is no second card. A decline or send-back at the
+confirmation card runs nothing (the whole batch is audited `not run`). A
+retry card from it re-parks from the as-parked rows with the confirmed
+destinations, never the names or summaries the unlock refilled. A lock
+during the confirmation card's wait that clears the root fails the batch
+with the `Locked` error (`the vault session is locked; the next call asks
+for the master password`) before any action runs. The locked card's rows
+carry only what needs no keys (an existing item or folder draws the id in
+place of the decrypted name; create and folder-create draw the
+caller-supplied name, folder-update the folder id and new name, a search
+row its query, and a folder-list row no item; each fill action still reads
+the tab's origin); after the unlock the refill supplies the decrypted item
+names - the result rows'
 `summary` carries the refilled summary and the audit JSONL lines record
 `item_name` (a fill row's summary also carries the item's URI origins as
-`(the item's URI is X)` for one URI or `(the item's URIs are X, Y)` for
-several; actions with no decryptable item stay as they
-were), while the headline stays the count line. A refused unlock that a retype
+`(the item's URI is X)` for one distinct origin or `(the item's URIs are X,
+Y)` for several; an item with no URI fails with `the item has no URI, so
+there is nothing to check the tab against`; actions with no decryptable item
+stay as they were), while the headline stays the count line. A refused unlock that a retype
 fixes re-parks a failure card whose headline is the refusal sentence:
 `the master password was refused; type it again to retry` (`LoginRefused`),
 `the vault locked while the card waited; unlock it again to retry` (`Locked`),
 or `the device unlock was refused; enter the master password to retry`
-(`ReleaseRefused`); its retry unlock runs the batch without a further
+(`ReleaseRefused`); the `Locked` refusal class is the lock overtaking the
+unlock's own network work, distinct from the terminal `Locked` error (`the
+vault session is locked; the next call asks for the master password`); the
+retry card re-parks from the rows as they were parked (a card parked on an
+open session keeps its rows' item names and summaries, while its headline
+summary becomes the refusal sentence; a card parked while locked stays
+key-free), and its retry unlock runs the batch without a further
 approval card. Any other unlock failure (prelogin, sync, key or transport)
 ends the batch with the tool row's error and parks no retry card. If the session locks while the card waits, the card draws the
 unlock fields: an approval carrying unlock material offered on the card itself
@@ -941,10 +979,11 @@ A `vault__get` action with `fields` in a batch lands in its own private
 subdirectory under the session's reveal root, so two gets in one batch keep
 both sets of files; the next reveal (single or batch) or a vault lock clears
 the previous plaintext, and a clean process exit removes the temp directory
-(a killed process leaves it under the temp root until the OS clears it). A
-lock that clears the root during a batch card's wait re-prepares a batch `get`
-at a new destination and parks the confirmation card above; when no
-destination changed there is no second card.
+(a killed process leaves it under the temp root until the OS clears it). Any
+lock or cleared reveal root that makes the refresh re-prepare a batch `get`'s
+reveal directory (including a lock during or after the post-unlock refill)
+parks the destination confirmation card above; when no destination changed
+there is no second card.
 
 Every vault operation is held for the reader's approval and appends one line
 to `<app-support>/vault/audit-<config-dir-store-key>.jsonl` - when, who,
