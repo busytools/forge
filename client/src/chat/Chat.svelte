@@ -186,16 +186,18 @@
    */
   let viewHeight = $state<number | null>(null);
   /**
-   * The clear room the follow circle may occupy inside the conversation box,
-   * or `null` when no box ancestor is mounted (a bare Chat in a test): the
-   * `.conv-body` height less the band above the scroller (the box's top inset
-   * and any in-flow status banners). A room under 63px cannot hold the 44px
-   * circle, its 14px foot gap and the 5px badge overhang, and the circle is
-   * hidden there rather than spilling over a status line or the session
-   * header. A zero measurement is jsdom's no-layout reading and does not hide
-   * the circle.
+   * The conversation box's (`.conv-body`) measured height and the band above
+   * the scroller (the box's 2px top inset plus any in-flow status lines), or
+   * `null` when no box ancestor is mounted (a bare Chat in a test). Their
+   * difference is the clear room the follow circle may occupy: a box that
+   * reports layout with a room under 63px (including a room collapsed to zero
+   * or negative by status lines) hides the circle rather than spilling over a
+   * status line or the session header; a box reporting no layout (height 0,
+   * jsdom) leaves it drawn.
    */
-  let roomHeight = $state<number | null>(null);
+  let boxHeight = $state<number | null>(null);
+  let bandHeight = $state(0);
+  const roomHeight = $derived(boxHeight === null ? null : boxHeight - bandHeight);
   /**
    * The viewport's own top padding, read once where it is bound.
    *
@@ -936,11 +938,14 @@
    * the plain offset.
    */
   const followLift = $derived(followBottom(pileHeight, viewHeight, roomHeight));
-  /** Whether the clear room is too short to hold the 44px follow circle with
-   * its 14px foot gap and the badge's 5px overhang; the circle is not drawn
-   * there rather than landing over a status banner or the session header. A
-   * zero measurement is jsdom's no-layout reading and does not hide it. */
-  const followHidden = $derived(roomHeight !== null && roomHeight > 0 && roomHeight < 63);
+  /** Whether a laid-out conversation box leaves a room too short to hold the
+   * 44px follow circle with its 14px foot gap and the badge's 5px overhang
+   * (including a room collapsed to zero or negative by status lines); the
+   * circle is not drawn there rather than landing over a status line or the
+   * session header. A box reporting no layout (height 0) does not hide it. */
+  const followHidden = $derived(
+    boxHeight !== null && boxHeight > 0 && roomHeight !== null && roomHeight < 63,
+  );
   /** Whether the follow button holds keyboard focus, so hiding it (the room
    * dropping below its minimum, or the button's own activation unmounting it)
    * can hand focus back to the conversation instead of dropping it on the
@@ -1272,7 +1277,8 @@
     node.tabIndex = -1;
     viewHeight = node.clientHeight;
     const holder = node.closest<HTMLElement>('.conv-body');
-    roomHeight = holder === null ? null : holder.clientHeight - node.offsetTop;
+    boxHeight = holder === null ? null : holder.clientHeight;
+    bandHeight = holder === null ? 0 : node.offsetTop;
     padTop = Number.parseFloat(getComputedStyle(node).paddingTop) || 0;
     // A token armed against a previous viewport must not eat this one's first event.
     pinEcho = null;
@@ -1403,7 +1409,8 @@
     const watcher = new ResizeObserver(() => {
       viewHeight = node.clientHeight;
       const holder = node.closest<HTMLElement>('.conv-body');
-      roomHeight = holder === null ? null : holder.clientHeight - node.offsetTop;
+      boxHeight = holder === null ? null : holder.clientHeight;
+      bandHeight = holder === null ? 0 : node.offsetTop;
       // **A returning list has not measured when this first arrives**: the
       // delivery can report an estimate that fits while the drawn rows
       // overflow, and a re-arm here would carry the reader to the foot under
@@ -1518,7 +1525,8 @@
       stopGlide();
       viewport = null;
       viewHeight = null;
-      roomHeight = null;
+      boxHeight = null;
+      bandHeight = 0;
     };
   }
 

@@ -7167,6 +7167,45 @@ describe('the remembered row heights and the resized viewport', () => {
     }
   });
 
+  it('hides the follow circle when status lines collapse the measured room', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(0);
+    await settle();
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the conversation drew no scroller');
+    expect(document.querySelector('button.follow'), 'the circle drew').not.toBeNull();
+    const box = document.createElement('div');
+    box.className = 'conv-body';
+    conv.parentNode?.insertBefore(box, conv);
+    box.appendChild(conv);
+    try {
+      // Status lines taller than the box leave a negative room: the circle
+      // hides rather than painting over them at the stylesheet offset.
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 180 });
+      Object.defineProperty(conv, 'offsetTop', { configurable: true, get: () => 200 });
+      resized();
+      flushSync();
+      expect(
+        document.querySelector('button.follow'),
+        'a negative measured room hides the circle',
+      ).toBeNull();
+
+      // A box reporting no layout (height 0, jsdom) still leaves it drawn.
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 0 });
+      Object.defineProperty(conv, 'offsetTop', { configurable: true, get: () => 0 });
+      resized();
+      flushSync();
+      expect(
+        document.querySelector('button.follow'),
+        'a no-layout box leaves the circle drawn',
+      ).not.toBeNull();
+    } finally {
+      document.body.appendChild(conv);
+      box.remove();
+    }
+  });
+
   it('clamps the follow circle against the room below status lines, not the whole box', async () => {
     const server = stub();
     await draw(server);
