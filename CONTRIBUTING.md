@@ -135,7 +135,7 @@ automatically. Tests run through `cargo nextest`, not `cargo test`.
 denied, and `unsafe_code` is forbidden workspace-wide. The client
 shell crate, a workspace root of its own, mirrors that table and denies
 `unsafe_code` with scoped allows in the three FFI modules that call
-AppKit, CEF and AVFoundation. `clippy.toml`
+AppKit, CoreGraphics and Security/LocalAuthentication. `clippy.toml`
 relaxes `unwrap`, `expect` and `panic` in tests; `exit`, `todo` and
 `unimplemented` stay denied everywhere. Reach for `Result` rather than
 an allow; an allow on production code is treated as debt
