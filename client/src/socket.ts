@@ -1465,6 +1465,8 @@ export function connect(
       case 'browser_nav_state':
       case 'browser_surface_failed':
       case 'browser_tabs':
+      case 'browser_file_dialog':
+      case 'browser_download':
         return;
       // `seat_frames` is the conversation's too, and the same way: a repaired
       // stretch folds through the chat's own listener, so this switch knows

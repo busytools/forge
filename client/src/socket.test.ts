@@ -3225,6 +3225,44 @@ describe('frames this client draws', () => {
       warned.mockRestore();
     }
   });
+
+  /**
+   * **The browser's two page doors are frames this client draws.** The
+   * takeover answers `browser_file_dialog` and saves `browser_download` on
+   * its own listener, so this switch knows both; reported as unknown, the
+   * whole frame - the download's base64 bytes included - would be logged.
+   */
+  it('knows the browser file dialog and download frames', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const heard: ServerMessage[] = [];
+    conn.onMessage((message) => heard.push(message));
+    try {
+      server.send({
+        kind: 'browser_file_dialog',
+        id: 3,
+        tab: 2,
+        multiple: true,
+      });
+      server.send({
+        kind: 'browser_download',
+        tab: null,
+        name: 'report.pdf',
+        data: 'aGk=',
+        error: null,
+        dropped: false,
+        lost: null,
+      });
+
+      await until(() => heard.length === 2, 'the browser frames to arrive');
+      expect(
+        warned.mock.calls.flat().join(' '),
+        'a browser frame the client draws was reported as one it does not know',
+      ).not.toContain('does not know');
+    } finally {
+      warned.mockRestore();
+    }
+  });
 });
 
 describe('the liveness probe', () => {
