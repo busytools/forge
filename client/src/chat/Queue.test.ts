@@ -319,6 +319,20 @@ describe('the queue pile', () => {
     expect(rule, 'the pile keeps its 8px right gutter and foot gap').toContain(
       'margin: 0 8px 8px 0',
     );
+    const pileRoot = host.querySelector('.pile');
+    const kids = pileRoot === null ? [] : [...pileRoot.children];
+    const head = kids.find((child) => child.classList.contains('qcount')) ?? null;
+    const list = kids.find((child) => child.classList.contains('qlist')) ?? null;
+    expect(head, 'the queued header is a direct child of the pile').not.toBeNull();
+    expect(list, 'the card list is a direct child of the pile').not.toBeNull();
+    expect(
+      head !== null && list !== null && list.contains(head),
+      'the queued header sits inside the scrolling list and would scroll away',
+    ).toBe(false);
+    expect(
+      head !== null && list !== null && (head.compareDocumentPosition(list) & 4) !== 0,
+      'the queued header precedes the card list',
+    ).toBe(true);
   });
 
   it('draws the ending-only line in the same in-flow pile', () => {
