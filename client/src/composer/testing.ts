@@ -199,8 +199,9 @@ export function settingsWriteAsk(over: Record<string, unknown> = {}): unknown {
  *
  * The request is the draft itself: the core sends it beside `kind`, and every
  * field on it is safe to draw - no secret value has a key here. A locked
- * fixture carries the id-only summary and no item name, matching the core's
- * key-free draft; the unlocked one keeps the named item.
+ * fixture of an existing item carries the id-only summary and no item name,
+ * matching the core's key-free draft, while a caller-supplied create or
+ * folder-create name stays; the unlocked one keeps the named item.
  */
 export function vaultAsk(over: Record<string, unknown> = {}): unknown {
   const locked = over['needs_unlock'] === true;
