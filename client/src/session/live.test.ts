@@ -950,6 +950,15 @@ describe('the session page over a socket', () => {
       document.querySelector('.pile .qcard .w')?.textContent,
       'the queued row did not reach the column through the page',
     ).toBe('a queued prompt');
+    // **The pile is a child of the conversation box, after the scroller**:
+    // its `max-height: 50%` resolves against `.conv-body` and the viewport
+    // shrinks by its flow height, so moving it out of the box would lose both.
+    const box = document.querySelector('main.chat > .conv-body');
+    const kids = box === null ? [] : [...box.children];
+    const scroller = kids.findIndex((el) => el.classList.contains('conv'));
+    const pile = kids.findIndex((el) => el.classList.contains('pile'));
+    expect(scroller, 'the conversation box holds the scroller').toBeGreaterThanOrEqual(0);
+    expect(pile, 'the pile follows the scroller inside the same box').toBeGreaterThan(scroller);
   });
 
   /**
