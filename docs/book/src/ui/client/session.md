@@ -508,8 +508,8 @@ draws the hold line `Nothing to show here` in place of the list rather than a
 blank pane, and still asks for the page above while one exists; a seat with no
 turns keeps its own `Nothing said yet` line. The held row is the one
 exception: while the queue holds a queued prompt, the prompt's emptied row
-stays as an item at the height it measured (#1890) so the column neither
-shrinks and re-grows on the send nor flashes when the queue drain hands the
+stays as an item at the height it measured (#1890) so the list keeps the
+row's height on the send and does not flash when the queue drain hands the
 words back to it, and the drain refills that same row. `turnFold`'s memo
 answers an unchanged turn, so asking this on a publish costs the turns that
 moved and nothing for the rest; a change in the page's task facts (a dispatch
