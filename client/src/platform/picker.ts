@@ -147,6 +147,9 @@ export function chooseFilesPrompt(options: {
         history.back();
       }
       if (previous !== null && previous.isConnected) previous.focus();
+      // **The modal is gone from the document**: a bar left behind a failed
+      // surface can take the keyboard back now the prompt has closed.
+      window.dispatchEvent(new Event('forge-file-prompt-closed'));
       resolve(
         options.superseded === true ? Object.assign(files, { superseded: true as const }) : files,
       );

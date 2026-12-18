@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
 import { surface } from '../browser/surface.svelte';
 import { setPlatform } from '../platform';
+import { chooseFilesPrompt } from '../platform/picker';
 import { fakePlatform } from '../platform/testing';
 import type { BrowserTabList } from '../protocol';
 import type { Dictation } from './dictate.svelte';
@@ -1292,6 +1293,41 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     expect(askBar, 'the bar behind the modal is not asked for focus').not.toHaveBeenCalled();
     expect(document.activeElement, 'the modal keeps the keyboard').toBe(modal);
     expect(target.querySelector('.takeover-bar'), 'the bar is still mounted').not.toBeNull();
+  });
+
+  /// **A failure under the file prompt waits for the prompt to close**: the
+  /// dialog owns the keyboard while it is open, and the failed bar takes it
+  /// once the prompt leaves rather than leaving focus on the body.
+  it('takes the keyboard into the failed bar once an open file prompt closes', async () => {
+    window.history.replaceState({ base: true }, '', '/');
+    const target = await canvasBar('live');
+    const bar = target.querySelector<HTMLElement>('.takeover-bar');
+    if (bar === null) throw new Error('the bar was not drawn');
+    // **The page field the prompt opens over is taken down with the failed
+    // picture**, so the prompt's own restore has nowhere to land.
+    const page = document.createElement('input');
+    document.body.appendChild(page);
+    page.focus();
+    flushSync();
+    const answer = chooseFilesPrompt({ id: 1, multiple: false });
+    flushSync();
+    const dialog = document.querySelector<HTMLElement>('[aria-modal="true"]');
+    if (dialog === null) throw new Error('the file prompt did not open');
+    expect(document.activeElement, 'the prompt holds the keyboard').toBe(dialog);
+    surface.phase = 'failed';
+    flushSync();
+    expect(document.activeElement, 'the open modal keeps the keyboard').toBe(dialog);
+    page.remove();
+
+    const cancel = [...dialog.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'Cancel',
+    );
+    if (!(cancel instanceof HTMLButtonElement)) throw new Error('the prompt draws no Cancel');
+    cancel.click();
+    await expect(answer).resolves.toEqual([]);
+    flushSync();
+    expect(document.activeElement, 'the failed bar takes the keyboard back').toBe(bar);
+    await vi.waitFor(() => expect(window.history.state).toEqual({ base: true }));
   });
 
   /// **An open modal owns the keyboard**: a page failure under the file

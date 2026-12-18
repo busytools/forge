@@ -313,16 +313,28 @@
    * taken down with the failure and the failure sentence has no control of
    * its own, so the bar's answers are what the keyboard has left to act on.
    */
-  $effect(() => {
+  function takeKeyboardOnFailure(): void {
     if (surface.phase !== 'failed') return;
     const bar = barEl;
     if (bar === null) return;
     // **An open modal owns the keyboard**: a failure under the file prompt
     // must not pull focus out of the dialog to the bar behind it.
-    if (document.querySelector('[aria-modal="true"]') !== null) return;
+    if (modalOpen()) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && bar.contains(active)) return;
     bar.focus({ preventScroll: true });
+  }
+
+  $effect(() => {
+    takeKeyboardOnFailure();
+  });
+
+  // **A modal that closes frees the keyboard**: a failure that landed while
+  // the file prompt was open settles on the bar the moment the dialog leaves,
+  // rather than leaving focus on the body.
+  onMount(() => {
+    window.addEventListener('forge-file-prompt-closed', takeKeyboardOnFailure);
+    return () => window.removeEventListener('forge-file-prompt-closed', takeKeyboardOnFailure);
   });
 
   // The page area starts under the bar; a row the bar grows by (a take's card)
