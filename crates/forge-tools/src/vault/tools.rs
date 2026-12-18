@@ -1876,14 +1876,8 @@ mod tests {
             "{description}"
         );
         assert!(description.contains("Its rows carry the refreshed destinations"), "{description}");
-        assert!(
-            description.contains("the card parks on an unlocked session"),
-            "{description}"
-        );
-        assert!(
-            description.contains("never parks another confirmation card"),
-            "{description}"
-        );
+        assert!(description.contains("the card parks on an unlocked session"), "{description}");
+        assert!(description.contains("never parks another confirmation card"), "{description}");
         assert!(
             description.contains(
                 "A decline or send-back at the confirmation card runs nothing (the whole batch is audited not run)"

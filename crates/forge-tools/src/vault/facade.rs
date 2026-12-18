@@ -1557,8 +1557,7 @@ impl ProdVaultFacade {
         items: &mut [PreparedAction],
         confirmation: BatchConfirmation,
     ) -> Result<(), VaultToolError> {
-        let BatchConfirmation { rows: confirm_rows, retry_rows: confirm_retry_rows } =
-            confirmation;
+        let BatchConfirmation { rows: confirm_rows, retry_rows: confirm_retry_rows } = confirmation;
         let mut confirm_draft = VaultBatchDraft::new(confirm_rows.clone());
         CONFIRM_DESTINATION_MOVED.clone_into(&mut confirm_draft.summary);
         let Some((confirm_id, confirm_receiver)) =
@@ -16150,7 +16149,8 @@ mod tests {
         assert!(!std::path::Path::new(&stale).exists(), "the stale slot stays gone");
         assert_eq!(std::fs::read(path).expect("the reveal file"), b"hunter2");
         let log = String::from_utf8_lossy(&capture.0.lock().expect("log capture")).into_owned();
-        for (id, what) in [(first.id, "the original batch card"), (confirm.id, "the confirmation")] {
+        for (id, what) in [(first.id, "the original batch card"), (confirm.id, "the confirmation")]
+        {
             let id = id.to_string();
             let lines: Vec<&str> = log
                 .lines()
@@ -21165,10 +21165,7 @@ mod tests {
         assert_eq!(lines.len(), 1, "no action ran: {}", audit_text(&dir));
         assert_eq!(lines[0]["tool"], "vault__get");
         assert_eq!(lines[0]["decision"], "approve");
-        assert_eq!(
-            lines[0]["result"],
-            "failed: the reveal destination moved again; nothing ran"
-        );
+        assert_eq!(lines[0]["result"], "failed: the reveal destination moved again; nothing ran");
         let root = session.reveal().prepare().expect("the reveal root");
         let entries: Vec<_> = std::fs::read_dir(&root.path)
             .expect("the reveal root lists")
@@ -21210,10 +21207,7 @@ mod tests {
         assert_eq!(confirmation.rows[0].destination.as_deref(), Some("/tmp/confirmed-slot"));
         assert_eq!(confirmation.retry_rows[0].item_name, None);
         assert_eq!(confirmation.retry_rows[0].summary, "read password for item item-1");
-        assert_eq!(
-            confirmation.retry_rows[0].destination.as_deref(),
-            Some("/tmp/confirmed-slot")
-        );
+        assert_eq!(confirmation.retry_rows[0].destination.as_deref(), Some("/tmp/confirmed-slot"));
     }
 
     /// **Every refreshed destination in a multi-row batch is confirmed and
