@@ -261,9 +261,13 @@
       return height > 0 ? height : el.clientHeight;
     });
 
-  const footTarget = (el: HTMLElement): number => Math.max(0, contentHeight(el) - bodyHeight(el));
+  /** Browsers quantize `scrollTop` to whole pixels (WebKit floors, Chromium
+   * rounds), so a fractional target would land below the content's bottom
+   * edge and clip a border; ceilings keep the edge inside the scrollport. */
+  const footTarget = (el: HTMLElement): number =>
+    Math.max(0, Math.ceil(contentHeight(el) - bodyHeight(el)));
   const faceTarget = (el: HTMLElement): number =>
-    Math.max(0, contentHeight(el) - endingHeight() - bodyHeight(el));
+    Math.max(0, Math.ceil(contentHeight(el) - endingHeight() - bodyHeight(el)));
 
   /** Park the pile body at its foot: the newest card, or the newest ending
    * line below the cards. */
@@ -500,15 +504,30 @@
     notePileFocus(event.target instanceof Element ? event.target : null);
   }
 
-  /** Focus leaving the pile for another control clears the handback; a node
-   * already detached from the document lost focus because it was removed,
-   * which the handback effect below answers. */
+  /** Focus leaving the pile for another control clears the handback. A null
+   * relatedTarget is ambiguous while the event fires: Chromium dispatches
+   * focusout on removal before the node disconnects, while a blur to the body
+   * leaves the node connected. Decide after the task settles: a node still
+   * connected outside the pile was a user blur, while a removed node is
+   * answered by the handback effect. */
   function onPileFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget;
     if (next instanceof Node && pileRoot?.contains(next)) return;
-    if (event.target instanceof Node && !event.target.isConnected) return;
-    focused = false;
-    focusedNode = null;
+    if (next !== null) {
+      focused = false;
+      focusedNode = null;
+      return;
+    }
+    queueMicrotask(() => {
+      if (
+        focusedNode !== null &&
+        focusedNode.isConnected &&
+        !pileRoot?.contains(document.activeElement)
+      ) {
+        focused = false;
+        focusedNode = null;
+      }
+    });
   }
 
   /**

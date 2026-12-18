@@ -1228,7 +1228,7 @@ describe('the walk and the box in one composer', () => {
     );
   });
 
-  it('does not steal focus from another control after the pile was blurred to the body', () => {
+  it('does not steal focus from another control after the pile was blurred to the body', async () => {
     const { connection } = recording();
     const seat = subjectKey({ session: SLOT });
     const harness = composed(rows('one', 'two'), connection);
@@ -1241,6 +1241,7 @@ describe('the walk and the box in one composer', () => {
       expect(document.activeElement, 'the listbox holds focus').toBe(list);
       list.blur();
       other.focus();
+      await Promise.resolve();
       echoes.post(seat, 'p1', 'arriving', false, echoes.mint());
       flushSync();
       expect(document.activeElement, 'an outside control keeps focus').toBe(other);
@@ -1391,7 +1392,7 @@ describe('the walk and the box in one composer', () => {
       const harness = composed(rows('oldest', 'middle', 'newest'), connection);
       const scroller = host.querySelector<HTMLElement>('.qbody');
       if (scroller === null) throw new Error('the pile body did not draw');
-      expect(scroller.scrollTop, 'the face park uses fractional heights').toBeCloseTo(31.75, 2);
+      expect(scroller.scrollTop, 'the face park rounds the fractional target up').toBe(32);
       harness.page.ended = {
         text: 'ended',
         state: 'not_sent',
@@ -1399,13 +1400,13 @@ describe('the walk and the box in one composer', () => {
         source: 'you',
       };
       flushSync();
-      expect(scroller.scrollTop, 'the foot park uses fractional heights').toBeCloseTo(87.85, 2);
+      expect(scroller.scrollTop, 'the foot park rounds the fractional target up').toBe(88);
       key(harness.pile(), 'ArrowUp');
       key(harness.pile(), 'ArrowUp');
       expect(
         scroller.scrollTop,
-        'the face park above the ending uses fractional heights',
-      ).toBeCloseTo(31.75, 2);
+        'the face park above the ending rounds the fractional target up',
+      ).toBe(32);
     } finally {
       Reflect.deleteProperty(HTMLElement.prototype, 'getBoundingClientRect');
       restoreGeometry();
