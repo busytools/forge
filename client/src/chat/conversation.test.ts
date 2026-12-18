@@ -13852,6 +13852,27 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
+  it('ends the floor when a below-floor read repeats its cursor', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([], '1'));
+    expect(server.more(), 'the floor cursor is walked').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    server.send(page([], '1'));
+    const held = get(chat.value);
+    expect(held.loaded, 'the landing is a loaded answer').toBe(true);
+    expect(held.turns, 'nothing to draw').toEqual([]);
+    expect(held.cursor, 'the repeated cursor ends the floor').toBeNull();
+    expect(held.reaskAt, 'no retry beat is armed').toBeNull();
+    chat.leaving();
+    chat.showing();
+    expect(chat.older(), 'the stopped floor asks nothing more').toBe(false);
+    expect(server.more(), 'and no second ask went out').toHaveLength(1);
+    stop();
+  });
+
   it('walks the floor cursor when the seat returns, not while it is hidden', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);

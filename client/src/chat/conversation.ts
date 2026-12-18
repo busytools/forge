@@ -4033,13 +4033,22 @@ export class Chat {
     // crossing landing is no `more` answer either, so it stamps no beat.
     const emptied = answer === 'page' && pageRows.length === 0 && cursor === null;
     // **A zero-turn window above a floor ends when its below-floor read
-    // answers nothing.** The transcript holds no rows to show for this seat
-    // and the window holds none to keep reachable, so keeping the floor
-    // cursor would leave the column in its read wait, with the composer
-    // blocked, for good. A window with rows keeps the failed-read rule above
-    // unchanged.
+    // answers nothing or repeats the cursor it asked with.** The transcript
+    // holds no rows to show for this seat, the landings name no further
+    // cursor to try, and the window holds no rows to keep reachable, so
+    // keeping the floor cursor would leave the column in its read wait, with
+    // the composer blocked, for good. A window with rows keeps the
+    // failed-read and repeated-cursor rules above unchanged.
+    const stopped =
+      !crossing &&
+      answer === 'page' &&
+      pageRows.length === 0 &&
+      cursor !== null &&
+      cursor === askedBefore &&
+      this.held.turns.length === 0 &&
+      this.held.cursor !== null;
     const floorEnd =
-      !crossing && emptied && this.held.turns.length === 0 && this.held.cursor !== null;
+      !crossing && this.held.turns.length === 0 && this.held.cursor !== null && (emptied || stopped);
     if (!crossing) {
       if (emptied && !floorEnd) this.emptyBeats += 1;
       else this.emptyBeats = 0;
@@ -4760,7 +4769,7 @@ export class Chat {
         // A page that answers with the cursor it was asked with is the
         // walk's stop, and the fill's with it; any other landing frees the
         // next read - moved, or empty and keeping the walk's cursor.
-        askedFor: asked && cursor !== null && cursor === askedBefore ? cursor : null,
+        askedFor: asked && cursor !== null && cursor === askedBefore && !floorEnd ? cursor : null,
         pages: crossing ? held.pages : held.pages + 1,
         // The newest page's own handle names a place just above itself, which
         // is no use to a reader who has walked further back: taking it would
@@ -4795,13 +4804,13 @@ export class Chat {
               : direction === 'older' || !held.loaded || !reachesHeld
                 ? cursor
                 : (held.cursor ?? cursor)
-          : emptied
-            ? floorEnd
-              ? null
-              : held.cursor
-            : direction === 'older' || !held.loaded || !reachesHeld || paysCut
-              ? cursor
-              : (held.cursor ?? cursor),
+          : floorEnd
+            ? null
+            : emptied
+              ? held.cursor
+              : direction === 'older' || !held.loaded || !reachesHeld || paysCut
+                ? cursor
+                : (held.cursor ?? cursor),
         prepends: crossing
           ? crossingMismatch
             ? held.prepends
