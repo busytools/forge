@@ -359,6 +359,33 @@ describe('the locked vault card with an enrolment', () => {
     ).not.toBeNull();
     expect(button('use the Vaultwarden password'), 'and offers the password path').not.toBeNull();
     expect(button('Approve'), 'a bare approve cannot run without unlock material').toBeNull();
+
+    button('use the Vaultwarden password')?.click();
+    await settled();
+    const password = document.querySelector('.dock input[type="password"]');
+    if (!(password instanceof HTMLInputElement)) {
+      throw new Error('the lock frame drew no masked password field');
+    }
+    password.value = 'open sesame';
+    password.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const approve = button('Approve');
+    expect(approve?.disabled, 'a typed password makes the approve available').toBe(false);
+    approve?.click();
+    await settled();
+
+    expect(dispatched, 'the approval carries the unlock material').toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'vault-1',
+            answer: { decision: 'approve', master_password: 'open sesame' },
+          },
+        },
+        SLOT,
+      ],
+    ]);
   });
 
   it('keeps the card standing on a refusal, says why, and offers the password', async () => {

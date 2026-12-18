@@ -703,6 +703,39 @@ describe('the locked vault batch card', () => {
     );
   });
 
+  it('carries the typed password when a lock frame locks an unlocked batch card', async () => {
+    mountDock(aBatchAsk(false));
+    await settled();
+    expect(button('Approve all 3')?.disabled, 'precondition: the unlocked batch approves').toBe(
+      false,
+    );
+
+    sendLock(true);
+    await settled();
+    const password = document.querySelector('.dock input[type="password"]');
+    if (!(password instanceof HTMLInputElement)) {
+      throw new Error('the lock frame drew no masked password field');
+    }
+    typeInto(password, 'typed-secret');
+    const approve = button('Approve all 3');
+    expect(approve?.disabled, 'the typed password makes the approve live').toBe(false);
+    approve?.click();
+    await settled();
+
+    expect(dispatched, 'the approval carries the unlock material from the lock frame').toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'batch-1',
+            answer: { decision: 'approve', master_password: 'typed-secret' },
+          },
+        },
+        SLOT,
+      ],
+    ]);
+  });
+
   it('leaves Enter on the batch list and its diffs inert under the device gesture', async () => {
     consumer.enrolmentIdIfMinted.mockReturnValue('device-1');
     consumer.releaseVaultMaterial.mockResolvedValue({
