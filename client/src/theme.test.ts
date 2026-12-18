@@ -163,15 +163,24 @@ describe('the system bars', () => {
     expect(panelLast, 'the palette panel drops the top band in its last top').toContain(
       'var(--safe-top)',
     );
-    // Every tier, not one: the phone's own `.wrap` rule overrides the padding
+    // Every tier, not one: the phone's own `main.wrap` rule overrides the padding
     // below 760px, and a tier left short a term is the page under a bar.
-    const wraps = rulesFor('.wrap');
+    const wraps = rulesFor('main.wrap');
     expect(wraps.length, 'the sheet spells .wrap at more than one width').toBeGreaterThan(1);
     for (const rule of wraps) {
       for (const band of ['top', 'right', 'bottom', 'left'] as const) {
-        expect(rule, `a .wrap tier drops the ${band} band`).toContain(`var(--safe-${band})`);
+        expect(rule, `a main.wrap tier drops the ${band} band`).toContain(`var(--safe-${band})`);
       }
     }
+  });
+
+  it('scopes the page inset to page roots so a component modifier cannot pick it up', () => {
+    const code = sheet.replace(/\/\*[\s\S]*?\*\//g, ' ');
+    expect(
+      [...code.matchAll(/^\s*\.wrap\s*\{/gm)],
+      'a bare .wrap rule reaches every .wrap modifier',
+    ).toHaveLength(0);
+    expect(rulesFor('main.wrap').length, 'main.wrap carries both tiers').toBeGreaterThan(1);
   });
 
   /**

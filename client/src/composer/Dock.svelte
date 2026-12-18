@@ -9,6 +9,7 @@
   } from '../biometric/vault-enrolment';
   import Icon from '../components/Icon.svelte';
   import { ASK_MARKS } from './ask-mark';
+  import { vaultVerb } from './vault-verbs';
   import { closeSurface, openSurface, surface } from '../browser/surface.svelte';
   import {
     closeTerminal,
@@ -2172,9 +2173,9 @@
         <p class="desc why" role="alert">{vaultRefusal}</p>
       {/if}
     {:else if ask.kind === 'vault_batch'}
-      <div class="d-head wrap">
+      <div class="d-head batch-head">
         <span class="tag warn">&#9888; needs you</span>
-        <span class="mono">vault &middot; vault__batch</span>
+        <span class="bt">Vault batch</span>
         <span class="headend">
           <span class="q mono"
             >{ask.request.actions.length}
@@ -2204,11 +2205,14 @@
           data-vault-list
         >
           {#each ask.request.actions as action, at (at)}
+            {@const verb = vaultVerb(action.tool)}
             <div class="vb-item" role="listitem">
               <span class="vb-n" aria-hidden="true">{at + 1}</span>
               <div class="vb-body">
                 <div class="vb-top">
-                  <span class="vb-tool">{action.tool}</span>
+                  {#if verb.label !== ''}
+                    <span class="vb-verb" class:bad={verb.destructive}>{verb.label}</span>
+                  {/if}
                   <span class="vb-sum">{action.summary}</span>
                 </div>
                 {#if action.itemName !== null}
