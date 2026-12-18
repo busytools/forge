@@ -2425,8 +2425,6 @@ fn spawn_read_within(
 struct PushAnswer {
     generation: u64,
     seat: SessionSlot,
-    /// The occupant the push was requested for, when a seal named one.
-    occupant: Option<forge_primitives::SessionId>,
     cause: SnapshotPush,
     peer: std::net::SocketAddr,
     outcome: Result<(serde_json::Value, OpenTimings), ReadFailure>,
@@ -2439,7 +2437,6 @@ struct PushAnswerGuard {
     reply: mpsc::UnboundedSender<Answer>,
     generation: u64,
     seat: SessionSlot,
-    occupant: Option<forge_primitives::SessionId>,
     cause: SnapshotPush,
     peer: std::net::SocketAddr,
     bound: Duration,
@@ -2452,7 +2449,6 @@ impl PushAnswerGuard {
         let _ = self.reply.send(Answer::Push(Box::new(PushAnswer {
             generation: self.generation,
             seat: self.seat.clone(),
-            occupant: self.occupant.clone(),
             cause: self.cause,
             peer: self.peer,
             outcome,
@@ -2632,7 +2628,6 @@ fn start_push(
     }
     let generation = reads.next_read();
     let cause = push.cause;
-    let occupant = push.occupant.clone();
     let deadline = push.deadline;
     let bound = deadline.saturating_duration_since(tokio::time::Instant::now());
     let encode_state = Arc::clone(state);
@@ -2643,7 +2638,6 @@ fn start_push(
             reply: reads.reply.clone(),
             generation,
             seat: slot.clone(),
-            occupant,
             cause,
             peer: reads.who.peer,
             bound,
@@ -4717,7 +4711,6 @@ where
     if push.inflight != Some(done.generation) {
         return Ok(());
     }
-    let _ = done.occupant.as_ref();
     let subject = Subject::Session(done.seat.clone());
     // The encode is over however it ended.
     let capture = watching.end_encode(&subject);
