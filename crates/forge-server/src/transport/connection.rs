@@ -9640,6 +9640,22 @@ where
     Ok(())
 }
 
+/// A `more` refusal for a page boundary the transcript could not resolve.
+fn more_boundary_refused(seat: &SessionSlot) -> String {
+    format!(
+        "the page boundary for {} could not be read, so this page cannot be answered",
+        seat.display()
+    )
+}
+
+/// A `more` refusal for a window or transcript fold that did not finish.
+fn more_fold_unfinished(seat: &SessionSlot) -> String {
+    format!(
+        "the fold over {} did not finish, so this page cannot be answered",
+        seat.display()
+    )
+}
+
 /// One `More` page, read off the connection loop so the loop keeps beating.
 ///
 /// Paging walks nothing: the walk belongs to the seat's hold and its loop
@@ -9719,11 +9735,7 @@ async fn more_page(
             );
             return ServerMessage::Error {
                 what: "more".to_owned(),
-                why: format!(
-                    "the page boundary for {} could not be read, so this page cannot be \
-                     answered; asking again may find it",
-                    conversation.display()
-                ),
+                why: more_boundary_refused(&conversation),
                 seat: Some(conversation),
                 dispatch_id: None,
                 ask: None,
@@ -9758,11 +9770,7 @@ async fn more_page(
                         );
                         return ServerMessage::Error {
                             what: "more".to_owned(),
-                            why: format!(
-                                "the page boundary for {} could not be read, so this page \
-                                 cannot be answered; asking again may find it",
-                                conversation.display()
-                            ),
+                            why: more_boundary_refused(&conversation),
                             seat: Some(conversation),
                             dispatch_id: None,
                             ask: None,
@@ -9822,11 +9830,7 @@ async fn more_page(
                 BelowFloor::Refused => {
                     return ServerMessage::Error {
                         what: "more".to_owned(),
-                        why: format!(
-                            "the fold over {} did not finish, so this page cannot be answered; \
-                             asking again may find it",
-                            seat.display()
-                        ),
+                        why: more_fold_unfinished(&seat),
                         seat: Some(seat),
                         dispatch_id: None,
                         ask: None,
@@ -9909,11 +9913,7 @@ async fn more_page(
             );
             return ServerMessage::Error {
                 what: "more".to_owned(),
-                why: format!(
-                    "the fold over {} did not finish, so this page cannot be answered; asking \
-                     again may find it",
-                    seat.display()
-                ),
+                why: more_fold_unfinished(&seat),
                 seat: Some(seat),
                 dispatch_id: None,
                 ask: None,
@@ -15396,6 +15396,32 @@ mod tests {
             "an unfinished page read carries no retry: {unfinished}",
         );
         assert_ne!(busy, unfinished, "the two causes read differently");
+        let boundary = more_boundary_refused(&seat);
+        assert_eq!(
+            boundary,
+            format!(
+                "the page boundary for {} could not be read, so this page cannot be answered",
+                seat.display()
+            ),
+            "a boundary the transcript could not resolve names its cause without a retry",
+        );
+        assert!(
+            !boundary.contains("asking again") && !boundary.contains("ask again"),
+            "a page boundary refusal carries no retry: {boundary}",
+        );
+        let folded = more_fold_unfinished(&seat);
+        assert_eq!(
+            folded,
+            format!(
+                "the fold over {} did not finish, so this page cannot be answered",
+                seat.display()
+            ),
+            "a fold that did not finish names its cause without a retry",
+        );
+        assert!(
+            !folded.contains("asking again") && !folded.contains("ask again"),
+            "an unfinished fold refusal carries no retry: {folded}",
+        );
 
         let document_busy = why_of(document_read_unanswered(ReadUnanswered::Busy, &seat));
         let document_unfinished =
