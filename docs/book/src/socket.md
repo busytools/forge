@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 56,
+  "version": 57,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -142,9 +142,10 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v56, which adds
-an explicit `ask` id to `subscribe` and `seat_range` and echoes it on their
-answers. It is fixed rather than
+`version` is the protocol the server speaks; this revision is v57, which gives
+a `snapshot` exactly one identity - `ask` answering a `subscribe`, or `push`
+(`session` or `replacement`) for a whole record the server pushed on a live
+subscription - and adds the `call_output_watch` frame. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
 number beside its own, and a difference is a fact the surface draws - the
@@ -434,9 +435,12 @@ Everything a client reads is addressed by a subject, and there are eight:
 `archived`, `session <org>/<project>/<label>`, `usage`, `dictate_models`,
 `extensions` and `dictate`.
 
-A seat nobody has started is an answer rather than a silence. Subscribing
+A seat nobody has started is answered at once, not left silent. Subscribing
 to one that is not there comes back as an `error` saying so, so a client
-never draws an empty snapshot as a broken page.
+never draws an empty snapshot as a broken page. **The subscription stays
+live**: the refusal is drawn, and when the seat's session appears the server
+pushes its whole record on the same subscription (`push: "session"`), with no
+second `subscribe` sent.
 
 ## How a message is tagged
 
@@ -505,6 +509,15 @@ when that frame named one and otherwise carries no `ask`, and a client
 attributes an ask-less `client_message` refusal to its oldest outstanding
 subscribe. A `client_message` error can also be a decode-failure refusal
 naming the protocol skew or a restart, and the server's `why` says so.
+**A subscribe is answered exactly once on a live connection**, by a
+`snapshot` carrying its `ask` or by an `error` carrying its `ask`. A transient
+state is never answered "ask again later": a sessionless seat gets the
+refusal now and its record pushed later, and a seat whose conversation copy is
+still settling stays pending - without blocking any other read on the
+connection - until the copy is current. The server's 240-second fault bound
+answers a wedged read with an `error` carrying the `ask` and the words "the
+record read did not finish inside its bound"; a reconnect or an explicit user
+action is the only re-ask.
 **That is the subscription's only
 whole read**: from there it hears `patch` frames carrying only the fields
 that moved, each the next version. **A patch that lands before the
@@ -833,11 +846,21 @@ id is still in that record at the current generation; a refusal answering an
 ask sent before a reset is spent and ignored. The client does not consult the
 echoed `epoch`; the wire type carries it for the record and diagnostics.
 
-**A page that cannot be answered is REFUSED rather than answered empty.** An
-empty page carries `cursor: null`, which a client reads as "nothing above" and
+**A page read waits for the copy rather than refusing it as not held yet.**
+A held copy that is not current yet, or a seat whose first copy has not
+arrived, waits on the server's own conversation notifications; the 240-second
+fault bound answers `the page read did not finish`, and a busy connection
+answers `too many reads are in flight on this connection`. Neither carries a
+retry instruction. A seat forge holds no session for is still refused at once
+with `forge holds no session for <slot>`, and the session push carries its
+conversation.
+
+**A page that cannot be answered is still REFUSED rather than answered empty.**
+An empty page carries `cursor: null`, which a client reads as "nothing above" and
 stops asking on - so an answer the server could not give would make the seat's
-history unreachable rather than merely late. An `error` naming `more` means
-ask again, not that the conversation is over.
+history unreachable rather than merely late. A refusal names its own cause and
+carries no retry instruction; a reconnect or an explicit user action is the only
+re-ask.
 
 **A cursor below the held window is the exception, and it is answered either
 way.** Past its oldest frame the window stops, and the page is read from the
@@ -847,8 +870,8 @@ sit between the window's rows and no arithmetic lines the two numberings up,
 so a walk from any cursor converges on the same descending chain of rows.
 Where that read cannot answer - no file, a row the file does not carry, one
 further from the file's end than the read's cap reaches - the answer IS the
-empty page, and what it ends is the history, not the seat. An `error` still
-means ask again.
+empty page, and what it ends is the history, not the seat. A refusal names its
+own cause and carries no retry instruction.
 
 **A turn can carry a frame the CLI did not send.** A backgrounded task's
 ending reaches a transcript as a row of its own, and a row that opens no turn
@@ -1250,17 +1273,29 @@ first line comes back as an empty tail rather than as a path the read
 could not find. A composed path with no file there answers no-path; once
 the task ends, the path its `task_notification` ending frame carries in
 `output_file` is the one the read uses, and a file that has gone since
-answers file-gone. Nothing is parsed out of prose on either side.
+answers file-gone. **A running row watches instead of polling.**
+`call_output_watch {session, call_id, watch}` starts or stops a tail watch on
+the connection, with no reply: `watch: true` pushes the current tail promptly
+(or no-path while the file has not appeared), then each change, then one final
+tail when the call's ending frame is folded, and stops; `watch: false` stops
+it and an unknown key is a no-op. The pushes are `update` frames carrying
+`call_output` with `seq: null` and `span: 1`. `read_call_output` stays for a
+row opened on an already-settled call. Nothing is parsed out of prose on
+either side.
 
 ## What a client receives
 
 - **`pong`** - the answer to a `ping`, with no fields. It is the client's
   proof that the link carries frames in both directions, and a client draws
   nothing of it.
-- **`snapshot {subject, version, data, ask}`** - a subject in full, in answer to a
-  `subscribe`, with the number the record is at and the `ask` id the
-  subscribe carried. It is the only whole record
-  a subscription is sent.
+- **`snapshot {subject, version, data, ask}` or `{subject, version, data, push}`** - a subject in
+  full, with the number the record is at. **Exactly one of `ask` and `push`
+  is present**: `ask` answers a `subscribe` and is the id the subscribe
+  carried; `push` is `"session"` (a sessionless subscription's session came
+  up) or `"replacement"` (a numbered `connected` or `session_replaced` frame
+  crossed a watched seat). A pushed record is the server's current full
+  record for the live subscription and is adopted as such; an `ask`-bearing
+  answer still matches its ask by id.
 - **`patch {subject, version, data}`** - one subject's change, as the
   record type's own patch: **an absent field means unchanged**, a present
   `null` clears an optional value, and a list field crosses as `set` or
@@ -1391,10 +1426,10 @@ answers file-gone. Nothing is parsed out of prose on either side.
   pruning, caps and byte budget) and with no cursor: it replaces the
   newest-page `more` a turn end used to ask for. `more` remains for history
   paging and the newest-page reads that recover or repair the column: the
-  reconnect's missed read, a deferred ask for a hidden seat, a snapshot that
-  carried no page or a refused subscribe or a seatless refusal's ask, a trim
-  or cut re-fetch, a refused page's retry, and a drawn-seat occupant swap's
-  page ask.
+  reconnect's missed read, a deferred ask for a hidden seat, a trim or cut
+  re-fetch, and a settled-turn reread cue. A refused subscribe, a drawn-seat
+  occupant swap and a seatless refusal are answered by the server's pushed
+  record, and a refused page is drawn without a timed re-ask.
 - **`seat_frames {slot, epoch, frames, ask}`** - in answer to `seat_range`: the
   frames numbered in `from..=to`, oldest first, each `{seq, update}` with the
   update in the same shape a live `update` carries - so a repaired frame folds
