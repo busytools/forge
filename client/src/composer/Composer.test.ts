@@ -12977,6 +12977,16 @@ describe('the dictation panel', () => {
     flushSync();
   }
 
+  it('draws the dictation panel beside the body slot, outside the scroller', () => {
+    opened();
+    expect(document.querySelector('.pop'), 'the panel drew').not.toBeNull();
+    expect(document.querySelector('.slot .pop'), 'the panel sits inside the body slot').toBeNull();
+    expect(
+      document.querySelector('.comp > .pop'),
+      'the panel is the comp own child',
+    ).not.toBeNull();
+  });
+
   /** The panel, opened by holding the mic - a press is the trigger now. */
   function opened(over: Partial<ComposerProps> = {}, on?: Wire) {
     const harness = open({ dictation: true, ...over }, on);

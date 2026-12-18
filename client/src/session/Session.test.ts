@@ -913,6 +913,10 @@ describe('the app grid', () => {
       slotRule,
       'the card body slot must not carry a fixed or max height that scrolls the resting card',
     ).not.toMatch(/(?<![a-z-])(?:max-)?height\s*:/);
+    expect(
+      body('.live-row'),
+      'the live row keeps its own height while the body slot scrolls an over-tall card',
+    ).toContain('flex: none');
     for (const scroller of ['.slot', '.qbody']) {
       expect(sheet, `${scroller} wears the shared scrollbar skin`).toContain(
         `${scroller}::-webkit-scrollbar,`,

@@ -403,6 +403,34 @@ describe('the queue pile', () => {
     expect(endsRule, 'the endings do not open a second scroller').not.toContain('overflow-y');
   });
 
+  it('keeps ending lines outside the listbox when cards and endings share the pile', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    draw(rows('one', 'two'), connection);
+    const pileRoot = host.querySelector('.pile');
+    const body = pileRoot?.querySelector(':scope > .qbody') ?? null;
+    const list = body?.querySelector(':scope > .qlist') ?? null;
+    const ends = body?.querySelector(':scope > .qends') ?? null;
+    expect(pileRoot, 'the pile drew').not.toBeNull();
+    expect(body, 'the pile body is a direct child of the pile').not.toBeNull();
+    expect(list, 'the card list is a direct child of the body').not.toBeNull();
+    expect(ends, 'the endings are a direct child of the body').not.toBeNull();
+    expect(
+      list !== null && ends !== null && (list.compareDocumentPosition(ends) & 4) !== 0,
+      'the ending lines follow the card list in the body',
+    ).toBe(true);
+    expect(
+      ends !== null && ends.closest('[role="listbox"]') === null,
+      'the ending lines sit outside the listbox role',
+    ).toBe(true);
+    expect(
+      list?.querySelector('.ended') ?? null,
+      'no ending row is drawn inside the card list',
+    ).toBeNull();
+  });
+
   it('makes the ending lines a keyboard focus stop inside the scrolled pile body', () => {
     const { connection } = recording();
     const seat = subjectKey({ session: SLOT });
