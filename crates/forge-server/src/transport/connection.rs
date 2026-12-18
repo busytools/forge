@@ -10553,14 +10553,18 @@ struct CallOutputTailCache {
 }
 
 impl CallOutputTailCache {
-    fn read(&mut self, path: &Path) -> forge_primitives::CallOutput {
+    /// The tail of `path`, cached by file stamp. **A settled pass bypasses
+    /// the stamp**: the final tail is what the row shows for good, and a
+    /// same-length same-tick rewrite would otherwise serve the stale tail.
+    fn read(&mut self, path: &Path, settled: bool) -> forge_primitives::CallOutput {
         let metadata = std::fs::metadata(path).ok();
         let stamp = metadata.as_ref().filter(|meta| meta.is_file()).map(|meta| OutputFileStamp {
             path: path.to_owned(),
             len: meta.len(),
             modified: meta.modified().ok(),
         });
-        if stamp.is_some()
+        if !settled
+            && stamp.is_some()
             && stamp == self.stamp
             && let Some(output) = &self.output
         {
@@ -10695,7 +10699,7 @@ fn call_output_watch_step(
     };
     #[cfg(test)]
     call_output_hold::park_after_target(key, call_id);
-    let output = cache.tail.read(&path);
+    let output = cache.tail.read(&path, settled);
     (cache, CallOutputRead { output, settled })
 }
 
@@ -12208,7 +12212,8 @@ mod tests {
     }
 
     /// **An unchanged output file (same size and mtime) skips the tail
-    /// read**, returning the cached tail; a size change reads again.
+    /// read** on an intermediate wake, returning the cached tail; a size
+    /// change reads again.
     #[test]
     fn a_call_output_tail_cache_skips_a_read_when_size_and_mtime_unchanged() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -12216,25 +12221,59 @@ mod tests {
         std::fs::write(&path, "one\n").expect("write the first tail");
         let modified = std::fs::metadata(&path).expect("metadata").modified().expect("mtime");
         let mut tail = CallOutputTailCache::default();
-        assert_eq!(tail.read(&path), forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),);
+        assert_eq!(
+            tail.read(&path, false),
+            forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
+        );
 
-        // Same length, restored mtime: the metadata is unchanged, so the
-        // cached tail is returned without reading the new bytes.
+        // Same length, restored mtime: the metadata is unchanged, so an
+        // intermediate wake returns the cached tail without reading.
         std::fs::write(&path, "two\n").expect("rewrite same length");
         let file = std::fs::OpenOptions::new().write(true).open(&path).expect("open for times");
         file.set_times(std::fs::FileTimes::new().set_modified(modified)).expect("restore mtime");
         drop(file);
         assert_eq!(
-            tail.read(&path),
+            tail.read(&path, false),
             forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
-            "an unchanged stamp skips the tail read",
+            "an unchanged stamp skips the tail read on an intermediate wake",
         );
 
         std::fs::write(&path, "three\n").expect("grow the file");
         assert_eq!(
-            tail.read(&path),
+            tail.read(&path, false),
             forge_primitives::CallOutput::Lines(vec!["three".to_owned()]),
             "a size change reads the new tail",
+        );
+    }
+
+    /// **A settled pass re-reads the file even when its stamp is unchanged**:
+    /// a same-length rewrite within one timestamp tick cannot pin a stale
+    /// final tail on the watch.
+    #[test]
+    fn a_settled_pass_rereads_an_unchanged_stamp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("out.log");
+        std::fs::write(&path, "one\n").expect("write the first tail");
+        let modified = std::fs::metadata(&path).expect("metadata").modified().expect("mtime");
+        let mut tail = CallOutputTailCache::default();
+        assert_eq!(
+            tail.read(&path, false),
+            forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
+        );
+
+        std::fs::write(&path, "two\n").expect("rewrite same length");
+        let file = std::fs::OpenOptions::new().write(true).open(&path).expect("open for times");
+        file.set_times(std::fs::FileTimes::new().set_modified(modified)).expect("restore mtime");
+        drop(file);
+        assert_eq!(
+            tail.read(&path, false),
+            forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
+            "an intermediate wake still skips the unchanged stamp",
+        );
+        assert_eq!(
+            tail.read(&path, true),
+            forge_primitives::CallOutput::Lines(vec!["two".to_owned()]),
+            "the settled pass re-reads the file past the unchanged stamp",
         );
     }
 
