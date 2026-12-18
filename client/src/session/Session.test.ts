@@ -917,9 +917,14 @@ describe('the app grid', () => {
       'min-height: 0',
     );
     const conv = body('.conv');
-    expect(conv, 'the scroller keeps its top and right padding').toContain('padding: 2px 8px 0 0');
+    expect(conv, 'the scroller keeps its right padding and no box floor').toContain(
+      'padding: 0 8px 0 0',
+    );
     expect(conv, 'the scroller can shrink to zero').toContain('min-height: 0');
     expect(conv, 'the scroller reads a composer reserve again').not.toContain('--composer-rest');
+    expect(body('.conv-body'), 'the 2px top inset lives on the box, not the scroller').toContain(
+      'padding-top: 2px',
+    );
   });
 
   /**

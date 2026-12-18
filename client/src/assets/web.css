@@ -1866,7 +1866,7 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    box's bottom - have this as their containing block rather than the page's
    column. */
 .conv-body { position: relative; display: flex; flex-direction: column; flex: 1;
-  min-height: min(128px, 25dvh);
+  min-height: min(128px, 25dvh); padding-top: 2px;
   /* **The conversation's own container, and only the conversation's.** The
      width guard on a stacked table asks the column's width, which the rail
      folds under - so it cannot be the window. It also cannot be `main.chat`:
@@ -1882,7 +1882,7 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    so the rails, the home and the composer keep the leading they were drawn
    with. */
 .conv { display: flex; flex-direction: column; overflow-y: auto; flex: 1;
-  min-height: 0; padding: 2px 8px 0 0; scrollbar-gutter: stable; line-height: 1.35; }
+  min-height: 0; padding: 0 8px 0 0; scrollbar-gutter: stable; line-height: 1.35; }
 /* The conversation sits at its column's foot: an auto top margin on the first
    child - the virtualiser's own content box, or a state's line - takes the
    slack, so a short conversation hugs the composer instead of leaving a void

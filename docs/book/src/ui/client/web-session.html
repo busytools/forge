@@ -552,14 +552,14 @@
      over-tall composer. The states the column pins to an edge anchor here
      rather than to the page's column. */
   .conv-body { position: relative; display: flex; flex-direction: column; flex: 1;
-    min-height: min(128px, 25dvh);
+    min-height: min(128px, 25dvh); padding-top: 2px;
     /* The conversation's own container: the width guard on a stacked table
        asks the column, and this element holds the chat and nothing else. */
     container-type: inline-size; }
   /* The scroller ends at the composer top and shrinks with the in-flow foot;
      its 8px right padding clears the scrollbar gutter. */
   .conv { overflow-y: auto; flex: 1; min-height: 0;
-    padding: 2px 8px 0 0; scrollbar-gutter: stable;
+    padding: 0 8px 0 0; scrollbar-gutter: stable;
     line-height: 1.35; }
   /* The older-history ask, said at the column's top edge: the wheel is clamped
      at the top while a page is in flight, so the wait is drawn. */
