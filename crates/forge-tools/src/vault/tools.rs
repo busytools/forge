@@ -225,7 +225,8 @@ impl VaultTools {
          fields: an approval carrying unlock material offered on the card itself (a \
          typed master password or a device unlock) opens the session in place and the \
          actions run; an approval carrying no unlock material on a card parked locked \
-         answers locked and runs nothing, while a card drawn unlocked that locked \
+         answers with the Locked error (the vault session is locked; the next call asks \
+         for the master password) and runs nothing, while a card drawn unlocked that locked \
          while it waited re-parks a card naming the lock and asking for the unlock \
          again, and its retry runs the already-approved actions without another \
          approval card. A refused unlock that a retype fixes (LoginRefused, \

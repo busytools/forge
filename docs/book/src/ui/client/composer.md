@@ -194,12 +194,14 @@ makes: a quiet session with no read in between has no frame yet, so a quiet sess
 approve on a card parked on an open session can still arrive with the session already locked;
 an approval carrying no material then re-parks the failure card naming the lock (`the vault
 locked while the card waited; unlock it again to retry`), whose retry unlock runs the
-operation. A card parked locked answered with no material still answers Locked and parks
-nothing. A card the frame
+operation. A card parked locked answered with no material still answers with the `Locked`
+error (`the vault session is locked; the next call asks for the master password`) and
+parks nothing. A card the frame
 reaches draws the unlock fields too; an approval carrying unlock material opens the session
 in place and runs the operation, while an approval carrying none on a card parked unlocked
 re-parks the failure card below, because the card's approval of the operation already landed;
-on a card parked locked, an approval carrying none answers locked and runs nothing. Without
+on a card parked locked, an approval carrying none answers with the same `Locked` error and
+runs nothing. Without
 an enrolment, or where the platform has no gate, the card is the password one: a masked
 master-password field and an optional 2FA code, with `Approve` unavailable until the password
 is entered, because the approval is what performs the unlock. Its verbs are `Approve`, `Send
@@ -224,9 +226,12 @@ the tool row's error and parks no retry card. The retry card re-parks from the d
 parked, never from the refilled draft, so it carries no name or summary the unlock refilled;
 a card parked on an open session keeps the item name and summary it already showed, and only
 a card parked while locked stays key-free. Its unlock runs the already-approved operation
-with no further approval card. A second relock after that retry fails the call as locked (`Locked`)
-rather than looping. A `[vault]` reload during or after the unlock answers session changed and runs
-nothing; a card id is spent as its answer lands, so a late or duplicate answer is refused. A
+with no further approval card. A second relock after that retry fails the call with the
+`Locked` error (`the vault session is locked; the next call asks for the master password`)
+rather than looping. A `[vault]` reload during or after the unlock fails the call with `the
+vault configuration changed while the call was parked; nothing ran` (the `SESSION_CHANGED`
+error) and runs nothing; a card id is spent as its answer lands, so a late or duplicate
+answer is refused. A
 decline or a send-back runs nothing. A failed write draws no failure card: the card is spent,
 and the conversation's
 tool row carries the refusal with the words that say what ran - nothing, when nothing of the
@@ -281,9 +286,12 @@ arrive with the session already locked; an approval carrying no unlock material 
 re-parks the failure card naming the lock (`the vault locked while the card waited; unlock it
 again to retry`), whose retry unlock runs the batch, and the same holds for a card drawn
 unlocked that locked while it waited. A card parked locked answered with no unlock material
-answers locked and runs nothing and parks no failure card. A second relock after that retry
-fails the batch as locked (`Locked`). A `[vault]` reload during or after the unlock answers session changed and runs
-nothing; a decline or a send-back runs nothing, and a card id is spent as its answer lands,
+answers with the `Locked` error (`the vault session is locked; the next call asks for the
+master password`) and runs nothing and parks no failure card. A second relock after that
+retry fails the batch with the same `Locked` error. A `[vault]` reload during or after the
+unlock fails the batch with `the vault configuration changed while the call was parked;
+nothing ran` (the `SESSION_CHANGED` error) and runs nothing; a decline or a send-back runs
+nothing, and a card id is spent as its answer lands,
 so a late or duplicate answer is refused.
 A batch whose action list cannot be read draws the alert `this batch carries no readable
 actions` with Approve and Send back with a note unavailable; Decline and Escape still answer it

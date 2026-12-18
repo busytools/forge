@@ -322,9 +322,12 @@ re-parks a failure card naming the lock (`the vault locked while the card
 waited; unlock it again to retry`), whose retry unlock runs the operation;
 an approval carrying unlock material offered on the card itself opens the
 session in place and runs the operation. An approval carrying no unlock
-material on a card parked locked answers locked and runs nothing. A second
-relock after that retry fails the call as `Locked`. A `[vault]` reload during
-or after the unlock answers session changed and runs nothing. A card id is
+material on a card parked locked answers with the `Locked` error (`the vault
+session is locked; the next call asks for the master password`) and runs
+nothing. A second relock after that retry fails the call with the same
+`Locked` error. A `[vault]` reload during or after the unlock fails the call
+with `the vault configuration changed while the call was parked; nothing ran`
+(the `SESSION_CHANGED` error) and runs nothing. A card id is
 spent as its answer lands, so a late or duplicate answer is refused and
 cannot run the operation twice or settle another card. A decline or a
 send-back runs nothing. `needs_unlock` is stamped from the live session on
@@ -405,12 +408,14 @@ follows `vault_lock_changed` and draws the unlock fields on it: an approval
 carrying unlock material offered on the card itself (a typed master password
 with its 2FA code, or the refresh token and user key a platform authenticator
 released) opens the session in place and the already-approved batch runs; an
-approval carrying none on a card parked locked answers locked and runs
-nothing, while a card drawn unlocked that locked while it waited re-parks the
+approval carrying none on a card parked locked answers with the `Locked`
+error (`the vault session is locked; the next call asks for the master
+password`) and runs nothing, while a card drawn unlocked that locked while it
+waited re-parks the
 batch card as a failure card naming the lock (`the vault locked while the
 card waited; unlock it again to retry`), and its retry unlock runs the batch
 without a further batch-approval card. A second relock after that retry fails
-the batch as `Locked`. A refused unlock that a retype fixes (`LoginRefused`,
+the batch with the same `Locked` error. A refused unlock that a retype fixes (`LoginRefused`,
 `ReleaseRefused` or `Locked`, the same three sentences a single call's retry
 card names) re-parks a failure card naming the refusal whose retry unlock
 runs the batch without a further approval card; any other unlock failure

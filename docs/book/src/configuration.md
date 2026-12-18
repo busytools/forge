@@ -920,11 +920,12 @@ ends the batch with the tool row's error and parks no retry card. If the session
 unlock fields: an approval carrying unlock material offered on the card itself
 (a typed master password or the device gesture) opens the session in place and
 the already-approved batch runs; an approval carrying no unlock material on a
-card parked locked answers locked and runs nothing, while a card drawn
+card parked locked answers with the `Locked` error (`the vault session is
+locked; the next call asks for the master password`) and runs nothing, while a card drawn
 unlocked that locked while it waited re-parks the failure card naming the lock
 (`the vault locked while the card waited; unlock it again to retry`), whose
 retry unlock runs the batch. A second relock after that retry fails the batch
-as `Locked`. A card id is spent as its answer lands, so a late or duplicate
+with the same `Locked` error. A card id is spent as its answer lands, so a late or duplicate
 answer is refused.
 
 A `vault__get` action with `fields` in a batch lands in its own private
