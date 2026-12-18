@@ -3851,6 +3851,9 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
 }
 .dock .reason { color: var(--warn); font-size: var(--fs-base); }
 .dock .desc { color: var(--dim); font-size: var(--fs-base); }
+/* A refusal that draws outside the unlock block still speaks in the failure
+   tone: an unlocked card's refused answer, and the empty batch alert. */
+.dock .desc.why { color: var(--bad); }
 /* A held write's values, verbatim: a config value can be a number, a list or
    an object, so both blocks are monospace and wrap rather than a form this
    dock would have to invent a control for. */
