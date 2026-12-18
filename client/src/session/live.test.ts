@@ -11692,3 +11692,217 @@ describe("the file's own waits", () => {
     await expect(settle(20)).rejects.toThrow("timed out waiting for the seat's record to draw");
   });
 });
+
+/**
+ * **A reconnect's fresh answer replays the stretch it skipped.** A whole
+ * record carries the seat's state at its encode point but not the momentary
+ * frames the record does not rebuild, so the page asks for
+ * `prevLastSeq + 1 .. reach.seq - 1` once through `seat_range`, and the
+ * `seat_frames` answer replays only non-record-backed frames onto the fresh
+ * record.
+ */
+describe('the reconnect missed-range replay', () => {
+  /** One non-record-backed moment, applied in sequence onto the record. */
+  function momentary(message: string): SessionUpdate {
+    return {
+      mcp_operation_error: {
+        key: ORCHESTRATOR,
+        error: { server_name: 'github', operation: 'mcp_status', message },
+      },
+    };
+  }
+
+  /** A record back at epoch A after drawing numbers 1..3, then reconnected. */
+  function reconnected(): { connection: Driveable; page: Watching } {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    for (let at = 1; at <= 3; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+      );
+    }
+    paint();
+    // The socket drops, the shown seat's want goes with it, and the reconnect
+    // re-attaches it: the fresh answer is the reconnect's own subscribe answer.
+    page.wentTo('connecting');
+    connection.loseWants();
+    page.wentTo('open');
+    return { connection, page };
+  }
+
+  it('asks once for the skipped stretch and replays its momentary frames in order', () => {
+    const { connection, page } = reconnected();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 } },
+        { epoch: 'A', seq: 8 },
+      ),
+    );
+    paint();
+    expect(connection.ranges, 'the reconnect did not ask for the skipped stretch exactly once').toEqual(
+      [{ slot: ORCHESTRATOR, epoch: 'A', from: 4, to: 7 }],
+    );
+
+    // The answer carries two moments and a record-backed row: the moments
+    // apply in order, the row is skipped because the fresh record covers it.
+    page.land(
+      repairOf(
+        ORCHESTRATOR,
+        [
+          { seq: 4, update: momentary('first') },
+          { seq: 5, update: momentary('second') },
+          {
+            seq: 6,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('replayed row', 'r1') } },
+          },
+        ],
+        0,
+      ),
+    );
+    paint();
+    expect(
+      page.read().wire?.mcp_operation_error,
+      'the momentary frame did not replay onto the fresh record in order',
+    ).toEqual({ server_name: 'github', operation: 'mcp_status', message: 'second' });
+    expect(spoken(page), 'a record-backed frame of the replay was drawn again').not.toContain(
+      'replayed row',
+    );
+    expect(connection.ranges, 'the replay answer opened a second ask').toHaveLength(1);
+    page.stop();
+  });
+
+  it('keeps the fresh restamped vault batch over one carried by the replay answer', () => {
+    const { connection, page } = reconnected();
+    const draft = {
+      id: 'vb1',
+      summary: '2 vault actions, applied in order',
+      actions: [
+        {
+          tool: 'vault__trash',
+          summary: "move 'old forum' to the trash",
+          item_id: 'cipher-forum',
+        },
+      ],
+      needs_unlock: true,
+    };
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: { turns: [], compaction_count: 0 },
+          pending_asks: [{ kind: 'vault_batch', request: { ...draft, needs_unlock: false } }],
+        },
+        { epoch: 'A', seq: 8 },
+      ),
+    );
+    paint();
+    expect(connection.ranges, 'precondition: the reconnect asked for the skipped stretch').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 4, to: 7 },
+    ]);
+
+    page.land(
+      repairOf(
+        ORCHESTRATOR,
+        [{ seq: 5, update: { vault_batch_ask_pending: { key: ORCHESTRATOR, draft } } }],
+        0,
+      ),
+    );
+    paint();
+    const asks = page.read().wire?.pending_asks ?? [];
+    expect(asks, 'the replay duplicated or replaced the fresh batch ask').toHaveLength(1);
+    const request = (asks[0] as Record<string, unknown>)['request'] as Record<string, unknown>;
+    expect(
+      request['needs_unlock'],
+      'the replayed vault batch frame overwrote the restamped needs_unlock',
+    ).toBe(false);
+    page.stop();
+  });
+
+  it('does not ask again or reread when the range answer is shed', () => {
+    vi.useFakeTimers();
+    try {
+      const { connection, page } = reconnected();
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 } },
+          { epoch: 'A', seq: 8 },
+        ),
+      );
+      paint();
+      expect(connection.ranges, 'precondition: one replay ask went out').toHaveLength(1);
+      const reads = page.reads();
+
+      // The ring has shed the momentaries: the answer carries only the record's
+      // own transcript rows (or nothing at all).
+      page.land(
+        repairOf(
+          ORCHESTRATOR,
+          [
+            {
+              seq: 4,
+              update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('shed one', 'u4') } },
+            },
+            {
+              seq: 5,
+              update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('shed two', 'u5') } },
+            },
+          ],
+          0,
+        ),
+      );
+      paint();
+      expect(spoken(page), 'a transcript row of the shed answer drew again').not.toContain(
+        'shed one',
+      );
+      page.land(repairOf(ORCHESTRATOR, [], 0));
+      paint();
+      vi.advanceTimersByTime(60_000);
+      paint();
+      expect(connection.ranges, 'the shed range was asked again').toHaveLength(1);
+      expect(connection.refreshes, 'the shed range bought a whole reread').toHaveLength(0);
+      expect(page.reads(), 'the shed range bought an extra read').toBe(reads);
+      page.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks nothing for another epoch or a zero gap', () => {
+    // Another epoch: the reconnect answer names a new occupant, which opens
+    // its own run and has no stretch of this epoch to replay.
+    const changed = reconnected();
+    changed.page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 8 },
+      ),
+    );
+    paint();
+    expect(changed.connection.ranges, 'another epoch asked for the old epoch stretch').toEqual([]);
+    expect(changed.page.read().wire?.header.session_id, 'the new epoch did not land').toBe('B');
+    changed.page.stop();
+
+    // A zero gap: the answer's next number is the drawn run's very successor.
+    const contiguous = reconnected();
+    contiguous.page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 } },
+        { epoch: 'A', seq: 4 },
+      ),
+    );
+    paint();
+    expect(contiguous.connection.ranges, 'a zero gap asked for a range').toEqual([]);
+    contiguous.page.stop();
+  });
+});
