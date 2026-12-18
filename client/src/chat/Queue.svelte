@@ -123,9 +123,11 @@
    * `ResizeObserver` for a number the theme already fixes.
    *
    * **The stack's own arithmetic has no cap**: it draws the whole stack and
-   * the capped `.pile` box scrolls its card list instead, so a deep queue
-   * keeps every waiting prompt reachable while the face card stays visible at
-   * the list's foot. The other edge of the same coin is the idle send:
+   * the capped `.pile` box hides overflow while its body (`.qbody`) scrolls
+   * the card list and any ending lines instead, so a deep queue keeps every
+   * waiting prompt and ending line reachable while the face card - or the
+   * newest ending line when an ending arrives - stays visible at the body's
+   * foot when the room can hold it. The other edge of the same coin is the idle send:
    * `queued` and `sent` land inside one beat (measured 1-5 ms), so its card is
    * up for about a frame and the eye mostly meets the chat row the drain
    * draws.
@@ -200,8 +202,10 @@
 
   /** Where the face sits: the cursor's row, or the newest when the walk is in the box. */
   const face = $derived(faceAt(active, drawn));
-  /** The face row's identity, a primitive derived so the parking effect
-   * re-runs only when the face or the row it draws actually changes. */
+  /** The face row's identity, a primitive derived so a stack-length change
+   * that leaves the face row alone does not re-run the parking effect (the
+   * effect still re-runs when the walked active row changes, which entering
+   * the walk on the newest row relies on). */
   const faceRow = $derived(drawn[face]?.uuid ?? null);
 
   /** The ending region inside the pile body, so the face park can stop the
