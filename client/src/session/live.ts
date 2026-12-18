@@ -2268,8 +2268,19 @@ function createSeat(
           // the run to its epoch and count like a fresh replacement answer,
           // clears any refusal, and consumes no ask mark: a push answers no
           // ask.
+          // **A patch that arrived before the first record belongs to the
+          // occupant that record names.** There was no earlier epoch to
+          // mismatch, so it waits through the first identification and
+          // replays onto the pushed record.
+          const firstRecord = seat.wire === null;
+          const preRecordPatches = firstRecord ? seat.heldPatches.splice(0) : [];
           const owed = unanchoredOwed(reach.epoch, false);
           resetRun(reach.epoch, reach.seq);
+          if (preRecordPatches.length > 0) {
+            for (const patch of preRecordPatches) {
+              seat.heldPatches.push({ ...patch, epoch: reach.epoch });
+            }
+          }
           clearAsking();
           answeredRead();
           if (owed !== null && reach.seq !== null && owed >= reach.seq) owe(reach.seq, owed);

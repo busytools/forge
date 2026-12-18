@@ -3366,6 +3366,36 @@ describe('the record a page holds over an update stream', () => {
     page.stop();
   });
 
+  /**
+   * **A patch held before the first record survives a pushed first record.**
+   * A sessionless seat's patches wait for the record that seeds them, and
+   * that record arrives as `push: "session"`: the push resets the run like a
+   * fresh answer and must rescue the held patches, retagged to the pushed
+   * occupant, rather than clearing them with the old run's holds.
+   */
+  it('replays a patch held before the first record when the record arrives as a push', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      patchOf(ORCHESTRATOR, {
+        composer: { machine: 'compacting', bind: 'hold', mode: 'toggle', notice: null },
+      }),
+    );
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { composer: { machine: null, bind: 'hold', mode: 'toggle', notice: null } },
+        { epoch: 'occ', seq: 1 },
+        { push: 'session' },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.composer.machine, 'the held patch did not replay on the push').toBe(
+      'compacting',
+    );
+    page.stop();
+  });
+
   it('draws the machine turn a patch carries, and asks no read', () => {
     const connection = drivable();
     const page = watch(connection);
