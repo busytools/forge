@@ -46,8 +46,9 @@ wide on purpose (the maintainer, 2026-10-04): at six pixels the edges read as on
 smudge, and every queued prompt keeps a strip of its own.
 
 **The pile box is capped at half the conversation box; the stack inside keeps
-its full height (every arc, `FACE_HEIGHT + face * STEP`) and the pile body
-scrolls it inside the cap.** The pile sits in
+its full height (every arc, `FACE_HEIGHT + face * STEP`, where `FACE_HEIGHT`
+is the 64px face card, `STEP` the 16px step and `face` the face row's index)
+and the pile body scrolls it inside the cap.** The pile sits in
 flow at the foot of the conversation box, below the scroller and above the
 composer, so it takes its own height: the conversation viewport shrinks by
 the pile's height plus its 8px bottom margin when it appears and restores
@@ -64,7 +65,8 @@ and the body is the one scroller: the card list (`.qlist`) and any ending
 lines (`.qends`: the refused sends and the queue-ended line) scroll together
 under the cap, so neither can shrink the other to a sliver. The keyboard walk
 parks the body so the face card - the walked row, or the newest while the
-walk is in the box - sits at the body's bottom above any ending lines, so it
+walk is in the box - sits at the card stack's foot above any ending lines (at
+the body's bottom when the stack overflows it), so it
 stays visible when the body can hold it; a new ending line parks the body at
 its foot to show it (a reader who scrolled the body up keeps their place),
 and every waiting prompt, ending line and retry control

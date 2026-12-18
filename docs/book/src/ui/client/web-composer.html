@@ -161,7 +161,7 @@
   .voice.on { color: var(--accent); }
   .voice .dot { position: absolute; top: 0; right: 0; width: 6px; height: 6px;
     border-radius: 50%; background: var(--accent); }
-  /* The room, when more than this client is listening: the count beside
+  /* The listening room, when more than this client is listening: the count beside
      the icon, so a second listener is visible rather than only announced. */
   .voice .room { position: absolute; left: -3px; bottom: -3px;
     font-family: var(--mono); font-size: 9px; line-height: 1; color: var(--accent); }
@@ -2495,8 +2495,9 @@ stands above it; the order the states are read in is the one a reader has to be 
       the walk parks the body so the face card (the walked row, or the newest
       while the walk is in the box) sits above any ending lines; a new ending
       line parks the body at its foot to show it (a reader who scrolled the body
-      up keeps their place; a line taller than the body still leaves its top and
-      retry control above the viewport). While a
+      up keeps their place; a line taller than the body leaves its top above the
+      viewport, and its retry control too once the overflow passes the control's
+      height; the `.qends` focus stop reaches the clipped control). While a
       pile or ending line is drawn the 44px follow circle lifts above its
       extent - the pile's own height plus the 8px bottom margin plus the 14px
       clearance - clamped inside the room below any status line above the

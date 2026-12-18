@@ -342,9 +342,9 @@
    * A new ending line (a refused send or the queue-ended line) appends below
    * the card stack, so a reader who has not scrolled away is re-parked at the
    * body's foot to bring the ending's foot into view; a line taller than the
-   * body still leaves its top and retry control above the viewport, reachable
-   * through the `.qends` focus stop. A reader who scrolled the pile up keeps
-   * their place.
+   * body leaves its top above the viewport, and its retry control too once
+   * the overflow passes the control's height; the `.qends` focus stop reaches
+   * the clipped control. A reader who scrolled the pile up keeps their place.
    */
   let endingsSeen = -1;
   $effect(() => {
