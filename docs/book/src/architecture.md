@@ -50,9 +50,16 @@ forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends 
 | `forge-test-harness` | The wire-conformance harness. Replay tests plus opt-in live capture. Dev tooling, not in the runtime path.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `forge-dictate-bench` | The offline dictation tooling: the weekly exploration sweep, the fixture-corpus bench that writes the committed trend file, and the live-role resolution both run on. Dev-only: nothing in the runtime path depends on it, `just bench` and the `dictate-sweep*` recipes run it; its tested-state and results files live under the bench cache, and it reads the workspace's gated `testing` surface rather than owning a forge store. |
 
-The client - a Svelte page inside a Rust shell - lives in `client/`,
-its own workspace root, out of process entirely: it draws off the socket
-and reaches the core only through it.
+The client lives in `client/`, its own workspace root, out of process
+entirely: a Svelte page (`client/src/`) that holds the socket on every
+client, draws off it and reaches the core only through it. Its shared core
+is TypeScript - connection, stores, folds, browser canvas, terminal view,
+composer - with a no-defaults `Platform` seam for the capabilities that
+differ by client (`platform/web.ts` in a browser, `platform/tauri.ts` in the
+shell). The thin Tauri shell under `client/src-tauri/` is the OS host: it
+carries the native picker and save dialog, notifications, share intake,
+microphone capture, clipboard, biometrics and updates, and none of the
+socket, the records or the browser overlay.
 
 ## Where new code goes
 

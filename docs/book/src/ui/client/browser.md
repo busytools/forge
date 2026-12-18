@@ -26,34 +26,34 @@ tabs and encodes each tab's painted frame as a WebP still onto a local
 socket; the server relays the newest one to every viewer of that tab. The
 client carries no engine, no driver and no browser profile: it is a viewer.
 
-**The phone and the web are viewers too.** The same frames, the same bar, the
-same Take control: the page paints each frame on a canvas where the desktop's
-shell lays a native view. **The canvas keeps the picture's shape**: a wide page
-in a portrait phone is scaled to fit with the takeover's own background above
-and below it, and taking control lays the page out at the phone's shape, so
-the bands fall away. **A finger drives the page the way a mouse does**: a
-tap is a press and its release, and a one-finger swipe is a wheel. **The
-phone's keyboard follows the page's focus, not the tap alone**: the host reports
-the page's focused node and whether it is editable, and the keyboard rises
-while a text field holds focus and drops when one does not - so a tap on a
-button, a link or empty page raises nothing on its own. **A second tap on a field that
+**Every client is a viewer, and every client draws the same canvas.** The same
+frames, the same bar, the same Take control: the page paints each frame on a
+canvas on the desktop, the phone and the web alike. **The canvas keeps the
+picture's shape**: a wide page in a portrait phone is scaled to fit with the
+takeover's own background above and below it, and taking control lays the
+page out at the phone's shape, so the bands fall away. **A finger drives the
+page the way a mouse does**: a tap is a press and its release, and a
+one-finger swipe is a wheel. **The phone's keyboard follows the page's
+focus, not the tap alone**: the host reports the page's focused node and
+whether it is editable, and the keyboard rises while a text field holds
+focus and drops when one does not - so a tap on a button, a link or empty
+page raises nothing on its own. **A second tap on a field that
 still holds focus is the way back after a dismiss**, because no focus change
 is coming to raise it again; **a tap that lands elsewhere while a field
 holds focus raises the keyboard for the beat the page's report takes to
 arrive**, which is the only thing that can tell the field from the button.
 Its named keys, inserted text and IME compositions cross as the same key and
-text events the desktop overlay sends. **The bar wraps on a finger's screen**: a hand-off's row is wider than
+text events every client sends. **The bar wraps on a finger's screen**: a hand-off's row is wider than
 a portrait phone, so the page label takes a line of its own and the actions
 take another, and **Done**, **send feedback** and **Not now** stay reachable
 at 393 and 430 points.
-**The web page is the same client with no shell at all**: its takeover is a
-fixed overlay the page owns, its canvas is the picture, and every call the
-desktop makes to the shell - attach, list, detach, control, navigate, resize -
-is the socket's own message instead. **The tab list is one of them and is
-still made on both halves**: the bar's page label and the popup follow (the check for a row
-newly pushed under the page on screen) read it, so
-the desktop's shell answers that invoke and the web page asks the socket. No
-client has a WebView engine or an in-process node any more.
+**There is one transport on every client.** The desktop app, Android and the
+web page all hold the socket in the page and drive the server's browser over
+it: attach, list, detach, control, navigate, resize, input, audio and the tab
+list are the socket's own messages and binary frames, and the canvas is the
+picture. The thin Tauri shell adds only the OS-native surfaces - the native
+file picker and save dialog - through its own commands. No client has a
+WebView engine or an in-process node any more.
 
 ## What it draws
 
@@ -63,8 +63,9 @@ client has a WebView engine or an in-process node any more.
 | The takeover's bar | **back to chat**, the page's **back** and **forward** arrows, the title - `the browser · <org>/<name>` while no ask rides, `browser hand-off · tab N` with a parked hand-off (the bare `browser hand-off` appears only when a delivered frame's tab is one this page cannot read, and the bar's page label then names no page until a tab is known) - the **page it shows** as a static label: `tab N · title`, or `window N · title` when a popup followed the surface in, and `· title` alone while the bar's title already names that tab (a row with no title keeps `tab N · owner`); while the surface is opening - and whenever the surface has no list that carries the row, a failed or unread one included - the label is the bare `tab N` until the pushed list supplies its title - **the pane chord's hint** while the page holds the keyboard, **take control** / **release control**, **Done**, **send feedback** once the note has words, and **Not now**; **try again** while the surface is in its failed state. **No picker**: it never lists the profile's other pages | the page's surface state, and the parked hand-off |
 | The ask on the bar | this seat's parked hand-off: its own words under the bar row; the bar's title names the tab the ask parked on, while its page label names whatever page is in front, a followed window included. Shown whenever the page is this seat's; **Done and Not now are offered only while that page is up on the tab the hand-off named, or on a person window that page opened** (live, or failed with its host gone), **send feedback joins them once the note has words**, and the note line is drawn in every phase; **a page raised for another seat is lowered when that seat is left** | the `browser_hand_off` ask, and the page's own surface state |
 | The note line | a text field and the dock's own **mic**, open whenever the ask is parked: the note is optional for **Done** and **Not now**, and **send feedback** is offered once it has words, the words going to the agent as a prompt and the hand-off ending as *feedback* - they spoke, so nothing is recorded as a decline. A take begun at the bar's mic, or by the push-to-talk key wherever the caret is, lands in this line, and a take already running ends on that same key. **The line holds those words in every phase the takeover stands** - opening, failed, or showing a window the surface followed in - and showing them is not answering, so only the answers wait for the page. **Lowering the takeover hands them to the chat's draft**, and the hand-off's card says so; **an answer does not** - the words left for the agent, so the line clears and the draft gets nothing. **A take replaces the field with the dock's own card**, and the card takes the line: it grows to everything the mic leaves, so its graph is the row's meter rather than a pill in an empty row. **A slow open says so in a line above the row**: one brief enough to be the press itself draws no line, and a longer one says the microphone is opening. **An answer whose note the connection never took says so in that same line**, in the refusal tone - `Not sent - the connection is down.` - and the words stay in the field: the bar does not clear what did not leave, and the hand-off stays parked for the retry. The card draws from this page's own take, which exists only once the capture has opened, and the composer's own band is behind the picture | the page's own state, and the take it is opening; the prompt rides the socket |
-| The surface | the viewed tab's page, filling the window under the bar: no window, no browser tab strip and no browser chrome | the server's relayed frames for that tab - drawn by the desktop's native overlay, or by the phone's and the web page's canvas |
-| The slot's badge | the strip pill for this seat, drawn even with no tab: the person's door, and only a door - the browser icon, a mark, a state word and a go word. States are **off** / **start** (the read landed and found no tab), **reading** / **show** while the tab list has not answered, **the browser could not be read** / **show** with the bad cross when the read was refused, **idle** / **show**, **in use** / **show**, **waiting for you** / **show** (a hand-off waits), **a dialog is waiting** / **show**, and an unknown state drawn as the server's own word / **show**. **There is no hide**: the takeover covers the row, and **back to chat** lowers it. The mark is an idle dot for off, reading, idle and an unknown word; an accent ring in use; a warn dot while it waits (held, or a dialog waiting); and the bad cross for a refused read; the hover names the profile and the connection once the first list answers, adding `closing in Nm` while the host is up (a zero deadline reads `closing now`) - before that it is `the server's browser`, and a refused read's hover carries the shell's sentence - and the accessible name carries the state too - `show the browser, waiting for you`, or `start the browser` on a listing with no tab; a press on **start** begins the slot's tab, or reopens the remembered page while the listing still carries it. **No page count, no list**: another session's tab and the person's windows are not pages of the slot | the slot's own status, and the profile's connection |
+| The surface | the viewed tab's page, filling the window under the bar: no window, no browser tab strip and no browser chrome | the server's relayed frames for that tab, drawn on the page's canvas on every client |
+| The download refusal | the platform's refusal words when a download carried an error or was dropped before it was read, drawn over the picture until the next download or the takeover's close | the platform save's answer |
+| The slot's badge | the strip pill for this seat, drawn even with no tab: the person's door, and only a door - the browser icon, a mark, a state word and a go word. States are **off** / **start** (the read landed and found no tab), **reading** / **show** while the tab list has not answered, **the browser could not be read** / **show** with the bad cross when the read was refused, **idle** / **show**, **in use** / **show**, **waiting for you** / **show** (a hand-off waits), **a dialog is waiting** / **show**, and an unknown state drawn as the server's own word / **show**. **There is no hide**: the takeover covers the row, and **back to chat** lowers it. The mark is an idle dot for off, reading, idle and an unknown word; an accent ring in use; a warn dot while it waits (held, or a dialog waiting); and the bad cross for a refused read; the hover names the profile and the connection once the first list answers, adding `closing in Nm` while the host is up (a zero deadline reads `closing now`) - before that it is `the server's browser`, and a refused read's hover carries the server's sentence - and the accessible name carries the state too - `show the browser, waiting for you`, or `start the browser` on a listing with no tab; a press on **start** begins the slot's tab, or reopens the remembered page while the listing still carries it. **No page count, no list**: another session's tab and the person's windows are not pages of the slot | the slot's own status, and the profile's connection |
 | The states | `opening the browser…`, the server's sentence when it failed, the host's own death sentence - `the browser host exited (signal 9; pid 1234); the next call brings it back` - when a host dies under the surface (the cause is a signal or an exit code), and the page's own error page when a load fails | the page's surface state, and the server's failure frame |
 | A refusal | the server's own words: `the tab or window N is not open`, the host is not answering, a page area that could not be placed, or - for a hand-off - `the page the hand-off named (X) is gone from profile ...` with the tabs open now, which its **try again** reaches too. **A take the bar's mic pressed and could not open says why above the note row**: the composer's own notice row is behind the picture while the takeover is up | the attach's answer, the surface's failure frame, and the take's own line |
 
@@ -198,8 +199,8 @@ orchestrator's `browser_end_host` does when the profile is shared.
 attaches to one tab and receives every frame that tab paints; **exactly one
 attached viewer holds the controller role on it**, and only its gestures and
 history arrows reach the page. **The layout follows the role, and with nobody
-holding it it belongs to the tab's longest-watching viewer** - so a page with
-no shell still lays its own view out while it is the only one watching, and a
+holding it it belongs to the tab's longest-watching viewer** - so a page
+still lays its own view out while it is the only one watching, and a
 second watcher never moves the page under the first. The bar's **take
 control** moves the role to this surface (the previous holder becomes a
 watcher at that moment), and **release control** gives it back with nobody
@@ -219,24 +220,22 @@ only when a popup follows the opener in, handing back when it closes.
 
 **The picture is the server's own frame.** The host paints windowless and
 encodes a WebP still; the server relays the newest frame for the viewed tab
-to each viewer, and the client decodes it - into a layer at the page area's
-rect on the desktop, onto a canvas on the phone and on the web. **Every client
-keeps the picture's shape**: a frame laid out for another viewer's surface is
-fitted with bars rather than stretched, and taking control (or, on the web,
-being the tab's longest-watching watcher while nobody drives it) lays the page
-out at this surface's shape so the bars fall away. There is no screen capture anywhere, so the
-Screen Recording grant, the picker and its monthly re-approval are not part
-of this surface.
+to each viewer, and the client decodes it onto the page's canvas on every
+client. **Every client keeps the picture's shape**: a frame laid out for
+another viewer's surface is fitted with bars rather than stretched, and
+taking control (or, on the web, being the tab's longest-watching watcher while
+nobody drives it) lays the page out at this surface's shape so the bars fall
+away. There is no screen capture anywhere, so the Screen Recording grant, the
+picker and its monthly re-approval are not part of this surface.
 
-**A page with no shell draws its own takeover.** On the web the overlay is a
-fixed box the page owns - the bar at the top, the canvas under it - and every
-call the desktop makes to its shell is a socket message instead: an attach
-names the seat and tab and its reply says which profile and tab it took, a
-list is a read of the profile's tabs, a lower is a detach, the role is a
-control message, the arrows are a navigation, and the surface's size is a
-resize. There is no rect to report, because the page's own box is the surface;
-the canvas still draws only the viewed tab, and a key or a click rides the same
-input messages the desktop and the phone send.
+**The page owns the takeover on every client.** It is a fixed overlay over
+the page's own viewport - the bar at the top, the canvas under it - and every
+browser call is a socket message: an attach names the seat and tab and its
+reply says which profile and tab it took, a list is a read of the profile's
+tabs, a lower is a detach, the role is a control message, the arrows are a
+navigation, and the surface's size is a resize. There is no rect to report,
+because the page's own box is the surface; the canvas draws only the viewed
+tab, and a key or a click rides the same input messages on every client.
 
 **The badge is the slot's door, so it is always drawn.** A listing with no
 tab reads **off** with **start** as its go word; every other state reads
@@ -259,7 +258,7 @@ off, reading, idle and an unknown word; an accent ring in use; a warn dot
 while it waits (held, or a dialog waiting); and the bad cross for a refused
 read. **A read that has not answered says `reading`, not `off`**, because silence is not evidence that
 the slot has no tab; a refused read says **the browser could not be read** and
-keeps the shell's sentence on its hover. A state the page does not know is the
+keeps the server's sentence on its hover. A state the page does not know is the
 server's own word, never an idle tab. Every state's go word is **show**, save a
 listing whose read found no tab, whose door reads **start**.
 
@@ -294,19 +293,17 @@ text, so a page's own key listener hears it, anything else (a longer paste
 or composition, or a character with no standard key) is inserted as text,
 the specials (Enter, Tab, the arrows, Escape) are key events, and Cmd+V
 reads the pasteboard as text.
-The phone's canvas sends the same gestures from its own pointer events. A
+Every client's canvas sends the same gestures from its own pointer events. A
 gesture's point is scaled from the surface's layout into the page's
 viewport, which need not be the same size.
 Widgets that gate on trusted input commit, which is the whole reason the
-events are replayed rather than synthesised in the page. **The desktop
-overlay claims the menu's chords while it has the keyboard.** AppKit offers
-key equivalents before the page's keys, and Tauri's default menu takes
-Cmd+A, X, C, V and Z (and Close Window on Cmd+W) even with the surface
-focused. So while the overlay holds first responder, those five go to the
-page - Cmd+V as the pasteboard's text - Cmd+W lowers the takeover the way
-back to chat does, and Cmd+[ and Cmd+] move through the page's history. With
-the bar's own note field focused, the menu keeps its editing as it does
-everywhere else, and every other Command chord belongs to the app.
+events are replayed rather than synthesised in the page. **The desktop's
+editing chords belong to the page while the takeover is up.** The page canvas
+holds the keyboard on every client: Cmd+A, X, C, V and Z reach the page -
+Cmd+V as a text paste - Cmd+W lowers the takeover the way back to chat does,
+and Cmd+[ and Cmd+] move through the page's history. With the bar's own note
+field focused, the keys edit the note as they do everywhere else, and every
+other Command chord belongs to the app.
 
 **The keyboard moves between the page and the bar on the pane chords.**
 Cmd+Option+Down or Cmd+Option+Up moves it to the other pane - the two keys
@@ -318,7 +315,7 @@ can find the door it cannot see. The hint goes once the chord has been used.
 The bar is a document above the picture, not part of it, so with the keyboard
 there Tab stays inside the bar (it wraps at both ends), its buttons take
 Enter and Space, and the note field types as any field does. **The bar
-holds the DOM focus only while it has the keys**: on open the native page
+holds the DOM focus only while it has the keys**: on open the canvas page
 keeps them, so no ring sits on a control the keyboard cannot reach, and
 clicking the picture takes them back the way the chord does. A focus that
 lands in the bar - the push-to-talk key's line, a take's landing - brings
@@ -338,8 +335,10 @@ history is the page's own, and the arrows are its only map.
 **A page's file chooser is the controlling client's picker.** The host has
 no window of its own, so the page's chooser - captured by the driver's
 Playwright when one is attached, or CEF's own dialog when none is - goes to
-the controlling client as a `browser_file_dialog`, and that shell opens the
-platform's own picker: the desktop's panel, the phone's file browser. **Each
+the controlling client as a `browser_file_dialog`, and the page opens its
+platform's picker: on the desktop the native panel through
+`client_pick_files`, on the phone the native file browser, and on the web an
+in-page prompt with a Choose button and a hidden file input. **Each
 driver is scoped to its session's one page**, so the chooser it captures is
 that page's and there is no background tab to leave alone; a person window
 has no driver, and its ask is CEF's own dialog, raised by the window's tab.
@@ -350,16 +349,17 @@ not cancelled by anyone - it simply ignores the ask. **Past sixteen files or
 8 MiB the whole answer is a dismiss**, and the cap is 8 rather than 32
 because the answer crosses as base64 in one socket message: the socket's
 inbound bound is 16 MiB, so 8 MiB of bytes is what really arrives instead of
-a promise the connection tears on. On the desktop, Cmd+A, X, C and Z send the page's editing commands
-and Cmd+V is a text paste. The phone's keys, inserted text and IME
+a promise the connection tears on. The phone's keys, inserted text and IME
 compositions reach the page through the same input path (above); a rich
 clipboard and context menus are not part of this cut.
 
 **A page's download is saved by the controlling client.** The host writes
 the file beside the profile and announces it as a `browser_download`; the
-shell opens the platform's own save door and writes the bytes there, or says
-why it could not. A file past 32 MiB is refused in words rather than handed
-over, and **only the controller of that tab is sent one**. **A drop the
+page hands it to its platform's save door - the native save dialog on the
+desktop through `client_save_download`, a Blob anchor download on the web -
+and draws the refusal line over the takeover when the save reports an error
+or the offer was dropped. A file past 32 MiB is refused in words rather than
+handed over, and **only the controller of that tab is sent one**. **A drop the
 backlog lost names the profile rather than a tab**: that notice carries no
 tab, says how many finished downloads were dropped and that the profile's
 backlog holds at most four at a time, and its title reads one loss or many
@@ -367,10 +367,10 @@ from the count.
 
 **The page's sound plays at the controlling client, for the viewed tab.** The
 host relays what the page plays as PCM packets beside the frames, each
-carrying its tab; the shell plays the tab it is showing and drops another
-tab's packet, on this machine - the desktop's audio engine, the phone's web
-audio. A watcher is looking at the page rather than driving it, so they hear
-nothing.
+carrying its tab; the server sends the viewed tab's packets only to the
+controller, and the page plays each one with Web Audio on every client - the
+desktop, the phone and the web alike. A watcher is looking at the page rather
+than driving it, so they hear nothing.
 
 **A recording is the agent's, and the person sees its layout.** While an
 agent records the page, the page is laid out at the file's own 1280x720 and

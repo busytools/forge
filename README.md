@@ -76,8 +76,10 @@ forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends 
 | [`forge-test-harness`](crates/forge-test-harness) | Wire-conformance harness: replay-based offline tests plus opt-in live capture. |
 | [`forge-dictate-bench`](crates/forge-dictate-bench) | Offline dictation tooling: the weekly exploration sweep, the fixture-corpus bench that writes the committed trend file, and the live-role resolution both run on. Dev-only: nothing in the runtime path depends on it; `just bench` and the `dictate-sweep*` recipes run it. |
 
-The client lives in `client/` - a Svelte page inside a Rust shell - and
-the client part of [the book](https://busytools.github.io/forge/)
+The client lives in `client/`, its own workspace root: a Svelte page that
+holds the socket on every client, inside a thin Tauri shell (`client/src-tauri/`)
+as the OS host, with a `Platform` seam between its web and shell
+implementations. The client part of [the book](https://busytools.github.io/forge/)
 is the visual map of every surface it can draw.
 
 ## Getting started

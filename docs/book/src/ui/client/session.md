@@ -282,14 +282,14 @@ of its own.
 - **A backgrounded call** is held open by its task fact, its result
   saying the command started, and the ending landing later as a frame of
   its own. **Its output box follows a call that is still out**: while the
-  row stays open and the call runs, the row re-reads the command's own
-  output file on a one-second tick, and the tail it draws carries a `live`
-  mark saying the box is still being written. A read that found nothing
-  while the call runs says the output has not appeared yet: the file is
-  there from launch and reads as empty until the command's first line
-  lands, so the settled wording about a call that never recorded one would
-  be a claim the row cannot make yet. Once the call settles the mark goes
-  and the tail is the finished output.
+  row stays open and the call runs, the client watches its output tail on
+  the connection, and the server pushes the tail as it grows; the tail the
+  row draws carries a `live` mark saying the box is still being written. A
+  tail that found nothing while the call runs says the output has not
+  appeared yet: the file is there from launch and reads as empty until the
+  command's first line lands, so the settled wording about a call that never
+  recorded one would be a claim the row cannot make yet. Once the call
+  settles the mark goes and the tail is the finished output.
   **A call the `TaskStop` tool stopped has no ending frame of its own**:
   the tool path sends no task frame and no registry change, so its own
   success answer settles the call - in whichever held turn the call sits,
@@ -804,7 +804,9 @@ loading; a later version gap draws it beside the catching-up line.
   recovery that brings a died seat back says so in the chat - the session
   resumed, or a new one under a new id.
 - **A refused read**: the server turned the subscription down, and its own
-  words are drawn.
+  words are drawn. A seat read gets its one answer or its refusal and no
+  client re-ask follows a slow answer, a refusal or a quiet link; a dropped
+  connection reconnects and re-subscribes the shown seat itself.
 - **A connection that dropped, or one that stopped answering**: the page
   keeps what it last read, and the rail's footer says so where the build
   facts live. A link whose status still says `open` while nothing at all has

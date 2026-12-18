@@ -109,7 +109,7 @@ as well as a colour, so the row reads without colour:
 | Idle | `idle` | alive, nothing in flight |
 | Finished | `unseen` | a turn completed on a seat no client was showing |
 | Needs you | `needs` | a question, a permission prompt, a Slack draft, a browser, terminal or document hand-off, a held configuration write or a held vault call is waiting |
-| Sign-in needed | `auth` | the bridge is waiting on `/login` |
+| Sign-in needed | `auth` | the session is waiting on `/login` |
 | Failed | `failed` | the session is not running: its spawn never came up, or it died and nothing brought it back |
 | Session ended | `failed` | a session on the seat ended, and the seat has not been opened since |
 | Turn failed | `failed` | the newest turn ended in failure, and the seat has not been opened since |
@@ -186,10 +186,9 @@ happening to it, and nothing about it is the reader's to act on.
   project's working tree, so the window is not instant, and it is its own
   state rather than the connect form handed back - a form here would re-render
   with the address reset and a live button, and a second Enter would open a
-  second socket. A read the server does not answer is asked again when its
-  bound runs out on a quiet link, or by the later retry while the link keeps
-  delivering, so the state ends on its own rather than only when something
-  else moves.
+  second socket. A seat read and the home read get their one answer or their
+  refusal, and no client re-ask follows a slow answer or a quiet link: the
+  state ends when that answer lands, on its own and without a retry beat.
 - **The home was refused**: the server turned the subscription down and its
   own words are drawn. The address is not the thing that is wrong, so the
   door is not what is shown.
@@ -212,7 +211,7 @@ happening to it, and nothing about it is the reader's to act on.
   window between those two is the one place a reader cannot tell stale rows
   from current ones. A link whose status still says `open` while nothing at
   all has arrived past its own probe window is drawn as quiet:
-  `No word from <address> for 2h - showing the last read`. The transports'
+  `No word from <address> for 2h - showing the last read`. The socket's own
   deadlines cover a dead socket, and the page's own clock is the backstop for
   a server that stopped answering while the socket stayed up; the line clears
   as soon as frames are heard again.
