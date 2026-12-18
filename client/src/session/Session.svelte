@@ -291,13 +291,14 @@
   });
   const seat = $derived(seatState(wire, slot));
   /**
-   * Whether the conversation column is still in its read wait: its first
-   * page is still out, or an empty tail window's history below its floor is
-   * still to land.
+   * Whether the conversation column is still in its read wait: the first
+   * page has not loaded, or a zero-turn window above a floor still has its
+   * below-floor read owed and not refused. Rows landing, the floor ending
+   * empty, or a refused read ends the wait.
    *
    * **Reported by the column**, which owns the turns: the band's line has to
    * agree with what the column is showing, and the column is the only thing
-   * that knows when the page landed.
+   * that knows when the wait ended.
    */
   let reading = $state(true);
   /** Whether this seat's name needs its org on the header line (#1707). */

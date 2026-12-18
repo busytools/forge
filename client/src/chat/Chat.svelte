@@ -92,8 +92,10 @@
      *  queue's data, and its place is the column's foot. */
     queue?: Snippet | undefined;
     /** Report of whether the column's read wait is over: false while the
-     *  first page, or the history below an empty tail window's floor, is
-     *  still to land; the band draws its wait from it. */
+     *  first page has not loaded, or while a zero-turn window above a floor
+     *  has its below-floor read still owed and not refused; true once rows
+     *  land, the floor ends empty, or the read is refused. The band draws its
+     *  wait from it. */
     onloaded?: (loaded: boolean) => void;
   } = $props();
 

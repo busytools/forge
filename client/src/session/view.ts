@@ -489,10 +489,12 @@ export interface ConversationProps {
    */
   queue?: Snippet;
   /**
-   * The column's report of whether its read wait is over: false until the
-   * first page, or the history below an empty tail window's floor, has
-   * landed. The column owns the turns, so it is the only thing that knows
-   * when the page landed, and the band draws the read wait from it.
+   * The column's report of whether its read wait is over: false while the
+   * first page has not loaded, or while a zero-turn window above a floor has
+   * its below-floor read still owed and not refused; true once rows land, the
+   * floor ends empty, or the read is refused. The column owns the turns, so
+   * it is the only thing that knows when the wait ended, and the band draws
+   * the read wait from it.
    */
   onloaded?: (loaded: boolean) => void;
 }
