@@ -14101,7 +14101,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('adopts the floor cursor and walks it when an empty newest tail lands over a complete short window', () => {
+  it('adopts the floor cursor from an empty newest tail on a complete short window and prepends the history below in order', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -14116,7 +14116,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       'the held row stays above the tail',
     ).toEqual(['t1']);
     expect(held.cursor, 'the empty newest tail adopts its floor cursor').toBe('1');
-    expect(server.more(), 'and the walk asks below that floor').toEqual([
+    expect(server.more(), 'and the below-floor read asks below that floor').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
     ]);
