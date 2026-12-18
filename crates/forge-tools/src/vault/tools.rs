@@ -209,9 +209,10 @@ impl VaultTools {
          deferred check that fails fails only that item while the rest still run. \
          Approving a locked card unlocks the shared session and runs the actions in \
          one step, with no second card; the locked card's rows carry only what needs \
-         no keys (each fill action still reads the tab's origin), and the result rows \
-         and audit lines gain the decrypted item names and summaries after the \
-         unlock. If the session locks while the card waits, the card draws the unlock \
+         no keys (each fill action still reads the tab's origin), and after the \
+         unlock the result rows' summary carries the refilled summary while the \
+         audit lines record the decrypted item name in item_name, never a summary. \
+         If the session locks while the card waits, the card draws the unlock \
          fields: an approval carrying unlock material offered on the card itself (a \
          typed master password or a device unlock) opens the session in place and the \
          actions run; an approval carrying no unlock material on a card parked locked \

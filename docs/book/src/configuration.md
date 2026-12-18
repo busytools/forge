@@ -866,10 +866,12 @@ Preparation needs the vault's keys only for item lookups, the fill origin
 match and the names the card draws. While the shared session is locked those
 checks are deferred: the batch parks with what can be known without keys (the
 fill action still reads the tab's origin), the unlock refills the decrypted
-item names and summaries for the result rows and the audit lines (a batch
-card restamped by another call's unlock keeps its as-parked rows), and a
-deferred check that fails at run fails only that item while the rest still
-run.
+item names: the result rows' `summary` carries the refilled summary and the
+audit JSONL lines record `item_name` (their fields are `at`, `caller`,
+`tool`, `item_id`, `item_name`, `field`, `decision` and `result`, never a
+summary); a batch card restamped by another call's unlock keeps its
+as-parked rows; and a deferred check that fails at run fails only that item
+while the rest still run.
 
 The batch card lists every action in the agent's order, with the count line
 - `N vault actions, applied in order`, or `1 vault action, applied in order`
@@ -901,10 +903,11 @@ plain refusal error, not a `results` list.
 A locked batch card's approval unlocks the shared session and runs the
 actions in order, with no second card. The locked card's rows carry only what
 needs no keys (each fill action still reads the tab's origin); after the
-unlock the refill supplies the decrypted item names and summaries for the
-result rows and the audit lines (a fill row's summary also carries the item's
-URI origins as `(the item's URI is ...)`; actions with no decryptable item
-stay as they were), while the headline stays the count line. A refused unlock re-parks
+unlock the refill supplies the decrypted item names - the result rows'
+`summary` carries the refilled summary and the audit JSONL lines record
+`item_name` (a fill row's summary also carries the item's URI origins as
+`(the item's URI is ...)`; actions with no decryptable item stay as they
+were), while the headline stays the count line. A refused unlock re-parks
 a failure card whose headline is the refusal sentence: `the master password
 was refused; type it again to retry`, `the vault locked while the card waited;
 unlock it again to retry`, or `the device unlock was refused; enter the

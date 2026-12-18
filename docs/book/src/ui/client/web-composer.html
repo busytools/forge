@@ -1011,8 +1011,10 @@ on the folded bar.</p>
       and approving unlocks the shared session and runs the operation in one step, with no second
       card. On the password form <code>Approve</code> waits, drawn unavailable, until the password
       is entered. The draft carries no secret value; the password rides only the unlock. The item's
-      name and the summary built from it are decrypted after the unlock, for the result and the
-      audit line only (a fill's summary then also carries the item's URI origins).</p>
+      name is decrypted after the unlock for the audit JSONL line's <span class="mono">item_name</span>
+      (the line's fields are at, caller, tool, item_id, item_name, field, decision and result - never
+      a summary) and the operation's own result payload (a batch result row's summary carries the
+      refilled summary, and a fill row's summary also carries the item's URI origins).</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, unlocked <span class="h">386px</span></div>
@@ -1241,8 +1243,8 @@ on the folded bar.</p>
       a broken sensor is a working path away. The gesture button reads <code>Unlock and approve
       with this device</code> and its approval unlocks the shared session and runs the operation
       in one step: the unlock material it releases rides that one answer, and there is no second
-      card. The item's name and summary appear after the unlock in the result and the audit line
-      only.</p>
+      card. The item's name appears after the unlock in the audit JSONL line's item_name field
+      and the operation's own result payload, never a summary.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; the gesture refused <span class="h">340px</span></div>
@@ -1463,10 +1465,11 @@ on the folded bar.</p>
       <p class="note" style="margin:8px 0 0">A locked batch card's approval unlocks the shared
       session and runs every action in this order, with no second batch card. The rows carry only
       what needs no keys: each row's summary names its item id and a fill row still names the
-      tab's origin; the decrypted item names and summaries appear after unlock in the result
-      rows and the audit lines (a fill row's summary also carries the item's URI origins;
-      actions with no decryptable item stay as they were), while the headline stays the count
-      line. On the password form the verb keeps the <span
+      tab's origin; after unlock the result rows' summary carries the refilled summary and the
+      audit JSONL lines record the decrypted item_name (the line's fields are at, caller, tool,
+      item_id, item_name, field, decision and result - never a summary; a fill row's summary
+      also carries the item's URI origins; actions with no decryptable item stay as they were),
+      while the headline stays the count line. On the password form the verb keeps the <span
       class="mono">Approve all 2</span> label, unavailable until the password is entered, because
       the approval is what performs the unlock; the helper line says <code>Unlocking approves and
       runs every action, in this order.</code> A refused unlock settles the spent card and

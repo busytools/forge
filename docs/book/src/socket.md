@@ -295,9 +295,14 @@ and user key a platform authenticator released) and the blocked call waits
 for that one answer; when the unlock succeeds the operation runs directly,
 with no second card. The locked draft carries only what needs no keys (the
 item id, field, masked diff, destination, attachment local name and size, and
-a fill's tab origin); the item's name and summary are decrypted after the
-unlock for the audit line and the result (a fill's summary then also carries
-the item's URI origins as `(the item's URI is ...)`). A fill's origin check
+a fill's tab origin); the item's name is decrypted after the unlock, so the
+audit JSONL line records it in `item_name` (the line's fields are `at`,
+`caller`, `tool`, `item_id`, `item_name`, `field`, `decision` and `result`,
+so the decrypted name reaches the audit line, never a summary) and the
+operation's own result payload carries it (for example `vault__folder_delete`
+names the folder after unlock; a single tool's result is the operation's own
+payload, while a batch result row's `summary` carries the refilled summary,
+as the batch section states). A fill's origin check
 runs after the unlock before typing: a mismatch answers `the tab is on X but
 the item's URI is Y; nothing was typed`, types nothing, leaves the session
 unlocked and draws no card. A refused unlock settles the
@@ -351,9 +356,12 @@ batch at prepare, naming its position and tool. While the shared session is
 locked, the checks that need the keys - item lookups, the fill origin match
 and the decrypted names the card draws - are deferred: the batch parks with
 what can be known without keys (the fill action still reads the tab's
-origin), the unlock refills the item names and summaries in the result rows
-and audit lines (a batch card restamped by another call's unlock keeps its
-as-parked rows), and a deferred check that fails at run - a fill's origin
+origin), the unlock refills the item names: the result rows' `summary`
+carries the refilled (decrypted) summary, and the audit JSONL lines record
+the decrypted `item_name` (their fields are `at`, `caller`, `tool`,
+`item_id`, `item_name`, `field`, `decision` and `result`, so the line
+records the name, not a summary; a batch card restamped by another call's
+unlock keeps its as-parked rows), and a deferred check that fails at run - a fill's origin
 mismatch among them - fails only that item while the rest still run. A
 valid batch parks as `vault_batch_ask_pending` on the seat, carrying one
 `VaultBatchDraft`: the `id` the answer is addressed by, the headline
@@ -380,9 +388,10 @@ gate's, once for the whole batch**: a locked batch card's approval unlocks
 the shared session and runs the actions in the agent's order, with no second
 batch card; the locked card's rows carry only what needs no keys (each fill
 action still reads the tab's origin), and the refill after unlock supplies
-the decrypted item names and summaries for the result rows and audit lines
-(a fill row's summary also carries the item's URI origins as `(the item's URI
-is ...)`; actions with no decryptable item stay as they were) while the
+the decrypted item names: the result rows' `summary` carries the refilled
+summary and the audit lines record the decrypted `item_name` (a fill row's
+summary also carries the item's URI origins as `(the item's URI is ...)`;
+actions with no decryptable item stay as they were) while the
 headline stays the count line. If the session locks while that card waits, the client
 follows `vault_lock_changed` and draws the unlock fields on it: an approval
 carrying unlock material offered on the card itself (a typed master password

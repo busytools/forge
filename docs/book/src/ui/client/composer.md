@@ -158,18 +158,24 @@ the notes under a single approval, each answered as its own path. A card parked 
 session is locked carries only what can be known without the keys - the item's id, the field
 or the masked diff, the reveal's destination, an attachment read's id and destination, an
 attachment put's local file name and size, and a fill's tab origin - and draws no item name.
-The item's name and the summary built from it are decrypted after the unlock, for the result
-and the audit line only. A read's vault-side attachment name and size appear only when the
-session was already open as the call parked.
+The item's name is decrypted after the unlock: it reaches the audit JSONL
+line in `item_name` (the line's fields are `at`, `caller`, `tool`, `item_id`, `item_name`,
+`field`, `decision` and `result`, so the line records the decrypted name, never a summary) and
+the operation's own result payload (for example `vault__folder_delete` names the folder after
+unlock); a batch result row's `summary` carries the refilled summary. A read's vault-side
+attachment name and size appear only when the session was already open as the call parked.
 
 **Approving a locked card unlocks the shared session and runs the operation in one step.**
 The answer carries the unlock material - the master password and its optional 2FA code, or
 the refresh token and user key a device gesture released - and the blocked call waits for that
 one answer; when the unlock succeeds the operation runs directly, with no second card. The
 locked card carries only key-free facts (the item id, field, masked diff, destination,
-attachment local name and size, and a fill's tab origin), and the item's name and summary are
-decrypted after the unlock only for the result and the audit line (a fill's summary then also
-carries the item's URI origins). A fill's origin check runs
+attachment local name and size, and a fill's tab origin), and the item's name is decrypted
+after the unlock for the audit line (its JSONL fields are `at`, `caller`, `tool`, `item_id`,
+`item_name`, `field`, `decision` and `result`, so the decrypted name reaches the audit line,
+never a summary) and the operation's own result payload (for example `vault__folder_delete`
+names the folder after unlock); a batch result row's `summary` carries the refilled summary (a
+fill row's summary then also carries the item's URI origins). A fill's origin check runs
 after the unlock before typing: a mismatch refuses with `the tab is on X but the item's URI is
 Y; nothing was typed`, types nothing, leaves the session unlocked and draws no card. Where the
 device holds a biometric enrolment the locked card leads with the gesture - `Unlock and
@@ -238,10 +244,11 @@ approve with this device` (`Unlock and approve with the device password` on the 
 fallback), with the Enter hint `Enter unlocks and approves with this device`. On the password
 form its verb keeps the batch's approve label (`Approve all N`, or `Approve` for one action),
 unavailable until the password is entered, because approving unlocks the shared session and
-runs every action in this order, with no second batch card. The rows' decrypted item names
-and summaries appear after unlock in the result rows and the audit lines (a fill row's summary
-also carries the item's URI origins; actions with no decryptable item stay as they were),
-while the headline stays the count line; a fill whose
+runs every action in this order, with no second batch card. After unlock the rows' decrypted
+item names appear in the result rows' `summary` (which carries the refilled summary) and in
+the audit JSONL lines' `item_name` fields (a fill row's summary also carries the item's URI
+origins; actions with no decryptable item stay as they were), while the headline stays the
+count line; a fill whose
 tab origin does not match the item's URI after unlock fails only that item while the rest
 still run. A refused unlock re-parks the batch card as a failure card whose headline is the
 refusal sentence (`the master password was refused; type it again to retry`, `the vault
