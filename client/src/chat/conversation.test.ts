@@ -120,6 +120,13 @@ const rowAt = (key: string, text: string, when: string): PageTurn => ({
   messages: turn(key, text).messages.map((message) => stamped(message, when)),
 });
 
+/** Turns `from` through `to`, oldest first, stamped one second apart. */
+const stampedRange = (from: number, to: number): PageTurn[] =>
+  Array.from({ length: to - from + 1 }, (_, at) => {
+    const nth = from + at;
+    return rowAt(`t${nth}`, `words ${nth}`, `2026-01-01T00:00:${String(nth).padStart(2, '0')}Z`);
+  });
+
 /** One assistant message carrying prose. */
 const said = (text: string): unknown => ({
   type: 'assistant',
@@ -14187,7 +14194,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     const keys = turnRange(0, 24).map((row) => row.key);
-    server.send(page(turnRange(0, 4), null));
+    server.send(page(stampedRange(0, 4), null));
     expect(
       get(chat.value).turns.map((row) => row.key),
       'precondition: the complete short window holds five turns',
@@ -14200,7 +14207,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     ]);
 
     // The transcript's newest twenty turns are all newer than the held five.
-    server.send(page(turnRange(5, 24), '2'));
+    server.send(page(stampedRange(5, 24), '2'));
     const landed = get(chat.value);
     expect(
       landed.turns.map((row) => row.key),
@@ -14375,6 +14382,28 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       landed.turns.map((row) => row.key),
       'the superseded answer places its rows into the held order',
     ).toEqual(keys);
+    expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
+    stop();
+  });
+
+  it('places a clockless adopted-floor page before newer held rows whatever their keys', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('1111-newer-held', 'the newer held row')], null));
+    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+    server.send(page([], '1'));
+    expect(server.more(), 'precondition: the empty tail walks its floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+
+    server.send(page([turn('9999-older-history', 'the older history row')], '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the older page row lands above the newer held row',
+    ).toEqual(['9999-older-history', '1111-newer-held']);
     expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
     stop();
   });

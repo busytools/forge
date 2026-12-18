@@ -602,16 +602,16 @@ function newestStampMs(messages: readonly unknown[]): number | null {
  * drawn turns, so a drawn turn can sit past held rows its own stamp would
  * have put it before rather than jump ahead of the drawn turn before it.
  *
- * `unstampedKeyFallback` widens the key arm to any two unstamped turns, even
- * when one carries a held origin the other lacks. The adopted-floor landing
- * can place unstamped rows on either side of the held window, where the key
- * is the only order left; crossing placement keeps the narrower rule.
+ * `adoptedFloor` marks the adopted-floor placement. A drawn unstamped turn
+ * with no held origin is history below the floor, so it lands before the held
+ * rows it cannot be ordered against rather than comparing opaque turn keys;
+ * crossing placement keeps the narrower both-origin-less key rule.
  */
 function placeCrossing(
   heldOrder: readonly Turn[],
   drawn: readonly Turn[],
   originTurns: readonly Turn[],
-  unstampedKeyFallback = false,
+  adoptedFloor = false,
 ): Turn[] {
   const heldAt = new Map<string, number>();
   originTurns.forEach((turn, index) => {
@@ -645,12 +645,14 @@ function placeCrossing(
         before = entry.origin < other.origin;
       } else if (entry.stamp !== null && other.stamp !== null && entry.stamp !== other.stamp) {
         before = entry.stamp < other.stamp;
-      } else if (
-        entry.stamp === null &&
-        other.stamp === null &&
-        (unstampedKeyFallback || (entry.origin === null && other.origin === null))
-      ) {
-        before = entry.turn.key < other.turn.key;
+      } else if (entry.stamp === null && other.stamp === null) {
+        if (adoptedFloor) {
+          before = entry.origin === null;
+        } else if (entry.origin === null && other.origin === null) {
+          before = entry.turn.key < other.turn.key;
+        } else {
+          before = false;
+        }
       } else {
         before = false;
       }
