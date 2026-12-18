@@ -72,6 +72,27 @@ describe('the web file picker', () => {
     await expect(answer).resolves.toEqual([]);
   });
 
+  /**
+   * **A newer dialog supersedes the open prompt.** One prompt is active per
+   * page, as the native picker and the server replace the previous ask: the
+   * older promise answers empty and its overlay leaves before the new one
+   * mounts.
+   */
+  it('supersedes an open prompt with the newer dialog', async () => {
+    const first = opened({ id: 1, multiple: true });
+    const second = opened({ id: 2, multiple: false });
+    expect(first.overlay.isConnected, 'the superseded overlay stayed mounted').toBe(false);
+    await expect(first.answer, 'the superseded prompt did not answer empty').resolves.toEqual([]);
+    expect(
+      document.querySelectorAll('[data-forge-file-prompt]'),
+      'two prompts are open at once',
+    ).toHaveLength(1);
+    expect(second.overlay.dataset['forgeFilePrompt']).toBe('2');
+
+    second.cancel.click();
+    await expect(second.answer).resolves.toEqual([]);
+  });
+
   it('answers empty on cancel and Escape', async () => {
     const first = opened();
     first.cancel.click();

@@ -31,21 +31,32 @@ async function readPickedFile(file: File): Promise<BrowserFileWire> {
 }
 
 /**
+ * Finish the prompt currently open, if any.
+ *
+ * **One prompt is active per page.** The native picker and the server replace
+ * an older dialog with a newer one; the superseded prompt answers `[]` and
+ * leaves before the new overlay mounts.
+ */
+let supersedeActive: (() => void) | null = null;
+
+/**
  * Ask the person for files in the page: an accessible modal with a Choose
  * button that opens a hidden file input from the gesture.
  *
  * Cancel, Escape and a dismissed picker answer `[]`; a selection over either
  * cap answers `[]` too, as a native cancel does. Focus moves to the dialog
- * and returns to where it was.
+ * and returns to where it was. A newer dialog supersedes an open prompt.
  */
 export function chooseFilesPrompt(options: {
   id: number;
   multiple: boolean;
 }): Promise<BrowserFileWire[]> {
   if (typeof document === 'undefined') return Promise.resolve([]);
+  supersedeActive?.();
   return new Promise((resolve) => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let finished = false;
+    const supersede = (): void => finish([]);
 
     const overlay = document.createElement('div');
     overlay.style.position = 'fixed';
@@ -162,12 +173,14 @@ export function chooseFilesPrompt(options: {
     actions.append(choose, cancel);
     dialog.append(title, actions, input);
     overlay.append(dialog);
+    supersedeActive = supersede;
     document.body.append(overlay);
     dialog.focus();
 
     function finish(files: BrowserFileWire[]): void {
       if (finished) return;
       finished = true;
+      if (supersedeActive === supersede) supersedeActive = null;
       document.removeEventListener('keydown', onKeyDown);
       overlay.remove();
       if (previous !== null && previous.isConnected) previous.focus();
