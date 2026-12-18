@@ -251,15 +251,40 @@ describe('the locked vault card with an enrolment', () => {
         SLOT,
       ],
     ]);
+  });
+
+  /**
+   * The fallback gesture's button runs the same release and approval on its
+   * own fresh card, one release and one answer for the press.
+   */
+  it('runs the device-password fallback gesture from its button', async () => {
+    shell.answers.set('biometric_availability', () => ({ available: true, biometric: false }));
+    consumer.releaseVaultMaterial.mockResolvedValue({
+      outcome: 'released',
+      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+    });
+    mountDock(aVaultAsk());
+    await settled();
 
     button('Unlock and approve with the device password')?.click();
     await settled();
 
-    expect(consumer.releaseVaultMaterial, 'the button runs the gesture too').toHaveBeenCalledTimes(
-      2,
-    );
-    expect(dispatched, 'and sends the same answer').toHaveLength(2);
-    expect(dispatched[1]?.[0]).toEqual(dispatched[0]?.[0]);
+    expect(consumer.releaseVaultMaterial, 'the button runs the gesture').toHaveBeenCalledOnce();
+    expect(dispatched, 'one answer').toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'vault-1',
+            answer: {
+              decision: 'approve',
+              released: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+            },
+          },
+        },
+        SLOT,
+      ],
+    ]);
   });
 
   /**
