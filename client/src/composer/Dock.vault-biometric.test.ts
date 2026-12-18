@@ -57,9 +57,7 @@ function aVaultAsk(needsUnlock = true): Ask {
       // **A locked card carries no decrypted name**: the core sends an id-only
       // summary and no item name until the session unlocks, so the locked
       // fixture holds no key and the unlocked one keeps the named item.
-      summary: needsUnlock
-        ? 'read the password for item cipher-id'
-        : "read the password for 'bank'",
+      summary: needsUnlock ? 'read password for item cipher-id' : "read the password for 'bank'",
       itemId: 'cipher-id',
       itemName: needsUnlock ? null : 'bank',
       field: 'password',

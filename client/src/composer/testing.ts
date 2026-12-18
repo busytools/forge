@@ -210,7 +210,7 @@ export function vaultAsk(over: Record<string, unknown> = {}): unknown {
     request: {
       id: '0192e1c0-0000-7000-8000-0000000000cc',
       tool: 'vault__get',
-      summary: locked ? 'read the password for item cipher-id' : "read the password for 'bank'",
+      summary: locked ? 'read password for item cipher-id' : "read the password for 'bank'",
       item_id: 'cipher-id',
       item_name: locked ? null : 'bank',
       field: 'password',
