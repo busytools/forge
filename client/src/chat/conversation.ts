@@ -6170,11 +6170,12 @@ export class Chat {
    * window and is cleared with them, whatever the seat's visibility or an ask
    * in flight. While that ask is in flight the floor end waits for its
    * landing. When the window is floor-waiting and no ask is in flight, if
-   * `askedFor === cursor` - the older ask went out for this floor cursor, and
-   * may have come back or died with a dropped socket - the floor ends here the
-   * way an empty repeated-cursor landing ends it: the cursor and ask mark
-   * clear and no beat is armed, so the empty copy draws. Otherwise a shown
-   * seat starts the below-floor read `takePage` walks on a landing.
+   * `askedFor === cursor` - the older ask went out for this floor cursor and
+   * came back repeating it; a dropped socket, a refusal or a swap clears the
+   * mark instead. The floor ends here the way an empty repeated-cursor landing
+   * ends it: the cursor and ask mark clear and no beat is armed, so the empty
+   * copy draws. Otherwise a shown seat starts the below-floor read `takePage`
+   * walks on a landing.
    */
   private wakeFloorWalk(): void {
     if (this.held.turns.length === 0) {
