@@ -465,9 +465,9 @@ client-tauri-clippy:
 #
 # Run the shell crate's tests.
 #
-# `--all-features` turns on `testing`, which is what carries the main-thread
-# overlay ivar check (`tests/overlay_ivars.rs`); without it that target is
-# skipped and the segfault-on-open class is unpinned.
+# `--all-features` turns on `look-driver`, so the look-only driver module
+# compiles on macOS under the test target; the shipping bundle never builds
+# it.
 client-tauri-test:
     RUSTFLAGS="-D warnings" cargo nextest run --manifest-path client/src-tauri/Cargo.toml --all-features
 
