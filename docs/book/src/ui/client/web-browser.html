@@ -155,6 +155,10 @@
   /* The bar's page label: the one page this surface shows, never a picker. */
   .bpage { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  /* The pane chord hint: drawn while the page canvas holds the keyboard. */
+  .bhint { display: inline-flex; align-items: center; gap: 4px; flex: none;
+    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
+    white-space: nowrap; }
   @media (pointer: coarse) { button, input, select, textarea { min-height: 44px; } }
 </style>
 </head>
@@ -185,6 +189,7 @@
           <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </span>
         <span class="btitle">browser hand-off &middot; tab 2</span>
+        <span class="bhint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
         <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
         <span class="bacts">
           <span class="bt">take control</span>
@@ -224,9 +229,16 @@
     and history arrows reach the page; a watcher's arrows are drawn disabled, and the server
     refuses a move from anyone but the holder. The server pushes who holds the role, so another
     surface says take control rather than guessing. The gestures land as trusted input, and the person's own cursor is
-    drawn by the page, not by the client. The two arrows are the page's own history and are
-    click-only: back was enabled by the link that reached this page, forward has nowhere to go
-    yet, and the bar maps no keyboard chord for them. The ask's own words sit under the bar
+    drawn by the page, not by the client. The two arrows are the page's own history: back was
+    enabled by the link that reached this page and forward has nowhere to go yet. On the hidden
+    page field an exact Command chord claims the takeover's keys: Cmd+A, Cmd+X, Cmd+C and Cmd+Z
+    reach the remote page, Cmd+V pastes, Cmd+W lowers the takeover and Cmd+[ and Cmd+] move the
+    page's history; other chords, the bar's note field and everything outside the takeover keep
+    their normal editing and the app menu. Cmd+Option+Up and Cmd+Option+Down hand the keyboard
+    between the page field and the bar, and while the page field holds it the bar draws the
+    Cmd Opt Down hint above and carries <code>aria-keyshortcuts</code>. On the macOS shell a thin
+    key monitor forwards only those exact-Command chords while the page holds the keyboard; the
+    web handles them in the DOM. The ask's own words sit under the bar
     because the hand-off's card is
     drawn in the chat behind this page. A window that follows the surface in is the ask's too
     while its opener chain reaches the ask's tab, so the answers stay on the bar; a page raised

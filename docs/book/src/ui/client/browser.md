@@ -297,31 +297,43 @@ Every client's canvas sends the same gestures from its own pointer events. A
 gesture's point is scaled from the surface's layout into the page's
 viewport, which need not be the same size.
 Widgets that gate on trusted input commit, which is the whole reason the
-events are replayed rather than synthesised in the page. **The canvas's
+events are replayed rather than synthesised in the page. **The page canvas's
 keyboard and editing chords are the remote page's once this surface holds
 control.** The canvas is not focusable: a hidden text field carries the
 keyboard and IME while the surface holds the controller role, and a mouse
 press on the picture refocuses it. From there, named keys, any key with
 Control, Meta or Alt held, and printable ASCII or IME text cross as remote
-key and text events **only while this surface holds control**. So Cmd+A,
-Cmd+X, Cmd+C, Cmd+V and Cmd+Z are sent to the remote page as key events
-carrying their modifier flags (the server turns A, X, C and Z into Chromium's
-editing commands). **This client maps no page chord of its own**: Cmd+W does
-not lower the takeover (back to chat does), Cmd+[ and Cmd+] do not move the
-page's history (the bar's arrows are click-only), and no pane chord moves the
-keyboard between the page and the bar. With the bar's own note field focused,
-the keys edit the note as they do everywhere else.
+key and text events **only while this surface holds control**. **An exact
+Command chord on that field is the takeover's**: Cmd+A, Cmd+X, Cmd+C and
+Cmd+Z reach the remote page as key pairs with the Command modifier (the
+server turns A, X, C and Z into Chromium's editing commands), Cmd+V leaves
+the hidden field's own paste to carry the text, Cmd+W lowers the takeover,
+and Cmd+[ and Cmd+] move the page's own history. A chord with another
+modifier, and every other key, is not claimed. **On the macOS shell the app
+menu claims Cmd+W and the Edit menu's Cmd+A/X/C/V/Z as key equivalents
+before the DOM sees them**: while the page field holds the keyboard the page
+tells the shell, a local key monitor forwards only the eight exact-Command
+takeover chords as a `client://browser-chord` event (with the pasteboard
+text for Cmd+V), and everything else passes through to the menu - while the
+bar or the composer has focus, or the takeover is closed, Cmd+W still
+closes the window and the Edit chords still edit a field. The web client
+has no shell hook and handles the chords in the DOM.
 
-The bar is a document above the picture, not part of it, so with the keyboard
-there Tab stays inside the bar (it wraps at both ends), its buttons take
-Enter and Space, and the note field types as any field does. **The bar takes
-the DOM focus when the takeover opens and again when the surface fails**: a
-failed page has no picture and no field to hold the keyboard. Holding control
-puts focus in the hidden field when the picture is pressed; a fine pointer's
-surface effect focuses it as soon as this surface holds the role. A focus
-that lands in the bar from the page - the push-to-talk key's line, a take's
-landing - takes the keyboard there. Nothing announces a pane chord or sets
-`aria-keyshortcuts`: there is only one pane, this document.
+**Two panes share one keyboard: the page canvas's hidden field and the
+bar.** Exact Cmd+Option+Up and Cmd+Option+Down move it between them, either
+key landing on the other pane, and the remote page never sees those keys.
+Moving into the page needs a viewer that holds control; a failed surface
+has no field to move to and keeps the keyboard in the bar. **The bar takes
+the DOM focus when the takeover opens and again when the surface fails**,
+and clicking the canvas or page puts it back on the hidden field; a fine
+pointer's surface effect focuses that field as soon as this surface holds
+the role. A focus that lands in the bar from the page - the push-to-talk
+key's line, a take's landing - takes the keyboard there. With the bar's
+keyboard Tab stays inside it (it wraps at both ends), its buttons take
+Enter and Space, and the note field keeps its own editing keys. **While the
+page holds the keyboard the bar draws the `Cmd Opt Down` hint and sets
+`aria-keyshortcuts` to `Meta+Alt+ArrowDown Meta+Alt+ArrowUp`**; both go
+while the bar has the keyboard, naming only a move not already made.
 
 **The arrows are the page's own history.** The server reads
 `Page.getNavigationHistory` over the same CDP connection that carries the
