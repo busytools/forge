@@ -165,23 +165,33 @@ if (typeof window !== 'undefined') {
 }
 
 /**
- * Whether this takeover pushed a page-history entry of its own.
+ * Whether this takeover pushed a page-history entry of its own, and the
+ * token that entry carries.
  *
  * **A browser tab's Back lowers the takeover** - rule 22's hardware Back, for
  * a tab: opening pushes an entry, and a Back while the surface is up lowers it
  * instead of leaving the seat. The UI's own lower pops the entry, so a Back
  * after Done does not land on a takeover that is already down.
+ *
+ * **The token tells this open's entry from a stale one.** Closing leaves the
+ * entry in the forward stack, and a reopen copies its flagged state forward;
+ * a marker alone would then read the old entry as this open's own. Each open
+ * mints a fresh token, and only a pop landing on that token is ignored.
  */
 let pushed = false;
+let openToken: number | null = null;
+let tokens = 0;
 
 function pushHistory(): void {
   if (!usesPageHistory() || pushed) return;
+  const token = (tokens += 1);
   pushed = true;
+  openToken = token;
   // The DOM types `history.state` as any; it is this page's own entry, and a
   // non-object one is replaced by the takeover's alone.
   const held: unknown = history.state;
   const base = typeof held === 'object' && held !== null ? (held as Record<string, unknown>) : {};
-  history.pushState({ ...base, forgeTakeover: true }, '');
+  history.pushState({ ...base, forgeTakeover: true, forgeTakeoverToken: token }, '');
 }
 
 function popHistory(): void {
@@ -189,25 +199,29 @@ function popHistory(): void {
   // Cleared first: the popstate that follows finds a closed surface and adds
   // nothing, rather than lowering a second time.
   pushed = false;
+  openToken = null;
   history.back();
 }
 
 if (typeof window !== 'undefined') {
   window.addEventListener('popstate', () => {
     if (!pushed) return;
-    // **A pop landing on the takeover's own entry is an overlay above it
+    // **A pop landing on this open's own entry is an overlay above it
     // closing, not the takeover leaving.** The file prompt pushes its own
-    // entry carrying this state forward; only a pop past `forgeTakeover`
-    // lowers the surface.
+    // entry carrying this state forward; only a pop past this open's token
+    // lowers the surface, so a stale flagged entry from an earlier open
+    // still lowers it.
     const held: unknown = history.state;
     if (
       typeof held === 'object' &&
       held !== null &&
-      (held as Record<string, unknown>)['forgeTakeover'] === true
+      openToken !== null &&
+      (held as Record<string, unknown>)['forgeTakeoverToken'] === openToken
     ) {
       return;
     }
     pushed = false;
+    openToken = null;
     if (surface.phase === 'closed') return;
     window.dispatchEvent(new CustomEvent('forge-takeover', { detail: 'lowered' }));
   });
