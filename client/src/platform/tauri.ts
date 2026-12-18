@@ -120,7 +120,13 @@ export const tauriPlatform: Platform = {
   },
 
   async saveDownload(download: BrowserDownloadWire): Promise<string | null> {
-    await invoke('client_save_download', { ...download });
+    await invoke('client_save_download', {
+      name: download.name,
+      data: download.data,
+      error: download.error,
+      dropped: download.dropped,
+      lost: download.lost,
+    });
     return null;
   },
 

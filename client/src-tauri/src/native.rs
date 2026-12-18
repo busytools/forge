@@ -435,7 +435,6 @@ fn save_failure(why: &dyn std::fmt::Display) -> String {
 #[tauri::command]
 pub async fn client_save_download(
     app: tauri::AppHandle,
-    tab: Option<u16>,
     name: String,
     data: Option<String>,
     error: Option<String>,
@@ -445,7 +444,6 @@ pub async fn client_save_download(
     use tauri_plugin_dialog::DialogExt as _;
     use tauri_plugin_fs::FsExt as _;
 
-    let _ = tab;
     let bytes = match save_plan(error, data, dropped, lost) {
         SavePlan::Nothing => return Ok(()),
         SavePlan::Refuse { title, why, event } => {
