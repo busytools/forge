@@ -539,13 +539,23 @@ const REVIEW_LOOP_SKILL: &str = include_str!("review_loop/SKILL.md");
 /// One skill forge ships: its name, every file that lands in
 /// `<config_dir>/skills/<name>/`, and the files a previous version
 /// installed that the current asset no longer carries.
+///
+/// Every path in [`files`](Self::files) and [`retired`](Self::retired) is a
+/// slash-separated relative path under the skill directory with no empty,
+/// `.`, `..` or leading-dot component.
 pub struct ShippedSkill {
     pub name: &'static str,
+    /// The shipped files: each path is a slash-separated relative path under
+    /// `<config_dir>/skills/<name>/` with no empty, `.`, `..` or leading-dot
+    /// component, naming a file that exists on disk; its paired bytes are
+    /// written there. The office assets install under `scripts/office/`.
     pub files: &'static [(&'static str, &'static str)],
     /// **Only these names, and a temp file the installer itself left
-    /// behind, are ever swept.** The skills directory is the person's own as
-    /// well as forge's: anything else they put beside ours is theirs and is
-    /// left alone.
+    /// behind, are ever swept.** Each name is a slash-separated relative path
+    /// under the skill directory with no empty, `.`, `..` or leading-dot
+    /// component. The skills directory is the person's own as well as
+    /// forge's: anything else they put beside ours is theirs and is left
+    /// alone.
     pub retired: &'static [&'static str],
 }
 

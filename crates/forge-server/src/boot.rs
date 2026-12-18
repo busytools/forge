@@ -218,9 +218,7 @@ pub fn start_core(config_dir: &Path, project: Option<&str>) -> anyhow::Result<Ar
         return Err(anyhow::anyhow!("forge: {err}"));
     }
 
-    install_shipped_skills(config_dir);
-    retire_shipped_skills(config_dir);
-    install_shipped_agents(config_dir);
+    install_shipped_assets(config_dir);
     // **The runtime's own silence is reported from outside it.** The watchdog
     // arms itself with one beat and runs on an OS thread of its own, so a
     // runtime whose workers are all blocked can still write the warning that
@@ -247,6 +245,17 @@ pub fn start_core(config_dir: &Path, project: Option<&str>) -> anyhow::Result<Ar
     }
 
     Ok(workspace)
+}
+
+/// Install the shipped skill and agent assets, then retire the skill names
+/// this build dropped.
+///
+/// One step so the boot path exercises the retirement sweep beside the
+/// installs rather than only in tests.
+fn install_shipped_assets(config_dir: &Path) {
+    install_shipped_skills(config_dir);
+    retire_shipped_skills(config_dir);
+    install_shipped_agents(config_dir);
 }
 
 /// Install the skills forge ships into the config dir.
@@ -288,9 +297,9 @@ fn install_shipped_skills(config_dir: &Path) {
 /// Remove the installed directories of shipped skills this build retired.
 ///
 /// **Only names in `forge_workspace::retired_skills()` are ever touched.** A
-/// removed directory logs at info; an absent or refused name adds no second
-/// line (`Refused` already warned inside `retire_skill`); a removal error
-/// warns and the boot carries on.
+/// removed directory logs at info; an absent name or a refused entry adds no
+/// second line (a symlinked directory already warned inside `retire_skill`);
+/// a removal error warns and the boot carries on.
 fn retire_shipped_skills(config_dir: &Path) {
     for name in forge_workspace::retired_skills() {
         let dir = forge_workspace::skill_dir(config_dir, name);
@@ -1171,9 +1180,9 @@ pub(crate) fn close_runtime_within(runtime: tokio::runtime::Runtime, grace: std:
 mod tests {
     use super::{
         BLOCKING_DRAIN_GRACE, BOOT_WAVE_WAIT, close_runtime, close_runtime_within,
-        install_crypto_provider, install_shipped_agents, install_shipped_skills, panic_record,
-        retire_shipped_skills, run_startup_gate, start_boot_wave, start_config_watch,
-        start_subsystems, stop_result, wait_for_accounts,
+        install_crypto_provider, install_shipped_agents, install_shipped_assets,
+        install_shipped_skills, panic_record, retire_shipped_skills, run_startup_gate,
+        start_boot_wave, start_config_watch, start_subsystems, stop_result, wait_for_accounts,
     };
     #[cfg(target_os = "macos")]
     use super::{configure_fleet_profiles, reap_then_prune};
@@ -1402,10 +1411,7 @@ mod tests {
         std::fs::create_dir_all(&user_dir).expect("user dir");
         std::fs::write(user_dir.join("SKILL.md"), "mine").expect("user file");
 
-        let events = crate::test_support::logged(|| {
-            install_shipped_skills(dir.path());
-            retire_shipped_skills(dir.path());
-        });
+        let events = crate::test_support::logged(|| install_shipped_assets(dir.path()));
 
         assert!(!retired_dir.exists(), "the retired skill directory is removed");
         let handoff = std::fs::read(forge_workspace::skill_path(dir.path(), "forge-handoff"))
@@ -1425,16 +1431,25 @@ mod tests {
             b"mine",
             "a user's own skill directory is untouched",
         );
+        // **Exactly one record per removed directory, at info.** An extra
+        // debug or info line for the same removal fails this count.
+        let retired_records: Vec<_> = events
+            .iter()
+            .filter(|(_, fields)| fields.contains("event_name=\"skill_retired\""))
+            .collect();
+        assert_eq!(
+            retired_records.len(),
+            1,
+            "exactly one skill_retired record per removed directory: {events:?}",
+        );
         assert!(
-            events.iter().any(|(level, fields)| {
-                *level == tracing::Level::INFO
-                    && fields.contains("event_name=\"skill_retired\"")
-                    && fields.contains(&format!("skill=\"{retired}\""))
+            retired_records.iter().all(|(level, fields)| {
+                *level == tracing::Level::INFO && fields.contains(&format!("skill=\"{retired}\""))
             }),
-            "the removal is logged at info: {events:?}",
+            "the removal is logged at info naming the skill: {events:?}",
         );
 
-        let second = crate::test_support::logged(|| retire_shipped_skills(dir.path()));
+        let second = crate::test_support::logged(|| install_shipped_assets(dir.path()));
         assert!(
             !second.iter().any(|(_, fields)| fields.contains("event_name=\"skill_retired\"")),
             "a second sweep finds nothing and logs nothing: {second:?}",
@@ -1490,6 +1505,14 @@ mod tests {
         std::fs::create_dir_all(&blocked).expect("nested dir");
         std::fs::write(blocked.join("x.py"), "print(1)").expect("file");
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).expect("mode");
+        // Privileged users (root) ignore mode bits, so the failed removal
+        // this test depends on cannot happen; skip rather than assert one.
+        if std::fs::write(blocked.join(".privilege-probe"), b"").is_ok() {
+            let _ = std::fs::remove_file(blocked.join(".privilege-probe"));
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755))
+                .expect("mode");
+            return;
+        }
         let next_dir = forge_workspace::skill_dir(dir.path(), next);
         std::fs::create_dir_all(&next_dir).expect("next dir");
         std::fs::write(next_dir.join("SKILL.md"), "old").expect("file");
