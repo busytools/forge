@@ -1735,7 +1735,7 @@ export function takeAsk(key: string): Ask | 'unsolicited' {
  * **A run starts with nothing outstanding**, and a subject's ask that no
  * answer ever spends must not label a later frame that a page did not ask
  * for. The browser's store writer also clears on its own lifecycle, so this
- * is the run's reset rather than a policy the transports call per frame.
+ * is the run's reset rather than a policy the connection calls per frame.
  */
 export function clearAsks(): void {
   asks.clear();

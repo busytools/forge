@@ -394,7 +394,7 @@ export type ClientMessage =
    * background.
    *
    * Application-level rather than a WebSocket control frame because a page
-   * cannot send one, so this is the one mechanism both transports use. Any
+   * cannot send one, so this is the one mechanism the page's socket uses. Any
    * inbound frame answers it; the reply proves the link carries frames in
    * both directions.
    */

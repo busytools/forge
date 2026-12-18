@@ -100,10 +100,10 @@ export interface SessionRead {
 const NOTHING: SessionRead = { wire: null, refused: null, review: false };
 
 /**
- * The ask lifecycle listener the transports report to the ordering layers.
+ * The ask lifecycle listener the connection reports to the ordering layers.
  *
- * The transport slice declares `onAsk` on `Connection`; the type is repeated
- * here so this module compiles against the ordering slice alone.
+ * The socket declares `onAsk` on `Connection`; the type is repeated here so
+ * this module compiles against the ordering slice alone.
  */
 interface AskSource {
   onAsk(listener: (event: AskEvent) => void): () => void;
@@ -817,7 +817,7 @@ export function clearReview(connection: Connection, slot: SessionSlot): void {
   // so a stale diff is not retained for the next ordinary page.
   if (seat.wire !== null && seat.wire.diff !== null) seat.wire = { ...seat.wire, diff: null };
   seat.paint();
-  // **The transports learn it too.** Their held declaration is what a
+  // **The connection learns it too.** Its held declaration is what a
   // reconnect re-asks with; left saying `review`, every reconnect would pay
   // a base fetch and a pinned scan for a seat nobody is reviewing.
   connection.declare(subject, { review: false });
@@ -2645,7 +2645,7 @@ function createSeat(
         // **Every ask still outstanding on the dead socket is gone**, not
         // only the one `asking` tracked: no answer can arrive for their marks
         // or range-ask entries, so they are dropped with the socket. Mirrors
-        // the transports' own ask-lost sweep on a drop.
+        // the connection's own ask-lost sweep on a drop.
         seat.marks.length = 0;
         seat.rangeAsks.clear();
         // **The run is unknown while the socket is down.** A reconnect's
