@@ -127,7 +127,7 @@ export function chooseFilesPrompt(options: {
       window.removeEventListener('popstate', onPop);
       window.removeEventListener('forge-takeover', onLowered);
       window.removeEventListener('forge-file-prompt-cancel', onCancel);
-      if (component !== null) unmount(component);
+      if (component !== null) void unmount(component);
       host.remove();
       // **The entry this prompt pushed goes with it**, unless a newer prompt
       // took it over or the pop that ended it already left it behind.

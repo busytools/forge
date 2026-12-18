@@ -17,8 +17,12 @@ function recorded(): {
   inputs: { id: number; bytes: Uint8Array }[];
   frames: Set<(frame: { id: number; seq: number; bytes: Uint8Array }) => void>;
 } {
-  const views: { seat: SessionSlot; id: number | null; cols: number | null; rows: number | null }[] =
-    [];
+  const views: {
+    seat: SessionSlot;
+    id: number | null;
+    cols: number | null;
+    rows: number | null;
+  }[] = [];
   const inputs: { id: number; bytes: Uint8Array }[] = [];
   const frames = new Set<(frame: { id: number; seq: number; bytes: Uint8Array }) => void>();
   const connection = {
@@ -36,10 +40,12 @@ function recorded(): {
       inputs.push({ id, bytes });
       return true;
     }),
-    onTerminalFrame: vi.fn((fn: (frame: { id: number; seq: number; bytes: Uint8Array }) => void) => {
-      frames.add(fn);
-      return () => frames.delete(fn);
-    }),
+    onTerminalFrame: vi.fn(
+      (fn: (frame: { id: number; seq: number; bytes: Uint8Array }) => void) => {
+        frames.add(fn);
+        return () => frames.delete(fn);
+      },
+    ),
     onMessage: vi.fn(() => () => {}),
   } as unknown as Connection;
   return { connection, views, inputs, frames };
@@ -63,7 +69,9 @@ describe('the terminal wire link', () => {
 
     const keys = new Uint8Array([0x61, 0x62]);
     link.input(3, keys);
-    expect(inputs, 'terminalInput did not carry the id and bytes').toEqual([{ id: 3, bytes: keys }]);
+    expect(inputs, 'terminalInput did not carry the id and bytes').toEqual([
+      { id: 3, bytes: keys },
+    ]);
 
     const heard: { id: number; seq: number; bytes: Uint8Array }[] = [];
     const stop = link.onFrame((frame) => heard.push(frame));

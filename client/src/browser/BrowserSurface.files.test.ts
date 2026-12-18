@@ -305,7 +305,7 @@ describe('the browser surface download', () => {
     }
   });
 
-  it('signals an open prompt to cancel when the surface unmounts', async () => {
+  it('signals an open prompt to cancel when the surface unmounts', () => {
     install();
     const { connection } = stubConnection();
     open(connection);

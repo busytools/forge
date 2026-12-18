@@ -561,7 +561,7 @@ export class StreamGate {
         const out = this.drain(state);
         this.drainDeltas(state, out);
         if (below.length > 0) {
-          out.unshift({ ...message, frames: below } as ServerMessage);
+          out.unshift({ ...message, frames: below });
         }
         this.arm(state);
         return out;

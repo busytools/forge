@@ -85,12 +85,12 @@
     <input
       class="file-prompt-input"
       type="file"
-      multiple={multiple}
+      {multiple}
       tabindex="-1"
       hidden
       bind:this={input}
       onchange={() => input !== null && onpick(Array.from(input.files ?? []))}
-      oncancel={oncancel}
+      {oncancel}
     />
   </div>
 </div>

@@ -174,8 +174,9 @@ describe('the web file picker', () => {
 
   it('gives the prompt buttons the 44px finger target under a coarse pointer', () => {
     const style =
-      /<style>([\s\S]*?)<\/style>/.exec(readFileSync('src/components/FilePrompt.svelte', 'utf8'))?.[1] ??
-      '';
+      /<style>([\s\S]*?)<\/style>/.exec(
+        readFileSync('src/components/FilePrompt.svelte', 'utf8'),
+      )?.[1] ?? '';
     const coarse = /@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\s*\}/.exec(style)?.[1] ?? '';
     expect(coarse, 'no coarse-pointer rule in the prompt sheet').toContain('min-height: 44px');
     expect(coarse, 'the touch target has no minimum width').toContain('min-width: 44px');
@@ -188,8 +189,9 @@ describe('the web file picker', () => {
    */
   it('paints the prompt above the browser takeover bar', async () => {
     const style =
-      /<style>([\s\S]*?)<\/style>/.exec(readFileSync('src/components/FilePrompt.svelte', 'utf8'))?.[1] ??
-      '';
+      /<style>([\s\S]*?)<\/style>/.exec(
+        readFileSync('src/components/FilePrompt.svelte', 'utf8'),
+      )?.[1] ?? '';
     const rule = /\.file-prompt\s*\{[^}]*\}/.exec(style)?.[0] ?? '';
     const z = Number(rule.match(/z-index:\s*(\d+)/)?.[1]);
     expect(Number.isFinite(z), 'the prompt declares no z-index').toBe(true);
@@ -287,7 +289,10 @@ describe('the web download save', () => {
       ).toBeNull();
       expect(created).toHaveBeenCalledTimes(1);
       expect(clicked).toEqual([{ download: 'report.pdf', href: 'blob:forge-report' }]);
-      expect(revoked, 'the blob URL was revoked synchronously after the click').not.toHaveBeenCalled();
+      expect(
+        revoked,
+        'the blob URL was revoked synchronously after the click',
+      ).not.toHaveBeenCalled();
 
       vi.advanceTimersByTime(0);
       expect(revoked, 'the deferred revoke did not run').toHaveBeenCalledWith('blob:forge-report');

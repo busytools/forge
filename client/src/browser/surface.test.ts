@@ -825,9 +825,7 @@ describe('the browser surface', () => {
       // and lands back on the takeover's state.
       history.pushState({ ...(history.state as object), forgeFilePrompt: true }, '', '/');
       history.back();
-      await vi.waitFor(() =>
-        expect(history.state).toEqual({ base: true, forgeTakeover: true }),
-      );
+      await vi.waitFor(() => expect(history.state).toEqual({ base: true, forgeTakeover: true }));
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(surface.phase, 'a pop onto the takeover entry lowered the surface').toBe('live');
 

@@ -11779,9 +11779,10 @@ describe('the reconnect missed-range replay', () => {
       ),
     );
     paint();
-    expect(connection.ranges, 'the reconnect did not ask for the skipped stretch exactly once').toEqual(
-      [{ slot: ORCHESTRATOR, epoch: 'A', from: 4, to: 7 }],
-    );
+    expect(
+      connection.ranges,
+      'the reconnect did not ask for the skipped stretch exactly once',
+    ).toEqual([{ slot: ORCHESTRATOR, epoch: 'A', from: 4, to: 7 }]);
 
     // The answer carries two moments and a record-backed row: the moments
     // apply in order, the row is skipped because the fresh record covers it.
