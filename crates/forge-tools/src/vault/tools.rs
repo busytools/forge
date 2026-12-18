@@ -68,7 +68,8 @@ impl VaultTools {
                  per-process temp directory; the next read replaces them and the vault's lock \
                  removes them. When a page needs the value typed, use vault__fill instead of \
                  revealing and retyping. The call is held; the card names the item, the \
-                 fields and the destination. The card is the approval for this call, so never \
+                 fields and the destination (a locked card draws only the item id until \
+                 unlock names it). The card is the approval for this call, so never \
                  pre-ask the same decision in chat first."
             }
             VaultTool::Create => {
@@ -98,16 +99,19 @@ impl VaultTools {
                  in process and never answers it. **Never place a secret in an argument, a \
                  command line or your own prose, and never write a secret into a shell command \
                  to create the file - shell arguments are recorded.** The call is held; the \
-                 card names the item and a masked diff, never the values. The card is the \
+                 card names the item (a locked card draws only the item id until unlock) \
+                 and a masked diff, never the values. The card is the \
                  approval for this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Trash => {
                 "Move one item to the trash (a soft delete). The call is held; the card names \
-                 the item. Use vault__restore to bring it back. The card is the approval for this \
+                 the item (a locked card draws only the item id until unlock). Use \
+                 vault__restore to bring it back. The card is the approval for this \
                  call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Restore => {
-                "Restore one item from the trash. The call is held; the card names the item. \
+                "Restore one item from the trash. The call is held; the card names the item \
+                 (a locked card draws only the item id until unlock). \
                  The card is the approval for this call, so never pre-ask the same decision \
                  in chat first."
             }
@@ -119,14 +123,16 @@ impl VaultTools {
                  custom:<name>, card.cardholder, card.number or card.code; a card's expiry is \
                  two values and is not a fill field. Refused when the tab's origin differs \
                  from the item's URI, naming both. The call is held; the card names the item, \
-                 the field and the origin. The card is the approval for this call, so never \
+                 the field and the origin (a locked card draws only the item id until \
+                 unlock). The card is the approval for this call, so never \
                  pre-ask the same decision in chat first."
             }
             VaultTool::AttachmentGet => {
                 "Download and decrypt one attachment to `destination`, which must resolve \
                  inside this session's working directory. Returns {path, size, sha256}; the \
                  file is written mode 0600. The call is held; the card names the item, the \
-                 attachment and its size. The card is the approval for this call, so never \
+                 attachment and its size (a locked card draws only the item id and \
+                 attachment id until unlock). The card is the approval for this call, so never \
                  pre-ask the same decision in chat first."
             }
             VaultTool::AttachmentPut => {
@@ -200,7 +206,10 @@ impl VaultTools {
          that mints the password in process); never place a secret in an argument, a \
          command line or your own prose - shell arguments are recorded. The card \
          masks every secret value and carries none; it lists each action's tool, \
-         summary, item, id, field, destination, masked diff and attachment. A `get` \
+         summary, item and id (an open-session card draws the item name and id; a \
+         card parked while the vault is locked draws the id only, its summary naming \
+         the id, and gains the decrypted name only after unlock in the result and \
+         audit lines), field, destination, masked diff and attachment. A `get` \
          with `fields` in a batch writes into its own private subdirectory under the \
          vault temp directory, so two gets in one batch keep both sets of files; the \
          next reveal (single or batch) replaces the previous plaintext. When the \

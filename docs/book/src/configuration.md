@@ -863,7 +863,9 @@ the batch: the total prepared bytes may not exceed 525 MiB
 batch at prepare, naming its position and tool.
 
 Preparation needs the vault's keys only for item lookups, the fill origin
-match and the names the card draws. While the shared session is locked those
+match and the names the card draws (an open-session card draws the item name
+and id; a card parked while the session is locked draws only the id, its
+summary naming it, and gains the decrypted name only after unlock). While the shared session is locked those
 checks are deferred: the batch parks with what can be known without keys (the
 fill action still reads the tab's origin), the unlock refills the decrypted
 item names: the result rows' `summary` carries the refilled summary and the

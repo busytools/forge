@@ -148,7 +148,9 @@ stands down on the answer the way a post's does. Every write is held, whether th
 to this project or another.
 
 **A held vault call draws the act, never a secret.** The card leads with the tool's own name
-and the core's one-line summary, then names the item and its id, the field or field list the
+and the core's one-line summary, then names the item and its id on an open-session card (a
+locked card shows the id only, its summary naming the id, and gains the decrypted name only
+after unlock in the result and audit line), the field or field list the
 call reads or changes, where a reveal's plaintext will land, the diff with every secret value
 masked, and the attachment's name and size when the call moves one. The draft carries no
 secret value at all, so nothing the card draws can reveal one; a read answers with the path of
@@ -236,7 +238,9 @@ line - `N vault actions, applied in order`, or `1 vault action, applied in order
 action - as its headline; the head's chevron folds the whole card to one bar like every other
 ask. The body is a bordered, read-only list of numbered rows in the agent's order, each row
 carrying the tool's wire name, the core's one-line summary and the same detail lines a single
-card draws - item, id, field, destination, the masked diff and the attachment. The list is
+card draws - item and id on an open-session card (a locked card's row shows the id only, its
+summary naming the id, and gains the decrypted name only after unlock), field, destination,
+the masked diff and the attachment. The list is
 capped at about two rows and scrolls inside the card so the count, the rule line and the verbs
 stay on screen; it is a tab stop, so the arrow keys, PageUp, PageDown, Home, End and Space
 scroll it from the keyboard, and a touch scrolls it on a phone. The line under the list

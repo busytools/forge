@@ -279,7 +279,9 @@ a view that did not answer it can close the dock.
 as `vault_ask_pending` on the seat - bar the refusals that need no person: an
 origin that differs from the item's URI, a `custom:` field with no name, and
 a field that cannot be typed are refused before any card exists. The draft
-(`VaultDraft`) draws no secret: the tool, the item, the field or masked diff, where a
+(`VaultDraft`) draws no secret: the tool, the item's name and id on an open-session card (a
+card parked while the session is locked draws the id only - its summary names the id - and
+gains the decrypted item name only after unlock in the result and audit line), the field or masked diff, where a
 reveal's plaintext will land (`destination`, the private temp directory), an
 attachment read's id (its vault-side name and size only once the session is
 open), an attachment put's local file name and size (the replaced
