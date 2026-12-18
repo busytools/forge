@@ -745,6 +745,7 @@ impl ProdVaultFacade {
             return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
         }
 
+        let mut retried = false;
         if session.is_locked() {
             // The card was drawn locked, or locked while it waited. The answer
             // offers both doors: the material a platform authenticator
@@ -794,6 +795,7 @@ impl ProdVaultFacade {
                         LOCKED_UNDER_CARD,
                     )
                     .await?;
+                    retried = true;
                     self.asks.rebase();
                     self.run_still_live_single(&session, caller, intent, prepared)?;
                 }
@@ -824,6 +826,7 @@ impl ProdVaultFacade {
                         sentence,
                     )
                     .await?;
+                    retried = true;
                     self.asks.rebase();
                     self.run_still_live_single(&session, caller, intent, prepared)?;
                 }
@@ -852,7 +855,9 @@ impl ProdVaultFacade {
             // A lock that landed after the unlock (the idle bound, a failed
             // refresh): the door is lost, the approval is not. Re-park the
             // unlock failure card and retry once; a second relock fails the
-            // call as locked rather than looping forever.
+            // call as locked rather than looping forever, and a lock after a
+            // retry round already ran fails locked rather than parking another
+            // retry card.
             session.audit(
                 caller,
                 tool,
@@ -862,6 +867,9 @@ impl ProdVaultFacade {
                 "approve",
                 "failed: the session locked after the operation was approved; the door was lost",
             );
+            if retried {
+                return Err(VaultToolError::Locked);
+            }
             self.unlock_again_single(
                 &session,
                 caller,
@@ -17909,6 +17917,135 @@ mod tests {
         .await
         .expect("the second relock returns without a card");
         assert!(matches!(outcome, Err(VaultToolError::Locked)), "{outcome:?}");
+        assert!(session.is_locked(), "the relock stands");
+        while let Ok(frame) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no card parks after the refusal: {frame:?}",
+            );
+        }
+        assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "the refusal then the door lost: {}", audit_text(&dir));
+        assert_eq!(lines[0]["result"], "failed: login_refused");
+        assert_eq!(
+            lines[1]["result"],
+            "failed: the session locked after the operation was approved; the door was lost"
+        );
+        assert!(lines.iter().all(|line| line["result"] != "ok"), "nothing ran");
+    }
+
+    /// **A relock after a refused then retried single unlock fails the call
+    /// as locked.** The locked card's password is refused, the retry card
+    /// opens the door, and the session locks again during the refill after
+    /// the retry: the call returns `Locked` with the door-lost audit line and
+    /// parks no further card.
+    #[tokio::test]
+    async fn a_relock_after_a_refused_then_retried_unlock_fails_locked() {
+        use crate::vault::crypto::encrypt_str;
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let refused =
+            r#"{"error":"invalid_grant","error_description":"Username or password is incorrect"}"#
+                .to_owned();
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Status { code: 400, body: refused }),
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher),
+                pause: Some((seen, release_rx)),
+            },
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(
+                async move { facade.get(&asked, "item-1", &["password".to_owned()]).await },
+            )
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked card asks for the unlock");
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("the wrong password".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let failure = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the failure card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+            {
+                break draft;
+            }
+        };
+        assert_eq!(failure.summary, "the master password was refused; type it again to retry");
+        assert!(failure.needs_unlock, "the retry card asks for the password again");
+        workspace.asks.resolve(
+            failure.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen_rx.await.expect("the refill reached the server");
+        session.lock();
+        release.send(()).expect("the server answers");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    finished = &mut call => {
+                        break finished.expect("the call finishes");
+                    }
+                    frame = rx.recv() => {
+                        if let Some(VaultUpdate::AskPending { draft, .. }) = frame {
+                            assert!(
+                                draft.id == first.id || draft.id == failure.id,
+                                "no further card parks: {}",
+                                draft.id,
+                            );
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the second relock returns without a card");
+        assert!(matches!(result, Err(VaultToolError::Locked)), "{result:?}");
         assert!(session.is_locked(), "the relock stands");
         while let Ok(frame) = rx.try_recv() {
             assert!(
