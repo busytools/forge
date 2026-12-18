@@ -57,14 +57,15 @@ A pile deeper than half the conversation box
 is capped there, so the conversation keeps the rest - the other half less the
 pile's 8px bottom margin - and a composer that fits stays fully on screen (an
 over-tall one shrinks into the room left after the conversation box's minimum
-height, keeping its bottom on screen with its body slot scrollable). The pile is
+height `min(180px, 50dvh)`, keeping its bottom on screen with its body slot -
+the card's `.slot` below the live row - scrollable). The pile is
 a flex column with the `queued N` header pinned above its body (`.qbody`),
 and the body is the one scroller: the card list (`.qlist`) and any ending
 lines (`.qends`: the refused sends and the queue-ended line) scroll together
 under the cap, so neither can shrink the other to a sliver. The keyboard walk
 parks the body so the face card - the walked row, or the newest while the
 walk is in the box - sits at the body's bottom above any ending lines, so it
-stays visible when the room can hold it; a new ending line parks the body at
+stays visible when the body can hold it; a new ending line parks the body at
 its foot to show it, and every waiting prompt, ending line and retry control
 stays reachable; nothing is hidden by the cap. The ending-only pile has no
 card list or header and holds its `.qends` lines alone in its body. The
