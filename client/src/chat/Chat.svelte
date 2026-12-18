@@ -355,15 +355,16 @@
   /**
    * Watches the column's open running call rows hold on its connection.
    *
-   * Re-derived with the seat and the connection: a watch goes out for the
-   * seat whose rows hold it, over the connection that carried that seat, and
-   * the effect below disposes the old watcher when either changes or the
-   * column unmounts.
+   * Built in an effect rather than a derived: registering the seat listener
+   * touches the connection, and a derived may not mutate state (the dev
+   * fixture's listener set is reactive). The effect disposes the old watcher
+   * when the seat or the connection changes, or the column unmounts.
    */
-  const outputWatches = $derived(callOutputWatches(connection, slot));
+  let watchOutput: ((callId: string, watch: boolean) => void) | null = $state(null);
 
   $effect(() => {
-    const watches = outputWatches;
+    const watches = callOutputWatches(connection, slot);
+    watchOutput = watches.set;
     return () => watches.dispose();
   });
 
@@ -3949,7 +3950,7 @@
             {facts}
             carried={row.turn.key === newest ? carriedKey : null}
             onreadoutput={readOutput}
-            onwatchoutput={outputWatches.set}
+            onwatchoutput={watchOutput}
           />
         </div>
       {/snippet}

@@ -87,6 +87,7 @@
       type="file"
       {multiple}
       tabindex="-1"
+      data-editor="nowhere"
       hidden
       bind:this={input}
       onchange={() => input !== null && onpick(Array.from(input.files ?? []))}
