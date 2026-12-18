@@ -471,10 +471,11 @@ record, so the body does not come alive under it.
 ## The two widths
 
 The card is drawn and checked on the session page's column, at 1600 and at
-430. At 1600 the idle band measures 83px, or 46px on a seat with nothing to
-report; the conversation viewport ends at the composer top, so the band's
-height is taken from the conversation while it stands. An open menu floats
-above the card and moves neither. At 430 it measures 121px: every control
+430. At 1600 the idle composer card measures 83px, or 46px on a seat with
+nothing to report; its height comes out of the conversation's room, so the
+conversation viewport takes what is left below the header. An open menu
+floats above the card and moves neither the card nor the conversation
+viewport. At 430 it measures 121px: every control
 a finger reaches takes a 44px target under a coarse pointer, keyed on the
 pointer rather than the width - the phone has no push-to-talk key, so the mic
 is the only way into dictation there - and the key hints stand down because a
