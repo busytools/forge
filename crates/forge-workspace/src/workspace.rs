@@ -8366,7 +8366,7 @@ impl Workspace {
                                 let back = words.as_deref().unwrap_or("");
                                 self.tell_row_owner(
                                     &task,
-                                    if back.is_empty() {
+                                    crate::chase::with_board_skill(if back.is_empty() {
                                         format!(
                                             "task board: \"{}\" came back from the user's look \
                                              with no words - resume it.",
@@ -8378,7 +8378,7 @@ impl Workspace {
                                              \"{back}\" - resume it.",
                                             task.subject,
                                         )
-                                    },
+                                    }),
                                 );
                             }
                         }
@@ -8479,10 +8479,10 @@ impl Workspace {
                             };
                             self.tell_row_owner(
                                 &task,
-                                format!(
+                                crate::chase::with_board_skill(format!(
                                     "task board: the user answered \"{}\": {said} - resume it.",
                                     task.subject,
-                                ),
+                                )),
                             );
                         }
                         Ok(None) => {
@@ -8566,10 +8566,10 @@ impl Workspace {
                         Ok(Some((task, true))) => {
                             self.tell_row_owner(
                                 &task,
-                                format!(
+                                crate::chase::with_board_skill(format!(
                                     "task board: the user re-ordered \"{}\" in its queue.",
                                     task.subject,
-                                ),
+                                )),
                             );
                         }
                         Ok(Some((_, false))) => {}
@@ -8632,11 +8632,11 @@ impl Workspace {
                             }
                             self.tell_row_owner(
                                 &task,
-                                format!(
+                                crate::chase::with_board_skill(format!(
                                     "task board: the user moved \"{}\" to {}.",
                                     task.subject,
                                     Self::lane_words(task.status),
-                                ),
+                                )),
                             );
                         }
                         Ok(None) => {
@@ -8669,12 +8669,12 @@ impl Workspace {
                         Ok(Some(task)) => {
                             self.tell_row_owner(
                                 &task,
-                                format!(
+                                crate::chase::with_board_skill(format!(
                                     "task board: the user reopened \"{}\" - the look is owed \
                                      again; when it completes it parks on the user for the \
                                      new look.",
                                     task.subject,
-                                ),
+                                )),
                             );
                         }
                         Ok(None) => self
@@ -8808,18 +8808,18 @@ impl Workspace {
                                 {
                                     let _ = self.dispatch_forged_prompt(
                                         &old,
-                                        format!(
+                                        crate::chase::with_board_skill(format!(
                                             "task board: the user took \"{}\" from you.",
                                             task.subject,
-                                        ),
+                                        )),
                                     );
                                 }
                                 self.tell_row_owner(
                                     &task,
-                                    format!(
+                                    crate::chase::with_board_skill(format!(
                                         "task board: the user gave \"{}\" to you.",
                                         task.subject,
-                                    ),
+                                    )),
                                 );
                             }
                             Ok(Some(_)) => {}
@@ -14410,6 +14410,68 @@ mod tests {
         let (_, text) = told_one(&mut rx);
         assert!(text.contains("moved") && text.contains("waiting"), "the landed lane: {text}");
         assert!(!text.contains("completed"), "not the asked one: {text}");
+    }
+
+    /// Every board notice to a row's owner carries the board-sweep skill cue.
+    #[tokio::test]
+    async fn a_board_notice_names_the_board_sweep_skill() {
+        use forge_primitives::tasks::{Task, TaskId, TaskStatus};
+        let dir = tempdir().expect("tempdir");
+        let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-board-sweep-notice");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let owner = SessionSlot::new("TestOrg", "proj", "w1");
+        let _owner_routed = install_fake_session_task(&ws, &owner);
+        ws.push_task(Task {
+            id: TaskId::from("t-1"),
+            project_name: "proj".to_owned(),
+            subject: "subject t-1".to_owned(),
+            active_form: None,
+            detail: None,
+            status: TaskStatus::InProgress,
+            kind: forge_primitives::tasks::TaskKind::Finite,
+            owner: Some(owner.clone()),
+            parent: None,
+            waiting_on: None,
+            request: None,
+            estimate: None,
+            cadence: None,
+            rank: None,
+            verify: None,
+            attested: None,
+            reserved: None,
+            links: Vec::new(),
+            evidence: Some(forge_primitives::tasks::Evidence {
+                commit: Some("test-commit".to_owned()),
+                repo: None,
+                path: None,
+                orchestrator_verified: None,
+                excerpt: None,
+                verified_at: None,
+                verified_repo: None,
+                problem: None,
+            }),
+            version: 0,
+            archived_at: None,
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+            updated_at: std::time::SystemTime::UNIX_EPOCH,
+        });
+        ws.dispatch(Command::TaskMove {
+            project: "proj".to_owned(),
+            id: "t-1".to_owned(),
+            to: TaskStatus::Pending,
+            place: None,
+        })
+        .expect("accepted");
+        let (key, text) = told_one(&mut rx);
+        assert_eq!(key, owner, "the row's owner hears the move");
+        assert!(text.contains("task board:"), "{text}");
+        assert!(
+            text.contains("Run forge-board-sweep to settle it."),
+            "the notice names the board-sweep skill: {text}",
+        );
     }
 
     /// **An assignment tells both ends of the hand-over** - the seat that
