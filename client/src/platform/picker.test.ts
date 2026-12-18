@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { chooseFilesPrompt, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, saveDownloadOnWeb } from './picker';
@@ -54,7 +56,7 @@ describe('the web file picker', () => {
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
     expect(overlay.textContent).toContain('the page is asking for a file');
     expect(input.multiple).toBe(true);
-    expect(input.style.display).toBe('none');
+    expect(input.hidden, 'the file input is hidden').toBe(true);
     expect(overlay.dataset['forgeFilePrompt']).toBe('12');
 
     cancel.click();
@@ -145,9 +147,38 @@ describe('the web file picker', () => {
     await expect(first.answer).resolves.toEqual([]);
 
     const second = opened();
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await expect(second.answer).resolves.toEqual([]);
     expect(second.overlay.isConnected).toBe(false);
+
+    // The file input's own cancel event (a dismissed native picker) answers
+    // empty too.
+    const third = opened();
+    third.input.dispatchEvent(new Event('cancel'));
+    await expect(third.answer).resolves.toEqual([]);
+    expect(third.overlay.isConnected).toBe(false);
+  });
+
+  it('keeps the keyboard inside the dialog and moves it on open', async () => {
+    const { answer, overlay, choose, cancel } = opened();
+    const dialog = overlay.querySelector<HTMLElement>('[role="dialog"]');
+    expect(document.activeElement, 'the dialog takes the keyboard on open').toBe(dialog);
+    dialog?.focus();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true }));
+    expect(document.activeElement, 'Shift+Tab from the dialog lands on Cancel').toBe(cancel);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+    expect(document.activeElement, 'Tab wraps to Choose').toBe(choose);
+    cancel.click();
+    await expect(answer).resolves.toEqual([]);
+  });
+
+  it('gives the prompt buttons the 44px finger target under a coarse pointer', () => {
+    const style =
+      /<style>([\s\S]*?)<\/style>/.exec(readFileSync('src/components/FilePrompt.svelte', 'utf8'))?.[1] ??
+      '';
+    const coarse = /@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\s*\}/.exec(style)?.[1] ?? '';
+    expect(coarse, 'no coarse-pointer rule in the prompt sheet').toContain('min-height: 44px');
+    expect(coarse, 'the touch target has no minimum width').toContain('min-width: 44px');
   });
 
   /**
@@ -156,10 +187,14 @@ describe('the web file picker', () => {
    * the app sheet, so the prompt takes the next step of that scale.
    */
   it('paints the prompt above the browser takeover bar', async () => {
-    const { answer, overlay, cancel } = opened();
-    const z = Number(overlay.style.zIndex);
+    const style =
+      /<style>([\s\S]*?)<\/style>/.exec(readFileSync('src/components/FilePrompt.svelte', 'utf8'))?.[1] ??
+      '';
+    const rule = /\.file-prompt\s*\{[^}]*\}/.exec(style)?.[0] ?? '';
+    const z = Number(rule.match(/z-index:\s*(\d+)/)?.[1]);
     expect(Number.isFinite(z), 'the prompt declares no z-index').toBe(true);
     expect(z, 'the prompt paints beneath the takeover bar (z-index 60)').toBeGreaterThan(60);
+    const { answer, cancel } = opened();
     cancel.click();
     await expect(answer).resolves.toEqual([]);
   });
@@ -170,7 +205,7 @@ describe('the web file picker', () => {
       picked(`file-${index}.txt`, [104, 105]),
     );
     Object.defineProperty(input, 'files', { value: files, configurable: true });
-    input.dispatchEvent(new Event('change'));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
     await expect(answer).resolves.toEqual([]);
   });
 
@@ -178,7 +213,7 @@ describe('the web file picker', () => {
     const { answer, input } = opened();
     const files = [picked('huge.bin', [], MAX_UPLOAD_BYTES + 1)];
     Object.defineProperty(input, 'files', { value: files, configurable: true });
-    input.dispatchEvent(new Event('change'));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
     await expect(answer).resolves.toEqual([]);
   });
 
@@ -186,7 +221,7 @@ describe('the web file picker', () => {
     const { answer, input } = opened();
     const files = [picked('a.txt', [104, 105]), picked('b.bin', [0, 1, 2])];
     Object.defineProperty(input, 'files', { value: files, configurable: true });
-    input.dispatchEvent(new Event('change'));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
     await expect(answer).resolves.toEqual([
       { name: 'a.txt', data: 'aGk=' },
       { name: 'b.bin', data: 'AAEC' },

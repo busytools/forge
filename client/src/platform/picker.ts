@@ -7,6 +7,9 @@
  * page with no shell answers with.
  */
 
+import { flushSync, mount, unmount } from 'svelte';
+
+import FilePrompt from '../components/FilePrompt.svelte';
 import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
 
 /** The caps shared with `forge_primitives::browser`: one pick's total bytes. */
@@ -69,6 +72,7 @@ export function chooseFilesPrompt(options: {
   return new Promise((resolve) => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let finished = false;
+    let component: ReturnType<typeof mount> | null = null;
     const supersede = (): void => finish([], { keepEntry: true });
     // A superseded prompt hands its entry to its successor, so push one only
     // when the current entry is not already ours.
@@ -76,79 +80,31 @@ export function chooseFilesPrompt(options: {
       history.pushState({ ...heldState(), [PROMPT_ENTRY]: true }, '', location.href);
     }
 
-    const overlay = document.createElement('div');
-    overlay.style.position = 'fixed';
-    overlay.style.inset = '0';
-    // **Above the browser takeover's bar and the palette.** The app sheet's
-    // overlay scale tops out at `.takeover-bar` (60) and `.pal` (70); the
-    // prompt must paint and hit-test above both to be usable mid-takeover.
-    overlay.style.zIndex = '80';
-    overlay.style.display = 'flex';
-    overlay.style.alignItems = 'center';
-    overlay.style.justifyContent = 'center';
-    overlay.style.background = 'rgba(0, 0, 0, 0.45)';
-    overlay.dataset['forgeFilePrompt'] = String(options.id);
-
-    const dialog = document.createElement('div');
-    dialog.setAttribute('role', 'dialog');
-    dialog.setAttribute('aria-modal', 'true');
-    dialog.setAttribute('aria-labelledby', 'forge-file-prompt-title');
-    dialog.tabIndex = -1;
-    dialog.style.background = 'var(--bg, #141414)';
-    dialog.style.color = 'var(--ink, inherit)';
-    dialog.style.border = '1px solid var(--line, #3a3a3a)';
-    dialog.style.borderRadius = '12px';
-    dialog.style.padding = '20px';
-    dialog.style.maxWidth = '420px';
-    dialog.style.width = 'min(420px, calc(100vw - 32px))';
-    dialog.style.boxShadow = '0 18px 48px rgba(0, 0, 0, 0.45)';
-
-    const title = document.createElement('h2');
-    title.id = 'forge-file-prompt-title';
-    title.textContent = 'the page is asking for a file';
-    title.style.fontSize = '15px';
-    title.style.fontWeight = '500';
-    title.style.marginBottom = '12px';
-
-    const actions = document.createElement('div');
-    actions.style.display = 'flex';
-    actions.style.justifyContent = 'flex-end';
-    actions.style.gap = '8px';
-
-    const coarse =
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(pointer: coarse)').matches
-        : false;
-    const dress = (button: HTMLButtonElement): void => {
-      button.type = 'button';
-      button.style.padding = '8px 14px';
-      button.style.borderRadius = '8px';
-      button.style.border = '1px solid var(--line, #3a3a3a)';
-      button.style.background = 'var(--s3, transparent)';
-      button.style.color = 'inherit';
-      button.style.font = 'inherit';
-      button.style.cursor = 'pointer';
-      if (coarse) {
-        button.style.minHeight = '44px';
-        button.style.minWidth = '44px';
-      }
+    const onPop = (): void => finish([], { popped: true });
+    const onLowered = (event: Event): void => {
+      if ((event as CustomEvent<string>).detail !== 'lowered') return;
+      finish([]);
     };
+    const onCancel = (): void => finish([]);
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('forge-takeover', onLowered);
+    window.addEventListener('forge-file-prompt-cancel', onCancel);
 
-    const choose = document.createElement('button');
-    choose.textContent = 'Choose';
-    dress(choose);
+    const host = document.createElement('div');
+    document.body.append(host);
+    supersedeActive = supersede;
+    component = mount(FilePrompt, {
+      target: host,
+      props: {
+        id: options.id,
+        multiple: options.multiple,
+        onpick: (files: File[]) => pick(files),
+        oncancel: () => finish([]),
+      },
+    });
+    flushSync();
 
-    const cancel = document.createElement('button');
-    cancel.textContent = 'Cancel';
-    dress(cancel);
-
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.multiple = options.multiple;
-    input.tabIndex = -1;
-    input.style.display = 'none';
-    input.addEventListener('change', () => {
-      const files = Array.from(input.files ?? []);
+    function pick(files: File[]): void {
       if (files.length === 0) {
         finish([]);
         return;
@@ -159,50 +115,7 @@ export function chooseFilesPrompt(options: {
         return;
       }
       void Promise.all(files.map(readPickedFile)).then(finish, () => finish([]));
-    });
-    input.addEventListener('cancel', () => finish([]));
-
-    choose.addEventListener('click', () => input.click());
-    cancel.addEventListener('click', () => finish([]));
-
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        finish([]);
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      // Trap focus between the two actions; the hidden input is no stop.
-      const stops = [choose, cancel];
-      const current = stops.indexOf(document.activeElement as HTMLButtonElement);
-      const next = event.shiftKey
-        ? current <= 0
-          ? stops.length - 1
-          : current - 1
-        : (current + 1) % stops.length;
-      const target = stops[next];
-      if (target !== undefined) {
-        event.preventDefault();
-        target.focus();
-      }
-    };
-    const onPop = (): void => finish([], { popped: true });
-    const onLowered = (event: Event): void => {
-      if ((event as CustomEvent<string>).detail !== 'lowered') return;
-      finish([]);
-    };
-    const onCancel = (): void => finish([]);
-    document.addEventListener('keydown', onKeyDown);
-    window.addEventListener('popstate', onPop);
-    window.addEventListener('forge-takeover', onLowered);
-    window.addEventListener('forge-file-prompt-cancel', onCancel);
-
-    actions.append(choose, cancel);
-    dialog.append(title, actions, input);
-    overlay.append(dialog);
-    supersedeActive = supersede;
-    document.body.append(overlay);
-    dialog.focus();
+    }
 
     function finish(
       files: BrowserFileWire[],
@@ -211,11 +124,11 @@ export function chooseFilesPrompt(options: {
       if (finished) return;
       finished = true;
       if (supersedeActive === supersede) supersedeActive = null;
-      document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('popstate', onPop);
       window.removeEventListener('forge-takeover', onLowered);
       window.removeEventListener('forge-file-prompt-cancel', onCancel);
-      overlay.remove();
+      if (component !== null) unmount(component);
+      host.remove();
       // **The entry this prompt pushed goes with it**, unless a newer prompt
       // took it over or the pop that ended it already left it behind.
       if (!options.keepEntry && !options.popped && heldState()[PROMPT_ENTRY] === true) {
