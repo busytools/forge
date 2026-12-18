@@ -179,6 +179,60 @@ describe('the browser surface file chooser', () => {
     await vi.waitFor(() => expect(window.history.state).toEqual({ base: true }));
   });
 
+  /// **A superseded native chooser answers no dialog either**: the shell
+  /// resolves a displaced dialog with plain `[]`, so the surface tracks the
+  /// newest dialog id it was shown and drops any answer for an older one.
+  it('does not answer a superseded native dialog id, and answers the newer one', async () => {
+    const releases: Record<number, (files: BrowserFileWire[]) => void> = {};
+    const fake = install({
+      chooseFiles: (options) =>
+        new Promise<BrowserFileWire[]>((resolve) => {
+          releases[options.id] = resolve;
+        }),
+    });
+    const { connection, answers, emit } = stubConnection();
+    open(connection);
+
+    emit({ kind: 'browser_file_dialog', id: 1, tab: 2, multiple: true });
+    emit({ kind: 'browser_file_dialog', id: 2, tab: 2, multiple: false });
+    await vi.waitFor(() =>
+      expect(fake.calls.filter((call) => call.method === 'chooseFiles')).toHaveLength(2),
+    );
+
+    releases[1]?.([]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(answers, 'the displaced dialog id sends nothing').toEqual([]);
+
+    const chosen = [{ name: 'cv.pdf', data: 'AAEC' }];
+    releases[2]?.(chosen);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    expect(answers).toEqual([{ id: 2, files: chosen }]);
+  });
+
+  /// **A chooser belongs to the tab it was raised on**: once the surface
+  /// moved to another tab, the answer would be refused as another tab's.
+  it('does not answer a dialog after the surface moved to another tab', async () => {
+    let release: (files: BrowserFileWire[]) => void = () => {};
+    const fake = install({
+      chooseFiles: () =>
+        new Promise<BrowserFileWire[]>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const { connection, answers, emit } = stubConnection();
+    open(connection);
+
+    emit({ kind: 'browser_file_dialog', id: 1, tab: 2, multiple: true });
+    await vi.waitFor(() =>
+      expect(fake.calls.filter((call) => call.method === 'chooseFiles')).toHaveLength(1),
+    );
+    surface.tab = 3;
+    flushSync();
+    release([]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(answers, 'the moved surface sends nothing for the old tab').toEqual([]);
+  });
+
   it('reports a picker failure and answers empty', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     install({

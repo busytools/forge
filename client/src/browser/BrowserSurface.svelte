@@ -682,6 +682,13 @@
     }
   });
 
+  /**
+   * The newest file dialog this surface was asked to answer, with the tab it
+   * belongs to: a native chooser can resolve after a newer dialog or another
+   * tab has replaced it, and an answer for that stale id would be refused.
+   */
+  let latestDialog: { id: number; tab: number } | null = null;
+
   /** Answer a page's file chooser with the picked files, or none on cancel or error. */
   async function answerFileDialog(id: number, multiple: boolean): Promise<void> {
     let files: BrowserFileWire[] = [];
@@ -696,9 +703,11 @@
     } finally {
       bumpKeyboard();
     }
-    // **A superseded prompt answers no dialog**: the server's outstanding ask
-    // has moved to the newer dialog, so an answer for this stale id would be
-    // refused. A cancel is still a real empty answer.
+    // **A superseded chooser answers no dialog**: the server's outstanding
+    // ask has moved to the newer dialog (or another tab), so an answer for
+    // this stale id would be refused. A cancel is still a real empty answer
+    // for the current id.
+    if (latestDialog === null || latestDialog.id !== id || latestDialog.tab !== surface.tab) return;
     if (isSupersededAnswer(files)) return;
     connection.browserFileAnswer(id, files);
   }
@@ -840,6 +849,7 @@
         // a chooser to the controller alone, and a stale frame for another
         // tab is not this surface's to cancel or pick for.
         if (!holdsControl() || message.tab !== surface.tab) return;
+        latestDialog = { id: message.id, tab: message.tab };
         void answerFileDialog(message.id, message.multiple);
       } else if (message.kind === 'browser_download') {
         void saveBrowserDownload(message);
