@@ -63,23 +63,32 @@ before its transport has a socket, and that ask went out on no wire, so the
 transport carries it to the first socket it has rather than leaving the seat
 subscribed nowhere.
 
+**A seat's stream is numbered on its own counter and belongs to its
+occupant's epoch.** Every numbered frame the workspace emits for a seat
+carries a `seq` on that seat's counter; a snapshot's `header.seq` says where
+the stream stands and the occupant's session id beside it is the epoch those
+numbers belong to (the session snapshot table below names the `header`
+fields). The client's `RECORD_BACKED` set is the update variants a whole
+record rebuilds, so a frame naming one needs no replay while the record is
+stale.
+
 **A seat's reconnect fresh answer fills the stretch it skipped once.** When
 an ask-bearing `snapshot` answer lands for a seat the client already holds,
 in the same epoch, and its `header.seq` is N while the seat's highest drawn
 number was `prevLastSeq` with `prevLastSeq + 1 <= N - 1`, the page sends one
 `seat_range` for `prevLastSeq + 1 .. N - 1` (an identical range already in
 flight shares that frame). A `seat_frames` answer's frames whose number is
-at or below the highest drawn number are the missed-range replay: each
-applies only a variant the whole record does not rebuild - a variant outside
-the client's `RECORD_BACKED` set, which includes `vault_batch_ask_pending` -
-through the update fold; record-backed frames are skipped because the fresh
-snapshot already carries their effect, and record-ignored or unknown
-variants are no-ops. The replay is one-shot with no timer and no retry: a
-range the server's ring has shed is answered from the transcript's own rows
-(chat frames, all record-backed) or comes back with no applicable frame, and
-those momentary updates are lost rather than re-asked. Neither a push nor an
-epoch change triggers it - a sessionless push has no prior record and a
-replacement push opens a new epoch, and an epoch change resets the run
+at or below the highest drawn number are the missed-range replay: only
+variants outside the client's `RECORD_BACKED` set apply through the update
+fold - `vault_batch_ask_pending` is inside that set, so the replay skips it
+as it skips every record-backed frame. Record-backed frames are skipped
+because the fresh snapshot already carries their effect, and record-ignored
+or unknown variants are no-ops. The replay is one-shot with no timer and no
+retry: a range the server's ring has shed is answered from the transcript's
+own rows (chat frames, all record-backed) or comes back with no applicable
+frame, and those momentary updates are lost rather than re-asked. Neither a
+push nor an epoch change triggers it - a sessionless push has no prior record
+and a replacement push opens a new epoch, and an epoch change resets the run
 without asking a range.
 
 **A client probes too, with `ping`.** The server's ping proves the peer is
@@ -882,9 +891,14 @@ session's own transcript on disk by the ROW the page above stopped at: the
 transcript's own bytes, because the frames the CLI streams and never writes
 sit between the window's rows and no arithmetic lines the two numberings up,
 so a walk from any cursor converges on the same descending chain of rows.
-Where that read cannot answer - no file, a row the file does not carry, one
-further from the file's end than the read's cap reaches - the answer IS the
-empty page, and what it ends is the history, not the seat. A refusal names its
+The transcript read's cap is `turns * SPAN_ROWS_PER_TURN` rows (150 rows per
+turn, the row budget a page's own turn count asks for). Where that read cannot
+answer as asked - no file, a row the file does not carry, one further from
+the file's end than the cap reaches - the walk falls back to the transcript's
+own newest rows, an overlap page the client already holds part of, rather
+than leaving the history unreachable; the answer IS the empty page only when
+nothing the file carries answers (no file, an empty file, or a read that
+failed), and what it ends is the history, not the seat. A refusal names its
 own cause and carries no retry instruction.
 
 **A turn can carry a frame the CLI did not send.** A backgrounded task's
@@ -1292,10 +1306,11 @@ answers file-gone. **A running row watches instead of polling.**
 the connection, with no reply; `call_id` is the call's `tool_use_id` - the id
 `read_call_output` takes and the task's `task_started` and
 `task_notification` frames carry. `watch: true` is accepted only for a seat
-subject this connection holds an admitted subscription for; a watch naming a
-seat it does not watch (including one whose subscribe is still queued behind
-another read) is silently ignored - the server logs
-`call_output_watch_unwatched` and sends nothing. An accepted `watch: true`
+subject this connection holds an admitted subscription for - admitted means
+accepted into the connection's watch set, not still pending in the settling
+wait or queued behind another read; a watch naming a seat it does not watch
+is silently ignored - the server logs `call_output_watch_unwatched` and sends
+nothing. An accepted `watch: true`
 pushes the current tail promptly (or no-path while the file has not appeared),
 then each change, then one final tail when the call's ending frame is folded,
 and stops; a repeated `watch: true` for a live watch adds nothing. A
@@ -1329,7 +1344,14 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   sessionless watch) is pushed to. **Triggers coalesce to one push for the
   latest occupant**: a repeated trigger while a push is owed or encoding adds
   nothing, and a seal naming a newer occupant aborts the superseded encode,
-  replays its held trigger and encodes the latest occupant once. **A push
+  replays its held trigger and encodes the latest occupant once. **A push's
+  record `header.seq` is cut on the connection loop when the push starts**,
+  so every numbered frame emitted after that cut is replayed after the push
+  and carries a `seq` at or above the pushed record's `header.seq`. **A
+  momentary frame in the push window is preserved client-side and drawn on
+  the pushed record**: a non-record-backed update that arrives while the push
+  is in flight is held and applied over the pushed record rather than dropped
+  when the push lands. **A push
   that cannot finish inside its 240-second bound is an `error`**, not a
   snapshot: `what: "snapshot_push"`, `seat` naming the seat, `why`, and no
   `ask`, and the subscription keeps watching. **A push clears a prior refusal
@@ -1484,10 +1506,12 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   through the same pipeline a live one does - and the `ask` id the range ask
   carried. **The range is answered from the
   seat's own window while it holds the frames, and from the session's
-  transcript below that**: the transcript's own newest rows cross, numbered to
-  END at the range's end, because what a frame was numbered is minted in
-  memory and written down nowhere. The client resumes exactly where it was
-  reading rather than asking again for a stretch that can never arrive.
+  transcript below that**: the transcript's own newest rows cross, at most
+  256 frames and 4 MiB (the answer's byte budget, the socket's frame bound
+  kept well inside its inflate limit), numbered to end at `to` (the range's
+  end), because what a frame was numbered is minted in memory and written
+  down nowhere. The client resumes exactly where it was reading rather than
+  asking again for a stretch that can never arrive.
 - **`document_read {session, path, document_kind, bytes, reviewable,
 content_hash, threads, reviews}`** - in answer to `document_read`: the
   seat it was read for, the resolved absolute path the viewer addresses by,
