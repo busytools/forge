@@ -201,15 +201,27 @@
    * re-runs only when the face or the row it draws actually changes. */
   const faceRow = $derived(drawn[face]?.uuid ?? null);
 
+  /** Whether the pile body is parked at its foot: set by parkFoot and read
+   * back from scroll events, so both parking effects know whether the reader
+   * scrolled away. */
+  let atFoot = true;
+
+  /** Park the pile body at its foot: the newest card, or the newest ending
+   * line below the cards. */
+  const parkFoot = (el: HTMLElement): void => {
+    el.scrollTop = el.scrollHeight;
+    atFoot = true;
+  };
+
   /**
    * The card list is parked at its foot as the face changes or the walk
    * points at a row, so inside the capped pile box the face card (the newest,
    * or the row the walk is on) stays visible at the bottom of the stack while
    * the `queued N` header stays put. A body height change while the reader
-   * sits at the foot (a new ending line below, an IME or window resize
-   * shrinking the cap) re-parks it too; a reader who scrolled the list up
-   * keeps their place, including on a stack-length change that leaves the
-   * face row alone (an arrival while walking an older row).
+   * sits at the foot (an IME or window resize shrinking the cap) re-parks it
+   * too; a reader who scrolled the list up keeps their place, including on a
+   * stack-length change that leaves the face row alone (an arrival while
+   * walking an older row).
    */
   $effect(() => {
     const el = pile;
@@ -221,27 +233,43 @@
     void face;
     void active;
     void faceRow;
-    let atFoot = true;
-    const park = (): void => {
-      el.scrollTop = el.scrollHeight;
-      atFoot = true;
-    };
+    atFoot = true;
     const onScroll = (): void => {
       atFoot = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
     };
-    park();
+    parkFoot(el);
     el.addEventListener('scroll', onScroll, { passive: true });
     if (typeof ResizeObserver === 'undefined') {
       return () => el.removeEventListener('scroll', onScroll);
     }
     const observer = new ResizeObserver(() => {
-      if (atFoot) park();
+      if (atFoot) parkFoot(el);
     });
     observer.observe(el);
     return () => {
       el.removeEventListener('scroll', onScroll);
       observer.disconnect();
     };
+  });
+
+  /** How many ending lines the pile draws: refused sends plus the record's
+   * own ending line. */
+  const endingCount = $derived(refused.length + (line !== null ? 1 : 0));
+
+  /**
+   * A new ending line (a refused send or the queue-ended line) appends below
+   * the card stack, so a reader sitting at the foot is re-parked to keep it
+   * and its retry control in view; a reader who scrolled the pile up keeps
+   * their place.
+   */
+  let endingsSeen = 0;
+  $effect(() => {
+    const el = pile;
+    if (el === null) return;
+    const count = endingCount;
+    const grew = count > endingsSeen;
+    endingsSeen = count;
+    if (grew && atFoot) parkFoot(el);
   });
 
   /**

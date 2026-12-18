@@ -403,6 +403,36 @@ describe('the queue pile', () => {
     expect(endsRule, 'the endings do not open a second scroller').not.toContain('overflow-y');
   });
 
+  it('parks the pile body at its foot when a new ending line arrives, unless the reader scrolled up', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    draw(rows('one', 'two'), connection);
+    const scroller = host.querySelector<HTMLElement>('.qbody');
+    if (scroller === null) throw new Error('the pile body did not draw');
+    let height = 480;
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 });
+    // The initial park put the body at the foot of the 480px stack.
+    scroller.scrollTop = 360;
+
+    // A refused send appends an ending line below the cards: the body
+    // re-parks at the foot so the new line and its retry are in view.
+    height = 530;
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    flushSync();
+    expect(scroller.scrollTop, 'a new ending line parks the body at its foot').toBe(530);
+
+    // A reader who scrolled the pile up keeps their place on the next ending.
+    scroller.scrollTop = 100;
+    scroller.dispatchEvent(new Event('scroll'));
+    height = 580;
+    echoes.post(seat, 'r2', 'refused two', false, echoes.mint());
+    echoes.refuse(seat, 'r2', 'the socket closed');
+    flushSync();
+    expect(scroller.scrollTop, 'a scrolled-up reader keeps their place').toBe(100);
+  });
+
   it('parks the card list at its foot as the walk moves so the face card stays visible', () => {
     const { connection } = recording();
     draw(rows('oldest', 'middle', 'newest', 'fourth'), connection);
