@@ -65,10 +65,9 @@
   /* The header's pieces sit together: a right-pinned hint is a step in this
      tile and a canyon in the real column, so the shipped rule clusters them
      (#1705). Like the ending line, it carries a content-hugging opaque pill
-     ground so the rows behind the overlay never show through it. The pill
+     ground so its words stay legible against the cards beneath it. The pill
      meets the card stack with no gap: a margin here was a transparent slit
-     the conversation prose peeked through between the header and the top
-     card. */
+     between the header and the top card. */
 
   .qstack { position: relative; }
   .qcard { position: absolute; left: 0; right: 0; bottom: 0;
@@ -107,9 +106,8 @@
   .dock .op { display: flex; gap: 16px; font-size: var(--fs-data); color: var(--muted); }
   .dock .op .cur { color: var(--text); }
   .dock .fo { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-  /* The ending line rides the pile's overlay over the conversation, so it
-     carries its own content-hugging opaque pill ground from the theme - the
-     rows behind it never show through its words. */
+  /* The ending line sits in flow at the pile's foot, and carries its own
+     content-hugging opaque pill ground from the theme. */
   .ended { width: fit-content; max-width: 100%; padding: 3px 13px;
     border-radius: var(--r); background: var(--s2); font-family: var(--mono);
     font-size: var(--fs-label); color: var(--dim); display: flex;
@@ -133,12 +131,12 @@
 <div class="page">
 
   <h1>Queued prompts - every variant</h1>
-  <p class="sub">The queued-prompt pile, in the variants it can be in. Every tile is the same foot: the queue pile above the surface, whose first lane is the live row and whose second is the box or the prompt's own lane - the lanes are drawn as <span class="mono">web-session.html</span> and <span class="mono">web-composer.html</span> draw them today, and the pile is new here. Every tile draws the real states; the timings under
+  <p class="sub">The queued-prompt pile, in the variants it can be in. Every tile is the same foot: the queue pile in flow above the surface, whose first lane is the live row and whose second is the box or the prompt's own lane - the lanes are drawn as <span class="mono">web-session.html</span> and <span class="mono">web-composer.html</span> draw them today, and the pile is new here. Every tile draws the real states; the timings under
   <span class="mono">The wire</span> are the measured ones.</p>
   <div class="legend">
     <span>sources: <span style="color:var(--text)">you</span> &#183; <span style="color:var(--warn)">cron</span> &#183; <span style="color:var(--teal)">gotify</span> &#183; <span style="color:var(--ok)">slack</span> &#183; <span style="color:var(--blue)">peer</span> &#183; <span style="color:var(--muted)">board</span> &#183; <span style="color:var(--violet)">forge</span></span>
     <span>states: <span style="color:var(--warn)">sending</span> &#183; queued &#183; <span style="color:var(--warn)">no word yet</span></span>
-    <span>one 16px arc per queued prompt; no cap</span>
+    <span>one 16px arc per queued prompt; capped at half the conversation box, card list scrolls inside</span>
     <span>words only on the face; arcs are clean</span>
   </div>
 
@@ -258,7 +256,7 @@ const tiles = {
     { cap: 'Twelve queued', items: many(12),
       note: 'face + eleven 16px arcs: every queued prompt keeps a strip of its own' },
     { cap: 'Forty queued', items: many(40),
-      note: 'no cap: forty arcs run taller than the column, overlaying the conversation above the composer\'s live box. The list never resizes and the conversation sits under the pile. To settle: keep, or compress past some depth' },
+      note: 'capped at half the conversation box: forty arcs scroll inside the pile\'s card list under the visible queued header while the conversation keeps the other half and the composer stays on screen. Every waiting prompt stays reachable' },
     { cap: 'A very long prompt', items: [{src:'you', text:'fix the flaky retry test before the gate, then re-run the whole suite, then open the PR against main and watch CI to green'}],
       note: 'the words truncate at the card width; the full text is in the chat once delivered' },
     { cap: 'A press the core has not answered - <b>sending</b>',
@@ -282,7 +280,7 @@ const tiles = {
     { cap: 'Delivery - the front leaves', items: many(12), cur: -1,
       note: 'the oldest (next) leaves the top of the pile and lands in the chat as the row it becomes, from the card\'s own position - one item moving' },
     { cap: 'Delivery - gone; the pile shifts up', items: many(11), cur: -1,
-      note: 'the chat keeps its scroll position and its height; the pile overlays the conversation above the composer\'s live box and never resizes it' },
+      note: 'the pile shrinks in flow above the composer and gives its height back to the conversation viewport; a following reader re-lands at the new foot and a parked reader keeps their row' },
     { cap: 'Not sent - a refused send, retry offered', items: [],
       ended: '<span>not sent &#183; the connection is down: then open the PR against main</span><button class="retry" type="button">retry</button>',
       note: 'a person\'s send or a cron fire may be retried; a peer\'s and the board\'s words are not this view\'s to send again' },

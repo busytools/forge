@@ -560,8 +560,9 @@ above does not move the words they are reading - while the scrollbar grows
 with what lands below. Coming back within the 48px notch of the bottom on a
 hand or a gesture aiming at the foot follows again; a layout move that
 happens to land inside the notch counts as standing at the foot and re-arms
-nothing. The circle in the corner, floating above the resting composer
-surface and below the composer's own stacking context, is the instant jump
+nothing. The circle in the corner, sitting 14px above the conversation
+box's bottom edge - the composer top in the in-flow foot - and below the
+composer's own stacking context, is the instant jump
 there, and it is a 44px target on every client, finger or pointer. **The
 circle counts what was missed**: the turns appended after the one the reader
 parked at ride a small badge that reads `9+` from nine, and following clears
@@ -572,51 +573,58 @@ where they are and joins the count, and a nudge from a page that does not
 draw the column, such as filing a review or answering a document, leaves
 their place to reopen.
 
-**The composer overlays the column's foot, and the column reserves only its
-resting row.** The composer is an absolutely positioned overlay inside the
-chat column rather than a grid row of its own: the conversation fills the
-column's height, the composer anchors to the foot of the column's
-`<main class="chat">` element and grows upward over the conversation, and
-the scroller reserves only the composer's resting height - the live row and
-the field line, with the surface's border and foot padding - as bottom
-padding. The composer's
-wrapper leaves the scrollbar's 8px gutter clear with its right padding, so
-the overlay never covers or intercepts the column's scrollbar. The composer
-is its own stacking context above the conversation column's, so the
-composer's own chrome - a dock ask card, a take's card, a
-notice, pasted images, an open menu - covers both the follow circle and the
-queue pile; the queue pile sits inside the conversation column, and while a
+**The composer is the chat column's in-flow foot, and the conversation
+viewport ends at its top.** The composer is the last flex child of the
+column's `<main class="chat">` element, below the conversation box:
+`position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto`. The
+conversation viewport shrinks as the composer grows and restores as it
+shrinks, so the scroller box and its scrollbar end at the composer top and
+no chat content draws under the composer. The composer's right padding
+leaves the scrollbar's 8px gutter clear, so its surface never covers or
+intercepts the column's scrollbar. When the composer alone is taller than
+the room below the header - a very tall card or a short viewport - it
+shrinks to that room and scrolls internally, keeping its bottom and its
+controls on screen while the conversation collapses to zero. Layout owns
+the height: there is no measured resting-height reserve and no live box
+extent, so a seat opened straight onto a dock ask or a blocker is right
+from the first frame. The composer is its own stacking context above the
+conversation box's, so its own chrome - a dock ask card, a take's card, a
+notice, pasted images - stays on top of the queue pile and the follow
+circle. Open popovers - the autocomplete menu and the dictation panel -
+float above the composer and do not move the conversation.
+
+**The queue pile sits in flow at the conversation box's foot.** The pile
+(including the ending-only line) is a flex child of the conversation box
+after the scroller: `position: relative; flex: 0 1 auto; min-height: 0;
+max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
+z-index: 7; margin: 0 8px 8px 0`. It takes its own height, shrinking the
+conversation viewport by the pile's height plus its 8px bottom margin, and
+the viewport restores when the pile leaves; the 8px right margin clears
+the scrollbar's gutter. A pile deeper than half the conversation box is
+capped there: its card list scrolls internally while the `queued N` header
+stays visible, the keyboard walk parks the card list at its foot so the
+face card stays visible, and every waiting prompt stays reachable. While a
 pile or ending line is drawn the 44px follow circle lifts above the pile's
-extent - the pile's own height plus the 8px gap above the composer's live
-box plus the 14px clearance. Once the box height is measured the lift is
-clamped inside the conversation box: when the pile's top reaches the top
-72px of the box the circle sits 14px under the box top, or 14px above the
-foot for a box under 72px tall. While the lift is unclamped the circle
-keeps its 14px clearance above the pile and the pile never covers it; once
-clamped, a pile whose top reaches the pinned circle's band - including any
-pile deeper than the column - can cover it. The composer stays above
-both. Neither the composer's chrome nor
-the queue pile resizes the viewport: both draw over the column without
-moving the conversation. The queue pile hangs above the composer's whole live box -
-every transient lane included, with the resting height as fallback - and its
-right edge stops at the scrollbar's gutter. The resting height is measured from the resting rows alone, so
-a take's card does not change it; a seat opened straight into a dock ask or a
-blocker keeps its own last resting height when it has one, else the last
-resting height any seat measured this run - the fallback of the composer
-resting-height store shared across seats - until its own field row mounts,
-and a cold start straight onto one reserves nothing until then. The
-dock already covers the foot, and the reserve lands when the field row
-mounts.
-A change to the resting height while following lands the foot at the new
-reserve; while parked it writes no scroll and leaves the reader's row and
-anchor alone.
+extent - the pile's own height plus its 8px bottom margin plus the 14px
+clearance - and is clamped inside the conversation box, whose height is
+the scroller height plus the pile height plus the 8px margin: when the
+pile's top reaches the top 72px of the box the circle sits 14px under the
+box top, or 14px above the foot for a box under 72px tall. While the lift
+is unclamped the circle keeps its 14px clearance above the pile and the
+pile never covers it; once clamped, a deep pile can cover the circle,
+since the pile stays stacked above it (z-index 7 over 6), and the composer
+stays above both. With no pile the circle rests 14px above the box's
+bottom edge, the composer top.
+A change to the composer's or the queue's height while following lands the
+foot at the new one; while parked the column restores the reader's row and
+anchor, so neither size change moves the row they are reading.
 
 **A following column glides to the foot.** Every append - a row, a card,
 the reader's own message - lands the measured bottom over a short ease of
 about 160ms, a streamed line and a row that measures taller included, with
 the glide repeated until the content settles. **An end that comes UP under a
 running ease is settled on where it now is**: a row can correct itself
-shorter, and the composer's resting height can settle as its rows measure,
+shorter, and the composer's height can settle as its rows measure,
 so a tween the browser clamps to the shorter column lands on the end that is
 there - a following reader is never left reading as parked on their own last
 pixel. An end that moves DOWN is the
@@ -627,7 +635,7 @@ already in the element. The circle's jump lands at once as well.
 `prefers-reduced-motion: reduce` makes every landing instant.
 
 **A layout move is not the reader leaving.** The column's own corrections -
-a row measured shorter, the composer's resting height settling - can carry a
+a row measured shorter, the composer's height settling - can carry a
 reader a few tens of pixels away from the foot with no hand behind the move. That is the column moving under them, not them
 scrolling away, so the follow survives it: a following column lands the foot
 again rather than switch the follow off and draw the way back over an end it

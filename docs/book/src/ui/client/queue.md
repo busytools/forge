@@ -42,23 +42,27 @@ the walk is in the box - and only the face draws its words. The step is
 wide on purpose (the maintainer, 2026-10-04): at six pixels the edges read as one
 smudge, and every queued prompt keeps a strip of its own.
 
-**The arithmetic has no cap.** A pile deeper than the room draws deeper
-than the room, on purpose: a cap would hide waiting prompts, which is the
-opposite of what the pile is for. The pile overlays the bottom of the
-conversation column above the composer's whole live box - every transient
-lane included, with the resting height as fallback - and its right edge
-stops at the scrollbar's 8px gutter so the column's scrollbar stays clear;
-it never resizes the list, and the conversation sits under it. Its head and
-its ending line each sit on their own content-hugging opaque pill ground,
-so the conversation rows behind the overlay never show through their words,
-and the follow circle lifts above the pile's extent while a pile or ending
-line is drawn. Once the conversation box height is measured the lift is
-clamped inside the box: when the pile's top reaches the top 72px of the
-box the circle sits 14px under the box top, or 14px above the foot for a
-box under 72px tall. While the lift is unclamped the circle keeps its 14px
-clearance above the pile and the pile never covers it; once clamped, a
-pile whose top reaches the pinned circle's band - including any pile
-deeper than the column - can cover it.
+**The arithmetic has a cap at half the conversation box.** The pile sits in
+flow at the foot of the conversation box, below the scroller and above the
+composer, so it takes its own height: the conversation viewport shrinks by
+the pile's height plus its 8px bottom margin when it appears and restores
+when it leaves. Its 8px right margin stops at the scrollbar's gutter so the
+column's scrollbar stays clear. A pile deeper than half the conversation box
+is capped there, so the conversation keeps the other half and the composer
+stays fully on screen: its card list scrolls internally while the `queued N`
+header stays visible, and the keyboard walk parks the card list at its foot
+so the face card stays visible as the walk moves. Every waiting prompt stays
+reachable in the list; nothing is hidden by the cap. Its head and its ending
+line each sit on their own content-hugging opaque pill ground, and the
+follow circle lifts above the pile's extent while a pile or ending line is
+drawn - the pile's own height plus the 8px bottom margin plus the 14px
+clearance - and is clamped inside the conversation box, whose height is the
+scroller height plus the pile height plus the 8px margin: when the pile's
+top reaches the top 72px of the box the circle sits 14px under the box top,
+or 14px above the foot for a box under 72px tall. While the lift is
+unclamped the circle keeps its 14px clearance above the pile and the pile
+never covers it; once clamped, a deep pile can cover the circle, since the
+pile stays stacked above it (z-index 7 over 6).
 
 **The source chip names where a prompt came from**, in its own colour:
 you, `cron`, `gotify`, `slack`, `board` for the task board's chase, and
@@ -95,8 +99,10 @@ is remembered while it is on the pile, and the row it becomes lands from
 there, so the eye follows one thing that moved. A row that arrived with no
 card to move from rises into place; a row the reader scrolled to arrives
 still. A state chip crosses in place over a reserved width, so `sending`
-becoming `no word yet` never walks the chips beside it, and the chat's
-scroll position is not touched when a card leaves.
+becoming `no word yet` never walks the chips beside it, and a card leaving
+the in-flow pile gives its height back to the conversation viewport - a
+following reader re-lands at the new foot and a parked reader keeps their
+row.
 
 **Reduced motion keeps the position change and drops the animation**, the
 same preference the scroll glide reads: the row appears where it belongs
