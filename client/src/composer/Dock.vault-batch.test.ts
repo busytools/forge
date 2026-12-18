@@ -46,38 +46,75 @@ function aBatchAsk(needsUnlock = false): Ask {
     request: {
       id: 'batch-1',
       summary: '3 vault actions, applied in order',
-      actions: [
-        {
-          tool: 'vault__update',
-          summary: "change password, notes on 'bank'",
-          itemId: 'cipher-bank',
-          itemName: 'bank',
-          field: null,
-          destination: null,
-          maskedDiff: 'notes, password changed',
-          attachment: null,
-        },
-        {
-          tool: 'vault__get',
-          summary: "read password for 'bank'",
-          itemId: 'cipher-bank',
-          itemName: 'bank',
-          field: 'password',
-          destination: '/tmp/forge-vault-1/a-1',
-          maskedDiff: null,
-          attachment: null,
-        },
-        {
-          tool: 'vault__attachment_put',
-          summary: "replace 'recovery.txt' on 'bank' with 'codes.txt'",
-          itemId: 'cipher-bank',
-          itemName: 'bank',
-          field: null,
-          destination: null,
-          maskedDiff: null,
-          attachment: { name: 'codes.txt', size: 2048, replaces: 'recovery.txt' },
-        },
-      ],
+      // **A locked batch carries no decrypted names**: the core sends id-only
+      // summaries and no item names until the session unlocks, while the
+      // unlocked rows keep the names it resolved. The replaced attachment is
+      // named by its id under lock, never its decrypted file name.
+      actions: needsUnlock
+        ? [
+            {
+              tool: 'vault__update',
+              summary: "change password, notes on 'cipher-bank'",
+              itemId: 'cipher-bank',
+              itemName: null,
+              field: null,
+              destination: null,
+              maskedDiff: 'notes, password changed',
+              attachment: null,
+            },
+            {
+              tool: 'vault__get',
+              summary: 'read password for item cipher-notes',
+              itemId: 'cipher-notes',
+              itemName: null,
+              field: 'password',
+              destination: '/tmp/forge-vault-1/a-1',
+              maskedDiff: null,
+              attachment: null,
+            },
+            {
+              tool: 'vault__attachment_put',
+              summary: "replace 'att-recovery' on 'cipher-bank' with 'codes.txt'",
+              itemId: 'cipher-bank',
+              itemName: null,
+              field: null,
+              destination: null,
+              maskedDiff: null,
+              attachment: { name: 'codes.txt', size: 2048, replaces: 'att-recovery' },
+            },
+          ]
+        : [
+            {
+              tool: 'vault__update',
+              summary: "change password, notes on 'bank'",
+              itemId: 'cipher-bank',
+              itemName: 'bank',
+              field: null,
+              destination: null,
+              maskedDiff: 'notes, password changed',
+              attachment: null,
+            },
+            {
+              tool: 'vault__get',
+              summary: "read password for 'bank'",
+              itemId: 'cipher-bank',
+              itemName: 'bank',
+              field: 'password',
+              destination: '/tmp/forge-vault-1/a-1',
+              maskedDiff: null,
+              attachment: null,
+            },
+            {
+              tool: 'vault__attachment_put',
+              summary: "replace 'recovery.txt' on 'bank' with 'codes.txt'",
+              itemId: 'cipher-bank',
+              itemName: 'bank',
+              field: null,
+              destination: null,
+              maskedDiff: null,
+              attachment: { name: 'codes.txt', size: 2048, replaces: 'recovery.txt' },
+            },
+          ],
       needsUnlock,
     },
   };
@@ -255,7 +292,7 @@ describe('the unlocked vault batch card', () => {
       document.querySelector('.dock input[type="password"]'),
       'an unlocked card draws no unlock field',
     ).toBeNull();
-    expect(drawn(), 'and no unlock line').not.toContain('Approving unlocks the shared session');
+    expect(drawn(), 'and no unlock line').not.toContain('Unlocking approves');
   });
 
   it('draws a one-action batch with the bare approve verb', async () => {
@@ -480,10 +517,26 @@ describe('the locked vault batch card', () => {
     expect(drawn(), 'the locked hint names the list, its diffs and the fields').toContain(
       'Tab through the list, its diffs and the fields',
     );
-    expect(drawn(), 'the card says approving unlocks first').toContain(
-      'Approving unlocks the shared session first; the batch card returns under a fresh id ' +
-        'whose rows gain the decrypted item names and summaries, and its own approval runs them.',
+    expect(drawn(), 'the card says unlocking approves and runs every action').toContain(
+      'Unlocking approves and runs every action, in this order.',
     );
+    expect(drawn(), 'the locked batch draws no item lines').not.toContain('item:');
+    expect(
+      drawn().replaceAll('cipher-bank', ''),
+      'nor any decrypted item name beyond its cipher id',
+    ).not.toContain('bank');
+    for (const phrase of ['operation card', 'second phase', 'fresh id']) {
+      expect(drawn(), `the locked batch card never says ${phrase}`).not.toContain(phrase);
+    }
+    expect(drawn(), 'the locked update summary lists the fields its diff masks').toContain(
+      "change password, notes on 'cipher-bank'",
+    );
+    expect(drawn(), 'the locked attachment row names the replaced attachment by its id').toContain(
+      "replace 'att-recovery' on 'cipher-bank' with 'codes.txt'",
+    );
+    expect(drawn(), 'and never its decrypted file name').not.toContain('recovery.txt');
+    expect(drawn(), 'and names the ids the core sent').toContain('id: cipher-bank');
+    expect(drawn()).toContain('id: cipher-notes');
   });
 
   it('sends the master password with the batch id when the locked card approves', async () => {
@@ -527,7 +580,10 @@ describe('the locked vault batch card', () => {
       button('Approve all 3'),
       'the gesture is the primary action, not a bare approve',
     ).toBeNull();
-    expect(button('Unlock with this device'), 'the gesture names this device').not.toBeNull();
+    expect(
+      button('Unlock and approve with this device'),
+      'the gesture names this device',
+    ).not.toBeNull();
     expect(
       document.querySelector('.dock input[type="password"]'),
       'the password fields stay closed until they are asked for',
@@ -535,9 +591,57 @@ describe('the locked vault batch card', () => {
     expect(drawn(), 'the hint names the list and its diffs before the verbs').toContain(
       'Tab through the list, its diffs and the verbs',
     );
-    expect(drawn(), 'and promises Enter unlocks').toContain('Enter unlocks with this device');
+    expect(drawn(), 'and promises Enter unlocks').toContain(
+      'Enter unlocks and approves with this device',
+    );
     expect(drawn(), 'not the single card tab hint').not.toContain('Tab to the password');
-    button('Unlock with this device')?.click();
+    button('Unlock and approve with this device')?.click();
+    await settled();
+
+    expect(
+      consumer.releaseVaultMaterial,
+      'the consumer was asked to release',
+    ).toHaveBeenCalledOnce();
+    expect(dispatched).toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'batch-1',
+            answer: {
+              decision: 'approve',
+              released: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+            },
+          },
+        },
+        SLOT,
+      ],
+    ]);
+  });
+
+  it('names the device password when the platform falls back to it', async () => {
+    consumer.enrolmentIdIfMinted.mockReturnValue('device-1');
+    shell.answers.set('biometric_availability', () => ({ available: true, biometric: false }));
+    consumer.releaseVaultMaterial.mockResolvedValue({
+      outcome: 'released',
+      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+    });
+    mountDock(aBatchAsk(true));
+    await settled();
+
+    expect(
+      button('Approve all 3'),
+      'the gesture is the primary action, not a bare approve',
+    ).toBeNull();
+    expect(
+      button('Unlock and approve with the device password'),
+      'the gesture is named for the device password',
+    ).not.toBeNull();
+    expect(drawn(), 'and promises Enter unlocks with the device password').toContain(
+      'Enter unlocks and approves with the device password',
+    );
+
+    button('Unlock and approve with the device password')?.click();
     await settled();
 
     expect(
@@ -580,10 +684,22 @@ describe('the locked vault batch card', () => {
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
     );
     flushSync();
+    const alert = document.querySelector('.dock .unlock [role="alert"]');
+    expect(alert?.textContent, 'the locked guard says why nothing was sent').toContain(
+      'the vault is locked',
+    );
+    const helper = Array.from(document.querySelectorAll('.dock .desc')).find(
+      (line) =>
+        line.textContent?.trim() === 'Unlocking approves and runs every action, in this order.',
+    );
+    expect(helper, 'the helper line draws below the unlock block').toBeDefined();
+    expect(helper?.closest('.unlock'), 'outside the unlock block').toBeNull();
     expect(
-      document.querySelector('.dock [role="alert"]')?.textContent,
-      'the locked guard says why nothing was sent',
-    ).toContain('the vault is locked');
+      alert !== null && helper !== undefined
+        ? (alert.compareDocumentPosition(helper) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        : false,
+      'the refusal precedes the helper line',
+    ).toBe(true);
 
     typeInto(password, 'typed-secret');
     sendLock(false);
@@ -610,6 +726,42 @@ describe('the locked vault batch card', () => {
     );
   });
 
+  it('carries the typed password when a lock frame locks an unlocked batch card', async () => {
+    mountDock(aBatchAsk(false));
+    await settled();
+    expect(button('Approve all 3')?.disabled, 'precondition: the unlocked batch approves').toBe(
+      false,
+    );
+
+    sendLock(true);
+    await settled();
+    for (const phrase of ['operation card', 'second phase', 'fresh id']) {
+      expect(drawn(), `the lock-frame batch card never says ${phrase}`).not.toContain(phrase);
+    }
+    const password = document.querySelector('.dock input[type="password"]');
+    if (!(password instanceof HTMLInputElement)) {
+      throw new Error('the lock frame drew no masked password field');
+    }
+    typeInto(password, 'typed-secret');
+    const approve = button('Approve all 3');
+    expect(approve?.disabled, 'the typed password makes the approve live').toBe(false);
+    approve?.click();
+    await settled();
+
+    expect(dispatched, 'the approval carries the unlock material from the lock frame').toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'batch-1',
+            answer: { decision: 'approve', master_password: 'typed-secret' },
+          },
+        },
+        SLOT,
+      ],
+    ]);
+  });
+
   it('leaves Enter on the batch list and its diffs inert under the device gesture', async () => {
     consumer.enrolmentIdIfMinted.mockReturnValue('device-1');
     consumer.releaseVaultMaterial.mockResolvedValue({
@@ -619,7 +771,7 @@ describe('the locked vault batch card', () => {
     mountDock(aBatchAsk(true));
     await settled();
     expect(
-      button('Unlock with this device'),
+      button('Unlock and approve with this device'),
       'precondition: the gesture is the primary action',
     ).not.toBeNull();
 

@@ -373,19 +373,19 @@
     },
   };
 
-  // A locked card cannot name the item or its field: naming either needs the
-  // keys. It still carries the id, and the update's masked diff rides the
-  // arguments rather than a read.
+  // Only an existing item's name needs the keys: a locked card draws the id
+  // in its place while the field, masked diff and destination stay key-free
+  // and drawn. The update's masked diff rides the arguments rather than a read.
   const vaultLocked = {
     kind: 'vault',
     request: {
       ...vaultAsk.request,
       id: 'vault-2',
       tool: 'vault__update',
-      summary: "change the login for 'bank'",
+      summary: "change password on 'cipher-id'",
       item_name: null,
       field: null,
-      masked_diff: 'password: ********',
+      masked_diff: 'password changed',
       needs_unlock: true,
     },
   };

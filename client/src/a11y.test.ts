@@ -312,18 +312,26 @@ describe('axe over the rendered pages', () => {
     expect(await idsOf(draw(record({ pending_asks: [vaultAsk()] }))), 'a held vault call').toEqual(
       [],
     );
-    expect(
-      await idsOf(draw(record({ pending_asks: [vaultAsk({ needs_unlock: true })] }))),
-      'a locked vault call with its masked fields',
-    ).toEqual([]);
+    const lockedSingle = draw(record({ pending_asks: [vaultAsk({ needs_unlock: true })] }));
+    expect(await idsOf(lockedSingle), 'a locked vault call with its masked fields').toEqual([]);
+    expect(lockedSingle, 'the locked single card draws no item line').not.toContain('item:');
+    expect(lockedSingle, 'nor any decrypted item name').not.toContain('bank');
+    expect(lockedSingle, 'only the id the core named').toContain('id: cipher-id');
     expect(
       await idsOf(draw(record({ pending_asks: [vaultBatchAsk()] }))),
       'a held vault batch',
     ).toEqual([]);
+    const lockedBatch = draw(record({ pending_asks: [vaultBatchAsk({ needs_unlock: true })] }));
+    expect(await idsOf(lockedBatch), 'a locked vault batch with its unlock fields').toEqual([]);
+    expect(lockedBatch, 'the locked batch names the caller-supplied folder-create name').toContain(
+      'item: Finance',
+    );
     expect(
-      await idsOf(draw(record({ pending_asks: [vaultBatchAsk({ needs_unlock: true })] }))),
-      'a locked vault batch with its unlock fields',
-    ).toEqual([]);
+      lockedBatch.replaceAll('cipher-bank', ''),
+      'nor any decrypted item name beyond its cipher id',
+    ).not.toContain('bank');
+    expect(lockedBatch, 'nor the other decrypted names').not.toContain('old forum');
+    expect(lockedBatch, 'and names the ids the core sent').toContain('id: cipher-bank');
     expect(
       await idsOf(draw(record({ pending_asks: [vaultBatchAsk({ actions: [] })] }))),
       'a vault batch whose actions did not narrow',

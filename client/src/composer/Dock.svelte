@@ -1044,11 +1044,20 @@
   const vaultNeedsUnlock = $derived(
     vaultAsk !== null && (vaultAsk.request.needsUnlock || vaultLocked),
   );
+  /** Whether the held single card draws a masked diff, which is a Tab stop. */
+  const vaultSingleDiff = $derived(
+    vaultAsk !== null && vaultAsk.kind === 'vault' && vaultAsk.request.maskedDiff !== null,
+  );
   /** Whether the held batch's actions did not narrow to a readable list: a
    *  missing or malformed `actions` leaves the card with nothing to approve. */
   const vaultBatchEmpty = $derived(
     vaultAsk !== null && vaultAsk.kind === 'vault_batch' && vaultAsk.request.actions.length === 0,
   );
+  /** Whether the unlock block draws the refusal inline: the block holds the
+   *  control the refusal came from, so a locked card's refusal sits under it
+   *  and before the helper line. An empty batch draws no unlock block, so its
+   *  refusal keeps the standalone line under the card. */
+  const vaultRefusalInline = $derived(vaultNeedsUnlock && !vaultBatchEmpty);
   /** Whether the card's primary action is the platform gesture. */
   const vaultBiometric = $derived(
     vaultNeedsUnlock &&
@@ -1842,15 +1851,16 @@
   {/snippet}
 
   <!-- The unlock block both vault cards wear: the biometric gesture where the
-       device offers one (its own approve, which unlocks only), else the
-       master-password field plus the optional 2FA field. -->
+       device offers one (which unlocks and approves), else the master-password
+       field plus the optional 2FA field. A locked card's refusal draws inside
+       the block, under the control it came from and before the helper line. -->
   {#snippet vaultUnlock()}
-    {#if vaultBiometric}
-      <!-- The gesture leads and the password is one click beneath it: a
-           broken sensor is a working path away, never a dead end. A
-           refused gesture leaves the card standing, says why in the
-           platform's own words, and never settles the call. -->
-      <div class="unlock">
+    <div class="unlock">
+      {#if vaultBiometric}
+        <!-- The gesture leads and the password is one click beneath it: a
+             broken sensor is a working path away, never a dead end. A
+             refused gesture leaves the card standing, says why in the
+             platform's own words, and never settles the call. -->
         <button
           class="btn p bio"
           bind:this={vaultBiometricButton}
@@ -1862,13 +1872,11 @@
           {#if releasing}
             waiting for {gate?.biometric ? 'this device' : 'the device password'}…
           {:else}
-            Unlock with {gate?.biometric ? 'this device' : 'the device password'}
+            Unlock and approve with {gate?.biometric ? 'this device' : 'the device password'}
           {/if}
         </button>
         <button class="btn link" onclick={useVaultPassword}> use the Vaultwarden password </button>
-      </div>
-    {:else}
-      <div class="unlock">
+      {:else}
         <Field
           editor="dock"
           class="fld"
@@ -1897,8 +1905,14 @@
             onUnlockKey(event);
           }}
         />
-      </div>
-    {/if}
+      {/if}
+      {#if vaultRefusal !== null && vaultRefusalInline}
+        <!-- Why the last press on a locked card did not send, or why the
+             gesture refused: the platform's own words under the control
+             that produced them. -->
+        <p class="desc why" role="alert">{vaultRefusal}</p>
+      {/if}
+    </div>
   {/snippet}
 
   {#snippet previewRegion(label: string, text: string, source: boolean)}
@@ -2112,7 +2126,7 @@
           "Open terminal raises the seat's terminal, exactly as it stands; take control there to type. The session waits, with no timeout, for your answer, and cannot read or write the terminal while it does."}
       </div>
     {:else if ask.kind === 'vault'}
-      <div class="d-head">
+      <div class="d-head vault-head">
         <span class="tag warn">&#9888; needs you</span>
         <span class="q mono">vault &middot; {ask.request.tool}</span>
         {@render foldButton()}
@@ -2149,12 +2163,12 @@
       {/if}
       {#if vaultNeedsUnlock}
         {@render vaultUnlock()}
+        <div class="desc">Unlocking approves and runs this call.</div>
       {/if}
-      {#if vaultRefusal !== null}
-        <!-- Why the last press did not send: the locked card's guard, a
-             gesture that refused, or an answer the socket would not carry.
-             Drawn for every vault card, because a refusal that only an
-             unlock card can show is invisible on an ordinary approve. -->
+      {#if vaultRefusal !== null && !vaultRefusalInline}
+        <!-- Why the last press did not send: an answer the socket would not
+             carry, or a crossing that timed out. A locked card's refusal
+             draws inside its unlock block instead. -->
         <p class="desc why" role="alert">{vaultRefusal}</p>
       {/if}
     {:else if ask.kind === 'vault_batch'}
@@ -2236,14 +2250,11 @@
           the result names each item applied or failed.
         </div>
         {#if vaultNeedsUnlock}
-          <div class="desc">
-            Approving unlocks the shared session first; the batch card returns under a fresh id
-            whose rows gain the decrypted item names and summaries, and its own approval runs them.
-          </div>
           {@render vaultUnlock()}
+          <div class="desc">Unlocking approves and runs every action, in this order.</div>
         {/if}
       {/if}
-      {#if vaultRefusal !== null}
+      {#if vaultRefusal !== null && !vaultRefusalInline}
         <p class="desc why" role="alert">{vaultRefusal}</p>
       {/if}
     {:else}
@@ -2549,7 +2560,7 @@
                  refuses. -->
             {#if vaultTimedOut === null || vaultTimedOut === 'approve'}
               <span
-                ><kbd>Enter</kbd> unlocks with {gate?.biometric
+                ><kbd>Enter</kbd> unlocks and approves with {gate?.biometric
                   ? 'this device'
                   : 'the device password'}</span
               >
@@ -2557,7 +2568,12 @@
             {#if ask.kind === 'vault_batch'}
               <span><kbd>Tab</kbd> through the list, its diffs and the verbs</span>
             {:else}
-              <span><kbd>Tab</kbd> to the password, the send-back or the decline</span>
+              <span
+                ><kbd>Tab</kbd>
+                {vaultSingleDiff
+                  ? 'through the diff, the password, the send-back or the decline'
+                  : 'to the password, the send-back or the decline'}</span
+              >
             {/if}
           {:else if ask.kind === 'vault_batch'}
             {#if vaultNeedsUnlock}
@@ -2567,7 +2583,19 @@
             {/if}
             <span><kbd>Enter</kbd> activates</span>
           {:else}
-            <span><kbd>Tab</kbd> between the fields and the card's verbs</span>
+            {#if vaultNeedsUnlock}
+              <span
+                ><kbd>Tab</kbd>
+                {vaultSingleDiff
+                  ? 'through the diff, the fields and the verbs'
+                  : "between the fields and the card's verbs"}</span
+              >
+            {:else}
+              <span
+                ><kbd>Tab</kbd>
+                {vaultSingleDiff ? 'through the diff and the verbs' : 'between the verbs'}</span
+              >
+            {/if}
             <span><kbd>Enter</kbd> activates</span>
           {/if}
         {:else}
