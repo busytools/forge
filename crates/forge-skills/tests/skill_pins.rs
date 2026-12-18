@@ -2096,6 +2096,45 @@ fn shared_office_files_are_identical_across_office_skills() {
     }
 }
 
+/// **The document validators parse OOXML without external entities and the
+/// office skills require an lxml that does not resolve them by default.**
+#[test]
+fn document_validators_disable_external_entities_and_require_lxml_5() {
+    for name in ["forge-docx", "forge-pptx", "forge-xlsx"] {
+        let base = skill_file(name, "scripts/office/validators/base.py")
+            .expect("the shared base validator ships");
+        assert!(
+            base.contains("resolve_entities=False"),
+            "{name} base validator parses XML with external entities enabled"
+        );
+        assert!(
+            base.contains("no_network=True"),
+            "{name} base validator parses XML with network access enabled"
+        );
+    }
+    for (name, file) in [
+        ("forge-docx", "scripts/office/validators/docx.py"),
+        ("forge-pptx", "scripts/office/validators/pptx.py"),
+    ] {
+        let text = skill_file(name, file).expect("the shared validator ships");
+        assert!(
+            !text.contains("lxml.etree.parse("),
+            "{name}/{file} parses XML with the default parser"
+        );
+        assert!(
+            !text.contains("lxml.etree.fromstring("),
+            "{name}/{file} parses XML bytes with the default parser"
+        );
+    }
+    for name in ["forge-docx", "forge-pptx"] {
+        let text = skill_file(name, "SKILL.md").expect("the office skill ships");
+        assert!(
+            text.contains("`lxml` 5.0 or newer"),
+            "{name}/SKILL.md does not require lxml 5.0 or newer"
+        );
+    }
+}
+
 /// **The D3 cross-links name the motion, UI-quality and research neighbours
 /// beside the skills that own the work.**
 #[test]
