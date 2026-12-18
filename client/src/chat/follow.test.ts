@@ -359,6 +359,22 @@ function stub() {
         },
       });
     },
+    /**
+     * The shell's handoff record for another occupant, carrying its own page:
+     * the swap the page missed, landing in one message.
+     */
+    handoff(occupant: string, turns: unknown[], cursor: string | null = null): void {
+      send({
+        kind: 'snapshot',
+        subject: { session: ORCHESTRATOR },
+        ask: 0,
+        provenance: { kind: 'handoff' },
+        data: {
+          header: { session_id: occupant },
+          conversation: { turns, cursor, compaction_count: 0 },
+        },
+      });
+    },
     /** The seat changes occupant under the column, the way `/new` lands. */
     replaced(to = 'new-occupant'): void {
       send({
@@ -7390,6 +7406,78 @@ describe('the remembered row heights and the resized viewport', () => {
     expect(document.activeElement, 'the activated circle hands focus to the conversation').toBe(
       conv,
     );
+  });
+
+  it('hands focus to the zero-row hold box when a zero-row update unmounts the focused circle', async () => {
+    const server = stub();
+    await parkedWith(server, 's1');
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (circle === null) throw new Error('the parked reader drew no follow circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'the circle holds focus').toBe(circle);
+
+    // The successor occupant's handoff record carries one turn that folds to
+    // no rows: the list and its button unmount in the same landing, and
+    // focus returns to the hold box.
+    server.handoff('s2', [
+      {
+        key: 't-zero',
+        messages: [
+          {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 't-in',
+            tool_use_id: 'call-inner',
+            status: 'completed',
+            output_file: '',
+            summary: 'done',
+            uuid: 'n-zero',
+            session_id: 's',
+            parent_tool_use_id: 'call-dispatch',
+          },
+        ],
+      },
+    ]);
+    await settle();
+    const hold = document.querySelector<HTMLElement>('.conv');
+    if (hold === null) throw new Error('the zero-row branch drew no conversation box');
+    expect(
+      document.querySelector('button.follow'),
+      'the zero-row branch draws no circle',
+    ).toBeNull();
+    expect(hold.tabIndex, 'the hold box is a programmatic focus target').toBe(-1);
+    expect(
+      document.activeElement,
+      'unmounting the focused circle hands focus to the hold box',
+    ).toBe(hold);
+
+    // The focus flag is cleared: when rows return and the room later drops,
+    // the old focus must not pull focus back from a control the reader chose.
+    server.page([spoken('t1'), spoken('t2')]);
+    await settle();
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the reader focused another control').toBe(input);
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the list re-mounted no scroller');
+    const box = document.createElement('div');
+    box.className = 'conv-body';
+    conv.parentNode?.insertBefore(box, conv);
+    box.appendChild(conv);
+    try {
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 62 });
+      resized();
+      flushSync();
+      expect(document.querySelector('button.follow'), 'the short room hides the circle').toBeNull();
+      expect(document.activeElement, 'a hidden circle does not steal focus').toBe(input);
+    } finally {
+      input.remove();
+      document.body.appendChild(conv);
+      box.remove();
+    }
   });
 
   it('clamps the follow circle against the room below status lines, not the whole box', async () => {

@@ -965,17 +965,46 @@
   const followHidden = $derived(
     boxHeight !== null && boxHeight > 0 && roomHeight !== null && roomHeight < 63,
   );
-  /** Whether the follow button holds keyboard focus, so hiding it (the room
-   * dropping below its minimum, or the button's own activation unmounting it)
-   * can hand focus back to the conversation instead of dropping it on the
-   * document body. */
+  /** Whether the follow button is drawn: parked, with room for it, over a
+   * list that draws items. The zero-row hold branch has no list and no
+   * button, so this covers that unmount as well as the short room and the
+   * reader's own activation. */
+  const followShown = $derived(parked && !followHidden && rows.length > 0);
+  /** The non-list conversation box, a programmatic focus target (tabindex
+   * -1, not a Tab stop): where focus returns when the list and its scroller
+   * have unmounted. */
+  let holdBox = $state<HTMLElement | null>(null);
+  function holdBoxAttach(node: HTMLElement): () => void {
+    node.tabIndex = -1;
+    holdBox = node;
+    return () => {
+      if (holdBox === node) holdBox = null;
+    };
+  }
+  /** Whether the follow button holds keyboard focus, so hiding or unmounting
+   * it (the room dropping below its minimum, the button's own activation, or
+   * a zero-row update replacing the list branch) can hand focus back to the
+   * conversation instead of dropping it on the document body. */
   let followFocused = $state(false);
+  /** A focus handback owed to the conversation when its target is ready: the
+   * replacing branch's box attaches either side of this component's effects,
+   * so the handback waits for whichever box that branch has. */
+  let handback = $state(false);
   $effect(() => {
     if (!followFocused) return;
-    if (followHidden || !parked) {
+    if (!followShown) {
       followFocused = false;
-      viewport?.focus();
+      handback = true;
     }
+  });
+  $effect(() => {
+    if (!handback) return;
+    // The list branch owns the scroller; a branch without a list owns its
+    // hold box.
+    const target = rows.length > 0 ? viewport : holdBox;
+    if (target === null) return;
+    handback = false;
+    target.focus();
   });
 
   /** Stop the glide in flight, if any, without touching where it reached. */
@@ -3999,7 +4028,7 @@
   <!-- Each state below is the column in that state, so each carries the
        column's own rules: without them the copy is the one thing on the page
        drawn at no padding and no gutter, while the list beside it is not. -->
-  <div class="conv">
+  <div class="conv" {@attach holdBoxAttach}>
     <!-- **Every narrative hold is the composer band's**, one draw with only
          the text changing: a seat coming up says so there, on either side of
          the roster noticing (a spawn the core is running, or the
@@ -4019,7 +4048,7 @@
        to the ask rather than to the conversation - replacing the list would
        take the reader's own history away and unmount the thing whose scroll
        asks again. -->
-  <div class="conv">
+  <div class="conv" {@attach holdBoxAttach}>
     <p class="hold off">This forge would not answer for this conversation: {held.refused}</p>
   </div>
 {:else if !held.loaded}
@@ -4027,9 +4056,9 @@
        wait** - every narrative state speaks there - so the column draws no
        line of its own. A send still on its way draws in the pile above the
        box, which is the one home it has until the core answers. -->
-  <div class="conv"></div>
+  <div class="conv" {@attach holdBoxAttach}></div>
 {:else if rows.length === 0}
-  <div class="conv">
+  <div class="conv" {@attach holdBoxAttach}>
     {#if held.refused !== null}
       <!-- A refusal over a held conversation whose turns draw no rows: the
            server's words still draw, as they do above a list. -->
@@ -4140,7 +4169,7 @@
        a reader parked with the follow still on has no other door, and the
        click is the whole way back - at the foot and following again, in one
        move. -->
-  {#if parked && !followHidden}
+  {#if followShown}
     <button
       class="follow"
       type="button"
@@ -4151,7 +4180,10 @@
             badge === 1 ? 'turn' : 'turns'
           }`}
       style={followLift}
-      onfocus={() => (followFocused = true)}
+      onfocus={() => {
+        handback = false;
+        followFocused = true;
+      }}
       onblur={() => (followFocused = false)}
       onclick={() => {
         // The press is a jump, so the finish the column was gliding to is not
