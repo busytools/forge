@@ -146,7 +146,7 @@
   <div class="legend">
     <span>sources: <span style="color:var(--text)">you</span> &#183; <span style="color:var(--warn)">cron</span> &#183; <span style="color:var(--teal)">gotify</span> &#183; <span style="color:var(--ok)">slack</span> &#183; <span style="color:var(--blue)">peer</span> &#183; <span style="color:var(--muted)">board</span> &#183; <span style="color:var(--violet)">forge</span></span>
     <span>states: <span style="color:var(--warn)">sending</span> &#183; queued &#183; <span style="color:var(--warn)">no word yet</span></span>
-    <span>one 16px arc per queued prompt; capped at half the conversation box, card list scrolls inside</span>
+    <span>one 16px arc per queued prompt; capped at half the conversation box, the pile body scrolls cards and ending lines inside</span>
     <span>words only on the face; arcs are clean</span>
   </div>
 
@@ -267,7 +267,7 @@ const tiles = {
     { cap: 'Twelve queued', items: many(12),
       note: 'face + eleven 16px arcs: every queued prompt keeps a strip of its own' },
     { cap: 'Forty queued', items: many(40), bounded: true,
-      note: 'capped at half the conversation box in the app, with the card list scrolling inside under the pinned queued header; drawn here at a fixed 240px drawing cap so the scroll and the face card at the list\'s foot are visible. Every waiting prompt stays reachable in the list' },
+      note: 'capped at half the conversation box in the app, with the pile body scrolling the card list and any ending lines under the pinned queued header; drawn here at a fixed 240px drawing cap so the scroll and the face card at the list\'s foot are visible. Every waiting prompt stays reachable in the list' },
     { cap: 'A very long prompt', items: [{src:'you', text:'fix the flaky retry test before the gate, then re-run the whole suite, then open the PR against main and watch CI to green'}],
       note: 'the words truncate at the card width; the full text is in the chat once delivered' },
     { cap: 'A press the core has not answered - <b>sending</b>',
