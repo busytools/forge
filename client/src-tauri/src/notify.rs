@@ -14,6 +14,8 @@
 //! which is why they post a job here rather than calling the plugin.
 
 use std::sync::OnceLock;
+#[cfg(mobile)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use forge_primitives::SessionSlot;
@@ -21,7 +23,109 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter as _, Manager as _};
 use tauri_plugin_notification::{ActionPerformed, NotificationExt, PermissionState};
 
-use crate::asks::{AskKind, WaitNotice};
+/// Whether the app is in front, as the platform reports it.
+///
+/// **`window.is_focused()` is not that on Android**: tao's window answers
+/// false there unconditionally, so the rule's "the seat on screen is not
+/// news while it is looked at" could never hold on the phone. The app's own
+/// resume and suspend events are the truth this side has.
+#[cfg(mobile)]
+static FOREGROUND: AtomicBool = AtomicBool::new(true);
+
+/// Note whether the app came to the front or went behind.
+#[cfg(mobile)]
+pub(crate) fn set_foreground(foreground: bool) {
+    FOREGROUND.store(foreground, Ordering::Relaxed);
+}
+
+/// Whether the app is in front, on a platform whose window cannot say.
+#[cfg(target_os = "android")]
+pub(crate) fn foreground() -> bool {
+    FOREGROUND.load(Ordering::Relaxed)
+}
+
+/// The kind of ask a roster row reports, on the wire's own names.
+///
+/// **One variant per wire kind**: a kind this build cannot name is a row it
+/// cannot announce, so the set has to move with the server's
+/// `PendingInteractionKind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskKind {
+    Question,
+    Permission,
+    SlackDraft,
+    BrowserHandOff,
+    TerminalHandOff,
+    DocumentHandOff,
+    SettingsWrite,
+    Vault,
+}
+
+impl AskKind {
+    /// The ask in the OS notification's own words.
+    pub fn body(self) -> &'static str {
+        match self {
+            Self::Question => "a question is waiting",
+            Self::Permission => "a permission prompt is waiting",
+            Self::SlackDraft => "a Slack draft is waiting",
+            Self::BrowserHandOff => "the browser hand-off is waiting",
+            Self::TerminalHandOff => "a terminal hand-off is waiting",
+            Self::DocumentHandOff => "a document hand-off is waiting",
+            Self::SettingsWrite => "a settings write is waiting",
+            Self::Vault => "a vault call is waiting",
+        }
+    }
+}
+
+/// One decision wait that is news, as the shell raises it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitNotice {
+    /// The seat that raised it.
+    pub slot: SessionSlot,
+    /// The task's id, which with `at` is the wait's identity.
+    pub task: String,
+    /// The ask's own words, verbatim.
+    pub words: String,
+    /// The other raises the same read carries for this seat.
+    pub more: usize,
+}
+
+/// One notification the page asks the shell to deliver.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NoticePayload {
+    Ask { ask: AskKind },
+    Wait { words: String, more: usize },
+}
+
+impl NoticePayload {
+    fn into_notice(self) -> Notice {
+        match self {
+            Self::Ask { ask } => Notice::Ask(ask),
+            Self::Wait { words, more } => Notice::Wait { words, more },
+        }
+    }
+}
+
+/// Deliver one notification the page asked for.
+///
+/// **Sync on purpose**: the body only enqueues; the plugin work is the
+/// notification thread's.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "tauri's IPC macro hands every command argument by value; a reference is not a \
+              CommandArg"
+)]
+pub fn client_notify(
+    app: AppHandle,
+    seat: SessionSlot,
+    notice: NoticePayload,
+) -> Result<(), String> {
+    enqueue(&app, seat, notice.into_notice());
+    Ok(())
+}
 
 /// The channel Android delivers these on.
 const CHANNEL: &str = "asks";
@@ -143,7 +247,7 @@ fn step(state: PermissionState, refused: bool, looking: bool) -> Step {
 fn looking() -> bool {
     #[cfg(target_os = "android")]
     {
-        crate::asks::foreground()
+        foreground()
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -421,15 +525,26 @@ pub fn init(app: &AppHandle) {
     let _ = jobs(app);
 }
 
+/// Hand one notice to the notification thread, starting it on first use.
+fn enqueue(app: &AppHandle, seat: SessionSlot, notice: Notice) {
+    enqueue_on(jobs(app), seat, notice);
+}
+
+/// The one queueing path both the page's command and the shell's own raise
+/// take, split out so a test can read the job without starting the worker.
+fn enqueue_on(jobs: &mpsc::Sender<Job>, seat: SessionSlot, notice: Notice) {
+    let _ = jobs.send(Job::Raise(seat, notice));
+}
+
 /// Raise one ask's notification on the seat it belongs to.
 pub(crate) fn raise(app: &AppHandle, seat: &SessionSlot, kind: AskKind) {
-    let _ = jobs(app).send(Job::Raise(seat.clone(), Notice::Ask(kind)));
+    enqueue(app, seat.clone(), Notice::Ask(kind));
 }
 
 /// Raise one decision wait's notification on the seat that raised it.
 pub(crate) fn raise_wait(app: &AppHandle, notice: &WaitNotice) {
     let held = Notice::Wait { words: notice.words.clone(), more: notice.more };
-    let _ = jobs(app).send(Job::Raise(notice.slot.clone(), held));
+    enqueue(app, notice.slot.clone(), held);
 }
 
 /// The person's attention moved: a held ask may be shown now.
@@ -676,6 +791,63 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "actionId": "tap" }))
                 .expect("an action with no notification is still an action");
         assert_eq!(seat_of(&action), None);
+    }
+
+    /// **The command's payload becomes the same job the bridge raised**:
+    /// `client_notify` and `raise`/`raise_wait` share one queueing path, and
+    /// the page's wire words deserialize to the same `Notice`.
+    #[test]
+    fn a_client_notify_command_enqueues_the_same_job_a_bridge_raise_did() {
+        fn raise_of(rx: &mpsc::Receiver<Job>) -> (SessionSlot, Notice) {
+            match rx.recv().expect("a job is queued") {
+                Job::Raise(seat, notice) => (seat, notice),
+                #[cfg(target_os = "android")]
+                Job::Tap(_) => panic!("a notification payload must enqueue a raise"),
+                Job::Review => panic!("a notification payload must enqueue a raise"),
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let ask: NoticePayload =
+            serde_json::from_value(serde_json::json!({ "kind": "ask", "ask": "browser_hand_off" }))
+                .expect("the page's ask payload parses");
+        enqueue_on(&tx, orchestrator(), ask.into_notice());
+        let (seat, notice) = raise_of(&rx);
+        assert_eq!(seat, orchestrator());
+        assert_eq!(notice, Notice::Ask(AskKind::BrowserHandOff));
+
+        let (tx, rx) = mpsc::channel();
+        let wait: NoticePayload = serde_json::from_value(serde_json::json!({
+            "kind": "wait",
+            "words": "sign this off",
+            "more": 2,
+        }))
+        .expect("the page's wait payload parses");
+        enqueue_on(&tx, orchestrator(), wait.into_notice());
+        let (seat, notice) = raise_of(&rx);
+        assert_eq!(seat, orchestrator());
+        assert_eq!(notice, Notice::Wait { words: "sign this off".to_owned(), more: 2 });
+    }
+
+    /// **Every ask kind crosses on its wire spelling**: a renamed variant or
+    /// missing `snake_case` leaves the page's payload unreadable.
+    #[test]
+    fn every_ask_kind_deserializes_from_its_wire_spelling() {
+        let cases = [
+            ("question", AskKind::Question),
+            ("permission", AskKind::Permission),
+            ("slack_draft", AskKind::SlackDraft),
+            ("browser_hand_off", AskKind::BrowserHandOff),
+            ("terminal_hand_off", AskKind::TerminalHandOff),
+            ("document_hand_off", AskKind::DocumentHandOff),
+            ("settings_write", AskKind::SettingsWrite),
+            ("vault", AskKind::Vault),
+        ];
+        for (spelling, kind) in cases {
+            let parsed: AskKind =
+                serde_json::from_value(serde_json::json!(spelling)).expect("a wire spelling");
+            assert_eq!(parsed, kind, "{spelling}");
+        }
     }
 
     /// The title names the seat the way a page title does: an orchestrator is

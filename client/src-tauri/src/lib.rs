@@ -51,6 +51,7 @@ mod look;
 pub mod mic;
 #[cfg(target_os = "android")]
 pub mod micstate;
+mod native;
 pub mod notify;
 pub mod perf;
 pub mod records;
@@ -160,8 +161,13 @@ mod commands {
         let bridge = Bridge::new_fenced(Some(app.clone()), events);
         let fence = bridge.epoch_fence();
         app.manage(Arc::clone(&bridge));
-        let mic = Arc::new(crate::mic::Mic::default());
+        let waking = app.clone();
+        let sink = Arc::new(move |bytes: Vec<u8>| {
+            let _ = waking.emit("client://mic", bytes);
+        });
+        let mic = Arc::new(crate::mic::Mic::new(sink));
         app.manage(Arc::clone(&mic));
+        app.manage(Arc::new(crate::native::Picker::new()));
         // **The hold follows the screen**, which only the shell can see: a
         // locked screen delivers no audio, so the capture is let go there and
         // the page takes it up again on this wake.
@@ -441,13 +447,11 @@ mod commands {
     /// one reading of both.
     #[tauri::command]
     pub async fn client_mic_hold(
-        bridge: tauri::State<'_, Arc<Bridge>>,
         mic: tauri::State<'_, Arc<crate::mic::Mic>>,
         device: Option<String>,
         page: String,
         hidden: bool,
     ) -> Result<Value, String> {
-        let bridge = Arc::clone(bridge.inner());
         let mic = Arc::clone(mic.inner());
         let logged = device.clone();
         let answered = crate::mic::guarded("the hold", logged, move || {
@@ -455,7 +459,7 @@ mod commands {
             // hold are one reading: a hold can never land between the page
             // hiding and the shell learning it.
             mic.set_hidden(hidden);
-            mic.hold(&bridge, device, &page)
+            mic.hold(device, &page)
                 .map(|held| held.map_or(Value::Null, |held| crate::mic::device_json(&held)))
         })
         .await?;
@@ -506,15 +510,13 @@ mod commands {
     /// the page waiting with nothing drawn.
     #[tauri::command]
     pub async fn client_mic_start(
-        bridge: tauri::State<'_, Arc<Bridge>>,
         mic: tauri::State<'_, Arc<crate::mic::Mic>>,
         device: Option<String>,
         page: String,
         take: String,
     ) -> Result<Value, String> {
-        let bridge = Arc::clone(bridge.inner());
         let mic = Arc::clone(mic.inner());
-        mic.start_within(&bridge, device, &page, &take, crate::mic::OPEN_LIMIT)
+        mic.start_within(device, &page, &take, crate::mic::OPEN_LIMIT)
             .await
             .map(|held| crate::mic::device_json(&held))
     }
@@ -924,7 +926,10 @@ pub fn run() -> u8 {
             share::client_share_take,
             share::client_share_ready,
             share::client_share_ack,
-            share::client_share_upload,
+            notify::client_notify,
+            native::client_pick_files,
+            native::client_save_download,
+            native::client_share_read,
             perf::client_perf
         ]);
     // iOS lands here too, and it registers nothing: the update commands are
@@ -1003,7 +1008,10 @@ pub fn run() -> u8 {
             share::client_share_take,
             share::client_share_ready,
             share::client_share_ack,
-            share::client_share_upload,
+            notify::client_notify,
+            native::client_pick_files,
+            native::client_save_download,
+            native::client_share_read,
             perf::client_perf
         ]);
 
@@ -1064,7 +1072,7 @@ pub fn run() -> u8 {
         if let tauri::RunEvent::WindowEvent { event, .. } = &event {
             if let Some(foreground) = attention(event) {
                 #[cfg(mobile)]
-                crate::asks::set_foreground(foreground);
+                crate::notify::set_foreground(foreground);
                 review_asks(handle, foreground);
             }
             // **A mobile resume is the person coming back**, and the page

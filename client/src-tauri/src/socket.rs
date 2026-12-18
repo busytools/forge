@@ -3075,6 +3075,11 @@ pub(crate) mod tests {
         /// Every binary frame a connection sent, in order: the share
         /// upload's chunks are binary, and a stub that dropped them could not
         /// tell a driver that sent none from one that sent the wrong bytes.
+        #[expect(
+            dead_code,
+            reason = "the shell's share upload driver moved to the page; the stub still \
+                      records binary frames until the shell transport is deleted"
+        )]
         pub(crate) binary: mpsc::UnboundedReceiver<Vec<u8>>,
         pub(crate) say: tokio::sync::broadcast::Sender<Value>,
         pub(crate) kill: tokio::sync::broadcast::Sender<()>,

@@ -15,65 +15,11 @@
 //! person looks away; and an answer that shrinks a batch is not news.
 
 use std::collections::{HashMap, HashSet};
-#[cfg(mobile)]
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use forge_primitives::SessionSlot;
 use serde_json::Value;
 
-/// Whether the app is in front, as the platform reports it.
-///
-/// **`window.is_focused()` is not that on Android**: tao's window answers
-/// false there unconditionally, so the rule's "the seat on screen is not
-/// news while it is looked at" could never hold on the phone. The app's own
-/// resume and suspend events are the truth this side has.
-#[cfg(mobile)]
-static FOREGROUND: AtomicBool = AtomicBool::new(true);
-
-/// Note whether the app came to the front or went behind.
-#[cfg(mobile)]
-pub(crate) fn set_foreground(foreground: bool) {
-    FOREGROUND.store(foreground, Ordering::Relaxed);
-}
-
-/// Whether the app is in front, on a platform whose window cannot say.
-#[cfg(target_os = "android")]
-pub(crate) fn foreground() -> bool {
-    FOREGROUND.load(Ordering::Relaxed)
-}
-
-/// The kind of ask a roster row reports, on the wire's own names.
-///
-/// **One variant per wire kind**: a kind this build cannot name is a row it
-/// cannot announce, so the set has to move with the server's
-/// `PendingInteractionKind`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AskKind {
-    Question,
-    Permission,
-    SlackDraft,
-    BrowserHandOff,
-    TerminalHandOff,
-    DocumentHandOff,
-    SettingsWrite,
-    Vault,
-}
-
-impl AskKind {
-    /// The ask in the OS notification's own words.
-    pub fn body(self) -> &'static str {
-        match self {
-            Self::Question => "a question is waiting",
-            Self::Permission => "a permission prompt is waiting",
-            Self::SlackDraft => "a Slack draft is waiting",
-            Self::BrowserHandOff => "the browser hand-off is waiting",
-            Self::TerminalHandOff => "a terminal hand-off is waiting",
-            Self::DocumentHandOff => "a document hand-off is waiting",
-            Self::SettingsWrite => "a settings write is waiting",
-            Self::Vault => "a vault call is waiting",
-        }
-    }
-}
+use crate::notify::{AskKind, WaitNotice};
 
 /// One seat's ask, as `AgentWire` writes it.
 struct Asked {
@@ -115,19 +61,6 @@ fn asked_of(row: &Value) -> Result<Option<Asked>, String> {
     };
     let seq = row.get("pending_seq").and_then(Value::as_u64).unwrap_or(0);
     Ok(Some(Asked { slot, kind, seq }))
-}
-
-/// One decision wait that is news, as the shell raises it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WaitNotice {
-    /// The seat that raised it.
-    pub slot: SessionSlot,
-    /// The task's id, which with `at` is the wait's identity.
-    pub task: String,
-    /// The ask's own words, verbatim.
-    pub words: String,
-    /// The other raises the same read carries for this seat.
-    pub more: usize,
 }
 
 /// What has been announced, and whether a roster read has seeded it.

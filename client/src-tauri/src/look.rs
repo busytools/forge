@@ -132,22 +132,21 @@ fn answer(app: &tauri::AppHandle, request: &Value) -> Value {
         }
         "pick" => {
             let id = request["id"].as_u64().unwrap_or(0);
-            let paths: Vec<std::path::PathBuf> = request["paths"]
+            let paths: Vec<tauri_plugin_fs::FilePath> = request["paths"]
                 .as_array()
                 .map(|paths| {
-                    paths.iter().filter_map(Value::as_str).map(std::path::PathBuf::from).collect()
+                    paths
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(std::path::PathBuf::from)
+                        .map(tauri_plugin_fs::FilePath::Path)
+                        .collect()
                 })
                 .unwrap_or_default();
-            let Some(bridge) = app.try_state::<std::sync::Arc<crate::bridge::Bridge>>() else {
-                return json!({ "error": "the bridge is not up" });
-            };
-            let bridge = std::sync::Arc::clone(&bridge);
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let paths = paths.into_iter().map(tauri_plugin_fs::FilePath::Path).collect();
-                bridge.answer_paths(&app, id, paths).await;
-            });
-            json!({ "ok": true })
+            match crate::native::resolve_picker(app, id, paths) {
+                Ok(()) => json!({ "ok": true }),
+                Err(why) => json!({ "error": why }),
+            }
         }
         // **A real click through the app's own event queue**, at a point in
         // the browser surface's own coordinates: the overlay's mouse handlers

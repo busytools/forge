@@ -651,9 +651,9 @@ fn shell_answer_fresh(state: &State, key: &str, wire: &WireAsk, data: &Value) ->
 /// **A seam for the tests, not a second delivery**: the shipping type is
 /// `PlatformAlerts`, which hands each notice to the notification thread.
 trait Alerts: Send + Sync {
-    fn raise(&self, seat: &SessionSlot, kind: crate::asks::AskKind);
+    fn raise(&self, seat: &SessionSlot, kind: crate::notify::AskKind);
     /// A decision wait on the board, announced once per raise.
-    fn raise_wait(&self, notice: &crate::asks::WaitNotice);
+    fn raise_wait(&self, notice: &crate::notify::WaitNotice);
 }
 
 /// The shell's delivery: one job per notice on the notification thread.
@@ -662,11 +662,11 @@ struct PlatformAlerts {
 }
 
 impl Alerts for PlatformAlerts {
-    fn raise(&self, seat: &SessionSlot, kind: crate::asks::AskKind) {
+    fn raise(&self, seat: &SessionSlot, kind: crate::notify::AskKind) {
         crate::notify::raise(&self.app, seat, kind);
     }
 
-    fn raise_wait(&self, notice: &crate::asks::WaitNotice) {
+    fn raise_wait(&self, notice: &crate::notify::WaitNotice) {
         crate::notify::raise_wait(&self.app, notice);
     }
 }
@@ -2022,7 +2022,7 @@ impl Bridge {
     /// it is the shown seat and the window has focus. Runs over the held
     /// home read, so a parked page's asking costs nothing. The caller raises
     /// what this answers, which is what lets a test see the trigger fire.
-    fn asks_moved(&self) -> Vec<(SessionSlot, crate::asks::AskKind)> {
+    fn asks_moved(&self) -> Vec<(SessionSlot, crate::notify::AskKind)> {
         let focused = self.looking();
         let mut state = self.lock();
         let State { records, announced, shown, .. } = &mut *state;
@@ -2037,7 +2037,7 @@ impl Bridge {
     ///
     /// **The rule is the page's** (`crate::asks`), as the asks' is, and it
     /// reads the fleet rows the same snapshot carries.
-    fn waits_moved(&self) -> Vec<crate::asks::WaitNotice> {
+    fn waits_moved(&self) -> Vec<crate::notify::WaitNotice> {
         let mut state = self.lock();
         let State { records, announced, .. } = &mut *state;
         records
@@ -2048,7 +2048,7 @@ impl Bridge {
     }
 
     /// Raise one roster read's notices where this bridge has a delivery.
-    fn raise(&self, notices: Vec<(SessionSlot, crate::asks::AskKind)>) {
+    fn raise(&self, notices: Vec<(SessionSlot, crate::notify::AskKind)>) {
         let Some(alerts) = self.alerts.as_ref() else { return };
         for (seat, kind) in notices {
             alerts.raise(&seat, kind);
@@ -2057,7 +2057,7 @@ impl Bridge {
 
     /// Raise one roster read's decision waits where this bridge has a
     /// delivery.
-    fn raise_waits(&self, notices: Vec<crate::asks::WaitNotice>) {
+    fn raise_waits(&self, notices: Vec<crate::notify::WaitNotice>) {
         let Some(alerts) = self.alerts.as_ref() else { return };
         for notice in notices {
             alerts.raise_wait(&notice);
@@ -4748,26 +4748,26 @@ mod tests {
     /// What a bridge's ask notices went to, so a test can see a trigger fire.
     #[derive(Default)]
     struct Recorded {
-        notices: Mutex<Vec<(SessionSlot, crate::asks::AskKind)>>,
-        waits: Mutex<Vec<crate::asks::WaitNotice>>,
+        notices: Mutex<Vec<(SessionSlot, crate::notify::AskKind)>>,
+        waits: Mutex<Vec<crate::notify::WaitNotice>>,
     }
 
     impl Recorded {
-        fn take(&self) -> Vec<(SessionSlot, crate::asks::AskKind)> {
+        fn take(&self) -> Vec<(SessionSlot, crate::notify::AskKind)> {
             self.notices.lock().unwrap_or_else(PoisonError::into_inner).clone()
         }
 
-        fn waits(&self) -> Vec<crate::asks::WaitNotice> {
+        fn waits(&self) -> Vec<crate::notify::WaitNotice> {
             self.waits.lock().unwrap_or_else(PoisonError::into_inner).clone()
         }
     }
 
     impl Alerts for Recorded {
-        fn raise(&self, seat: &SessionSlot, kind: crate::asks::AskKind) {
+        fn raise(&self, seat: &SessionSlot, kind: crate::notify::AskKind) {
             self.notices.lock().unwrap_or_else(PoisonError::into_inner).push((seat.clone(), kind));
         }
 
-        fn raise_wait(&self, notice: &crate::asks::WaitNotice) {
+        fn raise_wait(&self, notice: &crate::notify::WaitNotice) {
             self.waits.lock().unwrap_or_else(PoisonError::into_inner).push(notice.clone());
         }
     }
@@ -10722,7 +10722,7 @@ mod tests {
             recorded.take(),
             vec![(
                 SessionSlot::orchestrator("Busytools", "forge"),
-                crate::asks::AskKind::Permission
+                crate::notify::AskKind::Permission
             )],
             "the patch the shell forwarded moved the held roster, and the ask is raised",
         );
@@ -10884,7 +10884,7 @@ mod tests {
         .await;
         assert_eq!(
             recorded.waits(),
-            vec![crate::asks::WaitNotice {
+            vec![crate::notify::WaitNotice {
                 slot: SessionSlot::orchestrator("Busytools", "forge"),
                 task: "t1".to_owned(),
                 words: "sign this off".to_owned(),
@@ -10920,7 +10920,10 @@ mod tests {
         .await;
         assert_eq!(
             recorded.take(),
-            vec![(SessionSlot::thread("Busytools", "forge", "w1"), crate::asks::AskKind::Question)],
+            vec![(
+                SessionSlot::thread("Busytools", "forge", "w1"),
+                crate::notify::AskKind::Question
+            )],
             "the new ask is the one raised",
         );
     }
@@ -10978,7 +10981,7 @@ mod tests {
         .await;
         assert_eq!(
             recorded.waits(),
-            vec![crate::asks::WaitNotice {
+            vec![crate::notify::WaitNotice {
                 slot: SessionSlot::orchestrator("Busytools", "forge"),
                 task: "t1".to_owned(),
                 words: "sign this off".to_owned(),
@@ -11021,7 +11024,10 @@ mod tests {
         bridge.showing(None);
         assert_eq!(
             recorded.take(),
-            vec![(SessionSlot::orchestrator("Busytools", "forge"), crate::asks::AskKind::Question)],
+            vec![(
+                SessionSlot::orchestrator("Busytools", "forge"),
+                crate::notify::AskKind::Question
+            )],
             "the seat left the screen, so its ask is news",
         );
     }
@@ -11053,7 +11059,10 @@ mod tests {
         bridge.review_asks(false);
         assert_eq!(
             recorded.take(),
-            vec![(SessionSlot::orchestrator("Busytools", "forge"), crate::asks::AskKind::Question)],
+            vec![(
+                SessionSlot::orchestrator("Busytools", "forge"),
+                crate::notify::AskKind::Question
+            )],
             "the focus event is what raises the glance",
         );
     }
