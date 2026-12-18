@@ -14600,7 +14600,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     }
   });
 
-  it('holds the adopted floor return want when a reconnect falls inside the empty-page beat', () => {
+  it('sends no ask when a reconnect falls inside the empty-page beat and walks the floor cursor after it', () => {
     vi.useFakeTimers();
     try {
       const server = fakeConnection();
@@ -14649,7 +14649,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
         'the adopted-floor page lands in the held order',
       ).toEqual(keys);
       expect(landed.cursor, 'and carries the next handle').toBe('2');
-      expect(newestReads(server), 'the held want sends no newest-page ask').toBe(1);
+      expect(newestReads(server), 'no newest-page ask goes out while the beat holds').toBe(1);
       expect(server.more(), 'and no further ask goes out').toHaveLength(2);
       stop();
     } finally {
@@ -14719,7 +14719,9 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       ).toEqual([...keys, 't25']);
       expect(server.more(), 'the hidden landing asks nothing on its own').toHaveLength(1);
 
+      const asksBefore = server.more().length;
       chat.showing();
+      expect(server.more().length, 'the return sends the held missed read').toBe(asksBefore + 1);
       expect(server.more().at(-1), 'the return spends the held missed read once').toEqual({
         kind: 'more',
         conversation: ORCHESTRATOR,
