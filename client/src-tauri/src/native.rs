@@ -146,7 +146,7 @@ pub async fn client_pick_files(
                 rx.await.ok().flatten()
             };
             let files = match chosen {
-                Some(paths) => read_picked_files(&app, paths).unwrap_or_default(),
+                Some(paths) => read_chosen(app, paths).await,
                 None => Vec::new(),
             };
             picker.complete(None, files);
@@ -218,6 +218,28 @@ fn read_picked_files<R: tauri::Runtime>(
         files.push(BrowserFileWire { name, data });
     }
     Ok(files)
+}
+
+/// Read the chosen files off the async reactor, under the upload caps.
+///
+/// **The read blocks**: it stats and reads each file, and on Android asks
+/// the content resolver for a URI's own name through a blocking
+/// `run_mobile_plugin`, so it runs on the blocking pool rather than the
+/// reactor.
+async fn read_chosen<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    paths: Vec<tauri_plugin_fs::FilePath>,
+) -> Vec<BrowserFileWire> {
+    match tauri::async_runtime::spawn_blocking(move || read_picked_files(&app, paths)).await {
+        Ok(files) => files.unwrap_or_default(),
+        Err(why) => {
+            tauri_plugin_log::log::warn!(
+                "reading the chosen files did not finish (event_name \
+                 client_browser_file_read_failed): {why}"
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// Open one picked path, read within `remaining` (one byte past it when the
@@ -324,7 +346,10 @@ pub(crate) fn resolve_picker<R: tauri::Runtime>(
     if !picker.pending_matches(id) {
         return Err(format!("no pending picker names {id}"));
     }
-    let files = read_picked_files(app, paths).unwrap_or_default();
+    // **The look driver runs this on its own std thread and tests run it on
+    // a plain test thread**, never inside a tokio task, so blocking here
+    // while the read runs on the blocking pool is safe.
+    let files = tauri::async_runtime::block_on(read_chosen(app.clone(), paths));
     if !picker.complete(Some(id), files) {
         return Err(format!("no pending picker names {id}"));
     }
@@ -437,13 +462,26 @@ pub async fn client_save_download(
     let Some(path) = rx.await.ok().flatten() else {
         return Ok(());
     };
-    let mut options = tauri_plugin_fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    let written = app.fs().open(path, options).and_then(|mut file| {
-        use std::io::Write as _;
-        file.write_all(&bytes)
-    });
-    if let Err(why) = written {
+    // **Opening and writing the file block**, so the write runs on the
+    // blocking pool rather than the async reactor.
+    let written = {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut options = tauri_plugin_fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            app.fs().open(path, options).and_then(|mut file| {
+                use std::io::Write as _;
+                file.write_all(&bytes)
+            })
+        })
+        .await
+    };
+    let failure = match written {
+        Ok(Ok(())) => None,
+        Ok(Err(why)) => Some(why.to_string()),
+        Err(why) => Some(why.to_string()),
+    };
+    if let Some(why) = failure {
         say_download_refused(
             &app,
             &save_failure(&why),
@@ -565,8 +603,15 @@ pub async fn client_share_read(
     #[cfg(target_os = "android")]
     {
         let root = crate::share::share_cache_root(&app)?;
-        let resolved = crate::share::within(&root, Path::new(&path))?;
-        read_chunk(&resolved, offset, length)
+        let path = std::path::PathBuf::from(path);
+        // **Resolving and reading a chunk are blocking file work**, so they
+        // run on the blocking pool rather than the async reactor.
+        tokio::task::spawn_blocking(move || {
+            let resolved = crate::share::within(&root, &path)?;
+            read_chunk(&resolved, offset, length)
+        })
+        .await
+        .map_err(|why| format!("the share chunk read did not finish: {why}"))?
     }
 }
 
