@@ -17,11 +17,13 @@ callers that build their own argv (they must pass -env:UserInstallation too).
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import zipfile
@@ -57,7 +59,7 @@ def run_soffice(args: Iterable[str], **kwargs) -> subprocess.CompletedProcess:
 
 
 
-_SHIM_SO = Path(tempfile.gettempdir()) / "lo_socket_shim.so"
+_SHIM_DIR: Path | None = None
 
 _DRAWN_FORMATS = frozenset(
     {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "svg", "eps", "emf", "wmf"}
@@ -143,19 +145,47 @@ def _needs_shim() -> bool:
         return True
 
 
-def _ensure_shim() -> Path:
-    if _SHIM_SO.exists():
-        return _SHIM_SO
+def _shim_dir() -> Path:
+    global _SHIM_DIR
+    if _SHIM_DIR is None:
+        # Private per-process directory (mode 0o700) so no other local user
+        # can plant a prebuilt shim or source file on a predictable path in
+        # the shared temp directory.
+        _SHIM_DIR = Path(tempfile.mkdtemp(prefix="lo-shim-"))
+        atexit.register(shutil.rmtree, _SHIM_DIR, ignore_errors=True)
+    return _SHIM_DIR
 
-    src = Path(tempfile.gettempdir()) / "lo_socket_shim.c"
-    src.write_text(_SHIM_SOURCE, encoding="utf-8")
-    subprocess.run(
-        ["gcc", "-shared", "-fPIC", "-o", str(_SHIM_SO), str(src), "-ldl"],
-        check=True,
-        capture_output=True,
-    )
-    src.unlink()
-    return _SHIM_SO
+
+def _reusable_shim(shim: Path) -> bool:
+    try:
+        info = shim.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+
+
+def _ensure_shim() -> Path:
+    folder = _shim_dir()
+    shim = folder / "lo_socket_shim.so"
+    if _reusable_shim(shim):
+        return shim
+
+    shim.unlink(missing_ok=True)
+    src = folder / "lo_socket_shim.c"
+    with open(src, "x", encoding="utf-8") as handle:
+        handle.write(_SHIM_SOURCE)
+    try:
+        subprocess.run(
+            ["gcc", "-shared", "-fPIC", "-o", str(shim), str(src), "-ldl"],
+            check=True,
+            capture_output=True,
+        )
+    except Exception:
+        shim.unlink(missing_ok=True)
+        raise
+    finally:
+        src.unlink(missing_ok=True)
+    return shim
 
 
 
