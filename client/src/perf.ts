@@ -195,9 +195,11 @@ export interface ChatMove {
  *   queued ask and spends none.
  * - `settled`: a `settled_turns` delta - the server's folded turn rows
  *   pushed at a turn end. It is not an ask and spends no queued ask.
+ * - `push`: a whole record the server pushed on a live subscription. It is
+ *   not an ask and spends no queued ask.
  */
 export type Ask =
-  'open' | 'read' | 'refresh' | 'reread' | 'resubscribe' | 'shell' | 'more' | 'settled';
+  'open' | 'read' | 'refresh' | 'reread' | 'resubscribe' | 'shell' | 'more' | 'settled' | 'push';
 
 /** One line of the perf log, as the shell writes it. */
 export interface PerfRecord {
@@ -1798,19 +1800,25 @@ export function noteSnapshot(
   parseMs: number,
   via?: 'wire' | 'handoff',
   frameKind?: string,
+  pushed = false,
 ): void {
   const key = perfSubjectKey(subject);
-  const origin = via ?? (parseMs === 0 ? 'handoff' : 'wire');
+  // A pushed whole record always crossed the wire, whatever the parse clock
+  // says; only a non-push snapshot falls back on the zero-parse handoff rule.
+  const origin = pushed ? (via ?? 'wire') : (via ?? (parseMs === 0 ? 'handoff' : 'wire'));
   // **A hand-off spends nothing.** The shell hands its stored record over
   // whether or not a page read is in flight, so it must not take the ask the
   // wire answer owns - that answer would then read `unsolicited` and the pair
   // would misstate itself (#aa9ff6bf). A wire answer is the one that spends.
+  // **A pushed whole record spends nothing either**: the server pushed it on
+  // a live subscription, so any outstanding ask still owns its own answer.
   // **A page frame is a `more` answer, not a whole read**: the server only
   // builds `Page` for a `more` ask. **A `settled_turns` frame is the turn
   // end's push**: neither is an ask, so each names its own cause without a
   // queued ask and leaves any subscribe ask outstanding.
-  const ask: Ask | 'unsolicited' =
-    frameKind === 'settled_turns'
+  const ask: Ask | 'unsolicited' = pushed
+    ? 'push'
+    : frameKind === 'settled_turns'
       ? 'settled'
       : frameKind === 'page'
         ? 'more'

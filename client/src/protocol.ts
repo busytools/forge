@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 56;
+export const PROTOCOL_VERSION = 57;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -286,6 +286,15 @@ export interface SeatAnchor {
 }
 
 /**
+ * Why the server pushed a whole record on a live subscription.
+ *
+ * **A push is not an answer.** A subscribe answer carries `ask`; a pushed
+ * record carries `push` and no `ask`, and a pushed record is adopted as the
+ * server's current full record for the subscription.
+ */
+export type SnapshotPush = 'session' | 'replacement';
+
+/**
  * What a snapshot the desktop shell forwards is: the kind of read that
  * answered it, and whether the answer is current or stale. The web build
  * never sees it; the shell stamps it on every snapshot it forwards.
@@ -362,6 +371,22 @@ function isSlot(value: unknown): value is SessionSlot {
  * kind it was handed instead of one label for everything unknown.
  */
 export type DocumentKind = 'markdown' | 'pdf' | 'text' | { other: string };
+
+/** One file the server's browser asked the person for (base64 on the wire). */
+export interface BrowserFileWire {
+  name: string;
+  data: string;
+}
+
+/** One finished browser download as the server offers it. */
+export interface BrowserDownloadWire {
+  tab: number | null;
+  name: string;
+  data: string | null;
+  error: string | null;
+  dropped: boolean;
+  lost: number | null;
+}
 
 /** One tab as a client's browser strip draws it. */
 export interface BrowserTabRow {
@@ -569,6 +594,8 @@ export type ClientMessage =
    * ratio, which the host gives the engine.
    */
   | { kind: 'browser_resize'; width: number; height: number; scale: number }
+  /** The files a person chose for a page's dialog, or none for a dismiss. */
+  | { kind: 'browser_file_answer'; id: number; files: BrowserFileWire[] }
   /**
    * Attach this connection to one of a seat's terminals, as a viewer. The
    * answer is a `terminal_view` carrying the screen as a VT stream, then
@@ -615,7 +642,14 @@ export type ClientMessage =
    * **The records stay as the page serialised them**: the server's part is
    * the file, written beside `forge.log`, and nothing answers the batch.
    */
-  | { kind: 'client_perf'; records: unknown[] };
+  | { kind: 'client_perf'; records: unknown[] }
+  /**
+   * Start or stop tailing one call's output on this connection.
+   *
+   * A state assertion, not a request: set semantics per `(connection,
+   * session, call_id)`. Nothing answers it.
+   */
+  | { kind: 'call_output_watch'; session: SessionSlot; call_id: string; watch: boolean };
 
 /** What the server sends. */
 export type ServerMessage =
@@ -665,6 +699,7 @@ export type ServerMessage =
       subject: Subject;
       version?: number;
       ask?: number;
+      push?: SnapshotPush;
       provenance?: SnapshotProvenance;
       data: unknown;
     }
@@ -876,6 +911,26 @@ export type ServerMessage =
    * `browser_tabs` and then once per change.
    */
   | ({ kind: 'browser_tabs' } & BrowserTabList)
+  /**
+   * A page asked for a file: the shell opens its picker and answers
+   * `browser_file_answer` under the same id.
+   */
+  | { kind: 'browser_file_dialog'; id: number; tab: number; multiple: boolean }
+  /**
+   * A page's download finished on the server: the client opens its save door
+   * and writes the bytes, or says `error` and writes nothing. The wire omits
+   * `tab` for a profile-level drop and `dropped`/`lost` when absent; the
+   * client reads each as the `null`/`false` below.
+   */
+  | {
+      kind: 'browser_download';
+      tab: number | null;
+      name: string;
+      data: string | null;
+      error: string | null;
+      dropped: boolean;
+      lost: number | null;
+    }
   /**
    * One terminal's screen, as a VT stream a client can draw, and where the
    * byte stream continues from. `seq` is the last sequence the repaint

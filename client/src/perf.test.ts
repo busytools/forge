@@ -2196,4 +2196,35 @@ describe('the ask behind a whole read', () => {
       probe?.stop();
     }
   });
+
+  it('a pushed snapshot records push and leaves an outstanding ask intact', () => {
+    const records: PerfRecord[] = [];
+    const probe = startPerfProbe({
+      sink: (batch) => records.push(...batch),
+      now: () => 0,
+      schedule: () => () => {},
+      observeLongTasks: () => () => {},
+      observeHeartbeat: () => null,
+      observeVisibility: () => null,
+      observeAttention: () => null,
+      observeForeground: () => null,
+    });
+    try {
+      const slot = { org: 'Busytools', project: 'forge', label: 'visualize-native' };
+      const seat: Subject = { session: slot };
+      const key = subjectKey(seat);
+      noteAsk(key, 'open');
+      noteSnapshot(seat, 10, 2.5, 'wire', 'snapshot', true);
+      const pushed = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(pushed?.ask, 'a pushed snapshot names its own cause').toBe('push');
+      expect(pushed?.via, 'and crossed the wire').toBe('wire');
+      expect(peekAsk(key), 'the push spent no outstanding ask').toBe('open');
+
+      noteSnapshot(seat, 11, 2.5, 'wire');
+      const answer = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(answer?.ask, 'the answer still owns the queued ask').toBe('open');
+    } finally {
+      probe?.stop();
+    }
+  });
 });

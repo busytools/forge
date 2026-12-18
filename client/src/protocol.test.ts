@@ -3,8 +3,15 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { CLIENT_VERSION, PROTOCOL_VERSION, releaseOf, skewMessage, skewOf } from './protocol';
+import type { BrowserDownloadWire, BrowserFileWire, ServerMessage, SnapshotPush } from './protocol';
 import { repoPath } from './repo';
 import { DEFAULT_SETTINGS } from './wire/types';
+
+/** Types are equal when each extends the other, tested structurally. */
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+/** Compiles only when `T` is `true`. */
+type Expect<T extends true> = T;
 
 /**
  * The protocol version the server declares, read out of its source.
@@ -44,6 +51,70 @@ describe('the protocol version', () => {
    */
   it("agrees with the server's", () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());
+  });
+
+  it('is 57 after the snapshot push and call-output watch wire', () => {
+    expect(PROTOCOL_VERSION).toBe(57);
+  });
+});
+
+describe('the protocol 57 wire shapes', () => {
+  type SnapshotArm = Extract<ServerMessage, { kind: 'snapshot' }>;
+  type FileDialogArm = Extract<ServerMessage, { kind: 'browser_file_dialog' }>;
+  type DownloadArm = Extract<ServerMessage, { kind: 'browser_download' }>;
+
+  it('lets a snapshot carry ask or push, with push exactly session or replacement', () => {
+    const pushIsExact: Expect<Equal<SnapshotPush, 'session' | 'replacement'>> = true;
+    expect(pushIsExact).toBe(true);
+    const snapshotFields: Expect<
+      Equal<Pick<SnapshotArm, 'ask' | 'push'>, { ask?: number; push?: SnapshotPush }>
+    > = true;
+    expect(snapshotFields).toBe(true);
+
+    const asked: SnapshotArm = { kind: 'snapshot', subject: 'home', ask: 3, data: null };
+    const pushed: SnapshotArm = {
+      kind: 'snapshot',
+      subject: 'home',
+      push: 'replacement',
+      data: null,
+    };
+    expect(asked.ask).toBe(3);
+    expect(pushed.push).toBe('replacement');
+  });
+
+  it('narrows the browser dialog and download arms to non-optional fields', () => {
+    const dialogFields: Expect<
+      Equal<
+        Pick<FileDialogArm, 'id' | 'tab' | 'multiple'>,
+        { id: number; tab: number; multiple: boolean }
+      >
+    > = true;
+    expect(dialogFields).toBe(true);
+    const dialog: FileDialogArm = { kind: 'browser_file_dialog', id: 7, tab: 2, multiple: true };
+    expect(dialog).toMatchObject({ id: 7, tab: 2, multiple: true });
+
+    const downloadFields: Expect<
+      Equal<
+        Pick<DownloadArm, 'tab' | 'name' | 'data' | 'error' | 'dropped' | 'lost'>,
+        BrowserDownloadWire
+      >
+    > = true;
+    expect(downloadFields).toBe(true);
+    const download: DownloadArm = {
+      kind: 'browser_download',
+      tab: null,
+      name: 'report.pdf',
+      data: null,
+      error: 'this file is larger than 32 MiB',
+      dropped: false,
+      lost: null,
+    };
+    expect(download.tab).toBeNull();
+    expect(download.dropped).toBe(false);
+    expect(download.lost).toBeNull();
+
+    const file: BrowserFileWire = { name: 'cv.pdf', data: 'AAEC' };
+    expect(file.data).toBe('AAEC');
   });
 });
 
