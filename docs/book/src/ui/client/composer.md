@@ -419,7 +419,7 @@ refusal is logged at debug.
 | A command in flight | `Running <name>` for the slash command the turn is still working on, the sweep |
 | Waking | `Waking up agent...` while the orchestrator's seat comes up, the sweep |
 | Not running | `not running` and the seat's own reason: a thread's seat has no spawn coming, and says so |
-| Reading | `Reading the conversation...` while the seat's first page is still out, with the sweep, no field |
+| Reading | `Reading the conversation...` while the seat's first page is still out or an empty window's history below its floor is still to land, with the sweep, no field |
 | A take that does not come up | the body stays, with the line above it: the microphone did not come up, or the device layer's own named failure |
 | A take that failed | the field comes back with the notice above it, no recording band and no stop control: the take produced no words, so the reader is told to re-speak rather than discover it |
 | A take that landed with a gap | the words land with the notice above the field, `this is what fitted · part of the take is missing`: the take hit its cap, a segment ran out of decode budget or stopped on a repetition loop, or a segment failed after words landed, so the reader knows part of what they said did not land rather than that they stopped speaking |
@@ -436,10 +436,12 @@ about a turn the reader caused.
 `Reading the conversation...` and holds the body like every other narrative
 state: there is nothing to type into until the page lands, so the line takes
 the box rather than sitting above a live field - a row above the field grew
-the composer and shrank it again before the chat appeared. A take in flight or
-a parked ask takes the body ahead of it, because both are the reader's own
-surface; while the read wait holds the box the push-to-talk key begins
-nothing, since the field is not on screen to receive the words. A row the column already
+the composer and shrank it again before the chat appeared. It holds the same
+way while an empty window above its floor is still being walked below the
+floor. A take in flight or a parked ask takes the body ahead of it, because
+both are the reader's own surface; while the read wait holds the box the
+push-to-talk key begins nothing, since the field is not on screen to receive
+the words. A row the column already
 holds - a send carried across a reload, or one the takeover bar sent - still
 draws above as the reader's own, so those words are never lost. A command the
 core answers itself draws no row: its answer is the feedback.
