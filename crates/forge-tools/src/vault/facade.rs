@@ -1175,7 +1175,12 @@ impl ProdVaultFacade {
                         .and_then(|folder| keys.decrypt_user_str(&folder.name).ok()),
                     _ => None,
                 };
-                prepared.draft.item_name.clone_from(&name);
+                // A failed second lookup keeps a name an earlier refill
+                // already decrypted; only a fresh answer replaces it.
+                if let Some(name) = name {
+                    prepared.draft.item_name = Some(name);
+                }
+                let name = prepared.draft.item_name.clone();
                 prepared.draft.summary = match name {
                     Some(name) => format!("delete folder '{name}' (its items move to No Folder)"),
                     None => format!("delete folder {id} (its items move to No Folder)"),
@@ -9028,6 +9033,139 @@ mod tests {
         let lines = tool_audit_lines(&dir);
         let line = lines
             .iter()
+            .find(|line| line["tool"] == "vault__folder_delete")
+            .expect("a folder delete audit line");
+        assert_eq!(line["item_name"], "bank");
+        assert_eq!(line["result"], "ok");
+    }
+
+    /// **A failed second folder lookup keeps the name a first refill already
+    /// decrypted.** The locked folder delete unlocks, the refill names the
+    /// folder, the session locks and the retry card runs; the retry's refill
+    /// fails its lookup, and the result and audit line still carry the name
+    /// the first refill read.
+    #[tokio::test]
+    async fn a_relocked_folder_delete_keeps_the_refilled_name_when_the_retry_lookup_fails() {
+        use crate::vault::crypto::encrypt_str;
+
+        let unlock = unlockable();
+        let folders = serde_json::json!({
+            "data": [{
+                "id": "folder-1",
+                "name": encrypt_str("bank", &unlock.user_key).expect("the folder name"),
+            }],
+            "object": "list",
+            "continuationToken": null,
+        })
+        .to_string();
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            Step {
+                path: "/api/folders",
+                reply: Reply::Json(folders),
+                pause: Some((seen, release_rx)),
+            },
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            step("/api/folders", Reply::Status { code: 500, body: "{}".to_owned() }),
+            step("/api/folders/folder-1", Reply::Json("{}".to_owned())),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.folder_delete(&asked, "folder-1").await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock);
+        assert!(first.item_name.is_none(), "a locked card cannot name the folder");
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen_rx.await.expect("the refill reached the server");
+        session.lock();
+        release.send(()).expect("the server answers");
+        let retry = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the retry card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+            {
+                break draft;
+            }
+        };
+        assert_eq!(
+            retry.summary,
+            "the vault locked while the card waited; unlock it again to retry"
+        );
+        assert!(retry.needs_unlock);
+        assert!(retry.item_name.is_none(), "the retry card is the as-parked draft");
+        workspace.asks.resolve(
+            retry.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    finished = &mut call => {
+                        break finished.expect("the call finishes");
+                    }
+                    frame = rx.recv() => {
+                        if let Some(VaultUpdate::AskPending { draft, .. }) = frame
+                            && draft.id != first.id
+                            && draft.id != retry.id
+                        {
+                            panic!("another card parked: {}", draft.id);
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the delete completes")
+        .expect("the delete runs");
+        assert_eq!(result["deleted"], true);
+        assert_eq!(
+            result["name"], "bank",
+            "the refilled name survives the failed second lookup: {result}",
+        );
+        let lines = tool_audit_lines(&dir);
+        assert!(
+            lines.iter().any(|line| {
+                line["tool"] == "vault__folder_delete"
+                    && line["result"]
+                        == "failed: the session locked after the operation was approved; the door was lost"
+            }),
+            "the relock is audited: {}",
+            audit_text(&dir),
+        );
+        let line = lines
+            .iter()
+            .rev()
             .find(|line| line["tool"] == "vault__folder_delete")
             .expect("a folder delete audit line");
         assert_eq!(line["item_name"], "bank");
