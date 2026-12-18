@@ -60,9 +60,10 @@ a flex column with the `queued N` header pinned above its body (`.qbody`),
 and the body is the one scroller: the card list (`.qlist`) and any ending
 lines (`.qends`: the refused sends and the queue-ended line) scroll together
 under the cap, so neither can shrink the other to a sliver. The keyboard walk
-parks the body at its foot - over the cards, or at the newest ending line
-when one is drawn below them - so the newest card or line stays visible when
-the room can hold it, and every waiting prompt, ending line and retry control
+parks the body so the face card - the walked row, or the newest while the
+walk is in the box - sits at the body's bottom above any ending lines, so it
+stays visible when the room can hold it; a new ending line parks the body at
+its foot to show it, and every waiting prompt, ending line and retry control
 stays reachable; nothing is hidden by the cap. The ending-only pile has no
 card list or header and holds its `.qends` lines alone in its body. The
 `.qends` group is a keyboard focus stop, so a clipped ending line or retry
