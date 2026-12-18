@@ -69,6 +69,16 @@
      meets the card stack with no gap: a margin here was a transparent slit
      between the header and the top card. */
 
+  /* The pile box: in the app it sits in flow at the conversation box's foot,
+     capped at half the box, with the card list scrolling inside under a
+     pinned `queued N` header. The capped tile draws that shape at a fixed
+     drawing cap so the pinned header and internal scroll are visible. */
+  .qwrap { display: flex; flex-direction: column; min-height: 0; }
+  .qwrap .qlist { min-height: 0; flex: 0 1 auto; }
+  .qwrap.capped { max-height: 240px; overflow: hidden; }
+  .qwrap.capped .qlist { overflow-y: auto; }
+  .qends { display: flex; flex-direction: column; overflow-y: auto; min-height: 0;
+    flex: 0 1 auto; }
   .qstack { position: relative; }
   .qcard { position: absolute; left: 0; right: 0; bottom: 0;
     border: 1px solid var(--line); border-radius: var(--r); background: var(--s2);
@@ -185,14 +195,14 @@ const TXT = [
   'then open the PR against main',
 ];
 const many = n => Array.from({length: n}, (_, i) => ({ src: SRC[i % 5], text: TXT[i % TXT.length] }));
-const STEP = 6;
+const STEP = 16;
 
 function foot(tile, spec) {
   const el = document.createElement('div');
   el.className = 'tile';
   el.innerHTML =
     `<div class="tcap">${spec.cap}</div>
-     <div class="qwrap"><div class="qcount"></div><div class="qstack"></div><div class="qend"></div></div>
+     <div class="qwrap${spec.bounded ? ' capped' : ''}"><div class="qcount"></div><div class="qlist"><div class="qstack"></div></div><div class="qends qend"></div></div>
      <div class="surf">
        <div class="live-row"><span class="live-fig"><span class="ring"></span><span>12s</span><span class="sep">&#183;</span>
          <span>1.2k&#8593; 340&#8595;</span><span class="sep">&#183;</span><span>91% cached</span></span></div>
@@ -246,6 +256,7 @@ function foot(tile, spec) {
   }
   if (spec.note) el.insertAdjacentHTML('beforeend', `<div class="tnote">${spec.note}</div>`);
   tile.appendChild(el);
+  return el;
 }
 
 const tiles = {
@@ -255,8 +266,8 @@ const tiles = {
     { cap: 'Three queued', items: many(3) },
     { cap: 'Twelve queued', items: many(12),
       note: 'face + eleven 16px arcs: every queued prompt keeps a strip of its own' },
-    { cap: 'Forty queued', items: many(40),
-      note: 'capped at half the conversation box: forty arcs scroll inside the pile\'s card list under the visible queued header while the conversation keeps the other half and the composer stays on screen. Every waiting prompt stays reachable' },
+    { cap: 'Forty queued', items: many(40), bounded: true,
+      note: 'capped at half the conversation box in the app, with the card list scrolling inside under the pinned queued header; drawn here at a fixed 240px drawing cap so the scroll and the face card at the list\'s foot are visible. Every waiting prompt stays reachable in the list' },
     { cap: 'A very long prompt', items: [{src:'you', text:'fix the flaky retry test before the gate, then re-run the whole suite, then open the PR against main and watch CI to green'}],
       note: 'the words truncate at the card width; the full text is in the chat once delivered' },
     { cap: 'A press the core has not answered - <b>sending</b>',
@@ -301,7 +312,13 @@ const tiles = {
 };
 for (const [id, specs] of Object.entries(tiles)) {
   const g = document.getElementById(id);
-  specs.forEach(s => foot(g, s));
+  specs.forEach(s => {
+    const el = foot(g, s);
+    if (s.bounded) {
+      const ql = el.querySelector('.qlist');
+      if (ql) ql.scrollTop = ql.scrollHeight;
+    }
+  });
 }
 </script>
 </body>
