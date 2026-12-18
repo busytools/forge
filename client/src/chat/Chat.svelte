@@ -925,11 +925,11 @@
    * composer. No pile drawn leaves the stylesheet's own `bottom: 14px` in
    * charge.
    *
-   * **Clamped to the clear room below any status banners**, which is the
+   * **Clamped to the clear room below any status lines**, which is the
    * shrunk scroller viewport (`viewHeight`) plus the pile and its 8px bottom
    * margin, or the measured `.conv-body` height less the band above the
    * scroller when the box is mounted: a pile deeper than the column cannot
-   * lift the circle past the conversation's top edge, over a status banner or
+   * lift the circle past the conversation's top edge, over a status line or
    * over the session header, keeping the circle 14px under that edge. The
    * `Math.max(14, ...)` floor engages when the room is under 72px tall (the
    * 44px circle plus the two 14px gaps), so the bottom offset never drops

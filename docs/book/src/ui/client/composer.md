@@ -41,9 +41,11 @@ bottom margin, capped at half the conversation box, its pile body
 `queued N` header (the queue page draws that). While
 a pile or ending line is drawn the 44px follow circle lifts above the
 pile's extent - the pile's height plus the 8px bottom margin plus the 14px
-clearance - clamped 14px inside the conversation's top edge below any status
-banner: when the pile's
-top reaches the top 72px of that room (the 44px circle plus two 14px gaps) the
+clearance - clamped 14px inside the room's top edge: the room is the clear
+space below any status line standing above the conversation (the conversation
+box less its 2px top inset and any status line above the scroller: the
+scroller plus the pile and its 8px bottom margin). When the pile's top reaches
+the top 72px of that room (the 44px circle plus two 14px gaps) the
 circle sits 14px under its top edge, or 14px above the foot for a room under
 72px tall. A laid-out box leaving a room under 63px (the 44px circle, its 14px
 foot gap and the 5px badge overhang), including a room collapsed to zero or
