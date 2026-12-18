@@ -3122,30 +3122,26 @@ impl Reads {
             let _counted = Counted(in_flight);
             let mut answer =
                 AnswerOnce { reply, seq, unanswered: Some(Box::new(unanswered)), answered: false };
-            match tokio::time::timeout(READ_BOUND, work).await {
-                Ok(message) => {
-                    if let Some(frame) =
-                        encode_seat_frames_frame(&state, deflate, &log_slot, message).await
-                    {
-                        answer.send_frame(frame);
-                    } else {
-                        answer.unfinished();
-                    }
-                }
-                Err(_) => {
-                    let slot =
-                        seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
-                    tracing::warn!(
-                        target: "forge_server::transport",
-                        event_name = "record_read_unfinished",
-                        slot = %slot,
-                        family,
-                        bound_seconds = READ_BOUND.as_secs(),
-                        "a client's record read did not finish inside its bound, so it is \
-                         answered as unfinished",
-                    );
+            if let Ok(message) = tokio::time::timeout(READ_BOUND, work).await {
+                if let Some(frame) =
+                    encode_seat_frames_frame(&state, deflate, &log_slot, message).await
+                {
+                    answer.send_frame(frame);
+                } else {
                     answer.unfinished();
                 }
+            } else {
+                let slot = seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+                tracing::warn!(
+                    target: "forge_server::transport",
+                    event_name = "record_read_unfinished",
+                    slot = %slot,
+                    family,
+                    bound_seconds = READ_BOUND.as_secs(),
+                    "a client's record read did not finish inside its bound, so it is \
+                     answered as unfinished",
+                );
+                answer.unfinished();
             }
         });
         self.tasks.push(task);
@@ -10452,7 +10448,8 @@ struct CallOutputWatchCache {
     target: Option<forge_workspace::output_tail::CallOutputTarget>,
     settled: bool,
     scanned_len: usize,
-    copy_epoch: Option<Option<u64>>,
+    copy_epoch: Option<u64>,
+    copy_epoch_known: bool,
     path_for: Option<forge_workspace::output_tail::CallOutputTarget>,
     path: Option<PathBuf>,
     tail: CallOutputTailCache,
@@ -10464,6 +10461,7 @@ impl CallOutputWatchCache {
         self.settled = false;
         self.scanned_len = 0;
         self.copy_epoch = None;
+        self.copy_epoch_known = false;
         self.path_for = None;
         self.path = None;
     }
@@ -10471,6 +10469,7 @@ impl CallOutputWatchCache {
     /// Fold the copy's newest frames into the scan, rescanning from the
     /// start only when the history shrank.
     fn absorb_history(&mut self, history: &[forge_primitives::Message], call_id: &str) {
+        use forge_workspace::output_tail::CallOutputTarget;
         if history.len() < self.scanned_len {
             self.reset_conversation();
         }
@@ -10480,15 +10479,12 @@ impl CallOutputWatchCache {
         let fresh =
             forge_workspace::output_tail::CallOutputScan::of(&history[self.scanned_len..], call_id);
         if let Some(target) = fresh.target {
-            let replace = match (&self.target, &target) {
-                (_, forge_workspace::output_tail::CallOutputTarget::Named(_)) => true,
-                (None, _) => true,
-                (
-                    Some(forge_workspace::output_tail::CallOutputTarget::Task { .. }),
-                    forge_workspace::output_tail::CallOutputTarget::Task { .. },
-                ) => true,
-                _ => false,
-            };
+            let replace = matches!(
+                (&self.target, &target),
+                (_, CallOutputTarget::Named(_))
+                    | (None, _)
+                    | (Some(CallOutputTarget::Task { .. }), CallOutputTarget::Task { .. })
+            );
             if replace {
                 self.target = Some(target);
             }
@@ -10517,9 +10513,10 @@ fn call_output_watch_step(
         return (cache, CallOutputRead { output: CallOutput::NoPath, settled: false });
     };
     let epoch = conversations.copy_stream_epoch(key);
-    if cache.copy_epoch != Some(epoch) {
+    if !cache.copy_epoch_known || cache.copy_epoch != epoch {
         cache.reset_conversation();
-        cache.copy_epoch = Some(epoch);
+        cache.copy_epoch = epoch;
+        cache.copy_epoch_known = true;
     }
     let (target, settled) = {
         let conversation = held.lock();
@@ -11839,7 +11836,7 @@ mod tests {
         .expect("a task_notification frame");
 
         let mut cache = CallOutputWatchCache::default();
-        cache.absorb_history(&[started.clone()], "tu-1");
+        cache.absorb_history(std::slice::from_ref(&started), "tu-1");
         assert_eq!(
             cache.target,
             Some(CallOutputTarget::Task {
@@ -12048,7 +12045,7 @@ mod tests {
         );
         assert!(watches.active.contains_key(&key), "the newer watch stays armed");
         watches.ended(&seat, "tu-1", second_generation);
-        assert!(!watches.active.contains_key(&key), "the live watch's own end removes it",);
+        assert!(!watches.active.contains_key(&key), "the live watch's own end removes it");
     }
 
     /// **A watch beyond the connection's cap is ignored, and a seat this
@@ -16379,8 +16376,8 @@ mod tests {
             .workspace()
             .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
         state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
-        let seal = connected_seal(&seat, occupant, vec![a_said_row("u1", "hello")]);
-        fleet.emit(seal.clone());
+        let seal_update = connected_seal(&seat, occupant, vec![a_said_row("u1", "hello")]);
+        fleet.emit(seal_update.clone());
         fleet.emit(a_chat_update(&seat, a_said_row("u2", "after the seal")));
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed(&to_server, &seat);
@@ -16448,7 +16445,7 @@ mod tests {
             "the released pending answered",
         )
         .await;
-        state.conversations.apply_at(&seal, Some(1), Some(1));
+        state.conversations.apply_at(&seal_update, Some(1), Some(1));
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
         state.conversations.consumed(&seat, want);
         hold.release.add_permits(1);
@@ -16460,13 +16457,13 @@ mod tests {
                     ServerMessage::Snapshot { subject: Subject::Session(slot), ask: Some(2), .. }
                         if slot == &seat
                 ));
-                let held = frames.iter().any(|frame| matches!(
+                let held_frame = frames.iter().any(|frame| matches!(
                     frame,
                     ServerMessage::Update { update, .. }
                         if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
                             if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "held-by-second"))
                 ));
-                snapshot && held
+                snapshot && held_frame
             },
             "the duplicate subscribe answered and replayed its capture",
         )
@@ -16523,8 +16520,8 @@ mod tests {
             .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_reads(Arc::clone(&hold));
-        let seal = connected_seal(&seat, occupant, vec![a_said_row("u1", "hello")]);
-        fleet.emit(seal.clone());
+        let seal_update = connected_seal(&seat, occupant, vec![a_said_row("u1", "hello")]);
+        fleet.emit(seal_update.clone());
         hold.entered.notified().await;
         // A frame landing while the push encodes is held by its capture.
         fleet.emit(a_chat_update(&seat, a_said_row("held-behind-push", "captured during push")));
@@ -16575,7 +16572,7 @@ mod tests {
         .await;
         // The held copy becomes current so the push's encode can finish once
         // its read hold is released.
-        state.conversations.apply_at(&seal, Some(1), Some(1));
+        state.conversations.apply_at(&seal_update, Some(1), Some(1));
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
         state.conversations.consumed(&seat, want);
         hold.release.add_permits(4);
@@ -16590,13 +16587,13 @@ mod tests {
                         ..
                     } if slot == &seat
                 ));
-                let held = frames.iter().any(|frame| matches!(
+                let held_frame = frames.iter().any(|frame| matches!(
                     frame,
                     ServerMessage::Update { update, .. }
                         if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
                             if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "held-behind-push"))
                 ));
-                push && held
+                push && held_frame
             },
             "the push and its captured frame crossed",
         )
