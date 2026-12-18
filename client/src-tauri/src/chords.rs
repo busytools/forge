@@ -397,4 +397,86 @@ mod tests {
             assert!(page.contains(name), "the page does not name {name}");
         }
     }
+
+    /// The chord entries of `client/src/browser/chords.ts`, parsed from its
+    /// source. `None` unless exactly one `CHORDS` declaration is found and
+    /// every entry is a one-character string literal.
+    fn chords_in(source: &str) -> Option<Vec<char>> {
+        const MARKER: &str = "const CHORDS: readonly string[] = [";
+        let mut parts = source.split(MARKER);
+        parts.next()?;
+        let rest = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let (body, _) = rest.split_once("];")?;
+        let mut chords = Vec::new();
+        for entry in body.split(',') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let quoted = entry.strip_prefix('\'')?.strip_suffix('\'')?;
+            let mut chars = quoted.chars();
+            let chord = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            chords.push(chord);
+        }
+        Some(chords)
+    }
+
+    /// **The page's chord model and the shell's monitor claim the same set**:
+    /// a chord added to one side alone would be forwarded into nothing or
+    /// claimed while the page is unaware of it.
+    #[test]
+    fn the_shell_and_the_page_claim_the_same_chords() {
+        use std::collections::BTreeSet;
+
+        let source = include_str!("../../src/browser/chords.ts");
+        assert_eq!(
+            source.matches("const CHORDS: readonly string[] = [").count(),
+            1,
+            "the denominator: exactly one CHORDS declaration is present to parse",
+        );
+        let chords = chords_in(source).expect("the CHORDS array parses");
+        assert_eq!(chords.len(), 8, "the denominator: all eight entries were parsed");
+        let page: BTreeSet<char> = chords.into_iter().collect();
+        let shell: BTreeSet<char> = (0..=0x10_FFFF)
+            .filter_map(char::from_u32)
+            .filter(|&character| route(character, true, false, false, false, true).is_some())
+            .map(|character| character.to_ascii_lowercase())
+            .collect();
+        assert_eq!(
+            page, shell,
+            "the exact set the page lists and the chars the shell's route claims",
+        );
+        assert_eq!(
+            route('q', true, false, false, false, true),
+            None,
+            "a character outside the set is not claimed",
+        );
+    }
+
+    /// **The chord parser cannot silently parse nothing**: a missing,
+    /// duplicated or malformed declaration is refused rather than reading as
+    /// an empty set.
+    #[test]
+    fn the_chord_parser_refuses_a_missing_or_ambiguous_declaration() {
+        assert_eq!(chords_in("const OTHER = [];"), None, "a missing declaration");
+        assert_eq!(
+            chords_in(
+                "const CHORDS: readonly string[] = ['a'];\n\
+                 const CHORDS: readonly string[] = ['b'];"
+            ),
+            None,
+            "two declarations are ambiguous",
+        );
+        assert_eq!(
+            chords_in("const CHORDS: readonly string[] = ['a', 'bc'];"),
+            None,
+            "a multi-character entry does not parse"
+        );
+    }
 }
