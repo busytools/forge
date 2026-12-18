@@ -526,8 +526,10 @@ carries at most one drawn row (whatever its state) and a cursor for older
 history, the column first asks for the page above it. A return to such a seat
 may show rows a moment later than a held seat, and scrolling pages the history
 above. Its saved place is kept while a read that may carry its row is in
-flight, owed, or refused and retried, or while older pages remain loadable,
-and restored once the pages carrying its row land; a later entry whose
+flight or owed, while a refused read still stands (the refusal is re-asked
+only by the reader's next scroll or pull, a reopen, or a reconnect - never by
+a timed retry), or while older pages remain loadable, and restored once the
+pages carrying its row land; a later entry whose
 window carries the row restores the place and clears any give-up mark. It is
 forgotten once a complete landed window
 with nothing older to load and no read owed still lacks the row. A new
