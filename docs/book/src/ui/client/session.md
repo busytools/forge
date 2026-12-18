@@ -626,7 +626,8 @@ reachable. The ending-only pile has no card list or header and holds its
 pile or ending line is drawn the 44px follow circle lifts above the pile's
 extent - the pile's own height plus its 8px bottom margin plus the 14px
 clearance - and is clamped inside the room below any status line standing
-above the conversation, using that room's measured height (the conversation
+above the conversation (a refusal or catching-up line), using that room's
+measured height (the conversation
 box less its 2px top inset and any status line above the scroller: the
 scroller plus the pile and its 8px margin; with no box mounted, the scroller
 plus the pile and its 8px margin is the fallback): when the pile's top reaches
