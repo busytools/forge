@@ -528,12 +528,19 @@ and a cursor for older history is not an empty seat. That page is the server's
 tail window: the server's held copy of the seat, rebuilt from a window whose
 front is a cut - after memory eviction over the budget, a held copy that fell
 behind the window's reach, or a handoff or catch-up. It holds only frames from
-that point on, so the older history lives in the session transcript, and a page
-reaching its front carries a cursor naming the history below instead of the
-`null` that marks the conversation's first page. The column walks that
-cursor - a below-floor read, answered from the transcript's newest rows - and
-keeps the read wait up until rows land, the read is refused, or the cursor is
-spent with no rows. Only an empty page with no cursor draws the empty copy. A
+that point on, and a page reaching its front carries a cursor naming the history
+below instead of the `null` that marks the conversation's first page. That
+cursor names the server floor, the tail window's oldest edge. History older
+than the floor lives only in the session transcript and draws above the tail
+window in the column; the server calls the read below the floor because its
+frame numbering increases with time. The column walks that cursor - a
+below-floor read, the client's `more` with `before=<floor cursor>`, answered by
+the server from the transcript's newest rows. While the client holds a loaded
+zero-turn window with a non-null cursor and no refusal - floor-waiting - the
+column draws the loading column, its state mark is not `empty`, and the
+composer band draws the read wait, `Reading the conversation...`. The read wait
+keeps up until rows land, the read is refused, or the cursor is spent with no
+rows. Only an empty page with no cursor draws the empty copy. A
 return to such a seat may show rows a moment later than a held seat, and
 scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
 flight, owed, or refused and retried, or while older pages remain loadable,
@@ -688,7 +695,8 @@ with no cursor returns the newest page again (bounded by `more_page_cap_kb`
 like any page), so the dropped turns come back in place, and the cursor walk
 above the page reaches the rest. The first page left carries the cursor that
 re-fetches the stretch above it - the one its page was asked with, or, when
-the kept top is a page's floor, that page's own handle. A cut inside the
+the kept top is the page floor (the top of a rendered page, not the server
+floor above), that page's own handle. A cut inside the
 newest page is different: the kept top's handle names the place above the
 whole page, so the cursor walk cannot reach the cut rows - the no-cursor ask
 above is what re-fetches them, and a failed one is paced by the empty-page
