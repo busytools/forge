@@ -2226,15 +2226,15 @@ export class Chat {
    * newest read over an uncursed rows window can answer with an empty tail
    * page; `takePage` adopts its floor cursor as a plain below-floor `older`
    * read. While the seat is shown that read goes out at once; a landing while
-   * hidden sends nothing and leaves the read owed until `showing()` walks it,
-   * a settling landing while shown walks it too, and a refused read retries
-   * it. The server answers `before=<floor>` from the transcript's newest rows
-   * (up to `MORE_TURNS` turns), so the page can repeat held rows, carry rows
-   * older than some or all held rows (which land above them), or carry
-   * stamped rows newer than the held rows (which land after them); a clockless
-   * page row lands before the unstamped held rows it cannot be ordered
-   * against. The landing places its rows into the held order (see
-   * `placeCrossing`).
+   * hidden sends nothing and leaves the read owed until `showing()`, the
+   * reconnect's missed read or a settling landing while shown walks it, and a
+   * refused read retries it. The server answers `before=<floor>` from the
+   * transcript's newest rows (up to `MORE_TURNS` turns), so the page can
+   * repeat held rows, carry rows older than some or all held rows (which land
+   * above them), or carry stamped rows newer than the held rows (which land
+   * after them); a clockless page row lands before the unstamped held rows it
+   * cannot be ordered against. The landing places its rows into the held order
+   * (see `placeCrossing`).
    *
    * The record lives while the held window's cursor equals it, so a hidden
    * landing, a dropped socket, a refusal retry or a failed empty answer that
@@ -2247,9 +2247,9 @@ export class Chat {
    * Whether the below-floor read for `adoptedFloorCursor` is still owed: set
    * when the floor cursor is adopted and cleared once a read answers it. While
    * the seat is shown the adopting landing sends that read at once; a landing
-   * while hidden sends nothing and leaves the read owed until `showing()` walks
-   * it, a settling landing while shown walks it too, and a refused read
-   * retries it.
+   * while hidden sends nothing and leaves the read owed until `showing()`, the
+   * reconnect's missed read or a settling landing while shown walks it, and a
+   * refused read retries it.
    */
   private adoptedFloorOwed = false;
   /**
@@ -2867,7 +2867,9 @@ export class Chat {
         // instead**, and a rows window whose adopted floor cursor still owes
         // its below-floor read walks that cursor too: the reconnect's missed
         // read is that below-floor read, not a newest page that would answer
-        // the same tail.
+        // the same tail. When `older()` cannot go out (the empty-page beat or
+        // a closed socket), the missed read is held as a floor-sourced return
+        // want for the next landing or the beat's retry.
         if (this.missed && this.held.loaded) {
           if (floorWaiting(this.held) || this.adoptedFloorWalkOwed()) {
             if (!this.older()) {
@@ -3137,21 +3139,22 @@ export class Chat {
    * subscription's compensation. **Two floor cases are the read-on-return
    * cases**: a loaded zero-turn window above a floor walks its below-floor read
    * here on the return, and a rows window whose adopted floor cursor still
-   * owes its below-floor read walks that cursor here; a non-floor held seat
-   * that is not owed an adopted-floor read reads nothing of its own. The read
-   * is this call's own: a hidden seat starts no ask of its own (row 193d9eac),
-   * and a reconnect's missed read is the existing reconnect re-read, hidden or
-   * shown, which walks the floor cursor when the seat is floor-waiting or owes
-   * its adopted-floor read. With an ask already in flight these branches send
-   * nothing: the settling landing settles the window - rows land, the floor
-   * ends, `takePage`'s post-fold floor walk sends the below-floor read (the
-   * floor cursor for a floor-waiting window, the adopted floor cursor for a
-   * rows window whose read is still owed), or a repeated-cursor page whose
-   * rows are all held back leaves the window floor-waiting with `askedFor` on
-   * its cursor and sends no ask. A floor read the empty-page beat or a closed
-   * socket holds back is held as a floor-sourced want: the settling landing
-   * walks the floor cursor while the floor state still holds, and clears the
-   * want without asking a newest page once it has served the read.
+   * owes its below-floor read walks that cursor here; a seat that is neither
+   * floor-waiting nor owed an adopted-floor read reads nothing of its own. The
+   * read is this call's own: a hidden seat starts no ask of its own (row
+   * 193d9eac), and a reconnect's missed read is the existing reconnect
+   * re-read, hidden or shown, which walks the floor cursor when the seat is
+   * floor-waiting or owes its adopted-floor read. With an ask already in
+   * flight these branches send nothing: the settling landing settles the
+   * window - rows land, the floor ends, `takePage`'s post-fold floor walk
+   * sends the below-floor read (the floor cursor for a floor-waiting window,
+   * the adopted floor cursor for a rows window whose read is still owed), or a
+   * repeated-cursor page whose rows are all held back leaves the window
+   * floor-waiting with `askedFor` on its cursor and sends no ask. A floor read
+   * the empty-page beat or a closed socket holds back is held as a
+   * floor-sourced want: the settling landing walks the floor cursor while the
+   * floor state still holds, and clears the want without asking a newest page
+   * once it has served the read.
    * A seat evicted from the held set has no Chat until shown again, and its
    * return starts a fresh Chat that seeds from the store: a seed that holds
    * rows settles its owed newest-page read through `evictedReturnRead`, while
@@ -3220,11 +3223,13 @@ export class Chat {
   /**
    * A return whose refresh was swallowed: fire it now that the ask settled.
    *
-   * A floor-sourced want is served by the floor cursor - the below-floor walk
-   * of a floor-waiting window or a rows window whose adopted floor cursor still
-   * owes its below-floor read - while that state still holds; once the
-   * settling landing served the read the want clears without asking a newest
-   * page. Only a want that is not floor-sourced asks newest.
+   * Any pending want tries the floor cursor - the below-floor walk of a
+   * floor-waiting window or a rows window whose adopted floor cursor still
+   * owes its below-floor read - while that state holds. A floor-sourced want
+   * clears without asking a newest page once the settling landing served the
+   * read; only a non-floor-sourced want with the floor state gone asks newest.
+   * A blocked `older()` (the empty-page beat or a closed socket) spends the
+   * want here; only `showing()` re-holds it.
    */
   private returnIfWanted(): void {
     if (!this.returnWanted) return;
@@ -3246,8 +3251,8 @@ export class Chat {
 
   /**
    * Whether the below-floor read of an adopted floor cursor is still owed on
-   * a rows window, which walks the cursor on a return, on a settling landing
-   * while shown, and on a refused retry.
+   * a rows window, which walks the cursor on a return, on the reconnect's
+   * missed read, on a settling landing while shown, and on a refused retry.
    */
   private adoptedFloorWalkOwed(): boolean {
     return (
@@ -4280,7 +4285,8 @@ export class Chat {
     // While the seat is shown the landing adopts the floor cursor and sends
     // that below-floor read at once, with no gap-walk target and no automatic
     // chain; a hidden landing sends nothing and leaves the read owed until
-    // `showing()` walks it. The page that answers it can repeat held rows,
+    // `showing()`, the reconnect's missed read or a settling landing while
+    // shown walks it. The page that answers it can repeat held rows,
     // carry rows older than some or all held rows (which land above them), or
     // carry stamped rows newer than the held rows (which land after them); a
     // clockless page row lands before the unstamped held rows it cannot be
@@ -5191,10 +5197,12 @@ export class Chat {
       }
     }
     // **An adopted-floor read still owed after a landing goes out while the
-    // seat is shown.** The adopted landing itself cleared the debt in the fold
-    // above; a settling newest landing or any other landing that leaves the
-    // debt owed sends the plain below-floor older read here. A hidden landing
-    // leaves it for the next `showing()`.
+    // seat is shown.** The adopting landing sets the debt; the answering
+    // landing clears it in the post-fold block above, as does a cursor that
+    // moves or clears. The walk's guards are `!crossing`,
+    // `adoptedFloorWalkOwed()`, `askedFor !== cursor` and a shown seat; a
+    // hidden landing leaves it for the next `showing()` or the reconnect's
+    // missed read.
     const owedFloorWalk =
       !crossing && this.adoptedFloorWalkOwed() && this.held.askedFor !== this.held.cursor;
     // **An empty newest tail over uncursed rows sends its plain below-floor
