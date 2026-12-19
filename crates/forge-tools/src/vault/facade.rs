@@ -494,9 +494,10 @@ pub trait VaultFacade: Send + Sync {
     /// read by the same seat while the vault stays unlocked runs with no card
     /// and audits every action `cached`. An approved carded batch lists every
     /// action, runs it under the card's approval, caches each read action
-    /// that ran and succeeded and never a write, and audits every row
-    /// `approve`; a decline or send-back runs nothing and audits its rows
-    /// `not run`. The one exception is a destination confirmation
+    /// that ran and succeeded under the lock generation captured at its
+    /// prepare and never a write, and audits every row `approve`; a card
+    /// whose wait crossed a lock runs its reads but seeds nothing; a decline
+    /// or send-back runs nothing and audits its rows `not run`. The one exception is a destination confirmation
     /// card: when a refreshed batch `get` reveal destination moved, a second
     /// `vault_batch_ask_pending` parks under a fresh id naming the moved
     /// destination, its decline or send-back runs nothing, its retry cards
