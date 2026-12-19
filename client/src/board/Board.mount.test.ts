@@ -2013,6 +2013,118 @@ describe("the row's own page", () => {
   });
 
   /**
+   * **A pointer click that did not focus its button leaves the body active.**
+   * WebKit does not focus a button on a mouse click, so the captured opener
+   * is the body: a missed jump must treat that as no opener and fall through
+   * to the selected face tab rather than calling `body.focus()`.
+   */
+  it('lands a missed jump on the selected face tab when the click left the opener on the body', async () => {
+    app = mount(Board, {
+      target: document.body,
+      props: {
+        wire: homeWire,
+        board: {
+          wire: wireWith([
+            row(task('b1', 'the board read', 'in_progress')),
+            row(
+              task('p1', 'a parent row', 'waiting', {
+                waiting_on: {
+                  kind: 'dependency',
+                  detail: null,
+                  on: ['b1'],
+                  verification: false,
+                },
+              }),
+            ),
+            row(task('c1', 'a child that ended', 'completed', { parent: 'p1' })),
+          ]).board,
+          refused: null,
+        },
+        org: 'TestOrg',
+        project: 'proj',
+        onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+      },
+    });
+    flushSync();
+    const blocked = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+      (button) => button.getAttribute('title') === 'a parent row',
+    );
+    if (blocked === undefined) throw new Error('the parent line is not drawn in the window');
+    expect(document.activeElement, 'the fixture focused something before the click').toBe(
+      document.body,
+    );
+    blocked.click();
+    flushSync();
+    const childDoor = [...document.querySelectorAll<HTMLElement>('.dr .dr-kids .dr-kid')].find(
+      (door) => door.textContent?.includes('a child that ended'),
+    );
+    if (childDoor === undefined) throw new Error('the child door is not drawn');
+    childDoor.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.dr'), 'the press did not close the row page').toBeNull();
+      const tab = document.querySelector<HTMLElement>('.w-tab[aria-selected="true"]');
+      expect(
+        tab?.textContent?.trim(),
+        'the board did not switch to its full face',
+      ).toBe('full board');
+      expect(document.activeElement, 'a missed jump left focus on the page body').toBe(tab);
+    });
+  });
+
+  /**
+   * **Closing a drawer opened by a pointer click returns to the card**, not
+   * to the body the click left active.
+   */
+  it('returns focus to the card when a body-opener drawer closes', async () => {
+    app = mount(Board, {
+      target: document.body,
+      props: {
+        wire: homeWire,
+        board: {
+          wire: wireWith([
+            row(task('b1', 'the board read', 'in_progress')),
+            row(
+              task('w1', 'a waiting row', 'waiting', {
+                waiting_on: {
+                  kind: 'dependency',
+                  detail: null,
+                  on: ['b1'],
+                  verification: false,
+                },
+              }),
+            ),
+          ]).board,
+          refused: null,
+        },
+        org: 'TestOrg',
+        project: 'proj',
+        onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+      },
+    });
+    flushSync();
+    const line = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+      (button) => button.getAttribute('title') === 'a waiting row',
+    );
+    if (line === undefined) throw new Error('the row line is not drawn in the window');
+    expect(document.activeElement, 'the fixture focused something before the click').toBe(
+      document.body,
+    );
+    line.click();
+    flushSync();
+    expect(document.querySelector('.dr'), 'the click opens the row page').not.toBeNull();
+    // The board face draws the card the close falls back to.
+    byText('full board')?.click();
+    flushSync();
+    const card = document.querySelector<HTMLElement>('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('the board face did not draw the card');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+    expect(document.activeElement, 'the closed drawer dropped focus on the page body').toBe(card);
+  });
+
+  /**
    * **The drawer reads one row.** A whole read carries the drawer's copy
    * into `detail` and a later `tasks_changed` shrinks the wait in the lanes
    * only: the sentence, the note and the doors must move together.

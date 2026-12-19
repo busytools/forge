@@ -611,6 +611,17 @@
   }
 
   /**
+   * An element usable as the keyboard's return target: a real focusable
+   * element, not the page body a click that did not focus its button leaves
+   * active.
+   */
+  function focusableOpener(el: Element | null): HTMLElement | null {
+    return el instanceof HTMLElement && el !== document.body && el !== document.documentElement
+      ? el
+      : null;
+  }
+
+  /**
    * Open the drawer on a row. The first opening takes a history entry, so
    * Android's Back closes what it opened; switching rows while open joins
    * the entry rather than stacking a step per card.
@@ -618,9 +629,10 @@
   function openDrawer(id: string): void {
     if (opened === null) {
       // **The door that opened the drawer takes the keyboard back**: a window
-      // card, a lane card or a shelf row, whichever was pressed.
-      const from = document.activeElement;
-      opener = from instanceof HTMLElement ? from : null;
+      // card, a lane card or a shelf row, whichever was pressed. A click that
+      // did not focus its button leaves the body active (WebKit does not
+      // focus a button on mouse click), so that is no opener.
+      opener = focusableOpener(document.activeElement);
       history.pushState({ ...heldState(), [DRAWER_ENTRY]: true }, '', location.href);
     }
     opened = id;
@@ -676,7 +688,8 @@
     if (id !== null && !jumping) {
       // The door it opened from takes the keyboard back, if it is still
       // drawn; a lane card is the fallback for a door that is gone.
-      const from = opener !== null && opener.isConnected ? opener : null;
+      const usable = focusableOpener(opener);
+      const from = usable !== null && usable.isConnected ? usable : null;
       from?.focus();
       if (from === null) boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`)?.focus();
     }
@@ -820,13 +833,13 @@
     if (el === undefined || el === null) {
       // A door whose target cannot be landed on hands the keyboard back
       // rather than leaving it on the page body: to the door's opener where
-      // it is still drawn, else to the face's own tab.
-      if (fallback !== null) {
-        const back = fallback.isConnected
-          ? fallback
+      // it is still drawn and usable, else to the face's own tab.
+      const usable = focusableOpener(fallback);
+      const back =
+        usable !== null && usable.isConnected
+          ? usable
           : boardEl?.querySelector<HTMLElement>('.w-tab[aria-selected="true"]');
-        back?.focus();
-      }
+      back?.focus();
       return;
     }
     el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
