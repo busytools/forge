@@ -280,8 +280,15 @@ as `vault_ask_pending` on the seat, bar the refusals that need no person (a
 `custom:` field with no name and a field that cannot be typed are refused
 before any card exists) and bar an identical repeat read by the same seat
 while the shared session stays unlocked, which reuses its cached approval
-with no card, no `vault_ask_pending` frame and no pending-request bump, runs
-live against Vaultwarden, and audits `cached`. Writes are never cached and
+with no card, no `vault_ask_pending` frame and no pending-request bump (the
+seat's `pending_request_seq` counter rises for every parked ask; a cached read
+adds no pending entry and does not move it), runs live against Vaultwarden,
+and audits `cached`. Identity is per key: search by normalized query,
+effective limit and `detail`; folder list one per seat; get metadata and each
+field separately; fill by item, field and matched tab origin;
+attachment_get by item, attachment and drawn destination (the caller's
+spelling drawn beside the resolved path, so `out.bin` and `./out.bin` are
+distinct keys). Writes are never cached and
 clear the entries they could affect just before their server send. The cache
 clears on any vault lock, a `[vault]` reload that rebuilds the session, a
 process restart, and the seat's despawn or close; `/new` and `/resume` keep a
@@ -316,9 +323,10 @@ as above; the field, masked diff, destination, attachment local name and
 size, and a fill's tab origin). The item's name is decrypted after the
 unlock, so the audit JSONL line records it in `item_name` (the line's fields
 are `at`, `caller`, `tool`, `item_id`, `item_name`, `field`, `decision` and
-`result`, with `query` added on a search line and `cached` recorded as the
-decision for a cardless run, so the decrypted name reaches the audit line,
-never a summary), and
+`result`, with `query` added on a search line, so a non-search line keeps
+exactly those eight base keys; `decision` is `approve`, `cached`, `decline` or
+`send_back` and `result` is `ok`, `not run` or a failure string, so the
+decrypted name reaches the audit line, never a summary), and
 the operation's own result carries it where the tool returns an item name
 (for example `vault__get`, `vault__update`, `vault__trash`, `vault__restore`,
 `vault__search`, `vault__folder_list` and `vault__folder_delete` carry names;
@@ -359,17 +367,24 @@ session in place and runs the operation. An approval carrying no unlock
 material on a card parked locked answers with the `Locked` error (`the vault
 session is locked; the next call asks for the master password`) and runs
 nothing. A second relock after that retry fails the call with the same
-`Locked` error. A single uncached `vault__get` whose reveal root a lock
-cleared while the card waited is not re-prepared: the write fails with `the
-vault locked while the card waited; nothing was written` (only batch reveal
-slots are re-prepared and confirmed). A partly cached reveal card is the
-exception: when it was parked while unlocked and the session locked while it
-waited (whether it is still locked or an unlock opened it again in the
-meantime), the gate discards the answer, including any unlock material it
-carried, without running, re-parks a fresh card covering every requested field
-against a fresh reveal destination, and only that card's approval runs the
-operation and caches all fields; a cardless cached reveal cannot cross a lock
-because the lock clears the cache. A `[vault]` reload during or after the unlock fails the call
+`Locked` error. A single `vault__get` whose requested fields had none already
+approved and whose reveal root a lock cleared while the card waited is not
+re-prepared: the write fails with `the vault locked while the card waited;
+nothing was written`; batch reveal slots are re-prepared and confirmed. A
+partly cached reveal card is the exception: when it was parked while unlocked
+and the session locked while it waited (whether it is still locked or an
+unlock opened it again in the meantime), or a write to the item or a changed
+revision or deleted state invalidated its cached fields while it waited, the
+gate discards the answer, including any unlock material it carried, without
+running, re-parks a fresh full-field card against a fresh reveal destination,
+and only that card's approval runs the operation and caches all fields; a
+cardless cached reveal cannot cross a lock because the lock clears the cache.
+The discard appends its own audit line (`approve` with a `failed:` result
+saying it re-parks a full reveal card) beside the fresh card's line. A cached
+read whose approval becomes invalid while it is running - the vault locks, the
+seat is cleared, or a write clears the item or search - aborts without typing,
+writing or returning decrypted content, audited `cached` with a `failed:`
+result. A `[vault]` reload during or after the unlock fails the call
 with `the vault configuration changed while the call was parked; nothing ran`
 (the `SESSION_CHANGED` error) and runs nothing. A card id is
 spent as its answer lands, so a late or duplicate answer is refused and
@@ -399,14 +414,14 @@ network the config names.
 actions, each one of the thirteen single tools - whose every action is an
 already-cached read by the same seat while the shared session stays unlocked
 runs with no card and no `vault_batch_ask_pending` frame, audits every action
-`cached`, and returns the normal `{results:[...]}`; any other batch is
+`cached`, and returns the normal `{results:[...]}`; any other valid batch is
 validated and prepared whole before any card exists: every action's arguments are parsed against its
 own tool's closed schema, its secret file routes and attachment upload file
 are resolved and read, its reveal destination is resolved, and the create
 type-field check, reveal field validation and attachment checks run (a
 patch's item-type check runs only when the action runs, after approval). The
-first invalid action refuses the whole batch naming
-its position and tool and nothing is parked. The attachment files an
+first invalid action refuses the whole batch at prepare, naming
+its position and tool, with nothing parked and nothing audited. The attachment files an
 `attachment_put` action reads count against the single attachment cap across
 the batch: the total prepared bytes may not exceed 525 MiB
 (`MAX_ATTACHMENT_BYTES`), and the action that crosses it refuses the whole
@@ -424,13 +439,16 @@ tool's own payload (carrying the item name only where that tool returns one,
 as the single-call paragraph states), and the audit JSONL lines record
 the decrypted `item_name` (their fields are `at`, `caller`, `tool`,
 `item_id`, `item_name`, `field`, `decision` and `result`, with `query` added
-on a search line and `cached` recorded as the decision for a cardless run, so
-the line records the name, not a summary; a batch card restamped by another call's
-unlock keeps its as-parked rows), and a deferred check that fails at run - a fill's origin
-mismatch or an item with no URI among them - fails only that item while the
-rest still run. Approving a batch card caches each read action it ran and
-never a write, and every row of a carded batch audits `approve`; a decline or
-send-back runs and caches nothing. A
+on a search line, so a non-search line keeps exactly those eight base keys;
+`decision` is `approve`, `cached`, `decline` or `send_back` and `result` is
+`ok`, `not run` or a failure string, so the line records the name, not a
+summary; a batch card restamped by another call's unlock keeps its as-parked
+rows), and a deferred check that fails at run - a fill's origin mismatch or
+an item with no URI among them - fails only that item while the rest still
+run. Approving a batch card runs the actions in the listed order, caches each
+read action that ran and succeeded and never a write, and audits every row
+`approve`; a decline or send-back runs nothing, caches nothing and audits
+every row `decline` or `send_back` with result `not run`. A
 valid batch parks as `vault_batch_ask_pending` on the seat, carrying one
 `VaultBatchDraft`: the `id` the answer is addressed by, the headline
 `summary` (the count line `N vault actions, applied in order`, or `1 vault
