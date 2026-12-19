@@ -1009,6 +1009,9 @@ impl Command {
 
     /// The dispatch id the press that made this command minted, when it
     /// named one: what a refusal echoes.
+    ///
+    /// Only [`Self::PromptUnder`] carries one; the wildcard arm is the rule,
+    /// so a command that gains a dispatch id must add its arm here.
     pub fn dispatch_id(&self) -> Option<u64> {
         match self {
             Self::PromptUnder { dispatch_id, .. } => *dispatch_id,
@@ -3446,21 +3449,6 @@ mod session_update_variants {
             )),
             "the book's SessionUpdate count is not the enum's: {update_total} total, {update_struct} struct, {update_unit} unit",
         );
-
-        // The Subjects section is read the same way: a subject added or
-        // removed without the page moving leaves the published list wrong.
-        let envelope = include_str!("../../forge-server/src/transport/envelope.rs");
-        let subjects = variant_names(envelope, "pub enum Subject {");
-        assert!(
-            flat.contains(&format!("there are {}: ", spell(subjects.len()))),
-            "the book's subject count is not the enum's: {} subjects",
-            subjects.len(),
-        );
-        for name in &subjects {
-            let wire = snake_case(name);
-            let listed = flat.contains(&format!("`{wire}`")) || flat.contains(&format!("`{wire} "));
-            assert!(listed, "the book's subject list omits `{wire}`");
-        }
     }
 
     /// A small count as the book spells it.
@@ -3513,31 +3501,6 @@ mod session_update_variants {
             }
         }
         (total, structs, units)
-    }
-
-    /// The variant names of an enum in declaration order.
-    fn variant_names(source: &str, header: &str) -> Vec<String> {
-        let mut names = Vec::new();
-        let mut inside = false;
-        for line in source.lines() {
-            if !inside {
-                inside = line.starts_with(header);
-                continue;
-            }
-            if line == "}" {
-                break;
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("#[") {
-                continue;
-            }
-            let variant: String =
-                trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-            if variant.starts_with(|c: char| c.is_ascii_uppercase()) {
-                names.push(variant);
-            }
-        }
-        names
     }
 
     /// serde's own rule for this enum's `rename_all`, for a variant with no
@@ -3905,7 +3868,7 @@ mod threads_command_tests {
         assert_eq!(
             Command::VaultLock.dispatch_id(),
             None,
-            "a command no press names a dispatch for carries none",
+            "the wildcard arm answers None for a command that carries no dispatch id",
         );
     }
 

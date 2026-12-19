@@ -2277,4 +2277,101 @@ mod tests {
             "the frame re-encodes to the client's exact bytes",
         );
     }
+
+    /// serde's own rule for this enum's `rename_all`, for a variant with no
+    /// explicit rename over it.
+    fn snake_case(name: &str) -> String {
+        let mut out = String::new();
+        for (at, c) in name.chars().enumerate() {
+            if c.is_ascii_uppercase() {
+                if at != 0 {
+                    out.push('_');
+                }
+                out.push(c.to_ascii_lowercase());
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The wire names of [`Subject`] in declaration order, honouring an
+    /// explicit `#[serde(rename = "...")]` on a variant.
+    fn subject_wire_names() -> Vec<String> {
+        let source = include_str!("envelope.rs");
+        let mut names = Vec::new();
+        let mut inside = false;
+        let mut pending_rename: Option<String> = None;
+        for line in source.lines() {
+            if !inside {
+                inside = line.starts_with("pub enum Subject {");
+                continue;
+            }
+            if line == "}" {
+                break;
+            }
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("#[serde(rename = \"") {
+                pending_rename = rest.split('"').next().map(str::to_owned);
+                continue;
+            }
+            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("#[") {
+                continue;
+            }
+            let variant: String =
+                trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if variant.starts_with(|c: char| c.is_ascii_uppercase()) {
+                let wire = pending_rename.take().unwrap_or_else(|| snake_case(&variant));
+                names.push(wire);
+            }
+        }
+        assert!(names.len() > 1, "the enum parse read no Subject variants");
+        names
+    }
+
+    /// **The book's Subjects section names every subject and nothing else.**
+    /// The list is compared against the enum as an ordered set, so a missing
+    /// name, a stale extra or a reordering fails here.
+    #[test]
+    fn the_book_subject_list_matches_the_enum() {
+        let book = include_str!("../../../../docs/book/src/socket.md");
+        let start = book.find("## Subjects").expect("the book has a Subjects section");
+        let rest = &book[start..];
+        let end = rest[3..].find("\n## ").map_or(rest.len(), |at| at + 3);
+        let section = rest[..end].split_whitespace().collect::<Vec<_>>().join(" ");
+        let listed = section
+            .split_once("there are ")
+            .and_then(|(_, after)| after.split_once(": "))
+            .map(|(_, list)| list.split_once(". ").map_or(list, |(sentence, _)| sentence))
+            .expect("the Subjects section states its count and list");
+        let names: Vec<String> = listed
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|span| {
+                let name: String =
+                    span.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
+                let whole = name.len() == span.len();
+                let with_arg = span[name.len()..].starts_with(' ');
+                (name.starts_with(|c: char| c.is_ascii_lowercase()) && (whole || with_arg))
+                    .then_some(name)
+            })
+            .collect();
+        assert!(!section.contains("`extensions`"), "the removed subject stays off the list");
+        let words =
+            ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+        let spelled = words
+            .get(names.len())
+            .map_or_else(|| names.len().to_string(), |word| (*word).to_owned());
+        assert!(
+            section.contains(&format!("there are {spelled}: ")),
+            "the Subjects count is not the list's length: {} names",
+            names.len(),
+        );
+        assert_eq!(
+            names,
+            subject_wire_names(),
+            "the book's Subjects list is not the enum's, in order",
+        );
+    }
 }
