@@ -350,8 +350,10 @@ impl VaultTools {
          A batch whose every action is an already-cached read by the same seat while the \
          vault stays unlocked runs with no card (audited `cached`). An approved carded batch \
          lists every action and audits every row `approve`, caching each read action that \
-         ran and succeeded and never a write; a decline or send-back runs nothing, caches \
-         nothing and audits its rows `decline` or `send_back` with result `not run`. \
+         ran and succeeded under the lock generation captured at its prepare and never a \
+         write; a card whose wait crossed a lock runs its reads but seeds nothing; a decline \
+         or send-back runs nothing, caches nothing and audits its rows `decline` or \
+         `send_back` with result `not run`. \
          The call is held unless every action is an already-cached read by the same seat \
          while the vault stays unlocked; the card \
          is the approval for this call, so never pre-ask the same decision in chat \
@@ -2209,9 +2211,10 @@ mod tests {
                 "A batch whose every action is an already-cached read by the same seat while \
                  the vault stays unlocked runs with no card (audited `cached`). An approved \
                  carded batch lists every action and audits every row `approve`, caching each \
-                 read action that ran and succeeded and never a write; a decline or send-back \
-                 runs nothing, caches nothing and audits its rows `decline` or `send_back` with \
-                 result `not run`."
+                 read action that ran and succeeded under the lock generation captured at its \
+                 prepare and never a write; a card whose wait crossed a lock runs its reads but \
+                 seeds nothing; a decline or send-back runs nothing, caches nothing and audits \
+                 its rows `decline` or `send_back` with result `not run`."
             ),
             "{batch}",
         );
