@@ -932,13 +932,16 @@ card: the `get` runs only after that card is approved, and when no
 destination changed there is no second card. A decline or send-back at the
 confirmation card runs nothing (the whole batch is audited `not run`). A
 retry card from it re-parks from the as-parked rows with the confirmed
-destinations, never the names or summaries the unlock refilled. A lock
-during the confirmation card's wait that clears the root fails the batch
-with the `Locked` error (`the vault session is locked; the next call asks
-for the master password`) before any action runs and never parks another
-confirmation card; when the card's own unlock opens the session but the
-refreshed destination moved again, the batch fails with `the reveal
-destination moved again; nothing ran` and the audit records the same. The locked card's rows
+destinations, never the names or summaries the unlock refilled. A lock that
+leaves the session locked before the confirmation card can park fails the
+batch with the `Locked` error (`the vault session is locked; the next call
+asks for the master password`) before any action runs and parks no
+confirmation card. A lock during the confirmation card's wait that clears the
+root re-parks a failure card naming the lock (`the vault locked while the
+card waited; unlock it again to retry`) when the confirmation's approval
+carries no unlock material, and fails the batch with `the reveal destination
+moved again; nothing ran` when the card's own unlock opens the session but
+the refreshed destination moved again, the audit recording the same. The locked card's rows
 carry only what needs no keys (an existing item or folder draws the id in
 place of the decrypted name; create and folder-create draw the
 caller-supplied name, folder-update the folder id and new name, a search
