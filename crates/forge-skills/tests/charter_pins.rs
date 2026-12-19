@@ -1002,8 +1002,9 @@ fn orchestrator_charter_carries_the_promoted_sweep_rules() {
         );
     }
     assert!(
-        DEFAULT_ORCHESTRATOR_CHARTER
-            .contains("The exception is a user wait whose deadline default has run"),
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "The exception is a user wait whose deadline default has run (escalate or reask)",
+        ),
         "the deadline-forgotten exception to the direct-ask session cost is pinned",
     );
     assert!(
@@ -1663,7 +1664,8 @@ fn the_charter_carries_the_zero_waits_goal() {
         (
             "A re-surface is `tasks__raise` on the row - never a report line alone - and \
              every open ask stays on its own board row; when a user wait's deadline default \
-             has run, or an acknowledgement was forgotten, put the question to the user \
+             has run (escalate or reask), or an acknowledgement was forgotten, put the \
+             question to the user \
              directly with `AskUserQuestion` (the row's question and its options; for a \
              look, approve or send back); record the answer on the row - an ask's with \
              `tasks__answer`, an approve with `tasks__approve`, and a send-back appended to \
@@ -1673,8 +1675,9 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         (
             "or re-raise a user wait (an ask or a look) with `tasks__raise` (and when its \
-             deadline default has run or an acknowledgement was forgotten, put it to the \
-             user directly with `AskUserQuestion` and record the answer on the row)",
+             deadline default has run (escalate or reask) or an acknowledgement was forgotten, \
+             put it to the user directly with `AskUserQuestion` and record the answer on the \
+             row)",
             "the sweep's decision door re-raises through the row",
         ),
         ("and the waits re-raised to the user.", "the sweep line reports the waits re-raised"),

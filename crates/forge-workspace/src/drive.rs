@@ -562,8 +562,8 @@ impl Claims {
              with `tasks__wait` `kind: user` - and say why for any that stays. Every \
              unparked, unsnoozed waiting row is answered, advanced, re-raised or raised as a \
              user ask, never merely annotated - a re-surface is `tasks__raise` on the row, \
-             never a report line alone, and a user wait whose deadline default ran or whose \
-             acknowledgement was forgotten is put to the user directly with \
+             never a report line alone, and a user wait whose deadline default ran (escalate \
+             or reask) or whose acknowledgement was forgotten is put to the user directly with \
              `AskUserQuestion`; a hand-over wait is held only to its cut's merge or close. Run \
              forge-board-sweep to work the board.",
             facts.join("; ")
@@ -1784,8 +1784,9 @@ mod tests {
         );
         assert!(
             text.contains(
-                "a user wait whose deadline default ran or whose acknowledgement was forgotten \
-                 is put to the user directly with `AskUserQuestion`"
+                "a user wait whose deadline default ran (escalate or reask) or whose \
+                 acknowledgement was forgotten is put to the user directly with \
+                 `AskUserQuestion`"
             ),
             "the nudge names the condition for the direct ask: {text}",
         );

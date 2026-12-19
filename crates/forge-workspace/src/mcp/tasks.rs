@@ -1506,8 +1506,8 @@ impl Tool for Wait {
          recommendation in one word in `detail` when one exists, and the orchestrator \
          re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
          demand - with `tasks__raise` on the row until it is answered, withdrawn, parked or \
-         snoozed; when its deadline default has run, or an acknowledgement was forgotten, \
-         the orchestrator puts the question to the user directly with \
+         snoozed; when its deadline default has run (escalate or reask), or an acknowledgement \
+         was forgotten, the orchestrator puts the question to the user directly with \
          `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
          an approve with `tasks__approve`, and a send-back appended to the row's detail with \
          the row moved back to in_progress and its owner told to resume. A look, \
@@ -1526,8 +1526,8 @@ impl Tool for Wait {
          annotated. A direct ask parks the whole session: \
          crons, peer messages and thread reports queue behind it, so use a direct ask only \
          when the answer changes what this turn does and nothing else can run, or when the \
-         wait's deadline default has run or an acknowledgement was forgotten, where the \
-         direct ask is owed and the answer goes on the row (`tasks__answer`, `tasks__approve`, \
+         wait's deadline default has run (escalate or reask) or an acknowledgement was \
+         forgotten, where the direct ask is owed and the answer goes on the row (`tasks__answer`, `tasks__approve`, \
          or a send-back appended to the row's detail for its owner to resume); when a \
          recommendation exists and other work can proceed, raise the decision here, proceed on \
          the recommendation, and report both. Route a decision to the person when they asked for a hold, when something \
@@ -2085,7 +2085,8 @@ impl Tool for Raise {
          re-surface duty at every \
          sweep - at session start, on a drive nudge, and on demand - is this verb on each \
          unparked, unsnoozed user wait, never a report line alone. When a user wait's \
-         deadline default has run, or an acknowledgement was forgotten, put the question to \
+         deadline default has run (escalate or reask), or an acknowledgement was forgotten, \
+         put the question to \
          the user directly with `AskUserQuestion` (the row's question and its \
          options; for a look, approve or send back) and record the answer on the row - \
          `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back appended to \
@@ -4128,10 +4129,10 @@ mod tests {
             "crons, peer messages and thread reports queue behind it",
             "use a direct ask only when the answer changes what this turn does and nothing else \
              can run",
-            ", or when the wait's deadline default has run or an acknowledgement was forgotten, \
-             where the direct ask is owed and the answer goes on the row (`tasks__answer`, \
-             `tasks__approve`, or a send-back appended to the row's detail for its owner to \
-             resume)",
+            ", or when the wait's deadline default has run (escalate or reask) or an \
+             acknowledgement was forgotten, where the direct ask is owed and the answer goes \
+             on the row (`tasks__answer`, `tasks__approve`, or a send-back appended to the \
+             row's detail for its owner to resume)",
             "when a recommendation exists and other work can proceed, raise the decision here, \
              proceed on the recommendation, and report both",
             "An ask whose answer is a manual step only the person can perform (running a \
@@ -4171,11 +4172,11 @@ mod tests {
             "carries its recommendation in one word in `detail` when one exists",
             "with `tasks__raise` on the row until it is answered, withdrawn, parked or snoozed",
             "re-surfaces it at each board sweep",
-            "when its deadline default has run, or an acknowledgement was forgotten, the \
-             orchestrator puts the question to the user directly with `AskUserQuestion` and \
-             records the answer on the row - an ask's with `tasks__answer`, an approve with \
-             `tasks__approve`, and a send-back appended to the row's detail with the row moved \
-             back to in_progress and its owner told to resume",
+            "when its deadline default has run (escalate or reask), or an acknowledgement was \
+             forgotten, the orchestrator puts the question to the user directly with \
+             `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
+             an approve with `tasks__approve`, and a send-back appended to the row's detail \
+             with the row moved back to in_progress and its owner told to resume",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
             "put it in waiting here and take up ready work",
@@ -4211,7 +4212,7 @@ mod tests {
         for clause in [
             "never a report line alone",
             "AskUserQuestion",
-            "deadline default has run",
+            "deadline default has run (escalate or reask)",
             "parked or its snooze is still active",
             "(the row's question and its options; for a look, approve or send back)",
             "a send-back appended to the row's detail with the row moved back to in_progress \
@@ -4225,7 +4226,7 @@ mod tests {
         for clause in [
             "tasks__raise",
             "AskUserQuestion",
-            "deadline default has run",
+            "deadline default has run (escalate or reask)",
             "An ask whose answer is a manual step only the person can perform (running a \
              release, restarting forge) is raised the same way: a `clarification` whose \
              question states the step (record their answer with `tasks__answer` and complete \
@@ -4235,11 +4236,11 @@ mod tests {
             "re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise` on the row until it is answered, withdrawn, parked \
              or snoozed",
-            "when its deadline default has run, or an acknowledgement was forgotten, the \
-             orchestrator puts the question to the user directly with `AskUserQuestion` \
-             and records the answer on the row - an ask's with `tasks__answer`, an approve \
-             with `tasks__approve`, and a send-back appended to the row's detail with the row \
-             moved back to in_progress and its owner told to resume",
+            "when its deadline default has run (escalate or reask), or an acknowledgement was \
+             forgotten, the orchestrator puts the question to the user directly with \
+             `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
+             an approve with `tasks__approve`, and a send-back appended to the row's detail \
+             with the row moved back to in_progress and its owner told to resume",
             "a send-back appended to the row's detail for its owner to resume",
         ] {
             assert!(

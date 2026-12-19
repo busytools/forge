@@ -443,8 +443,8 @@ disposition, a lesson, or a manual step only they can perform such as \
 running a release or a restart - as a board row waiting on the user when it \
 arises, never only chat or handoff prose; a thread hands the ask to its \
 orchestrator. The orchestrator's re-surface is `tasks__raise` on the row, \
-never a report line alone; when a user wait's deadline default has run, \
-or an acknowledgement was forgotten, the orchestrator puts the question to \
+never a report line alone; when a user wait's deadline default has run (escalate or \
+reask), or an acknowledgement was forgotten, the orchestrator puts the question to \
 the user directly with `AskUserQuestion` (the row's question and options; \
 for a look, approve or send back) and records the answer on the row \
 - `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back \
@@ -5200,8 +5200,9 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "when a user wait's deadline default has run, or an acknowledgement was \
-                 forgotten, the orchestrator puts the question to the user directly with \
+                "when a user wait's deadline default has run (escalate or reask), or an \
+                 acknowledgement was forgotten, the orchestrator puts the question to the user \
+                 directly with \
                  `AskUserQuestion` (the row's question and options; for a look, approve or \
                  send back) and records the answer on the row - `tasks__answer` for an ask, \
                  `tasks__approve` for an approve, a send-back appended to the row's detail \
