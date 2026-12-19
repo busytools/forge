@@ -434,10 +434,8 @@ impl Claims {
                 .iter()
                 .take(DRIVE_NAMES)
                 .map(|claim| {
-                    let held_by = claim
-                        .holder
-                        .map(|label| format!(" (held by {label})"))
-                        .unwrap_or_default();
+                    let held_by =
+                        claim.holder.map(|label| format!(" (held by {label})")).unwrap_or_default();
                     let blockers = claim
                         .blockers
                         .iter()

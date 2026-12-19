@@ -2078,10 +2078,7 @@ provider = "anthropic"
             vec![TaskId::from("downstream")],
             "the waiter's own waiters are its blocks",
         );
-        assert!(
-            row(&rows, "downstream").blocks.is_empty(),
-            "a row nobody waits on blocks nobody",
-        );
+        assert!(row(&rows, "downstream").blocks.is_empty(), "a row nobody waits on blocks nobody");
         assert!(
             !row(&rows, "b-1").blocks.contains(&TaskId::from("downstream")),
             "no transitive expansion: downstream waits on mid, not on b-1",

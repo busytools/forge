@@ -501,9 +501,8 @@ pub(crate) fn crossings(
             && !parked
             && let Some(wait) = wait
         {
-            let find = |id: &TaskId| {
-                rows.iter().find(|held| held.task.id == *id).map(|held| &held.task)
-            };
+            let find =
+                |id: &TaskId| rows.iter().find(|held| held.task.id == *id).map(|held| &held.task);
             for blocker_id in &wait.on {
                 let Some(blocker) = rows.iter().find(|held| held.task.id == *blocker_id) else {
                     continue;
@@ -4727,9 +4726,7 @@ mod tests {
                 .seen
                 .lock()
                 .iter()
-                .filter(|(_, text)| {
-                    text.contains("\"subject t-w\"") && text.contains("has waited")
-                })
+                .filter(|(_, text)| text.contains("\"subject t-w\"") && text.contains("has waited"))
                 .cloned()
                 .collect()
         };
@@ -4833,12 +4830,8 @@ mod tests {
         assert!(messages[0].1.contains("\"subject t-1\""), "naming the waiter: {}", messages[0].1);
 
         ws.chase_sweep(&deliver, SystemTime::now() + Duration::from_secs(2));
-        let repeats = deliver
-            .seen
-            .lock()
-            .iter()
-            .filter(|(_, text)| text.contains("was waiting"))
-            .count();
+        let repeats =
+            deliver.seen.lock().iter().filter(|(_, text)| text.contains("was waiting")).count();
         assert_eq!(repeats, 1, "and it never repeats");
     }
 
@@ -4897,7 +4890,9 @@ mod tests {
                 .seen
                 .lock()
                 .iter()
-                .filter(|(_, text)| text.contains("\"subject t-waiter\"") && text.contains("has waited"))
+                .filter(|(_, text)| {
+                    text.contains("\"subject t-waiter\"") && text.contains("has waited")
+                })
                 .cloned()
                 .collect()
         };
@@ -4915,6 +4910,10 @@ mod tests {
         let seen = dependency_messages(&at_cadence);
         assert_eq!(seen.len(), 1, "the cadence elapses and the blocker is chased: {seen:?}");
         assert_eq!(seen[0].0, blocker_slot, "the blocker's owner hears it");
-        assert!(seen[0].1.contains("on \"subject t-blocker\""), "naming the blocker: {}", seen[0].1);
+        assert!(
+            seen[0].1.contains("on \"subject t-blocker\""),
+            "naming the blocker: {}",
+            seen[0].1
+        );
     }
 }

@@ -2486,7 +2486,11 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(text_of(&out)).expect("the result is the task record");
         assert_eq!(json["waiting"]["kind"], "dependency", "the wait rides the echo: {json}");
-        assert_eq!(json["waiting"]["on"], serde_json::json!(["t-9"]), "with the blocker the call named");
+        assert_eq!(
+            json["waiting"]["on"],
+            serde_json::json!(["t-9"]),
+            "with the blocker the call named"
+        );
     }
 
     #[tokio::test]
@@ -4750,8 +4754,9 @@ mod tests {
             "tasks__get echoes the ids of the rows waiting on it",
         );
 
-        let out =
-            List { facade: facade.clone(), slot: orchestrator_slot() }.call(input(serde_json::json!({}))).await;
+        let out = List { facade: facade.clone(), slot: orchestrator_slot() }
+            .call(input(serde_json::json!({})))
+            .await;
         let json = listed_json(&out);
         assert_eq!(
             json[0]["blocks"],
@@ -6475,9 +6480,10 @@ mod tests {
     /// user ask behind the caller's back.
     #[tokio::test]
     async fn a_dependency_wait_refuses_a_question() {
-        for (kind, extra) in
-            [("dependency", serde_json::json!({"on": ["t-2"]})), ("resource", serde_json::json!({}))]
-        {
+        for (kind, extra) in [
+            ("dependency", serde_json::json!({"on": ["t-2"]})),
+            ("resource", serde_json::json!({})),
+        ] {
             let facade = Arc::new(MockTasksFacade::default());
             let mut payload = serde_json::json!({
                 "id": "t-1",

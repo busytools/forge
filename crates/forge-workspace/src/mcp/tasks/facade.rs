@@ -1202,9 +1202,7 @@ impl TasksFacade for ProdTasksFacade {
         };
         match waited {
             Ok(task) => Ok(task),
-            Err(MoveError::NotFound) => {
-                Err(missing_task_error(&ws, &cx.project_name, id))
-            }
+            Err(MoveError::NotFound) => Err(missing_task_error(&ws, &cx.project_name, id)),
             Err(MoveError::BlockerNotFound(blocker)) => {
                 Err(missing_task_error(&ws, &cx.project_name, &blocker))
             }
@@ -2300,7 +2298,7 @@ mod prod_facade_tests {
                 WaitingKind::Orchestrator,
                 None,
                 Some("should I?".to_owned()),
-                &[own.id.clone()],
+                std::slice::from_ref(&own.id),
                 None,
                 version,
             )
@@ -2571,7 +2569,7 @@ mod prod_facade_tests {
                 WaitingKind::Dependency,
                 None,
                 None,
-                &[blocker.id.clone()],
+                std::slice::from_ref(&blocker.id),
                 None,
                 orchestrator_wait.version,
             )
@@ -2937,7 +2935,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                &[row.id.clone()],
+                std::slice::from_ref(&row.id),
                 Some(ask),
                 row.version,
             )

@@ -913,11 +913,9 @@ impl std::fmt::Display for MoveError {
                  nothing to end"
             ),
             Self::BlockersNeedADependency(kind) => f.write_str(&blockers_need_a_dependency(*kind)),
-            Self::DependencyWaitOnItself(id) => write!(
-                f,
-                "a row cannot wait on itself: {} cannot be its own blocker",
-                id.as_str()
-            ),
+            Self::DependencyWaitOnItself(id) => {
+                write!(f, "a row cannot wait on itself: {} cannot be its own blocker", id.as_str())
+            }
             Self::DependencyCycle(path) => {
                 let path = path.iter().map(TaskId::as_str).collect::<Vec<_>>().join(" -> ");
                 write!(
@@ -2773,9 +2771,10 @@ impl Workspace {
                     return Err(MoveError::DependencyWaitOnItself(tasks[index].id.clone()));
                 }
                 for blocker in &blockers {
-                    if let Some(held) = tasks.iter().find(|task| {
-                        task.project_name == project_name && task.id == *blocker
-                    }) && held.status.is_terminal()
+                    if let Some(held) = tasks
+                        .iter()
+                        .find(|task| task.project_name == project_name && task.id == *blocker)
+                        && held.status.is_terminal()
                     {
                         return Err(MoveError::BlockerEnded {
                             id: blocker.clone(),
@@ -2932,7 +2931,7 @@ impl Workspace {
                     }
                     let before = wait.on.len();
                     wait.on.retain(|id| id != blocker);
-                    (wait.on.len() != before).then(|| wait.on.is_empty())
+                    (wait.on.len() != before).then_some(wait.on.is_empty())
                 });
                 let Some(emptied) = emptied else { continue };
                 if emptied {
@@ -6574,10 +6573,7 @@ mod tests {
         );
         assert_eq!(wait_words(Some(&wait(Some(WaitingKind::Resource), Vec::new()))), "a resource");
         assert_eq!(
-            wait_words(Some(&wait(
-                Some(WaitingKind::Dependency),
-                vec![TaskId::from("blocker")],
-            ))),
+            wait_words(Some(&wait(Some(WaitingKind::Dependency), vec![TaskId::from("blocker")],))),
             "a dependency on blocker",
             "a dependency names its blocker",
         );
@@ -9149,20 +9145,14 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-dep-ended");
         let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
-        ws.push_task(Task {
-            status: TaskStatus::Completed,
-            ..sample_task("blocker", "proj")
-        });
+        ws.push_task(Task { status: TaskStatus::Completed, ..sample_task("blocker", "proj") });
         ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
 
         let refused = wait_task_on_set(&ws, "t-1", &seat, &["blocker"])
             .expect_err("a terminal blocker cannot end again");
         assert_eq!(
             refused,
-            MoveError::BlockerEnded {
-                id: TaskId::from("blocker"),
-                status: TaskStatus::Completed,
-            }
+            MoveError::BlockerEnded { id: TaskId::from("blocker"), status: TaskStatus::Completed }
         );
         assert_eq!(
             refused.to_string(),
@@ -9201,10 +9191,7 @@ mod tests {
             ]),
             "the refusal carries the path from the waiting row back to itself",
         );
-        assert!(
-            refused.to_string().contains("a -> b -> c -> a"),
-            "and spells the path: {refused}",
-        );
+        assert!(refused.to_string().contains("a -> b -> c -> a"), "and spells the path: {refused}");
     }
 
     #[test]
@@ -9289,9 +9276,9 @@ mod tests {
         ws.push_task(sample_task_with_parent("b-1", Some("epic"), "proj"));
         ws.push_task(sample_task_with_parent("b-2", Some("epic"), "proj"));
         ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
-        let waited = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+        let initial = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
             .expect("the owner may wait on both blockers");
-        let held = waited.waiting_on.clone().expect("the wait it holds");
+        let held = initial.waiting_on.clone().expect("the wait it holds");
         let releases_for = |id: &str| {
             history_of(&ws, "proj")
                 .into_iter()
@@ -9319,7 +9306,7 @@ mod tests {
             Waiting { on: vec![TaskId::from("b-2")], ..held.clone() },
             "the shrink moves nothing but the set",
         );
-        assert_eq!(waiter.version, waited.version + 1, "the shrink bumps the version");
+        assert_eq!(waiter.version, initial.version + 1, "the shrink bumps the version");
         assert!(
             releases_for("t-1").is_empty(),
             "the shrink records no Waiting to Pending transition, so no WaitResolved fires",
@@ -9334,7 +9321,7 @@ mod tests {
         let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
         assert_eq!(waiter.status, TaskStatus::Pending, "the last blocker ending releases the row");
         assert_eq!(waiter.waiting_on, None, "and clears the wait");
-        assert_eq!(waiter.version, waited.version + 2, "the release bumps the version again");
+        assert_eq!(waiter.version, initial.version + 2, "the release bumps the version again");
         let releases = releases_for("t-1");
         assert_eq!(releases.len(), 1, "one Waiting to Pending release transition");
         assert_eq!(releases[0].by, By::System, "driven by the core");
@@ -9350,9 +9337,9 @@ mod tests {
         ws.push_task(sample_task("b-1", "proj"));
         ws.push_task(sample_task("b-2", "proj"));
         ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
-        let waited = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+        let initial = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
             .expect("the owner may wait on both blockers");
-        let held = waited.waiting_on.clone().expect("the wait it holds");
+        let held = initial.waiting_on.clone().expect("the wait it holds");
 
         let released = ws.resolve_wait_on("proj", &TaskId::from("b-1"));
         assert!(released.is_empty(), "one blocker leaving of two releases nobody");
@@ -9443,7 +9430,11 @@ mod tests {
         }
         let rows = ws.tasks_for_project("proj");
         let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
-        assert_eq!(waiter.status, TaskStatus::Pending, "canceling the last blocker releases the row");
+        assert_eq!(
+            waiter.status,
+            TaskStatus::Pending,
+            "canceling the last blocker releases the row"
+        );
         assert_eq!(waiter.waiting_on, None, "with the wait cleared");
         let releases: Vec<_> = history_of(&ws, "proj")
             .into_iter()
@@ -9608,10 +9599,7 @@ mod tests {
         assert_eq!(wait.on, vec![TaskId::from("b-1"), TaskId::from("b-2")]);
         assert!(!wait.parked, "a changed set is a new wait: the park clears");
         assert!(!wait.replan, "and the chase marker clears");
-        assert!(
-            wait.since.is_some_and(|stamped| stamped >= since),
-            "and the wait is restamped",
-        );
+        assert!(wait.since.is_some_and(|stamped| stamped >= since), "and the wait is restamped");
     }
 
     #[test]
