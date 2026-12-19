@@ -506,7 +506,7 @@ no item to list - its held turns all fold to no rows, or its newest turn's
 only row is the running report held on the composer's live row - the column
 draws the hold line `Nothing to show here` in place of the list rather than a
 blank pane, and still asks for the page above while one exists; a seat with no
-turns keeps its own `Nothing said yet` line. The held row is the one
+turns and no floor cursor keeps its own `Nothing said yet` line. The held row is the one
 exception: while the queue holds a queued prompt, the prompt's emptied row
 stays as an item at the height it measured (#1890) so the list keeps the
 row's height on the send and does not flash when the queue drain hands the
@@ -558,9 +558,9 @@ current - header, strip and file index - and starts from the newest
 conversation page the client already holds. It asks one newest-page read to
 catch up what arrived while it was not folding; when that starting page
 carries at most one drawn row (whatever its state) and a cursor for older
-history, the column first asks for the page above it. A page with no drawn row
-and a cursor for older history is not an empty seat. That page is the server's
-tail window: the server's held copy of the seat, either rebuilt from a window
+history, the column first asks for the page above it. A loaded page with no
+drawn row, holding no turns and carrying a cursor for older history, is not an
+empty seat. That page is the server's tail window: the server's held copy of the seat, either rebuilt from a window
 whose front is a cut, served from the server's bounded recent-frame ring kept
 per seat, after memory eviction over the budget, after the server discarded a
 held copy whose update fold panicked while keeping its recent-frame ring, or
@@ -583,8 +583,10 @@ composer band draws the read wait, `Reading the conversation...`. The read wait
 ends when rows land, the read is refused, or the floor ends - an empty
 below-floor read (no rows) answers no cursor or repeats the cursor it was asked
 with. A repeated-cursor page that carries rows does not end the floor, even
-when its rows draw nothing and the window stays at zero turns. Only an empty
-page with no cursor draws the empty copy. A
+when its rows draw nothing and the window stays at zero turns. Only a loaded
+page with no turns and no cursor draws the empty copy, `Nothing said yet`: a
+page whose turns all fold to no rows draws `Nothing to show here` instead, and
+a floor-waiting window draws the loading column rather than either. A
 return to such a seat may show rows a moment later than a held seat, and
 scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
 flight, owed, or refused and retried, or while older pages remain loadable,
