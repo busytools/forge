@@ -400,7 +400,7 @@ export interface FleetRow {
 
 /** One wait that is on the person, as the rail names it. */
 export interface AttentionRow {
-  /** The task's id: the wait's identity. */
+  /** The task's id: the wait's identity is the task plus `raised_at` when present, else `at`. */
   task: string;
   /** The seat that raised it, by its label (`orchestrator` for the project's
    *  own). */

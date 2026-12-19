@@ -30,7 +30,7 @@ export interface AskNotice {
 export interface WaitRow {
   /** The seat that raised it. */
   slot: SessionSlot;
-  /** The task's id, the wait's identity with `at`. */
+  /** The task's id: the wait's identity is the task plus `raised_at` when present, else `at`. */
   task: string;
   /** The ask's own words, verbatim. */
   words: string;
