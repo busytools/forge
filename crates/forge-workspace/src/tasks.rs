@@ -2873,9 +2873,10 @@ impl Workspace {
             }
             // The raw-id cap is checked before any id resolves, after a
             // cheap dedupe of the stated ids, so an oversized array cannot
-            // stall the tasks lock with one project scan per entry; the
-            // post-resolve cap below still catches prefixes collapsing to
-            // one row.
+            // stall the tasks lock with one project scan per entry. Prefix
+            // collapse only shrinks the distinct count, so the post-resolve
+            // cap below is a defensive invariant that cannot fire after this
+            // raw-deduped cap.
             let mut stated_ids: Vec<&TaskId> = Vec::with_capacity(on.len());
             if kind == WaitingKind::Dependency {
                 let mut seen: HashSet<&TaskId> = HashSet::new();

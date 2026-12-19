@@ -1023,8 +1023,9 @@ impl TasksFacade for ProdTasksFacade {
         }
         // **The raw-id cap is checked before any id resolves**, after a
         // cheap dedupe of the stated ids, so an oversized array never
-        // reaches the engine's resolve loop; the engine's post-resolve cap
-        // still catches prefixes collapsing to the same row.
+        // reaches the engine's resolve loop. Prefix collapse can only shrink
+        // the distinct count, so the engine's post-resolve cap is a
+        // defensive invariant that cannot fire after its raw-deduped cap.
         if kind == WaitingKind::Dependency {
             let mut seen = std::collections::HashSet::new();
             let mut distinct = 0usize;
