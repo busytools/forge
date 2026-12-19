@@ -26179,6 +26179,22 @@ mod tests {
             assert_phase_cleared();
         }
 
+        // The cancelled create released its search fence: a fresh search seed
+        // lands for both seats after the abort loop.
+        for seat in [&caller, &second] {
+            assert!(
+                !has_cache_key(&session, &search_key(seat)),
+                "the aborted writes cleared searches for {}",
+                seat.display(),
+            );
+            seed_search_entry(&session, seat, "bank", false, 20);
+            assert!(
+                has_cache_key(&session, &search_key(seat)),
+                "the cancelled create released its search fence for {}",
+                seat.display(),
+            );
+        }
+
         // 7. A pre-send refusal at ensure_keys_current leaves cached entries
         // intact: invalidation runs only after the key check and before the send.
         seed();

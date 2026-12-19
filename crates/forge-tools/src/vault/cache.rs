@@ -1885,12 +1885,7 @@ mod tests {
             generation,
             settled_folder_search,
         ));
-        assert!(cache.lookup_in_scope(
-            &search,
-            generation,
-            &search_fact,
-            settled_folder_search,
-        ));
+        assert!(cache.lookup_in_scope(&search, generation, &search_fact, settled_folder_search,));
     }
 
     #[test]
