@@ -2312,6 +2312,10 @@ fn add_slide_parses_presentation_by_namespace() {
             "add_slide.py must resolve '{needle}' at every call site"
         );
     }
+    assert!(
+        add_slide.contains("if prefix else local") || add_slide.contains("if not prefix else"),
+        "_qualify keeps its empty-prefix branch"
+    );
     let updated_parse = add_slide
         .find("updated = _parse_presentation(xml)")
         .expect("add_slide re-parses presentation.xml before writing it");
