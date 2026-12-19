@@ -106,7 +106,13 @@ interface WaitingWire {
    * words ride `detail` (and, for an ask on the person, `request`).
    */
   question?: string | null;
-  /** The tasks it waits on, for a dependency: one or more ids; empty for every other kind. */
+  /**
+   * The tasks it waits on, for a dependency: one or more ids, sorted and
+   * deduplicated at write. Empty for every other wait kind written since the
+   * blocker-set shape and for a legacy dependency wait stored with no
+   * blocker; a pre-cut non-dependency record may still carry one, which
+   * `blocks` and the board ignore.
+   */
   on: string[];
   /** The verify gate: the board's action is approve / send back. */
   verification: boolean;
