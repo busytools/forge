@@ -600,7 +600,7 @@ mod tests {
             parked: true,
             replan: true,
             since: Some(at + std::time::Duration::from_secs(10)),
-            raised_at: None,
+            raised_at: Some(at + std::time::Duration::from_secs(70)),
             due: Some(Deadline {
                 at: at + std::time::Duration::from_secs(20),
                 default: DefaultIfIgnored::Escalate,
@@ -617,6 +617,11 @@ mod tests {
         upsert(&db, &task).expect("write");
         let read = list(&db).expect("list");
         assert_eq!(read, vec![task], "every Waiting field survives the record seam");
+        assert_eq!(
+            read[0].waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            Some(at + std::time::Duration::from_secs(70)),
+            "the raise stamp survives the record seam",
+        );
     }
 
     /// A fresh row round-trips through the record shape unchanged.
