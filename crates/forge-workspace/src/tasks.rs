@@ -2182,8 +2182,9 @@ impl Workspace {
     /// Re-raise a row waiting on the user: stamp a fresh raise time so the
     /// person's wait notification fires again while the wait keeps its own
     /// start (`since`). No status transition and no history row are written.
-    /// Parked and snoozed waits are the person's or the orchestrator's
-    /// deferral and are refused. A missing id answers `Ok(None)`, the
+    /// Parked waits, and waits with an active snooze, are the person's or
+    /// the orchestrator's deferral and are refused; an expired snooze does
+    /// not block a re-raise. A missing id answers `Ok(None)`, the
     /// mapping the board verbs share.
     /// The unversioned door the tests drive; every production caller names
     /// the version it read.
