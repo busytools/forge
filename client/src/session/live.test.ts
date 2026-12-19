@@ -10361,7 +10361,7 @@ describe('the seat sequence', () => {
     connection.ready();
     rereadSeat(connection, ORCHESTRATOR);
     const ask = connection.asks.at(-1)?.ask;
-    expect(ask, 'precondition: the fresh read asked').toBeDefined();
+    if (ask === undefined) throw new Error('the fresh read asked nothing');
     page.land(
       snapshotOf(
         ORCHESTRATOR,
