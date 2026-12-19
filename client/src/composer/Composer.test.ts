@@ -400,6 +400,17 @@ function openPrompt(): { closed: () => number } {
   return { closed: () => closed };
 }
 
+/**
+ * A modal dialog with no key handler of its own: the bare `aria-modal`
+ * marker the composer's Escape handlers stand down for.
+ */
+function bareModal(): void {
+  const modal = document.createElement('div');
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  document.body.append(modal);
+}
+
 /** The phone and the desktop: two composers, one seat, one connection. */
 function openBoth(over: Partial<ComposerProps> = {}) {
   const shared = wire();
@@ -1073,6 +1084,25 @@ describe('the box', () => {
 
     expect(prompt.closed(), 'the live take trapped Escape and the prompt stayed open').toBe(1);
     expect(harness.sent, 'the live take took Escape from the prompt').toEqual([]);
+  });
+
+  it('gives Escape to a bare modal dialog rather than stopping the running turn', () => {
+    const harness = open({ record: record({ header: { turn_in_flight: true } }) });
+    bareModal();
+    press('Escape');
+    expect(harness.sent, 'the running turn was stopped behind a modal dialog').toEqual([]);
+  });
+
+  it('gives Escape to a bare modal dialog rather than dropping a live take', () => {
+    const harness = open({ dictation: true });
+    harness.page.record = record({
+      header: { turn_in_flight: true },
+      composer: { take: take(), notice: null, machine: null },
+    });
+    flushSync();
+    bareModal();
+    press('Escape');
+    expect(harness.sent, 'the live take took Escape from a modal dialog').toEqual([]);
   });
 
   /**
