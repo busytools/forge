@@ -2016,6 +2016,12 @@ details.sfold div.wk:hover { background: none; }
 .hold .sub { color: var(--dim); }
 /* A seat nothing is running on is not work in flight: it says so quietly. */
 .hold.off { color: var(--muted); }
+/* The retry control inside a hold: a chip with no UA button chrome, quiet
+   under the pointer while its ask is in flight. */
+.hold button.chip { background: none; cursor: pointer; }
+.hold button.chip:hover { border-color: var(--ctl); color: var(--text); }
+.hold button.chip:disabled { opacity: .5; cursor: default; }
+.hold button.chip:disabled:hover { border-color: var(--line); color: var(--muted); }
 
 /* The waking line: a highlight sweeping through the words, the loading-text
    shape a person reads as work in progress (the loading guidance's own shape -
