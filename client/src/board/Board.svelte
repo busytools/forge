@@ -1266,7 +1266,7 @@
                   <span class="b-chips">
                     {#if row.rollup !== null}<span class="b-chip">{row.rollup} done</span>{/if}
                     {#each row.chips as chip (chip.label)}
-                      <span class="b-chip {chip.tone}">{chip.label}</span>
+                      <span class="b-chip {chip.tone}" title={chip.title}>{chip.label}</span>
                     {/each}
                   </span>
                 </div>
@@ -1376,6 +1376,8 @@
       onclose={closeDrawer}
       {voice}
       tasks={cardOf(openedRow.task.id)?.children ?? []}
+      blockers={cardOf(openedRow.task.id)?.blockers ?? []}
+      blocks={cardOf(openedRow.task.id)?.blocks ?? []}
       onjump={(id: string) => {
         jumping = true;
         closeDrawer();

@@ -1574,6 +1574,239 @@ describe("the row's own page", () => {
     expect(await violationsOf(document.body.innerHTML)).toEqual([]);
   });
 
+  it('a multi-blocker row page lists each blocker as a door and jumps to it', async () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      value: (): void => {},
+      configurable: true,
+      writable: true,
+    });
+    try {
+      summon(
+        wireWith([
+          row(
+            task('b1', 'the board read', 'in_progress', {
+              owner: { org: 'TestOrg', project: 'proj', label: 'fleet' },
+            }),
+          ),
+          row(
+            task('b2', 'the store split', 'pending', {
+              owner: { org: 'TestOrg', project: 'proj', label: 'steward' },
+            }),
+          ),
+          row(
+            task('w1', 'wire the multi-blocker wait', 'waiting', {
+              waiting_on: {
+                kind: 'dependency',
+                detail: null,
+                on: ['b1', 'b2'],
+                verification: false,
+              },
+            }),
+          ),
+        ]),
+      );
+      const card = document.querySelector('.b-card[data-id="w1"]');
+      if (card === null) throw new Error('no waiter card');
+      press(card);
+      const drawer = document.querySelector('.dr');
+      expect(drawer, 'the press opens the row page').not.toBeNull();
+      expect(await violationsOf(document.body.innerHTML), 'the blocker doors draw clean').toEqual(
+        [],
+      );
+      const doors = [...document.querySelectorAll<HTMLElement>('.dr .dr-asks .dr-kid')];
+      expect(doors).toHaveLength(2);
+      expect(doors.map((door) => door.querySelector('.l')?.textContent)).toEqual([
+        'In progress \u{b7} the board read',
+        'Backlog \u{b7} the store split',
+      ]);
+      expect(doors.map((door) => door.querySelector('.who')?.textContent)).toEqual([
+        'fleet',
+        'steward',
+      ]);
+      expect(doors.map((door) => door.getAttribute('aria-label'))).toEqual([
+        'jump to In progress \u{b7} the board read',
+        'jump to Backlog \u{b7} the store split',
+      ]);
+      expect(doors[0]?.tagName, 'an opening blocker is a button').toBe('BUTTON');
+
+      doors[0]?.click();
+      flushSync();
+      await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+      expect(document.activeElement, 'the door lands on the blocker card').toBe(
+        document.querySelector('.b-card[data-id="b1"]'),
+      );
+    } finally {
+      if (original !== undefined) {
+        Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      }
+    }
+  });
+
+  it('a row page draws its blocks section only when it blocks something', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress'), { blocks: ['w1'] }),
+        row(
+          task('w1', 'publish the board snapshot', 'waiting', {
+            owner: { org: 'TestOrg', project: 'proj', label: 'steward' },
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+        row(task('x1', 'nothing waits on this', 'in_progress')),
+      ]),
+    );
+    const open = (id: string): void => {
+      const card = document.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
+      if (card === null) throw new Error(`no card ${id}`);
+      press(card);
+      flushSync();
+    };
+
+    open('b1');
+    const headings = [...document.querySelectorAll('.dr h3')].map((head) =>
+      head.textContent?.trim(),
+    );
+    expect(headings).toContain('Blocks');
+    const doors = [...document.querySelectorAll<HTMLElement>('.dr .dr-kids .dr-kid')];
+    expect(doors.map((door) => door.querySelector('.l')?.textContent)).toEqual([
+      'Waiting \u{b7} publish the board snapshot',
+    ]);
+    expect(doors.map((door) => door.querySelector('.who')?.textContent)).toEqual(['steward']);
+    expect(doors[0]?.getAttribute('aria-label')).toBe(
+      'jump to Waiting \u{b7} publish the board snapshot',
+    );
+
+    document.querySelector<HTMLElement>('.dr-x')?.click();
+    flushSync();
+    open('x1');
+    const xHeadings = [...document.querySelectorAll('.dr h3')].map((head) =>
+      head.textContent?.trim(),
+    );
+    expect(xHeadings, 'a row that blocks nothing draws no Blocks heading').not.toContain('Blocks');
+    expect(document.querySelector('.dr .dr-kids'), 'and no blocks list').toBeNull();
+  });
+
+  it('a row page draws both waits and blocks', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress')),
+        row(
+          task('w1', 'wire the multi-blocker wait', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+          { blocks: ['w2', 'w3'] },
+        ),
+        row(
+          task('w2', 'publish the board snapshot', 'waiting', {
+            owner: { org: 'TestOrg', project: 'proj', label: 'steward' },
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['w1'],
+              verification: false,
+            },
+          }),
+        ),
+        row(
+          task('w3', 'trim the wait schema', 'waiting', {
+            owner: { org: 'TestOrg', project: 'proj', label: 'docs-cut' },
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['w1'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    expect(drawer, 'the press opens the row page').not.toBeNull();
+    const headings = [...document.querySelectorAll('.dr h3')].map((head) =>
+      head.textContent?.trim(),
+    );
+    expect(headings).toEqual(['What it waits on', 'Blocks', 'History']);
+    expect(
+      [...document.querySelectorAll('.dr .dr-asks .dr-kid .l')].map((l) => l.textContent),
+    ).toEqual(['In progress \u{b7} the board read']);
+    expect(
+      [...document.querySelectorAll('.dr .dr-kids .dr-kid .l')].map((l) => l.textContent),
+    ).toEqual(['Waiting \u{b7} publish the board snapshot', 'Waiting \u{b7} trim the wait schema']);
+    expect(
+      [...document.querySelectorAll('.dr .dr-kids .dr-kid .who')].map((who) => who.textContent),
+    ).toEqual(['steward', 'docs-cut']);
+  });
+
+  it('a multi-blocker wait states that every blocker must end', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress')),
+        row(task('b2', 'the store split', 'pending')),
+        row(task('b3', 'the policy note', 'in_progress')),
+        row(
+          task('w1', 'wire the multi-blocker wait', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1', 'b2', 'b3'],
+              verification: false,
+            },
+          }),
+        ),
+        row(
+          task('single', 'waits on one', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const open = (id: string): void => {
+      const card = document.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
+      if (card === null) throw new Error(`no card ${id}`);
+      press(card);
+      flushSync();
+    };
+
+    open('w1');
+    const box = document.querySelector('.dr .dr-ask');
+    expect(box?.querySelector('.q')?.textContent?.trim()).toBe('Waiting on 3 tasks.');
+    expect(
+      [...(box?.querySelectorAll('.from') ?? [])].map((line) => line.textContent?.trim()),
+      'the wait states that every blocker must end',
+    ).toEqual(['all three must end before this row is released']);
+    expect(box?.querySelectorAll('.dr-asks .dr-kid')).toHaveLength(3);
+
+    document.querySelector<HTMLElement>('.dr-x')?.click();
+    flushSync();
+    open('single');
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe('Waiting on b1.');
+    expect(
+      [...document.querySelectorAll('.dr .dr-ask .from')].map((line) => line.textContent?.trim()),
+      'a single blocker draws no note',
+    ).toEqual([]);
+  });
+
   it('opens on Space as it does on Enter', () => {
     summon(wireWith([row(task('s1', 'spacey', 'pending'))]));
     const card = document.querySelector<HTMLElement>('.b-card[data-id="s1"]');
