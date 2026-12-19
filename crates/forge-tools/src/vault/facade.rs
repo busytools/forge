@@ -734,9 +734,9 @@ impl ProdVaultFacade {
             !locked && session.approval_generation() == prepared.generation
         };
         if cache_eligible
-            && let Some(keys) = Self::cache_keys(caller, prepared)
+            && let Some(cache_keys) = Self::cache_keys(caller, prepared)
             && let Some(fact) = Self::prepared_fact(prepared)
-            && Self::cache_all_valid(&session, &keys, &fact, prepared.generation)
+            && Self::cache_all_valid(&session, &cache_keys, &fact, prepared.generation)
         {
             let keys = match session.keys() {
                 Ok(keys) => keys,
@@ -767,8 +767,8 @@ impl ProdVaultFacade {
                 decision: Decision::Cached,
                 generation: prepared.generation,
                 seat_epoch: prepared.seat_epoch,
-                cache_keys: Vec::new(),
-                cache_fact: None,
+                cache_keys,
+                cache_fact: Some(fact),
             };
             self.run_still_live_single(&session, caller, intent, prepared, Decision::Cached)?;
             return Ok(approved);
@@ -3005,6 +3005,9 @@ impl ProdVaultFacade {
         match state {
             PreparedState::Search { query, limit, detail, items, sync } => {
                 let mut approved = approved;
+                if let Err(error) = approved.cached_guard() {
+                    return approved.fail(error);
+                }
                 let cached = approved.decision == Decision::Cached;
                 let session = Arc::clone(&approved.session);
                 let caller = approved.caller.clone();
@@ -3054,6 +3057,9 @@ impl ProdVaultFacade {
                 .await;
                 match result {
                     Ok((value, fact)) => {
+                        if let Err(error) = approved.cached_guard() {
+                            return approved.fail(error);
+                        }
                         approved.cache_fact = Some(fact);
                         approved.done(Ok(value))
                     }
@@ -3062,11 +3068,15 @@ impl ProdVaultFacade {
             }
             PreparedState::Get { id, fields, prepared: mut guard, cipher, .. } => {
                 let mut approved = approved;
+                if let Err(error) = approved.cached_guard() {
+                    return approved.fail(error);
+                }
                 let cached = approved.decision == Decision::Cached;
                 let keys = Arc::clone(&approved.keys);
                 let session = Arc::clone(&approved.session);
                 let caller = approved.caller.clone();
                 let result = async {
+                    approved.cached_guard()?;
                     // **The item as it stands after the gate**, never the copy read
                     // before the card parked: a value changed while the card waited
                     // is the value the person approved reading.
@@ -3083,10 +3093,12 @@ impl ProdVaultFacade {
                             Err(error) => return Err(VaultToolError::Vault(error)),
                         }
                     };
+                    approved.cached_guard()?;
                     let fact = ValidationFact::Item(ItemRevision::of(&cipher));
                     let mut result =
                         self.item_metadata_for(session.as_ref(), &caller, &keys, &cipher)?;
                     if let Some(guard) = guard.as_mut() {
+                        approved.cached_guard()?;
                         let reveals = reveal_files(&keys, &cipher, &fields)?;
                         let files: Vec<(String, Vec<u8>)> = reveals
                             .iter()
@@ -3096,6 +3108,8 @@ impl ProdVaultFacade {
                         // the card waited cleared it, and the plaintext must not land
                         // in a new one. A failed write leaves the guard armed so its
                         // drop abandons the slot; a successful write keeps it.
+                        approved.cached_guard()?;
+                        approved.ensure_unlocked()?;
                         let paths = session.reveal().write_at(guard.prepared(), &files)?;
                         guard.disarm();
                         let values: Vec<Value> = reveals
@@ -3115,11 +3129,15 @@ impl ProdVaultFacade {
                             .collect();
                         result["values"] = json!(values);
                     }
+                    approved.cached_guard()?;
                     Ok((result, fact))
                 }
                 .await;
                 match result {
                     Ok((value, fact)) => {
+                        if let Err(error) = approved.cached_guard() {
+                            return approved.fail(error);
+                        }
                         approved.cache_fact = Some(fact);
                         approved.done(Ok(value))
                     }
@@ -3255,6 +3273,9 @@ impl ProdVaultFacade {
             }
             PreparedState::Fill { item_id, field, target, revision: _, cipher, .. } => {
                 let mut approved = approved;
+                if let Err(error) = approved.cached_guard() {
+                    return approved.fail(error);
+                }
                 let Some(host) = host else {
                     return approved.fail(VaultToolError::NotConfigured);
                 };
@@ -3272,6 +3293,9 @@ impl ProdVaultFacade {
                         Err(error) => return approved.fail(VaultToolError::Vault(error)),
                     }
                 };
+                if let Err(error) = approved.cached_guard() {
+                    return approved.fail(error);
+                }
                 let fact = ValidationFact::Item(ItemRevision::of(&cipher));
                 let origins = match item_uri_origins(&approved.keys, &cipher) {
                     Ok(origins) => origins,
@@ -3292,6 +3316,12 @@ impl ProdVaultFacade {
                         "the tab is on {current} but {}; nothing was typed",
                         uris_phrase(&origins)
                     )));
+                }
+                if let Err(error) = approved.cached_guard() {
+                    return approved.fail(error);
+                }
+                if let Err(error) = approved.ensure_unlocked() {
+                    return approved.fail(error);
                 }
                 // The seeded key carries the origin the run actually matched.
                 approved.cache_keys = vec![CacheKey::Fill {
@@ -3329,6 +3359,9 @@ impl ProdVaultFacade {
                 ..
             } => {
                 let mut approved = approved;
+                if let Err(error) = approved.cached_guard() {
+                    return approved.fail(error);
+                }
                 let Some(host) = host else {
                     return approved.fail(VaultToolError::NotConfigured);
                 };
@@ -3350,10 +3383,18 @@ impl ProdVaultFacade {
                         Err(error) => return approved.fail(VaultToolError::Vault(error)),
                     }
                 };
+                if let Err(error) = approved.cached_guard() {
+                    return approved.fail(error);
+                }
+                if let Err(error) = approved.ensure_unlocked() {
+                    return approved.fail(error);
+                }
                 let fact = ValidationFact::Item(ItemRevision::of(&cipher));
                 let result = async {
+                    approved.cached_guard()?;
                     let meta =
                         approved.session.get_attachment_meta(&item_id, &attachment_id).await?;
+                    approved.cached_guard()?;
                     let url = meta.url.clone().ok_or_else(|| {
                         VaultToolError::Message(
                             "the vault did not return a download URL".to_owned(),
@@ -3374,6 +3415,7 @@ impl ProdVaultFacade {
                         .session
                         .download_attachment_stream(&url, MAX_ATTACHMENT_BYTES)
                         .await?;
+                    approved.cached_guard()?;
                     // The parent can be swapped at any point up to the write - the
                     // gate wait, the metadata read, the download - so the path is
                     // resolved and containment-checked inside the blocking closure
@@ -3402,11 +3444,15 @@ impl ProdVaultFacade {
                     })??;
                     let PrivateTemp { path: temp_path, file, dir, name: temp_name, final_name } =
                         temp;
+                    approved.cached_guard()?;
+                    approved.ensure_unlocked()?;
                     // **Every path out of here unlinks the temp**: an error, a failed
                     // rename, or a future the caller dropped mid-download.
                     let guard = TempAttachment::new(temp_path);
                     let file = tokio::fs::File::from_std(file);
                     let (size, sha256) = write_attachment_stream(stream, file, &key_bytes).await?;
+                    approved.cached_guard()?;
+                    approved.ensure_unlocked()?;
                     // **The commit goes through the verified directory descriptor**,
                     // so a parent swapped during the download cannot redirect it.
                     commit_private_temp(&dir, &temp_name, &final_name)?;
@@ -3522,6 +3568,9 @@ impl ProdVaultFacade {
             }
             PreparedState::FolderList { folders, fingerprint: _ } => {
                 let mut approved = approved;
+                if let Err(error) = approved.cached_guard() {
+                    return approved.fail(error);
+                }
                 let cached = approved.decision == Decision::Cached;
                 let folders = if cached {
                     let Some(folders) = folders else {
@@ -3535,8 +3584,12 @@ impl ProdVaultFacade {
                         Err(error) => return approved.fail(VaultToolError::Vault(error)),
                     }
                 };
+                if let Err(error) = approved.cached_guard() {
+                    return approved.fail(error);
+                }
                 let fact = ValidationFact::FolderFingerprint(folder_fingerprint(&folders));
                 let result = async {
+                    approved.cached_guard()?;
                     let mut rows = Vec::new();
                     for folder in &folders {
                         let name = self.fallback_or_lock(
@@ -3551,6 +3604,7 @@ impl ProdVaultFacade {
                         )?;
                         rows.push(json!({ "id": folder.id, "name": name }));
                     }
+                    approved.cached_guard()?;
                     Ok(json!({ "folders": rows }))
                 }
                 .await;
@@ -4082,6 +4136,11 @@ impl Decision {
 /// unlocked, so a missing one runs nothing and is audited `cached`.
 const CACHED_LOST: &str = "the cached read lost its prepared item; nothing ran";
 
+/// The refusal a cached read returns when its approval no longer validates
+/// against the live cache: a lock, a clear or a write invalidated it while the
+/// call ran, and the next call asks again.
+const CACHED_INVALID: &str = "the cached approval is no longer valid; the next call asks again";
+
 /// An approved call: the session and keys it runs with, plus the facts its
 /// audit line records. [`Approved::done`] writes that line from the
 /// operation's own result, never before it has run.
@@ -4103,6 +4162,36 @@ struct Approved {
 }
 
 impl Approved {
+    /// Re-check a cached approval before trusting it for a side effect: the
+    /// session is unlocked at the captured generation, the seat has not been
+    /// cleared since the card was prepared, and every authorizing key still
+    /// validates against the same fact. Non-cached approvals are unaffected.
+    fn cached_guard(&self) -> Result<(), VaultToolError> {
+        if self.decision != Decision::Cached {
+            return Ok(());
+        }
+        if self.session.is_locked() || self.session.approval_generation() != self.generation {
+            return Err(VaultToolError::Locked);
+        }
+        let still_valid = self.session.approvals().seat_epoch(&self.caller) == self.seat_epoch
+            && self.cache_fact.as_ref().is_some_and(|fact| {
+                self.session.approvals().contains_all(&self.cache_keys, fact, self.generation)
+            });
+        if !still_valid {
+            return Err(VaultToolError::Message(CACHED_INVALID.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// A carded read re-checks the lock after an await: the approval survives
+    /// a lock, but the unlocked run needs the door again.
+    fn ensure_unlocked(&self) -> Result<(), VaultToolError> {
+        if self.session.is_locked() {
+            return Err(VaultToolError::Locked);
+        }
+        Ok(())
+    }
+
     fn done<T>(&self, result: Result<T, VaultToolError>) -> Result<T, VaultToolError> {
         // A decryption failure under a key that has not changed means the
         // account rotated its keys; the stale ones are dropped so the next
@@ -4445,6 +4534,11 @@ impl ProdVaultFacade {
             let query = item.audit_query();
             let generation = item.generation;
             let cache_keys = Self::cache_keys(caller, &item).unwrap_or_default();
+            let cache_fact = if approval.decision == Decision::Cached {
+                Self::prepared_fact(&item)
+            } else {
+                None
+            };
             let approved = Approved {
                 asks: Arc::clone(&self.asks),
                 session: Arc::clone(&approval.session),
@@ -4459,7 +4553,7 @@ impl ProdVaultFacade {
                 generation,
                 seat_epoch: item.seat_epoch,
                 cache_keys,
-                cache_fact: None,
+                cache_fact,
             };
             let result = if self.reloaded(&approval.session) {
                 approved
@@ -6422,6 +6516,11 @@ mod tests {
     /// origin the card approved.
     type RecordedFill = (Option<String>, String, String);
 
+    /// A paused origin read: how many earlier reads to skip, the seen sender
+    /// and the release receiver.
+    type OriginPause =
+        (usize, tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+
     /// A tracing writer a test can read back, matching ask.rs's own.
     #[derive(Clone, Default)]
     struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
@@ -6452,6 +6551,10 @@ mod tests {
         cwd: PathBuf,
         /// The origin the tab reports, and the fills that reached it.
         origin: Arc<parking_lot::Mutex<String>>,
+        /// A one-shot pause inside `browser_origin`, so a test can lock the
+        /// session while a fill waits on the origin read. The counter skips
+        /// that many origin reads before pausing.
+        origin_pause: tokio::sync::Mutex<Option<OriginPause>>,
         fills: Arc<parking_lot::Mutex<Vec<RecordedFill>>>,
         /// A one-shot browser_fill failure, for the failed-fill cache test.
         fill_fails: std::sync::atomic::AtomicBool,
@@ -6468,6 +6571,19 @@ mod tests {
 
         fn fail_next_fill(&self) {
             self.fill_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// Pause the `browser_origin` call after `skip` earlier ones until
+        /// the returned sender fires, and report when the read has reached
+        /// the pause.
+        async fn pause_origin_after(
+            &self,
+            skip: usize,
+        ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+            let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            *self.origin_pause.lock().await = Some((skip, seen_tx, release_rx));
+            (seen_rx, release_tx)
         }
 
         fn note_count(&self) -> usize {
@@ -6490,6 +6606,21 @@ mod tests {
         }
 
         async fn browser_origin(&self, _seat: &SessionSlot) -> Result<String, String> {
+            let pause = {
+                let mut held = self.origin_pause.lock().await;
+                match held.as_mut() {
+                    Some((remaining, _, _)) if *remaining > 0 => {
+                        *remaining -= 1;
+                        None
+                    }
+                    Some(_) => held.take(),
+                    None => None,
+                }
+            };
+            if let Some((_, seen, release)) = pause {
+                let _ = seen.send(());
+                let _ = release.await;
+            }
             Ok(self.origin.lock().clone())
         }
 
@@ -6550,6 +6681,7 @@ mod tests {
                 asks,
                 cwd: dir.to_path_buf(),
                 origin: Arc::new(parking_lot::Mutex::new("https://bank.example".to_owned())),
+                origin_pause: tokio::sync::Mutex::new(None),
                 fills: Arc::new(parking_lot::Mutex::new(Vec::new())),
                 fill_fails: std::sync::atomic::AtomicBool::new(false),
                 notes,
@@ -25660,5 +25792,309 @@ mod tests {
             !session.test_has_seat_approvals(&caller),
             "no batch row re-seeds after the seat was cleared during the run",
         );
+    }
+
+    #[tokio::test]
+    async fn a_cached_fill_that_locks_while_reading_the_origin_aborts_without_typing() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let steps = (0..3)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("finishes").expect("the first fill runs");
+        assert_eq!(workspace.fills.lock().len(), 1);
+        assert_no_card_frames(&mut rx);
+
+        // The cached repeat skips its prepare origin read and pauses in the
+        // run's origin read, where the session locks.
+        let (seen_rx, release_tx) = workspace.pause_origin_after(1).await;
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        seen_rx.await.expect("the cached fill reached its run origin read");
+        session.lock();
+        release_tx.send(()).expect("the origin read is released");
+        let error = call.await.expect("finishes").expect_err("the locked fill fails");
+        assert!(matches!(error, VaultToolError::Locked), "{error:?}");
+        assert_eq!(workspace.fills.lock().len(), 1, "nothing was typed after the lock");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "cached");
+        let result = lines[1]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:") && result.contains("locked"), "{result}");
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::Fill, "the cleared cache re-parks the fill");
+        decline(&workspace, &caller, draft.id);
+        assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
+    }
+
+    #[tokio::test]
+    async fn a_cached_fill_invalidated_while_reading_the_origin_aborts_without_typing() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let steps = (0..3)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("finishes").expect("the first fill runs");
+        assert_eq!(workspace.fills.lock().len(), 1);
+        assert_no_card_frames(&mut rx);
+
+        let (seen_rx, release_tx) = workspace.pause_origin_after(1).await;
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        seen_rx.await.expect("the cached fill reached its run origin read");
+        session.invalidate_item_write("item-1");
+        release_tx.send(()).expect("the origin read is released");
+        let error = call.await.expect("finishes").expect_err("the invalidated fill fails");
+        match &error {
+            VaultToolError::Message(message) => assert_eq!(message, CACHED_INVALID),
+            other => {
+                panic!("an invalidated cached fill returns the invalidation message: {other:?}")
+            }
+        }
+        assert_eq!(workspace.fills.lock().len(), 1, "nothing was typed after invalidation");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "cached");
+        let result = lines[1]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:") && result.contains("no longer valid"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn a_carded_fill_that_locks_while_reading_the_origin_does_not_type() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let steps = (0..2)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        let (seen_rx, release_tx) = workspace.pause_origin_after(0).await;
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("the carded fill reached its run origin read");
+        session.lock();
+        release_tx.send(()).expect("the origin read is released");
+        let error = call.await.expect("finishes").expect_err("the locked carded fill fails");
+        assert!(matches!(error, VaultToolError::Locked), "{error:?}");
+        assert!(workspace.fills.lock().is_empty(), "the carded fill typed nothing after the lock");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        let result = lines[0]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:") && result.contains("locked"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn a_cached_attachment_get_that_locks_during_the_download_writes_nothing() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let plain = b"streamed attachment contents, longer than one chunk".to_vec();
+        let (wrapped, encrypted_name, blob) =
+            keys.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "revisionDate": "rev-1",
+            "login": {},
+            "attachments": [
+                { "id": "att-1", "fileName": encrypted_name.clone(), "size": blob.len() },
+            ],
+        });
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta.clone())),
+            step("/dl", Reply::Bytes(blob.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
+            Step { path: "/dl", reply: Reply::Bytes(blob), pause: Some((seen_tx, release_rx)) },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let first = call.await.expect("finishes").expect("the first download runs");
+        let path = first["path"].as_str().expect("a path").to_owned();
+        assert_eq!(std::fs::read(&path).expect("the file"), plain);
+        std::fs::remove_file(&path).expect("the test removes the first download");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        seen_rx.await.expect("the cached download paused");
+        session.lock();
+        release_tx.send(()).expect("the download is released");
+        let error = call.await.expect("finishes").expect_err("the locked download fails");
+        assert!(matches!(error, VaultToolError::Locked), "{error:?}");
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "the destination is not written after the lock",
+        );
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "cached");
+        let result = lines[1]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:") && result.contains("locked"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn an_all_cached_batch_that_locks_during_a_row_fails_the_rest_as_locked() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_text)),
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("finishes").expect("the fill is approved and cached");
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.get(&c, "item-1", &[]).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("finishes").expect("the metadata read is approved and cached");
+        assert_no_card_frames(&mut rx);
+        assert_eq!(workspace.fills.lock().len(), 1);
+
+        // The batch fill's prepare origin read is skipped; its run origin
+        // read pauses, and the session locks there.
+        let (seen_rx, release_tx) = workspace.pause_origin_after(1).await;
+        let actions = vec![
+            VaultAction::Fill {
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+                target: None,
+            },
+            VaultAction::Get { id: "item-1".to_owned(), fields: Vec::new() },
+        ];
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.batch(&c, actions).await });
+        tokio::time::timeout(std::time::Duration::from_secs(30), seen_rx)
+            .await
+            .expect("the batch fill reached its run origin read")
+            .expect("the pause reported");
+        session.lock();
+        release_tx.send(()).expect("the origin read is released");
+        let outcome = call.await.expect("the batch finishes").expect("the batch returns rows");
+        assert_eq!(outcome.results.len(), 2);
+        for row in &outcome.results {
+            let error = row.result.as_ref().expect_err("both cached rows fail after the lock");
+            assert!(error.contains("locked"), "{error}");
+        }
+        assert_eq!(workspace.fills.lock().len(), 1, "the batch fill typed nothing after the lock");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        for line in &lines[2..] {
+            assert_eq!(line["decision"], "cached");
+            let result = line["result"].as_str().expect("a result");
+            assert!(result.starts_with("failed:") && result.contains("locked"), "{result}");
+        }
     }
 }

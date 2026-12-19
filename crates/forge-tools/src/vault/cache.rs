@@ -151,6 +151,23 @@ impl ApprovalCache {
         self.inner.lock().seat_epochs.get(seat).copied().unwrap_or(0)
     }
 
+    /// Whether every key exists with a matching generation and validation
+    /// fact, read under one lock without mutating the cache.
+    pub(crate) fn contains_all(
+        &self,
+        keys: &[CacheKey],
+        fact: &ValidationFact,
+        generation: u64,
+    ) -> bool {
+        let state = self.inner.lock();
+        keys.iter().all(|key| {
+            state
+                .entries
+                .get(key)
+                .is_some_and(|entry| entry.generation == generation && &entry.fact == fact)
+        })
+    }
+
     /// Record an approval with the generation it was validated under and the
     /// seat epoch captured when the card was prepared. The insert lands only
     /// when the seat has not been cleared since; a clear that landed while the
