@@ -164,7 +164,10 @@ impl VaultSession {
     /// spawn or heal attempt before the seat connects, but only when no live
     /// replacement already owns the slot. `/new` and `/resume` on a live seat
     /// keep them. A connected occupant's crash exit keeps them while a heal is
-    /// pending; a fresh same-label spawn after a crash clears them.
+    /// pending and clears them when forge will not heal the death (healing
+    /// off, a seat that cannot be healed, attempts used up, or the seat's
+    /// project no longer configured); a fresh same-label spawn after a crash
+    /// clears them.
     pub fn clear_seat_approvals(&self, seat: &SessionSlot) {
         self.approval_cache.clear_seat(seat);
     }
