@@ -270,8 +270,26 @@ pub(crate) fn handle_heal_project_spawn(
         project_name,
         launch_settings,
         false,
-        crate::workspace::SpawnFreshness::Inferred,
+        crate::workspace::SpawnFreshness::Resume,
     )
+}
+
+/// Spawn a project's orchestrator as the replacement a task-less `/new` or
+/// `/resume` names: `fresh` selects a fresh occupant (whose cached
+/// approvals clear at registration) or a resume of the stored conversation
+/// (whose approvals stay).
+pub(crate) fn handle_spawn_project_as(
+    workspace: &Arc<Workspace>,
+    project_name: &str,
+    launch_settings: SessionLaunchSettings,
+    fresh: bool,
+) -> Result<(), String> {
+    let freshness = if fresh {
+        crate::workspace::SpawnFreshness::Fresh
+    } else {
+        crate::workspace::SpawnFreshness::Resume
+    };
+    spawn_project_inner(workspace, project_name, launch_settings, true, freshness)
 }
 
 fn spawn_project_inner(
@@ -8827,6 +8845,117 @@ provider = "anthropic"
             matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
             "the rebuilt thread's despawn lands: {result:?}",
         );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A task-less `/new` on a crashed orchestrator starts a fresh
+    /// occupant and clears the crashed seat's cached vault approvals.** The
+    /// connected crash keeps them for a heal resume; a fresh `/new` on the
+    /// dead seat is a replacement occupant, not that resume, so it must not
+    /// inherit them.
+    #[tokio::test]
+    async fn a_task_less_new_on_a_crashed_orchestrator_clears_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "other-seat");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crashed orchestrator keeps its cached approvals for heal",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let cwd = project_dir.path().to_string_lossy().to_string();
+        workspace
+            .dispatch(Command::NewSession {
+                key: slot.clone(),
+                cwd,
+                launch_settings: SessionLaunchSettings::default(),
+                session_id: None,
+                handoff_build: false,
+            })
+            .expect("the task-less /new routes to the orchestrator's wake");
+        await_slot_connected(&mut updates, &slot).await;
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the fresh orchestrator occupant does not inherit the crashed occupant's approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and none of its cached item entries",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        assert!(
+            workspace.running_session_id_for(&slot).is_some_and(|id| id != "crash-session"),
+            "the fresh orchestrator registered under its new session id",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A task-less `/resume` on a crashed orchestrator keeps the seat's
+    /// cached vault approvals.** Resuming the stored conversation is the
+    /// same seat continuing, not a fresh occupant.
+    #[tokio::test]
+    async fn a_task_less_resume_on_a_crashed_orchestrator_keeps_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "other-seat");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crashed orchestrator keeps its cached approvals for heal",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let cwd = project_dir.path().to_string_lossy().to_string();
+        workspace
+            .dispatch(Command::ResumeSession {
+                key: slot.clone(),
+                session_id: "22222222-2222-3333-4444-555555555555".to_owned(),
+                cwd,
+                launch_settings: SessionLaunchSettings::default(),
+            })
+            .expect("the task-less /resume routes to the orchestrator's wake");
+        await_slot_connected(&mut updates, &slot).await;
+
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "the resumed orchestrator keeps the seat's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
         forge_agent::set_test_sdk_binary(None);
     }
 

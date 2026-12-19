@@ -7228,6 +7228,7 @@ impl Workspace {
         session_id: Option<String>,
         launch_settings: SessionLaunchSettings,
         failure_reason: &str,
+        fresh: bool,
     ) -> Result<(), DispatchError> {
         let attempt = self
             .open_replacement(key, crate::handoff::WindowKind::Respawn)
@@ -7238,7 +7239,9 @@ impl Workspace {
             self.set_successor(key, attempt, &successor);
             // The failure is surfaced by the frame the handler emits; this
             // recovery path has no caller to answer with it.
-            if crate::spawn::handle_spawn_project(self, key.project(), launch_settings).is_err() {
+            if crate::spawn::handle_spawn_project_as(self, key.project(), launch_settings, fresh)
+                .is_err()
+            {
                 // Nothing started, so nothing will connect: give back what
                 // the window took.
                 self.settle_unstarted_window(key, attempt, failure_reason);
@@ -7345,6 +7348,7 @@ impl Workspace {
             Some(session_id.to_owned()),
             launch_settings,
             "the resume failed before this prompt could run",
+            false,
         )
     }
 
@@ -7898,6 +7902,7 @@ impl Workspace {
                         session_id.clone(),
                         launch_settings.clone(),
                         "the new session failed before this prompt could run",
+                        true,
                     );
                 }
             }
