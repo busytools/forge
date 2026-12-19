@@ -28147,6 +28147,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_carded_attachment_get_that_locks_during_the_download_writes_nothing() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let plain = b"streamed attachment contents, longer than one chunk".to_vec();
+        let (wrapped, encrypted_name, blob) =
+            keys.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "revisionDate": "rev-1",
+            "login": {},
+            "attachments": [
+                { "id": "att-1", "fileName": encrypted_name.clone(), "size": blob.len() },
+            ],
+        });
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
+            Step { path: "/dl", reply: Reply::Bytes(blob), pause: Some((seen_tx, release_rx)) },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let destination =
+            std::fs::canonicalize(dir.path()).expect("the canonical cwd").join("out.bin");
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::AttachmentGet);
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("the carded download paused");
+        session.lock();
+        release_tx.send(()).expect("the download is released");
+        let error = call.await.expect("finishes").expect_err("the locked carded download fails");
+        assert!(matches!(error, VaultToolError::Locked), "{error:?}");
+        assert!(!destination.exists(), "the destination is not written after the lock",);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        let result = lines[0]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:") && result.contains("locked"), "{result}");
+    }
+
+    #[tokio::test]
     async fn an_all_cached_batch_that_locks_during_a_row_fails_the_rest_as_locked() {
         let keys = fixture_unlocked();
         let cipher = encrypted_login(
