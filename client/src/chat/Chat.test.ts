@@ -1142,6 +1142,108 @@ describe('the chat column as it draws', () => {
     expect(retry()?.disabled, 'the repeated retry ask drew no working state').toBe(true);
   });
 
+  it('keeps keyboard focus through the zero-turn retry working state and back', () => {
+    const server = stub();
+    draw({}, server);
+    const why = 'forge holds no session for that seat';
+    server.send({ kind: 'error', what: 'more', why });
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    const press = retry();
+    if (press === undefined) {
+      throw new Error('the refused empty conversation drew no Retry control');
+    }
+    press.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: Retry holds focus').toBe(press);
+
+    // Enter on a focused button activates it through the click event the
+    // browser synthesises.
+    press.click();
+    flushSync();
+    expect(retry()?.disabled, 'the working control is disabled').toBe(true);
+    expect(drawn(), 'the working state draws').toContain('Retrying…');
+    const box = document.querySelector<HTMLElement>('.conv');
+    if (box === null) throw new Error('the refused branch drew no conversation box');
+    expect(
+      box.contains(document.activeElement),
+      'focus stays in the conversation box while the control is disabled',
+    ).toBe(true);
+
+    // A browser may blur a control when it turns disabled. Dropping focus to
+    // the body must not lose the keyboard: the return brings Retry back.
+    (document.activeElement as HTMLElement | null)?.blur();
+    flushSync();
+    expect(document.activeElement, 'precondition: focus fell to the body').toBe(document.body);
+
+    server.send({ kind: 'error', what: 'more', why });
+    const returned = retry();
+    expect(returned?.disabled, 'the refusal returned the control enabled').toBe(false);
+    expect(document.activeElement, 'the returned refusal puts focus back on Retry').toBe(returned);
+
+    const before = server.asks.length;
+    returned?.click();
+    flushSync();
+    expect(server.asks.length, 'the restored Retry control is operable again').toBe(before + 1);
+  });
+
+  it('hands focus from the zero-turn Retry to the conversation when rows land', () => {
+    const server = stub();
+    draw({}, server);
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    const press = retry();
+    if (press === undefined) {
+      throw new Error('the refused empty conversation drew no Retry control');
+    }
+    press.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: Retry holds focus').toBe(press);
+
+    press.click();
+    flushSync();
+    expect(retry()?.disabled, 'precondition: the working control is disabled').toBe(true);
+
+    server.answer([{ key: 't1', messages: [saidWord('the page landed')] }]);
+    flushSync();
+    expect(drawn(), 'the page landed').toContain('the page landed');
+    const conv = document.querySelector<HTMLElement>('.conv');
+    expect(conv, 'the returning conversation drew no box').not.toBeNull();
+    expect(
+      document.activeElement,
+      'the returning conversation takes the keyboard focus the refused branch held',
+    ).toBe(conv);
+  });
+
+  it('counts focus on the Retry control toward the refused hold box handback', () => {
+    const server = stub();
+    draw({}, server);
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+    const press = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Retry',
+    );
+    if (press === undefined) {
+      throw new Error('the refused empty conversation drew no Retry control');
+    }
+    press.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: Retry holds focus').toBe(press);
+
+    server.answer([{ key: 't1', messages: [saidWord('the page landed')] }]);
+    flushSync();
+    const conv = document.querySelector<HTMLElement>('.conv');
+    expect(conv, 'the returning conversation drew no box').not.toBeNull();
+    expect(
+      document.activeElement,
+      'focus on the inner Retry control hands back to the returning conversation',
+    ).toBe(conv);
+  });
+
   /**
    * **A reopen's own ask draws the working state too.** The refused
    * conversation is re-asked by `showing`, and that ask is not a column ask -

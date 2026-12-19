@@ -995,20 +995,32 @@
    * -1, not a Tab stop): where focus returns when the list and its scroller
    * have unmounted. */
   let holdBox = $state<HTMLElement | null>(null);
-  /** Whether the non-list hold box holds keyboard focus, so its own
-   * replacement (a list returning, or another hold branch) takes the same
-   * handback the follow circle's unmount does. */
+  /** Whether the non-list hold box, or a control inside it, holds keyboard
+   * focus, so its own replacement (a list returning, or another hold branch)
+   * takes the same handback the follow circle's unmount does. */
   let holdFocused = $state(false);
+  /**
+   * Whether focus was handed to the hold box for a zero-turn retry whose
+   * control goes disabled while its ask is in flight, and should return to the
+   * Retry control when the refusal lands back on screen.
+   */
+  let retryFocusOwed = $state(false);
   function holdBoxAttach(node: HTMLElement): () => void {
     node.tabIndex = -1;
     holdBox = node;
-    const onFocus = () => (holdFocused = true);
-    const onBlur = () => (holdFocused = false);
-    node.addEventListener('focus', onFocus);
-    node.addEventListener('blur', onBlur);
+    const onFocusIn = () => {
+      holdFocused = true;
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && node.contains(next)) return;
+      holdFocused = false;
+    };
+    node.addEventListener('focusin', onFocusIn);
+    node.addEventListener('focusout', onFocusOut);
     return () => {
-      node.removeEventListener('focus', onFocus);
-      node.removeEventListener('blur', onBlur);
+      node.removeEventListener('focusin', onFocusIn);
+      node.removeEventListener('focusout', onFocusOut);
       if (holdBox === node) holdBox = null;
       if (holdFocused) {
         holdFocused = false;
@@ -1040,6 +1052,18 @@
     if (target === null) return;
     handback = false;
     target.focus();
+  });
+  $effect(() => {
+    if (retrying || !retryFocusOwed) return;
+    retryFocusOwed = false;
+    const node = holdBox;
+    if (node === null) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && !node.contains(active)) return;
+    const retry = [...node.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Retry' && !button.disabled,
+    );
+    retry?.focus();
   });
 
   /** Stop the glide in flight, if any, without touching where it reached. */
@@ -4061,6 +4085,11 @@
   function retryRefused(): void {
     const chat = working;
     if (chat === null || !chat.retryRefused()) return;
+    const node = holdBox;
+    if (node !== null && node.contains(document.activeElement)) {
+      retryFocusOwed = true;
+      node.focus();
+    }
     chat.markColumnAsk();
     outstanding += 1;
   }
