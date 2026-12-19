@@ -1724,16 +1724,6 @@ pub(crate) fn handle_spawn_thread(
         }
         return;
     }
-    // **A fresh spawn starts with an empty approval cache.** A crashed
-    // occupant's exit keeps the seat's cached vault read approvals for its
-    // heal resume; a fresh (non-resume) spawn admitted for the same label
-    // is a replacement occupant, not that resume, so it must not inherit
-    // them. The label is admitted now, so a refused spawn above never
-    // reaches this clear, and the fenced helper leaves a live occupant's
-    // approvals alone. A heal's resume spawn keeps them.
-    if !is_resume {
-        workspace.clear_vault_seat_approvals_after_failed_attempt(&slot);
-    }
     // The thread's directory is not optional, and claude's `--worktree
     // <label>` creation is not a check: when it does nothing (measured:
     // the derived branch is already checked out in another worktree),
@@ -1943,6 +1933,17 @@ pub(crate) fn handle_spawn_thread(
             cwd: cwd.as_deref().map(std::path::PathBuf::from),
         }
     };
+    // **A fresh spawn starts with an empty approval cache.** A crashed
+    // occupant's exit keeps the seat's cached vault read approvals for its
+    // heal resume; a fresh (non-resume) spawn admitted for the same label
+    // is a replacement occupant, not that resume, so it must not inherit
+    // them. The label is admitted and the worktree checks have passed, so
+    // the earlier refusals never reach this clear (the worktree obstacle
+    // clears its own refusal), and the fenced helper leaves a live
+    // occupant's approvals alone. A heal's resume spawn keeps them.
+    if !is_resume {
+        workspace.clear_vault_seat_approvals_after_failed_attempt(&slot);
+    }
     match workspace.get_agent_handle_at_key(
         target,
         settings,
@@ -7564,6 +7565,12 @@ heal_stable = "30s"
         // for the sweep to re-offer (#3284).
         let slot = crate::SessionSlot::thread("Default", "forge", "reviewer");
         workspace.park_slack_for_test(&slot, vec![slack_msg("parked while spawning")]);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let other = crate::SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
 
         let err = spawn_reply(&workspace, &key, "reviewer", false)
             .await
@@ -7580,6 +7587,15 @@ heal_stable = "30s"
             workspace.thread_rows_for_project(&key).is_empty(),
             "and nothing durable survives to re-spawn it on the next boot"
         );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the refused spawn clears the seat's cached vault approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
         let (pending, held) = workspace.slack.slack_delivery_claim(
             "forge",
             Some("reviewer"),
