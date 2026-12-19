@@ -2258,6 +2258,8 @@ fn add_slide_parses_presentation_by_namespace() {
         " is not listed in <p:sldIdLst>",
         "unclosed <p:sldId> for {after_rid} in presentation.xml",
         "Created ppt/slides/{dest} from {source_desc}",
+        "Note: {dest} shares its {', '.join(shared_parts)} part(s) with {source} ",
+        "(they are referenced, not copied) - editing those parts changes both slides",
         "Inserted <p:sldId id=\"{slide_id}\" r:id=\"{rid}\"/> into <p:sldIdLst> ",
         "at position {pos} of {total}",
         "is still registered in {' and '.join(stale)} but absent from ppt/slides/ - ",
