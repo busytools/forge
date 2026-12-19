@@ -348,11 +348,10 @@ impl VaultTools {
          after the unlock fails the batch with the vault configuration changed while \
          the call was parked; nothing ran (the SESSION_CHANGED error) and runs nothing. \
          A batch whose every action is an already-cached read by the same seat while the \
-         vault stays unlocked runs with no card (audited `cached`); a carded batch lists \
-         every action and audits every row `approve`, caching its read actions and never a \
-         write. An approved carded batch lists every action and audits every row `approve`, \
-         caching each read action that ran and succeeded and never a write; a decline or \
-         send-back runs nothing and audits its rows `not run`. \
+         vault stays unlocked runs with no card (audited `cached`). An approved carded batch \
+         lists every action and audits every row `approve`, caching each read action that \
+         ran and succeeded and never a write; a decline or send-back runs nothing, caches \
+         nothing and audits its rows `decline` or `send_back` with result `not run`. \
          The call is held unless every action is an already-cached read by the same seat \
          while the vault stays unlocked; the card \
          is the approval for this call, so never pre-ask the same decision in chat \
@@ -2208,19 +2207,17 @@ mod tests {
         assert!(
             batch.contains(
                 "A batch whose every action is an already-cached read by the same seat while \
-                 the vault stays unlocked runs with no card (audited `cached`); a carded batch \
-                 lists every action and audits every row `approve`, caching its read actions \
-                 and never a write."
+                 the vault stays unlocked runs with no card (audited `cached`). An approved \
+                 carded batch lists every action and audits every row `approve`, caching each \
+                 read action that ran and succeeded and never a write; a decline or send-back \
+                 runs nothing, caches nothing and audits its rows `decline` or `send_back` with \
+                 result `not run`."
             ),
             "{batch}",
         );
         assert!(
-            batch.contains(
-                "An approved carded batch lists every action and audits every row `approve`, \
-                 caching each read action that ran and succeeded and never a write; a decline \
-                 or send-back runs nothing and audits its rows `not run`."
-            ),
-            "{batch}",
+            !batch.contains("a carded batch lists every action"),
+            "the unqualified carded-batch sentence is gone: {batch}",
         );
         assert!(
             batch.contains(
