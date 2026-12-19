@@ -8546,6 +8546,7 @@ mod tests {
             None,
             &crate::protocol::SpawnRole::Orchestrator,
             true,
+            crate::workspace::SpawnFreshness::Inferred,
         );
         assert!(outcome.is_ok(), "the loser answers the winner's handle");
         assert!(workspace.window_in_progress(&slot), "the adopted window is left alone");

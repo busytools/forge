@@ -636,6 +636,22 @@ impl Drop for WorktreeClaimGuard {
 #[cfg(any(test, feature = "testing"))]
 type LiveSeatsGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
+/// Whether a spawn starts a fresh occupant or resumes the seat's stored
+/// conversation, for the seat-scoped state a fresh occupant must not
+/// inherit (its cached vault read approvals).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpawnFreshness {
+    /// A fresh occupant: the seat's cached approvals clear when it
+    /// registers, under the pool lock and before the entry is visible.
+    Fresh,
+    /// A resume of the seat's stored conversation: cached approvals stay.
+    Resume,
+    /// Infer from the target: `FreshInProject` is fresh and `Session` is a
+    /// resume; an orchestrator target resumes a stored session id and is
+    /// fresh without one.
+    Inferred,
+}
+
 /// spawned [`forge_agent::Agent`] handles, one per active session.
 ///
 /// Construct via [`Workspace::new`]; consume via
@@ -967,6 +983,12 @@ pub struct Workspace {
     /// whole step runs under the pool lock.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) vault_clear_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run inside [`Self::get_agent_handle_at_key`] after the
+    /// seat's slot is resolved and before the seat lookup, so a test can
+    /// drive a dying occupant's release in the admission window a fresh
+    /// spawn must survive.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) spawn_lookup_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The runtime's progress stamp, which the boot's watchdog samples from
     /// an OS thread outside the runtime. Created with the workspace so the
     /// clock a reported elapsed is measured on starts at construction.
@@ -2939,6 +2961,8 @@ impl Workspace {
             sweep_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             vault_clear_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            spawn_lookup_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
@@ -3807,7 +3831,7 @@ impl Workspace {
         settings: SessionLaunchSettings,
         role: &crate::protocol::SpawnRole,
     ) -> Result<Arc<AgentHandle>> {
-        self.get_agent_handle_at_key(target, settings, None, role, true)
+        self.get_agent_handle_at_key(target, settings, None, role, true, SpawnFreshness::Inferred)
     }
 
     /// Like [`Self::get_agent_handle`] but takes the key the caller
@@ -3817,6 +3841,10 @@ impl Workspace {
     /// `role` is what the caller states this spawn to be. It is the one
     /// source for both the tool surface and the slot's label, so a thread
     /// cannot be handed an orchestrator's tool surface or an orchestrator's address.
+    ///
+    /// `freshness` decides whether this spawn starts a fresh occupant or
+    /// resumes the seat's stored conversation; a fresh occupant clears the
+    /// seat's cached vault read approvals at registration.
     ///
     /// `reopen` is the opening door's word: a user's click, the boot wave
     /// and a cron wake open the seat they name, while the heal's recovery
@@ -3828,6 +3856,7 @@ impl Workspace {
         resolved_key: Option<SessionSlot>,
         role: &crate::protocol::SpawnRole,
         reopen: bool,
+        freshness: SpawnFreshness,
     ) -> Result<Arc<AgentHandle>> {
         // Every session forge launches passes through here, so the tools
         // forge has replaced are denied at this one point rather than at
@@ -3872,6 +3901,10 @@ impl Workspace {
             Some(slot) => slot,
             None => self.resolve_slot(&target)?,
         };
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(probe) = self.spawn_lookup_probe.lock().clone() {
+            probe();
+        }
         // The engine is stamped from the SETTLED project below, inside the
         // reload guard's answer: a stamp read here would come from before
         // the resolution loop's wait, and a reload straddling the spawn
@@ -3883,6 +3916,19 @@ impl Workspace {
         // the same occupant from the same slot.
         let stored = self.stored_resume_id(&session_slot, settings.force_new)?;
         let resuming = stored.is_some();
+        // **A fresh occupant replaces the seat's occupant; it does not
+        // continue it.** The seat's cached vault read approvals belong to
+        // the occupant that parked them, so a fresh spawn clears them at
+        // registration rather than carrying them over.
+        let fresh_occupant = match freshness {
+            SpawnFreshness::Fresh => true,
+            SpawnFreshness::Resume => false,
+            SpawnFreshness::Inferred => match &target {
+                SessionTarget::FreshInProject { .. } => true,
+                SessionTarget::Session(_) => false,
+                SessionTarget::Default | SessionTarget::Named(_) => !resuming,
+            },
+        };
         // One shared config dir: every account's child reads the same
         // MCP servers, plugins and settings, so the per-account dir is
         // gone along with the field that carried it.
@@ -4394,6 +4440,16 @@ impl Workspace {
                 }
                 .into());
             };
+            // **A fresh occupant starts with an empty approval cache.**
+            // The clear sits inside the pool lock at registration, before
+            // the new sender and pool entry are visible: a dying occupant
+            // that still owned the slot when the spawn was admitted cannot
+            // fence it off, and no concurrent spawn can register between
+            // the clear and the successor's entry. A resume spawn keeps the
+            // seat's approvals.
+            if fresh_occupant {
+                self.clear_vault_seat_approvals(&session_slot);
+            }
             let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Command>();
             let replaced_sender =
                 self.command_senders.lock().insert(session_slot.clone(), cmd_tx).is_some();
@@ -15594,6 +15650,7 @@ provider = "anthropic"
             None,
             &crate::protocol::SpawnRole::Orchestrator,
             true,
+            SpawnFreshness::Inferred,
         );
         assert!(outcome.is_ok(), "the losing spawn answers the winner's handle");
         assert!(!workspace.window_in_progress(&slot), "the window settles with the loss");
@@ -15756,6 +15813,7 @@ provider = "anthropic"
             None,
             &crate::protocol::SpawnRole::Orchestrator,
             true,
+            SpawnFreshness::Inferred,
         );
 
         assert!(outcome.is_ok(), "the spawn starts");

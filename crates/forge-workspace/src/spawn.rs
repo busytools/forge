@@ -248,7 +248,13 @@ pub(crate) fn handle_spawn_project(
     project_name: &str,
     launch_settings: SessionLaunchSettings,
 ) -> Result<(), String> {
-    spawn_project_inner(workspace, project_name, launch_settings, true)
+    spawn_project_inner(
+        workspace,
+        project_name,
+        launch_settings,
+        true,
+        crate::workspace::SpawnFreshness::Inferred,
+    )
 }
 
 /// The heal's resume: the same spawn as [`handle_spawn_project`], but it
@@ -259,7 +265,13 @@ pub(crate) fn handle_heal_project_spawn(
     project_name: &str,
     launch_settings: SessionLaunchSettings,
 ) -> Result<(), String> {
-    spawn_project_inner(workspace, project_name, launch_settings, false)
+    spawn_project_inner(
+        workspace,
+        project_name,
+        launch_settings,
+        false,
+        crate::workspace::SpawnFreshness::Inferred,
+    )
 }
 
 fn spawn_project_inner(
@@ -267,6 +279,7 @@ fn spawn_project_inner(
     project_name: &str,
     mut launch_settings: SessionLaunchSettings,
     reopen: bool,
+    freshness: crate::workspace::SpawnFreshness,
 ) -> Result<(), String> {
     let Some(project) = workspace.find_project_view_by_name(project_name) else {
         tracing::warn!(
@@ -343,6 +356,7 @@ fn spawn_project_inner(
         Some(session_key.clone()),
         &crate::protocol::SpawnRole::Orchestrator,
         reopen,
+        freshness,
     ) {
         Ok(_handle) => {
             tracing::info!(
@@ -1937,13 +1951,15 @@ pub(crate) fn handle_spawn_thread(
     // occupant's exit keeps the seat's cached vault read approvals for its
     // heal resume; a fresh (non-resume) spawn admitted for the same label
     // is a replacement occupant, not that resume, so it must not inherit
-    // them. The label is admitted and the worktree checks have passed, so
-    // the earlier refusals never reach this clear (the worktree obstacle
-    // clears its own refusal), and the fenced helper leaves a live
-    // occupant's approvals alone. A heal's resume spawn keeps them.
-    if !is_resume {
-        workspace.clear_vault_seat_approvals_after_failed_attempt(&slot);
-    }
+    // them. The clear rides the successor's registration in
+    // `get_agent_handle_at_key`, under the pool lock, so a dying occupant
+    // that still owns the slot at admission cannot fence it off. A heal's
+    // resume spawn keeps them.
+    let freshness = if is_resume {
+        crate::workspace::SpawnFreshness::Resume
+    } else {
+        crate::workspace::SpawnFreshness::Fresh
+    };
     match workspace.get_agent_handle_at_key(
         target,
         settings,
@@ -1964,6 +1980,7 @@ pub(crate) fn handle_spawn_thread(
         // A thread spawn is an opening door like the orchestrator's: it starts the
         // seat it names.
         true,
+        freshness,
     ) {
         Ok(handle) => {
             tracing::info!(
@@ -3631,6 +3648,7 @@ provider = "anthropic"
                 Some(key.clone()),
                 &crate::protocol::SpawnRole::Orchestrator,
                 true,
+                crate::workspace::SpawnFreshness::Inferred,
             )
             .expect("the spawn rebuilds rather than handing back a dead handle");
 
@@ -7075,6 +7093,7 @@ heal_stable = "30s"
                 engine: None,
             },
             true,
+            crate::workspace::SpawnFreshness::Inferred,
         );
 
         assert!(result.is_err(), "a target mapping to no project is refused");
@@ -8585,6 +8604,104 @@ provider = "anthropic"
         forge_agent::set_test_sdk_binary(None);
     }
 
+    /// **A fresh same-label spawn admitted while the crashed connected
+    /// occupant still owns the slot clears the cached approvals.** The
+    /// occupant's task marks the seat Restarting before it releases its pool
+    /// entry and command sender; a fresh spawn admitted in that window must
+    /// still start with an empty cache once the occupant releases and the
+    /// successor registers.
+    #[tokio::test]
+    async fn a_fresh_spawn_admitted_while_the_crashed_occupant_still_owns_the_slot_clears_approvals()
+     {
+        use forge_agent::client::SpawnFailureKind;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "tester");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        workspace.seed_test_thread_row(&project, "tester");
+        let mut restarting = fake_thread_entry("tester", "crash-slot");
+        restarting.slot = slot.clone();
+        restarting.status = forge_primitives::ThreadLiveness::Restarting;
+        workspace.insert_live_thread(&project, restarting);
+
+        // The connected occupant owns the slot while its crash is being
+        // handled: pooled handle, command sender and teardown signal still
+        // held, and its task not yet released.
+        let dying = connected_crash_task(&workspace, &slot);
+        let dying = Arc::new(parking_lot::Mutex::new(Some(dying)));
+        let ran = Arc::new(AtomicBool::new(false));
+        let probe_dying = Arc::clone(&dying);
+        let probe_ran = Arc::clone(&ran);
+        *workspace.spawn_lookup_probe.lock() = Some(Arc::new(move || {
+            let Some(mut task) = probe_dying.lock().take() else { return };
+            assert!(
+                !task.translate_event(forge_agent::client::AgentEvent::ConnectionFailed {
+                    message: "the child exited".to_owned(),
+                    kind: SpawnFailureKind::Unclassified,
+                }),
+                "the connected crash ends the occupant's task",
+            );
+            drop(task);
+            probe_ran.store(true, Ordering::SeqCst);
+        }));
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let reply = spawn_reply(&workspace, &project, "tester", false)
+            .await
+            .expect("reply channel")
+            .expect("the fresh same-label spawn is admitted while the crash is in flight");
+        assert!(
+            ran.load(Ordering::SeqCst),
+            "the dying occupant's crash ran in the admission window",
+        );
+        await_slot_connected(&mut updates, &slot).await;
+        *workspace.spawn_lookup_probe.lock() = None;
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the fresh occupant does not inherit the crashed occupant's approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and none of its cached item entries",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        assert_eq!(
+            workspace.running_session_id_for(&slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the successor registered under its own id",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the fresh thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
     /// **A heal's resume spawn keeps the crashed seat's cached vault
     /// approvals.** The resumed occupant is the same seat continuing, not a
     /// replacement, and its approvals stand until a lock or despawn.
@@ -8719,8 +8836,23 @@ provider = "anthropic"
     /// and an unanswered teardown signal - and carries the session id its
     /// `Connected` stamped.
     fn crash_connected_occupant(workspace: &Arc<Workspace>, slot: &SessionSlot) {
-        use forge_agent::Agent;
         use forge_agent::client::SpawnFailureKind;
+        let mut task = connected_crash_task(workspace, slot);
+        let continues = task.translate_event(forge_agent::client::AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: SpawnFailureKind::Unclassified,
+        });
+        assert!(!continues, "the connected crash ends the occupant's task");
+    }
+
+    /// A connected occupant's task on `slot`, owning the slot the way a
+    /// live one does - pooled handle, routable command sender, domain and
+    /// unanswered teardown signal - before its crash reaches the supervisor.
+    fn connected_crash_task(
+        workspace: &Arc<Workspace>,
+        slot: &SessionSlot,
+    ) -> crate::session_task::SessionTask {
+        use forge_agent::Agent;
         let (handle, _agent_cmds) = Agent::testing_stub();
         let arc = Arc::new(handle);
         workspace.pool.lock().insert(
@@ -8738,7 +8870,7 @@ provider = "anthropic"
         let (cmd_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
         workspace.command_senders.lock().insert(slot.clone(), cmd_tx);
         let teardown = workspace.mint_session_teardown(slot).expect("a task's teardown signal");
-        let mut task = crate::session_task::SessionTask {
+        crate::session_task::SessionTask {
             key: slot.clone(),
             handle: arc,
             command_rx,
@@ -8749,12 +8881,7 @@ provider = "anthropic"
             compaction_count: 0,
             successor: None,
             teardown_done: Some(teardown),
-        };
-        let continues = task.translate_event(forge_agent::client::AgentEvent::ConnectionFailed {
-            message: "the child exited".to_owned(),
-            kind: SpawnFailureKind::Unclassified,
-        });
-        assert!(!continues, "the connected crash ends the occupant's task");
+        }
     }
 
     /// Write the fixture config with a long heal backoff, so a crashed
