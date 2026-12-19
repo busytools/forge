@@ -1509,8 +1509,9 @@ impl Tool for Wait {
          snoozed; when its deadline default has run (escalate or reask), or an acknowledgement \
          was forgotten, the orchestrator puts the question to the user directly with \
          `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
-         an approve with `tasks__approve`, and a send-back appended to the row's detail with \
-         the row moved back to in_progress and its owner told to resume. A look, \
+         an approve with `tasks__approve`, and a send-back: the user's words appended to the \
+         row's detail and the row moved back to in_progress with `tasks__update`, then the \
+         owner told to resume with `agents__send_message`. A look, \
          the `verify: user` gate's wait, carries no recommendation. Acknowledge and snooze are the \
          person's own acts on the board, never tools. A look is not this door's: it is the \
          verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
@@ -1527,8 +1528,10 @@ impl Tool for Wait {
          crons, peer messages and thread reports queue behind it, so use a direct ask only \
          when the answer changes what this turn does and nothing else can run, or when the \
          wait's deadline default has run (escalate or reask) or an acknowledgement was \
-         forgotten, where the direct ask is owed and the answer goes on the row (`tasks__answer`, `tasks__approve`, \
-         or a send-back appended to the row's detail for its owner to resume); when a \
+         forgotten, where the direct ask is owed and the answer goes on the row \
+         (`tasks__answer`, `tasks__approve`, or a send-back: the user's words appended to the \
+         row's detail and the row moved back to in_progress with `tasks__update`, then the \
+         owner told to resume with `agents__send_message`); when a \
          recommendation exists and other work can proceed, raise the decision here, proceed on \
          the recommendation, and report both. Route a decision to the person when they asked for a hold, when something \
          is still genuinely ambiguous after the decision model, peer opinions and the team's \
@@ -2089,8 +2092,9 @@ impl Tool for Raise {
          put the question to \
          the user directly with `AskUserQuestion` (the row's question and its \
          options; for a look, approve or send back) and record the answer on the row - \
-         `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back appended to \
-         the row's detail with the row moved back to in_progress and its owner told to resume. \
+         `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the user's \
+         words appended to the row's detail and the row moved back to in_progress with \
+         `tasks__update`, then the owner told to resume with `agents__send_message`. \
          A task is named by its full id or any unique \
          prefix of one. Refused when the row is not waiting on the user, when the wait is \
          parked or its snooze is still active, when the version you named is stale, or when \
@@ -4131,8 +4135,9 @@ mod tests {
              can run",
             ", or when the wait's deadline default has run (escalate or reask) or an \
              acknowledgement was forgotten, where the direct ask is owed and the answer goes \
-             on the row (`tasks__answer`, `tasks__approve`, or a send-back appended to the \
-             row's detail for its owner to resume)",
+             on the row (`tasks__answer`, `tasks__approve`, or a send-back: the user's words \
+             appended to the row's detail and the row moved back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`)",
             "when a recommendation exists and other work can proceed, raise the decision here, \
              proceed on the recommendation, and report both",
             "An ask whose answer is a manual step only the person can perform (running a \
@@ -4175,8 +4180,9 @@ mod tests {
             "when its deadline default has run (escalate or reask), or an acknowledgement was \
              forgotten, the orchestrator puts the question to the user directly with \
              `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
-             an approve with `tasks__approve`, and a send-back appended to the row's detail \
-             with the row moved back to in_progress and its owner told to resume",
+             an approve with `tasks__approve`, and a send-back: the user's words appended to \
+             the row's detail and the row moved back to in_progress with `tasks__update`, then \
+             the owner told to resume with `agents__send_message`",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
             "put it in waiting here and take up ready work",
@@ -4215,8 +4221,9 @@ mod tests {
             "deadline default has run (escalate or reask)",
             "parked or its snooze is still active",
             "(the row's question and its options; for a look, approve or send back)",
-            "a send-back appended to the row's detail with the row moved back to in_progress \
-             and its owner told to resume",
+            "a send-back: the user's words appended to the row's detail and the row moved \
+             back to in_progress with `tasks__update`, then the owner told to resume with \
+             `agents__send_message`",
         ] {
             assert!(
                 raise_text.contains(clause),
@@ -4239,9 +4246,12 @@ mod tests {
             "when its deadline default has run (escalate or reask), or an acknowledgement was \
              forgotten, the orchestrator puts the question to the user directly with \
              `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
-             an approve with `tasks__approve`, and a send-back appended to the row's detail \
-             with the row moved back to in_progress and its owner told to resume",
-            "a send-back appended to the row's detail for its owner to resume",
+             an approve with `tasks__approve`, and a send-back: the user's words appended to \
+             the row's detail and the row moved back to in_progress with `tasks__update`, then \
+             the owner told to resume with `agents__send_message`",
+            "a send-back: the user's words appended to the row's detail and the row moved \
+             back to in_progress with `tasks__update`, then the owner told to resume with \
+             `agents__send_message`",
         ] {
             assert!(
                 wait_text.contains(clause),

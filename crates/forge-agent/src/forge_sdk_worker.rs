@@ -447,9 +447,10 @@ never a report line alone; when a user wait's deadline default has run (escalate
 reask), or an acknowledgement was forgotten, the orchestrator puts the question to \
 the user directly with `AskUserQuestion` (the row's question and options; \
 for a look, approve or send back) and records the answer on the row \
-- `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back \
-appended to the row's detail with the row moved back to in_progress and its \
-owner told to resume - the one case beside an answer \
+- `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the \
+user's words appended to the row's detail and the row moved back to in_progress \
+with `tasks__update`, then the owner told to resume with `agents__send_message` \
+- the one case beside an answer \
 needed now where the direct ask is owed. When your next step is blocked \
 on your orchestrator's answer, \
 park the row with `tasks__wait` `kind: orchestrator` and its `question`, \
@@ -5205,9 +5206,10 @@ mod tests {
                  directly with \
                  `AskUserQuestion` (the row's question and options; for a look, approve or \
                  send back) and records the answer on the row - `tasks__answer` for an ask, \
-                 `tasks__approve` for an approve, a send-back appended to the row's detail \
-                 with the row moved back to in_progress and its owner told to resume - the \
-                 one case beside an answer needed now where the direct ask is owed"
+                 `tasks__approve` for an approve, a send-back: the user's words appended to the \
+                 row's detail and the row moved back to in_progress with `tasks__update`, then \
+                 the owner told to resume with `agents__send_message` - the one case beside an \
+                 answer needed now where the direct ask is owed"
             ),
             "the deadline-forgotten direct ask and its recording are pinned",
         );

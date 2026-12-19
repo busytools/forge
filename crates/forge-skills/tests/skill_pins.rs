@@ -167,8 +167,9 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         "a re-surface is `tasks__raise` on the row, never a report line alone",
         "put the question to the user directly with `AskUserQuestion`",
         "record the answer on the row",
-        "a send-back appended to the row's detail with the row moved back to in_progress \
-         and its owner told to resume",
+        "a send-back: the user's words appended to the row's detail and the row moved back \
+         to in_progress with `tasks__update`, then the owner told to resume with \
+         `agents__send_message`",
         "Advance every unparked dependency or resource wait - move its blocker or blockers or its \
          resource, or say why it stays",
         "waits advanced",

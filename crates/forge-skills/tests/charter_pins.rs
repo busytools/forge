@@ -1668,9 +1668,9 @@ fn the_charter_carries_the_zero_waits_goal() {
              question to the user \
              directly with `AskUserQuestion` (the row's question and its options; for a \
              look, approve or send back); record the answer on the row - an ask's with \
-             `tasks__answer`, an approve with `tasks__approve`, and a send-back appended to \
-             the row's detail with the row moved back to in_progress and its owner told to \
-             resume",
+             `tasks__answer`, an approve with `tasks__approve`, and a send-back: the user's \
+             words appended to the row's detail and the row moved back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "the re-raise duty and the condition direct ask on the standing goal",
         ),
         (

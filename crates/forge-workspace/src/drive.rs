@@ -1005,8 +1005,9 @@ impl Workspace {
                              user directly with `AskUserQuestion` now (the row's question and \
                              options; for a look, approve or send back) and record the answer on \
                              the row (`tasks__answer` for an ask, `tasks__approve` for an approve, \
-                             a send-back appended to the row's detail with the row moved back to \
-                             in_progress and its owner told to resume), or withdraw it with \
+                             a send-back: the user's words appended to the row's detail and the \
+                             row moved back to in_progress with `tasks__update`, then the owner \
+                             told to resume with `agents__send_message`), or withdraw it with \
                              the reason - never a report line alone. Run forge-board-sweep to \
                              work the board.",
                             task.subject,
@@ -1026,8 +1027,9 @@ impl Workspace {
                              with `AskUserQuestion` now (the row's question and options; for a \
                              look, approve or send back) and record the answer on the row \
                              (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
-                             send-back appended to the row's detail with the row moved back to \
-                             in_progress and its owner told to resume) - never a report line alone. \
+                             send-back: the user's words appended to the row's detail and the \
+                             row moved back to in_progress with `tasks__update`, then the owner \
+                             told to resume with `agents__send_message`) - never a report line alone. \
                              Run forge-board-sweep to work the board.",
                             task.subject,
                         );
@@ -1080,8 +1082,9 @@ impl Workspace {
                      question to the user directly with `AskUserQuestion` (the row's question \
                      and options; for a look, approve or send back) and record the answer on \
                      the row (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
-                     send-back appended to the row's detail with the row moved back to \
-                     in_progress and its owner told to resume), withdraw it with a reason, \
+                     send-back: the user's words appended to the row's detail and the row \
+                     moved back to in_progress with `tasks__update`, then the owner told to \
+                     resume with `agents__send_message`), withdraw it with a reason, \
                      or leave it and say why - never a report line alone. Run \
                      forge-board-sweep to work the board.",
                     task.subject,
@@ -4160,8 +4163,9 @@ mod tests {
             "AskUserQuestion",
             "(the row's question and options; for a look, approve or send back)",
             "record the answer on the row",
-            "a send-back appended to the row's detail with the row moved back to in_progress \
-             and its owner told to resume",
+            "a send-back: the user's words appended to the row's detail and the row moved \
+             back to in_progress with `tasks__update`, then the owner told to resume with \
+             `agents__send_message`",
             "never a report line alone",
         ] {
             assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
@@ -4200,8 +4204,9 @@ mod tests {
             "AskUserQuestion",
             "(the row's question and options; for a look, approve or send back)",
             "record the answer on the row",
-            "a send-back appended to the row's detail with the row moved back to in_progress \
-             and its owner told to resume",
+            "a send-back: the user's words appended to the row's detail and the row moved \
+             back to in_progress with `tasks__update`, then the owner told to resume with \
+             `agents__send_message`",
             "never a report line alone",
         ] {
             assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
@@ -4309,8 +4314,9 @@ mod tests {
             "AskUserQuestion",
             "(the row's question and options; for a look, approve or send back)",
             "record the answer on the row",
-            "a send-back appended to the row's detail with the row moved back to in_progress \
-             and its owner told to resume",
+            "a send-back: the user's words appended to the row's detail and the row moved \
+             back to in_progress with `tasks__update`, then the owner told to resume with \
+             `agents__send_message`",
             "never a report line alone",
         ] {
             assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);

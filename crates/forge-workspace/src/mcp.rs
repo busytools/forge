@@ -476,22 +476,23 @@ Claim an unassigned row; one in progress per thread. tasks__update \
 each change; attach the PR. Blocked: tasks__wait `kind`: user (a question for the user, \
 minted only by the orchestrator: a hold they asked for, something ambiguous after the \
 decision model, peers and your own review, or a review they should give when they return), \
-dependency (other tasks - ids in `on`), resource (account, CI, machine), or orchestrator \
+dependency (other tasks - ids in `on`), resource (CI), or orchestrator \
 (a thread's block, or a hand-over wait held to the cut's merge or close); a user ask's \
 `ask` is decision, clarification, exception or teaching. Acknowledge and snooze are the \
 person's acts: no tool writes them. An orchestrator who can continue but wants the person's \
 review raises the same wait - prose is not a surface; the orchestrator puts every ask on the \
 person (manual steps too) on a board row; re-surface with `tasks__raise`, never report-line \
 prose; when the deadline default ran or an ack was forgotten, ask directly with `AskUserQuestion`; \
-record the answer on the row: `tasks__answer` for an ask, `tasks__approve` for a look, a \
-send-back on the row. **Urgency**: mint `tasks__wait` \
+record: `tasks__answer` for an ask, `tasks__approve` for a look; a send-back: \
+`tasks__update` detail+words, row to in_progress; `agents__send_message` its owner to \
+resume. **Urgency**: mint `tasks__wait` \
 first for every ask, even one needed now; a needed-now ask then goes to the person \
 directly and its row records `tasks__answer`; anything else waits - blocked, not \
-annotated. Findings: tasks__create under your epic, except a defect in the \
+annotated. Findings: tasks__create, except a defect in the \
 cut's own scope (its thread fixes it); other defects file as issues; nothing else is \
 deferred. A verify=user row's completion waits on the user's look: completing it parks it; \
-a move into waiting mints the same park; record the quoted look with tasks__approve (never \
-a decision); minted on the row, never inherited from an epic (whose gate is its own); \
+a move into waiting mints the same park; record the quoted look with tasks__approve; \
+minted on the row, never inherited from an epic (whose gate is its own); \
 completing the ROOT row of an epic closes it and archives the tree.";
 
 #[cfg(test)]
@@ -693,8 +694,9 @@ mod tests {
             "re-surface with `tasks__raise`, never report-line prose",
             "when the deadline default ran or an ack was forgotten, ask directly with \
              `AskUserQuestion`",
-            "record the answer on the row: `tasks__answer` for an ask, `tasks__approve` for a \
-             look, a send-back on the row",
+            "record: `tasks__answer` for an ask, `tasks__approve` for a look; a \
+             send-back: `tasks__update` detail+words, row to in_progress; `agents__send_message` \
+             its owner to resume",
             "**Urgency**: mint `tasks__wait` first for every ask, even one needed now; a \
              needed-now ask then goes to the person directly and its row records \
              `tasks__answer`; anything else waits - blocked, not annotated",
