@@ -1642,12 +1642,21 @@ impl Tool for Wait {
     async fn call(&self, input: ToolInput) -> ToolOutput {
         // **A string `on` is the pre-array catalogue.** A session resumed
         // across the tool-list change keeps its old schema and sends one id;
-        // decoding would fail with a bare type error, so name the shape shift
-        // and the way out before decoding.
+        // decoding would fail with a bare type error, so handle it before
+        // decoding. A dependency call hears the shape shift and the way out;
+        // any other stated kind keeps its own kind-naming refusal, the same
+        // sentence the array form gets, and a missing or unknown kind falls
+        // back to the shape hint.
         if let Some(object) = input.value.as_object()
-            && object.get("kind").and_then(serde_json::Value::as_str) == Some("dependency")
             && object.get("on").is_some_and(serde_json::Value::is_string)
         {
+            let kind = object.get("kind").and_then(serde_json::Value::as_str).and_then(|raw| {
+                serde_json::from_value::<WaitingKind>(serde_json::Value::String(raw.to_owned()))
+                    .ok()
+            });
+            if let Some(kind) = kind.filter(|kind| *kind != WaitingKind::Dependency) {
+                return tool_error(crate::tasks::blockers_need_a_dependency(kind));
+            }
             return tool_error(
                 "`on` is now an array of one or more task ids, not a single id: re-issue \
                  the call with `on: [\"<id>\"]`. If this session's catalogue still offers a \
@@ -2730,6 +2739,44 @@ mod tests {
             assert!(said.contains(clause), "the refusal owes {clause:?}: {said}");
         }
         assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
+
+        // A non-dependency kind with a string `on` keeps its kind-naming
+        // refusal rather than falling through to a bare type error.
+        for (kind, extra) in [
+            ("user", serde_json::json!({ "ask": "clarification", "question": "Which way?" })),
+            ("resource", serde_json::json!({})),
+            ("orchestrator", serde_json::json!({ "question": "ship it?" })),
+        ] {
+            let facade = Arc::new(MockTasksFacade::default());
+            let mut payload =
+                serde_json::json!({ "id": "t-1", "kind": kind, "on": "t-9", "version": 0 });
+            for (key, value) in extra.as_object().expect("the kind's own fields") {
+                payload[key.as_str()] = value.clone();
+            }
+            let out = Wait { facade: facade.clone(), slot: orchestrator_slot() }
+                .call(input(payload))
+                .await;
+            assert!(out.is_error, "a {kind} wait with a string on is refused");
+            let expected = match kind {
+                "user" => crate::tasks::blockers_need_a_dependency(WaitingKind::User),
+                "resource" => crate::tasks::blockers_need_a_dependency(WaitingKind::Resource),
+                _ => crate::tasks::blockers_need_a_dependency(WaitingKind::Orchestrator),
+            };
+            assert_eq!(text_of(&out), expected, "the refusal names the kind ({kind})");
+            assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
+        }
+
+        // A missing or unknown kind falls back to the stale-catalogue hint.
+        let facade = Arc::new(MockTasksFacade::default());
+        let out = Wait { facade: facade.clone(), slot: orchestrator_slot() }
+            .call(input(serde_json::json!({ "id": "t-1", "on": "t-9", "version": 0 })))
+            .await;
+        assert!(out.is_error, "a string on with no kind is refused");
+        assert!(
+            text_of(&out).contains("`on` is now an array of one or more task ids"),
+            "the refusal keeps the array hint: {}",
+            text_of(&out),
+        );
     }
 
     /// Both task reads say where the derived `blocks` list comes from: the
