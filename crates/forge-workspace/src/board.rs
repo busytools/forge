@@ -372,7 +372,10 @@ fn attention_words(task: &Task) -> String {
 /// one the board's window card composes: approve the row's artifact, or say
 /// what to change. The artifact is the first followable PR or path link.
 fn look_ask(task: &Task) -> String {
-    let looked = look_artifact_label(task).unwrap_or_else(|| task.subject.trim().to_owned());
+    let looked = look_artifact_label(task).unwrap_or_else(|| {
+        let subject = task.subject.trim();
+        if subject.is_empty() { "this row".to_owned() } else { subject.to_owned() }
+    });
     format!("Approve {looked} or say what to change")
 }
 
@@ -1997,6 +2000,9 @@ mod tests {
         let mut look_padded = look_task("look-padded-subject", "  board mock  ", Vec::new());
         look_padded.detail = Some("ledger".to_owned());
         ws.seed_test_task(look_padded);
+        let mut look_blank = look_task("look-blank-subject", "", Vec::new());
+        look_blank.detail = Some("ledger".to_owned());
+        ws.seed_test_task(look_blank);
         let mut look_no_links = look_task("look-no-links", "vault cache", Vec::new());
         look_no_links.detail = Some("the whole ledger".to_owned());
         ws.seed_test_task(look_no_links);
@@ -2037,6 +2043,7 @@ mod tests {
             ("look-feff-target", "Approve board mock or say what to change"),
             ("look-nel-target", "Approve a\u{0085}.md or say what to change"),
             ("look-padded-subject", "Approve board mock or say what to change"),
+            ("look-blank-subject", "Approve this row or say what to change"),
             ("look-no-links", "Approve vault cache or say what to change"),
             ("ask-question", "Open them?"),
             ("legacy-detail", "sign this off"),
