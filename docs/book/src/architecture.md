@@ -371,8 +371,10 @@ waits re-parks a fresh full-field card and takes that approval. A declined or
 sent-back call is refused rather than approved. Writes are never cached; every
 valid call parks a card;
 a vault lock, a `[vault]` reload that rebuilds the
-session, a process restart and the seat's despawn or close clear the cache,
-while `/new` and `/resume` keep it. The shared
+session and a process restart clear the whole cache; any session release (a
+despawn, a close, a cascade, or a failed transition that releases the slot)
+clears that seat's entries, while a crash-and-heal or `/new`/`/resume` keeps
+them until lock or despawn. The shared
 session asks for the master password in the dock's masked field on the
 first call after a start. A group's tools live with the crate that owns
 them: the vault, Slack and cron families and `settings` and `documents`

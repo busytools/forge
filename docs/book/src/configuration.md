@@ -889,11 +889,13 @@ server send: an item write clears that item's entries across every seat and
 all searches, a create clears searches, and a folder write clears searches
 and folder lists. The whole cache is cleared when the vault locks - by
 command, idle timeout, failed refresh or key rotation - when a `[vault]`
-reload rebuilds the session, and when forge restarts; `/new` and `/resume`
-keep the seat's approvals, while despawning or closing the seat clears them; a
-cascade close - closing a project's orchestrator clears its orchestrator
-seat's approvals and every thread row's seat in that project, live or with
-no live session (stranded) - does the same. A cached read whose approval becomes invalid while
+reload rebuilds the session, and when forge restarts. Any session release
+clears that seat's entries (despawn, close, cascade, or a failed transition
+that releases the slot; a cascade close - closing a project's orchestrator
+clears its orchestrator seat's approvals and every thread row's seat in that
+project, live or with no live session (stranded) - clears each of those
+seats); a crash-and-heal or `/new`/`/resume` keeps them until lock or
+despawn. A cached read whose approval becomes invalid while
 it is running - the vault locks, the seat is cleared, or a write clears the
 item or search - aborts without typing, writing or returning decrypted
 content, audited `cached` with a `failed:` result.

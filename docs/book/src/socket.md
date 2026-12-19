@@ -294,8 +294,9 @@ spellings of the same path are distinct keys, and a changed resolved path
 re-approves). Writes are never cached and
 clear the entries they could affect just before their server send. The cache
 clears on any vault lock, a `[vault]` reload that rebuilds the session, a
-process restart, and the seat's despawn or close; `/new` and `/resume` keep a
-seat's approvals. A fill's origin check is the other case: an unlocked
+process restart, and any session release (a despawn, a close, a cascade, or a
+failed transition that releases the slot); a crash-and-heal or `/new`/`/resume`
+keeps a seat's approvals until lock or despawn. A fill's origin check is the other case: an unlocked
 session refuses an origin that differs from the item's URI before any card
 exists, while a locked session defers the check until unlock and runs it
 before typing (a mismatch types nothing, leaves the session unlocked and
