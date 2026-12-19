@@ -309,21 +309,18 @@ impl Sink {
     }
 
     /// Offer one painted view at the configured rate: encode it, wait out the
-    /// interval still owed since the last write, then write it. `now` and
-    /// `sleep` are parameters so the order and the arithmetic can be driven
-    /// by a deterministic clock in tests.
+    /// interval still owed since the last write, then write it. `now` is read
+    /// after the encode and `sleep` takes the wait, so both the order and the
+    /// arithmetic can be driven by a deterministic clock in tests.
     pub fn offer_paced(
         &mut self,
         bgra: &[u8],
         width: u32,
         height: u32,
         page: (u32, u32),
-        mut now: impl FnMut() -> std::time::Instant,
+        now: impl FnOnce() -> std::time::Instant,
         sleep: impl FnOnce(std::time::Duration),
     ) {
-        // The first reading marks where this frame's work began; the second,
-        // after the encode, is the moment the wait is measured from.
-        let _began = now();
         let Some(prepared) = self.prepare(bgra, width, height, page) else {
             return;
         };
@@ -338,6 +335,7 @@ impl Sink {
     /// interval's remainder; tests use it to pin the sink's encode/write
     /// contract, and the frame worker uses [`Self::offer_paced`]. `page` is
     /// the viewport that paint was laid out at.
+    #[cfg(test)]
     pub fn offer(&mut self, bgra: &[u8], width: u32, height: u32, page: (u32, u32)) {
         if let Some(prepared) = self.prepare(bgra, width, height, page) {
             self.write_prepared(prepared);
@@ -623,10 +621,10 @@ mod tests {
     }
 
     /// **The worker encodes before it waits, and the wait is measured from
-    /// the end of the encode**: the first clock reading opens the frame's
-    /// work, the second is taken after encoding, and only the interval's
-    /// remainder is slept. The fake clock supplies a 20 ms encode inside a
-    /// 33 ms interval, so a wait-before-encode order would sleep 33 ms.
+    /// the end of the encode**: the clock is read after encoding and only the
+    /// interval's remainder is slept. The fake clock reports the encode's
+    /// finish 20 ms after the last send inside a 33 ms interval, and the
+    /// socket is still empty when the sleep starts.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_paced_offer_waits_from_the_end_of_its_encode() {
@@ -641,6 +639,8 @@ mod tests {
         sink.last_sent = Some(start);
         let mut readings = 0_u8;
         let mut slept = None;
+        let mut held_stream = None;
+        let encoded_at = start.checked_add(Duration::from_millis(20)).expect("a future instant");
         sink.offer_paced(
             &bgra,
             2,
@@ -648,22 +648,28 @@ mod tests {
             (1, 1),
             || {
                 readings = readings.saturating_add(1);
-                if readings == 1 {
-                    start
-                } else {
-                    start.checked_add(Duration::from_millis(20)).expect("a future instant")
-                }
+                encoded_at
             },
-            |wait| slept = Some(wait),
+            |wait| {
+                slept = Some(wait);
+                let (mut stream, _) = listener.accept().expect("prepare opens the connection");
+                stream.set_read_timeout(Some(Duration::from_millis(20))).expect("a probe bound");
+                let mut probe = [0_u8; 1];
+                assert!(
+                    std::io::Read::read(&mut stream, &mut probe).is_err(),
+                    "no frame byte is written before the wait",
+                );
+                held_stream = Some(stream);
+            },
         );
         assert_eq!(
             slept,
             Some(Duration::from_millis(13)),
             "20 ms of encode counts against the 33 ms interval",
         );
-        assert_eq!(readings, 2, "the encode is bracketed by the two clock readings");
+        assert_eq!(readings, 1, "the wait clock is read once, after the encode");
         assert!(sink.last_sent.is_some_and(|last| last >= start), "the write stamped the send");
-        let (mut stream, _) = listener.accept().expect("the paced frame arrives");
+        let mut stream = held_stream.expect("the wait saw the open connection");
         stream.set_read_timeout(Some(super::ONE_SECOND)).expect("a read bound");
         let crate::channel::Reception::Frame(frame) =
             crate::channel::read(&mut stream).expect("a frame")
