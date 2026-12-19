@@ -144,6 +144,11 @@ struct PendingPush {
     cause: SnapshotPush,
     /// The latest occupant a numbered seal named, when one did.
     occupant: Option<forge_primitives::SessionId>,
+    /// Whether an answered subscription or a read in flight awaits this
+    /// record. A push whose session vanished before the record encoded then
+    /// answers a visible `snapshot_push` fault; only a purely sessionless
+    /// watch drops it silently.
+    fault_on_sessionless: bool,
     /// The push encode in flight, when one is.
     inflight: Option<u64>,
     /// The encode task, kept so a superseding seal can abort it.
@@ -2715,6 +2720,14 @@ fn numbered_seal(
         .map(|(slot, occupant)| (slot.clone(), occupant.clone(), epoch))
 }
 
+/// Whether a pushed record for `slot` is awaited by an answered subscription
+/// or a read in flight, so a sessionless fault answers a visible refusal
+/// rather than a silent drop.
+fn awaited_by_reader(watching: &Watching, slot: &SessionSlot) -> bool {
+    let subject = Subject::Session(slot.clone());
+    watching.streams.contains_key(&subject) || watching.reading.contains(&subject)
+}
+
 /// Request one pushed whole record for `slot`, coalescing with a push already
 /// owed. Answers whether a new request was queued.
 ///
@@ -2732,6 +2745,7 @@ fn request_push(
     } else {
         SnapshotPush::Replacement
     };
+    let fault_on_sessionless = awaited_by_reader(watching, slot);
     if let Some(push) = watching.pushes.get_mut(slot) {
         // The latest occupant wins; a repeated seal for the same swap is
         // one push.
@@ -2741,6 +2755,9 @@ fn request_push(
         if cause == SnapshotPush::Session {
             push.cause = cause;
         }
+        if fault_on_sessionless {
+            push.fault_on_sessionless = true;
+        }
         return false;
     }
     watching.pushes.insert(
@@ -2748,6 +2765,7 @@ fn request_push(
         PendingPush {
             cause,
             occupant,
+            fault_on_sessionless,
             inflight: None,
             task: None,
             deadline: tokio::time::Instant::now() + READ_BOUND,
@@ -5235,6 +5253,7 @@ where
         return Ok(());
     }
     let push_deadline = push.deadline;
+    let fault_on_sessionless = push.fault_on_sessionless;
     let subject = Subject::Session(done.seat.clone());
     // The encode is over however it ended.
     let capture = watching.end_encode(&subject, done.generation).unwrap_or_default();
@@ -5301,13 +5320,14 @@ where
             Ok(())
         }
         Err(refusal @ ReadFailure::Sessionless(_)) => {
-            // **The session went away before the record encoded.** A
-            // seal-triggered replacement push answers a page waiting on the
-            // swap, so it faults visibly and the page clears its wait and
-            // re-asks; a `session`-cause push for a sessionless watch owes no
-            // error while the watch waits for the next appearance.
+            // **The session went away before the record encoded.** A push
+            // awaited by an answered subscription or a read in flight answers
+            // a visible `snapshot_push` fault so the page clears its wait and
+            // re-asks; only a purely sessionless watch drops it silently and
+            // waits for the next appearance.
+            let awaited = fault_on_sessionless || awaited_by_reader(watching, &done.seat);
             watching.pushes.remove(&done.seat);
-            if done.cause == SnapshotPush::Replacement {
+            if awaited {
                 send_push_error(socket, &done.seat, &refusal.to_string())?;
             }
             deliver_capture(
@@ -18821,6 +18841,116 @@ mod tests {
             fleet.workspace().held_seat_count(&seat),
             1,
             "the sessionless watch stays waiting for the next appearance",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A push whose session vanished faults visibly when an answered
+    /// subscription or a read in flight awaits it even beside a sessionless
+    /// watch.** After a replacement fault leaves the base standing, a refused
+    /// re-subscribe adds a sessionless watch beside it; the next seal's push
+    /// carries `session` and still owes the page its `snapshot_push` error.
+    #[tokio::test]
+    async fn a_dual_state_push_whose_session_vanished_faults_visibly() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-dual-vanish");
+        let first = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        let next = "7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d";
+        fleet.add_worker("TestOrg", "proj", "w-dual-vanish").expect("the worker registers");
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(first)));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the initial subscribe answered").await;
+
+        // The answered subscription's base stays when its replacement push
+        // faults on the vanished session.
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        fleet.emit(a_session_replaced(&seat, first));
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the replacement push encode reached the read hold");
+        assert!(
+            fleet.workspace().remove_thread_by_session_key(&seat).is_some(),
+            "the thread was registered before its removal",
+        );
+        hold.release.add_permits(1);
+        let faults = |written: &Arc<Mutex<Vec<ServerMessage>>>| -> usize {
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, seat: Some(slot), ask: None, .. }
+                            if what == "snapshot_push" && slot == &seat
+                    )
+                })
+                .count()
+        };
+        until(|| faults(&written) == 1, "the replacement push faulted visibly").await;
+
+        // A re-subscribe while the session is gone is refused Sessionless and
+        // leaves its watch beside the retained base.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the re-subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, ask: Some(2), .. } if what == "subscribe"
+                    )
+                })
+            },
+            "the re-subscribe was refused Sessionless",
+        )
+        .await;
+
+        // The session comes back and a seal starts the push; it vanishes
+        // before the record encoded, and the page is still owed the fault.
+        fleet.add_worker("TestOrg", "proj", "w-dual-vanish").expect("the worker re-registers");
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(next)));
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        fleet.emit(connected_seal(&seat, next, Vec::new()));
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the session push encode reached the read hold");
+        assert!(
+            fleet.workspace().remove_thread_by_session_key(&seat).is_some(),
+            "the thread was registered before its removal",
+        );
+        hold.release.add_permits(1);
+        until(|| faults(&written) == 2, "the dual-state push faulted visibly").await;
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    ..
+                } if slot == &seat
+            )),
+            "no pushed record crossed for the vanished session",
         );
         drop(to_server);
         let _ = driven.await;
