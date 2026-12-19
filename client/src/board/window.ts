@@ -15,7 +15,7 @@
  * press away - the window never repeats them on the line.
  */
 
-import { artifactOf, waitAgeSecs, waitAt, waitOnUser } from './view';
+import { artifactOf, lookAsk, waitAgeSecs, waitAt, waitOnUser } from './view';
 import type { BoardWire } from '../wire/board';
 import type { BoardRow, Task } from '../wire/home';
 import type { SessionSlot } from '../wire/types';
@@ -246,12 +246,13 @@ function needCardOf(row: BoardRow, rows: BoardRow[], nowSecs: number): NeedCard 
   const at = waitAt(task);
   const request = task.request ?? null;
   const artifact = artifactOf(task);
-  // The ask says what to do, and a look names the thing to look at: the
-  // artifact's own label when the row carries one, else the row.
-  const looked = artifact === null ? task.subject : artifact.label;
+  // The ask says what to do, and a look names the thing to look at through
+  // the shared sentence.
   const question = verification
-    ? `Approve ${looked} or say what to change`
-    : (request?.question ?? wait?.detail?.trim() ?? `A decision is waiting on ${task.subject}`);
+    ? lookAsk(task)
+    : request?.question?.trim() ||
+      wait?.detail?.trim() ||
+      `A decision is waiting on ${task.subject}`;
   // Two holds the core would refuse the press for, drawn instead of a door:
   // a root closes its whole tree on completion and cannot while any child
   // is OPEN, and a completion or approve rests on evidence the gate has

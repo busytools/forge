@@ -827,7 +827,8 @@ describe("the board's controls", () => {
       wireWith([
         row(
           task('w1', 'the row subject', 'waiting', {
-            // A look parks with no wait detail: its ask is the row's own.
+            // A look leads with its approve sentence; the row detail is not
+            // the ask.
             detail: 'Which mock should ship?',
             verify: 'user',
             waiting_on: {
@@ -844,10 +845,14 @@ describe("the board's controls", () => {
 
     const card = document.querySelector('.b-ask');
     const words = card?.textContent ?? '';
-    expect(words, 'the ask is on the card').toContain('Which mock should ship?');
-    expect(words.indexOf('Which mock should ship?'), 'the subject leads over the ask').toBeLessThan(
-      words.indexOf('the row subject'),
+    expect(words, 'the look leads with its approve sentence').toContain(
+      'Approve the mock or say what to change',
     );
+    expect(
+      words.indexOf('Approve the mock or say what to change'),
+      'the subject rides under the ask',
+    ).toBeLessThan(words.indexOf('the row subject'));
+    expect(words, 'the row detail is not the look ask').not.toContain('Which mock should ship?');
     expect(
       card?.querySelectorAll('a[href="https://example.invalid/mock"]').length,
       'the artifact reference is presented once',
@@ -1147,9 +1152,10 @@ describe("the row's own page", () => {
   });
 
   /**
-   * **The row page leads with the ASK** (#2423 look): the wait's detail,
-   * then the row's links as doors, then a look's artifact. The subject is
-   * context under the ask, not the thing the page says first.
+   * **The row page leads with the ASK** (#2423 look): a look's approve
+   * sentence, then the row's links as doors, then the look's artifact. The
+   * row's detail is the brief, not the ask. The subject is context under the
+   * ask, not the thing the page says first.
    */
   it("leads the row page with the wait's ask, links and artifact", () => {
     const mock = {
@@ -1166,7 +1172,8 @@ describe("the row's own page", () => {
       wireWith([
         row(
           task('w1', 'the row subject', 'waiting', {
-            // A look parks with no wait detail: its ask is the row's own.
+            // A look leads with its approve sentence; the row detail is not
+            // the ask.
             detail: 'Which mock should ship?',
             verify: 'user',
             waiting_on: {
@@ -1185,13 +1192,20 @@ describe("the row's own page", () => {
     press(card);
     const drawer = document.querySelector('.dr');
     const ask = drawer?.querySelector('.dr-ask');
-    expect(ask?.textContent, 'the ask leads the waiting section').toContain(
-      'Which mock should ship?',
+    expect(ask?.textContent, 'the look ask is the approve sentence').toContain(
+      'Approve the mock or say what to change',
     );
     expect(
-      ask?.textContent?.trim().startsWith('Which mock should ship?'),
+      ask
+        ?.querySelector('.q')
+        ?.textContent?.trim()
+        .startsWith('Approve the mock or say what to change'),
       'the ask is the first thing the section says, not the state sentence',
     ).toBe(true);
+    expect(
+      drawer?.querySelector('.dr-detail')?.textContent,
+      "the row's detail renders as the brief, not the ask",
+    ).toBe('Which mock should ship?');
     expect(
       ask?.querySelectorAll('a[href="https://example.invalid/mock"]').length,
       'the artifact reference is presented once in the ask block',
@@ -1244,6 +1258,51 @@ describe("the row's own page", () => {
     expect(ask?.textContent, 'and the state sentence says whose answer it is').toContain(
       "Waiting on the orchestrator's answer.",
     );
+  });
+
+  /**
+   * A look's detail is its brief, not its ask: the ask is the approve
+   * sentence and the detail renders in its own brief block.
+   */
+  it("renders a look's detail as the brief under the approve sentence", () => {
+    summon(
+      wireWith([
+        row(
+          task('w1', 'the vault cache', 'waiting', {
+            detail: 'the whole ledger of what changed',
+            verify: 'user',
+            links: [
+              {
+                kind: 'pr',
+                label: 'PR #3475',
+                target: 'https://example.invalid/pull/3475',
+              },
+            ],
+            waiting_on: {
+              kind: 'user',
+              detail: null,
+              on: [],
+              verification: true,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    expect(drawer?.querySelector('.dr-ask .q')?.textContent?.trim()).toBe(
+      'Approve PR #3475 or say what to change',
+    );
+    expect(
+      drawer?.querySelector('.dr-detail')?.textContent,
+      "the look's detail is its own brief block",
+    ).toBe('the whole ledger of what changed');
+    expect(
+      drawer?.querySelector('.dr-ask')?.textContent,
+      'the detail is not the look ask',
+    ).not.toContain('the whole ledger of what changed');
   });
 
   /**

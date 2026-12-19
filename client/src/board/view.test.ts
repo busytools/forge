@@ -10,8 +10,10 @@ import {
   blockerNote,
   fmtSecs,
   landed,
+  lookAsk,
   rowDoors,
   waitAsk,
+  waitAskWords,
   waitSentence,
 } from './view';
 import { windowView } from './window';
@@ -623,6 +625,200 @@ describe("one project's board", () => {
       waitSentence(detailOnly),
       'a questionless orchestrator wait is a hand-over, not an answer owed',
     ).toBe('Handed over to the orchestrator, waiting on the cut to land.');
+  });
+
+  /**
+   * **A look leads with its approve sentence**, naming the artifact it points
+   * at - never the row's detail, which on a finished cut can be a ledger.
+   */
+  it('leads a look with the approve sentence and its artifact', () => {
+    const look = task('look', 'the row subject', 'waiting', {
+      detail: 'the whole ledger',
+      verify: 'user',
+      links: [
+        {
+          kind: 'pr',
+          label: 'PR #3475',
+          target: 'https://github.com/busytools/forge/pull/3475',
+        },
+      ],
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: [],
+        verification: true,
+      },
+    });
+    expect(lookAsk(look)).toBe('Approve PR #3475 or say what to change');
+    expect(waitAskWords(look), 'the look never words with the row detail').toBe(
+      'Approve PR #3475 or say what to change',
+    );
+    expect(waitAsk(look)).toBe('Approve PR #3475 or say what to change');
+  });
+
+  /**
+   * **A user ask leads with its request question**, trimmed, before the
+   * wait's detail and the row's detail.
+   */
+  it('leads a user ask with the request question', () => {
+    const ask = task('ask', 'the row subject', 'waiting', {
+      detail: 'row detail',
+      waiting_on: {
+        kind: 'user',
+        detail: 'why it needs you',
+        on: [],
+        verification: false,
+      },
+      request: {
+        kind: 'decision',
+        question: '  Open them?  ',
+        options: ['Open them', 'Not now'],
+      },
+    });
+    expect(waitAsk(ask)).toBe('Open them?');
+  });
+
+  /**
+   * **The ask words fall through in order**: a blank request question to the
+   * wait's detail, a blank wait detail to the row's detail, and nothing at
+   * all to the state's sentence.
+   */
+  it('falls through request question, wait detail, task detail, then the state sentence', () => {
+    const wait = (detail: string | null) => ({
+      kind: 'user' as const,
+      detail,
+      on: [],
+      verification: false,
+    });
+    const blankQuestion = task('q1', 'subject', 'waiting', {
+      detail: 'row detail',
+      waiting_on: wait('  wait detail  '),
+      request: { kind: 'decision', question: '   ', options: [] },
+    });
+    expect(waitAsk(blankQuestion), 'a blank request question falls to the wait detail').toBe(
+      'wait detail',
+    );
+    const blankWaitDetail = task('q2', 'subject', 'waiting', {
+      detail: '  row detail  ',
+      waiting_on: wait('   '),
+    });
+    expect(waitAsk(blankWaitDetail)).toBe('row detail');
+    const blankAll = task('q3', 'subject', 'waiting', {
+      detail: '   ',
+      waiting_on: wait(null),
+    });
+    expect(waitAsk(blankAll), 'nothing stated falls to the state sentence').toBe(
+      'A decision is waiting on you.',
+    );
+  });
+
+  /**
+   * **The shared fixture table**: the client's ask words match the server's
+   * `attention_words` example rows verbatim, so the ask mark and the board
+   * strip cannot drift.
+   */
+  it("the look sentence follows the server's example table", () => {
+    const look = (
+      id: string,
+      subject: string,
+      detail: string | null,
+      links: TaskLinkWire[],
+    ): Task =>
+      task(id, subject, 'waiting', {
+        detail,
+        verify: 'user',
+        links,
+        waiting_on: {
+          kind: 'user',
+          detail: null,
+          on: [],
+          verification: true,
+        },
+      });
+    const ask = (
+      id: string,
+      subject: string,
+      detail: string | null,
+      waitingDetail: string | null,
+      request: NonNullable<Task['request']> | null,
+    ): Task =>
+      task(id, subject, 'waiting', {
+        detail,
+        waiting_on: {
+          kind: 'user',
+          detail: waitingDetail,
+          on: [],
+          verification: false,
+        },
+        request,
+      });
+    const cases: [string, Task, string][] = [
+      [
+        'look-pr',
+        look('look-pr', 'task board waits', 'the whole ledger', [
+          {
+            kind: 'pr',
+            label: 'PR #3475',
+            target: 'https://github.com/busytools/forge/pull/3475',
+          },
+        ]),
+        'Approve PR #3475 or say what to change',
+      ],
+      [
+        'look-url',
+        look('look-url', 'board mock', null, [
+          {
+            kind: 'path',
+            label: null,
+            target: 'https://example.test/mocks/board.html',
+          },
+        ]),
+        'Approve board.html or say what to change',
+      ],
+      [
+        'look-unfollowable',
+        look('look-unfollowable', 'board mock', null, [
+          {
+            kind: 'path',
+            label: 'mock',
+            target: 'file:///tmp/mock.html',
+          },
+        ]),
+        'Approve board mock or say what to change',
+      ],
+      [
+        'look-no-links',
+        look('look-no-links', 'vault cache', 'the whole ledger', []),
+        'Approve vault cache or say what to change',
+      ],
+      [
+        'ask-question',
+        ask('ask-question', 'the row subject', 'row detail', 'why it needs you', {
+          kind: 'decision',
+          question: 'Open them?',
+          options: ['Open them', 'Not now'],
+        }),
+        'Open them?',
+      ],
+      [
+        'legacy-detail',
+        ask('legacy-detail', 'the row subject', null, 'sign this off', null),
+        'sign this off',
+      ],
+      [
+        'legacy-row-detail',
+        ask('legacy-row-detail', 'the row subject', 'row detail', null, null),
+        'row detail',
+      ],
+      [
+        'blank-subject',
+        ask('blank-subject', '', null, null, null),
+        'A decision is waiting on you.',
+      ],
+    ];
+    for (const [name, row, expected] of cases) {
+      expect(waitAsk(row), name).toBe(expected);
+    }
   });
 
   /** A link's label, its href when followable, its tail otherwise. */

@@ -820,6 +820,30 @@ describe('the window', () => {
     expect(card?.dueDefault).toBe('escalate');
   });
 
+  it('trims a blank request question and falls through to the wait detail and default', () => {
+    const ask = (id: string, question: string, waitDetail: string | null) =>
+      row(
+        task(id, 'waiting', {
+          waiting_on: {
+            kind: 'user',
+            detail: waitDetail,
+            on: [],
+            verification: false,
+            since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
+          },
+          request: { kind: 'decision', question, options: ['ship it'] },
+        }),
+      );
+    const trimmed = viewOf([ask('t1', '  Ship it?  ', 'the wait detail')]).needs[0];
+    expect(trimmed?.question, 'the request question is trimmed').toBe('Ship it?');
+    const blank = viewOf([ask('t2', '   ', '  the wait detail  ')]).needs[0];
+    expect(blank?.question, 'a blank question falls to the wait detail').toBe('the wait detail');
+    const bare = viewOf([ask('t3', '   ', '   ')]).needs[0];
+    expect(bare?.question, 'a blank detail falls to the default').toBe(
+      'A decision is waiting on subject t3',
+    );
+  });
+
   it('reads when the board was checked, for the all-clear claim', () => {
     const held = wires([]);
     const project = held.projects[0];
