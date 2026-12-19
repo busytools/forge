@@ -1776,4 +1776,36 @@ mod tests {
             settled_folder_search,
         ));
     }
+
+    #[test]
+    fn cache_keys_map_to_their_invalidation_scope() {
+        let first = seat("first");
+        let item_scope = CacheScope::Item("item-1".to_owned());
+        let item_keys = [
+            metadata_key(&first, "item-1"),
+            CacheKey::Field {
+                seat: first.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+            },
+            CacheKey::Fill {
+                seat: first.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+                origin: "https://bank.example".to_owned(),
+            },
+            CacheKey::Attachment {
+                seat: first.clone(),
+                item_id: "item-1".to_owned(),
+                attachment_id: "att-1".to_owned(),
+                destination: "/tmp/out".to_owned(),
+                resolved_path: "/tmp/out".to_owned(),
+            },
+        ];
+        for key in item_keys {
+            assert_eq!(key.scope(), item_scope, "an item key maps to its item scope: {key:?}");
+        }
+        assert_eq!(search_key(&first, "bank").scope(), CacheScope::Search);
+        assert_eq!(folder_key(&first).scope(), CacheScope::Folder);
+    }
 }

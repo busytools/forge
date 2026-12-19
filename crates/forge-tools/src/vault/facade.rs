@@ -30914,4 +30914,189 @@ mod tests {
             "{result}",
         );
     }
+
+    #[tokio::test]
+    async fn a_cached_read_after_a_write_repeats_at_the_new_scope_epoch() {
+        use crate::vault::crypto::sha256_hex;
+
+        let keys = fixture_unlocked();
+        let rev1 =
+            encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish");
+        let rev2 = encrypted_two_field_login(&keys, "rev-2", "hunter2-new", "the new safe word");
+        let rev1_sync = sync_json(Some("unlocked-key"), Vec::new(), vec![rev1.clone()]);
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            // The carded update prepares from the rev-1 item, verifies the key
+            // against a sync, and PUTs the change.
+            step("/api/ciphers/item-1", Reply::Json(rev1.to_string())),
+            step("/api/sync", Reply::Json(rev1_sync)),
+            step("/api/ciphers/item-1", Reply::Json("{}".to_owned())),
+            // The approved get after the write reads the post-write rev-2 at
+            // prepare and again at run.
+            step("/api/ciphers/item-1", Reply::Json(rev2.to_string())),
+            step("/api/ciphers/item-1", Reply::Json(rev2.to_string())),
+            // The cached repeat reads rev-2 at prepare and reuses it at run.
+            step("/api/ciphers/item-1", Reply::Json(rev2.to_string())),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
+
+        let patch = PatchInput { username: Some("updated-user".to_owned()), ..Default::default() };
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let write =
+            tokio::spawn(
+                async move { f.update(&c, "item-1", &patch, &WriteFiles::default()).await },
+            );
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::Update);
+        approve(&workspace, &caller, draft.id);
+        let written = write.await.expect("finishes").expect("the write runs");
+        assert_eq!(written["updated"], true);
+        assert_eq!(
+            paths.lock().as_slice(),
+            ["/api/ciphers/item-1", "/api/sync", "/api/ciphers/item-1"],
+            "the write's prepare and run reads",
+        );
+        let item_scope = CacheScope::Item("item-1".to_owned());
+        assert_eq!(
+            session.approvals().scope_epoch(&item_scope),
+            2,
+            "a real item write advances the item scope epoch at begin and settle",
+        );
+
+        let approved = approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the approved read runs");
+        let values = approved["values"].as_array().expect("values");
+        assert_eq!(values.len(), 1);
+        assert_eq!(
+            std::fs::read(values[0]["path"].as_str().expect("password path")).expect("the file"),
+            b"hunter2-new",
+            "the approved read reveals the post-write password",
+        );
+        assert_no_card_frames(&mut rx);
+
+        let notes = workspace.note_count();
+        let cached = cardless(facade.get(&caller, "item-1", &["password".to_owned()]))
+            .await
+            .expect("the repeat read runs cardless at the new scope epoch");
+        let values = cached["values"].as_array().expect("values");
+        assert_eq!(values.len(), 1);
+        assert_eq!(
+            std::fs::read(values[0]["path"].as_str().expect("password path")).expect("the file"),
+            b"hunter2-new",
+            "the cached repeat reveals the post-write password",
+        );
+        assert_eq!(workspace.note_count(), notes, "a cached read notes nothing");
+        assert_no_card_frames(&mut rx);
+        assert_eq!(
+            paths.lock().as_slice(),
+            [
+                "/api/ciphers/item-1",
+                "/api/sync",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+                "/api/ciphers/item-1",
+            ],
+            "the cached get fetches once at prepare and never refetches at run",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cached_attachment_get_reparks_when_an_item_write_moves_its_scope_epoch() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let plain = b"streamed attachment contents".to_vec();
+        let (wrapped, encrypted_name, blob) =
+            keys.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "revisionDate": "rev-1",
+            "login": {},
+            "attachments": [
+                { "id": "att-1", "fileName": encrypted_name.clone(), "size": blob.len() },
+            ],
+        });
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            // The first, carded download: prepare cipher, run cipher, attachment
+            // metadata and the streamed body.
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
+            step("/dl", Reply::Bytes(blob)),
+            // The cached repeat's prepare cipher fetch is paused across the
+            // write and answered the pre-write rev-1 snapshot.
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher.to_string()),
+                pause: Some((seen_tx, release_rx)),
+            },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let canonical = std::fs::canonicalize(dir.path()).expect("the canonical cwd");
+        let destination = canonical.join("out.bin");
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::AttachmentGet);
+        approve(&workspace, &caller, draft.id);
+        let first = call.await.expect("finishes").expect("the carded download runs");
+        let path = first["path"].as_str().expect("a path").to_owned();
+        assert_eq!(std::fs::read(&path).expect("the file"), plain);
+        std::fs::remove_file(&path).expect("remove the first download");
+        assert_no_card_frames(&mut rx);
+
+        let (key, fact) = session
+            .approvals()
+            .snapshot_for_test()
+            .into_iter()
+            .find_map(|(snapshot_key, fact, _)| {
+                matches!(snapshot_key, CacheKey::Attachment { .. }).then_some((snapshot_key, fact))
+            })
+            .expect("the approved download seeded its attachment key");
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let mut call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        seen_rx.await.expect("the prepare cipher fetch paused");
+        session.invalidate_item_write("item-1");
+        // A lagging post-write read seeds the pre-write fact at the new epoch.
+        session.approvals().remember(key, fact, session.approval_generation());
+        release_tx.send(()).expect("the prepare cipher fetch is released");
+        let fresh = tokio::select! {
+            draft = parked_draft(&mut rx) => draft,
+            result = &mut call => {
+                panic!(
+                    "a cached attachment whose scope epoch moved must re-park, not run cached: {:?}",
+                    result.expect("finishes"),
+                );
+            }
+        };
+        assert_eq!(fresh.tool, VaultTool::AttachmentGet);
+        assert!(!destination.exists(), "nothing downloads before the fresh card is approved");
+        decline(&workspace, &caller, fresh.id);
+        assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
+    }
 }
