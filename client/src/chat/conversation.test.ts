@@ -11052,6 +11052,45 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('folds a cancelled prompt below the record boundary', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 9));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: {
+            prompt_queued: {
+              key: ORCHESTRATOR,
+              uuid: 'p-cancelled',
+              source: 'you',
+              text: 'cancelled while away',
+            },
+          },
+        },
+        {
+          seq: 5,
+          update: {
+            prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'p-cancelled', cancelled: true },
+          },
+        },
+      ],
+    });
+    const carry = chat.evictCarry();
+    expect(carry.waiting, 'the cancelled prompt stayed held').toEqual([]);
+    expect(carry.drained, 'the cancelled prompt kept a drained row').toEqual([]);
+    expect(words(chat), 'the cancelled prompt drew its words').not.toContain(
+      'cancelled while away',
+    );
+    stop();
+  });
+
   it('keeps the record boundary when a snapshot answer carries no valid page', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
