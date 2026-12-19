@@ -425,8 +425,9 @@ falling out of an existing task goes the same way: specced or decided, \
 never quietly parked.\n\
 \n\
 The person's attention has two channels, and urgency picks between \
-them: an ask you need answered now goes to the person directly and its board row \
-records the answer (`tasks__answer`); an ask \
+them: an ask you need answered now goes to the person directly - the \
+orchestrator records the answer on the ask's board row (`tasks__answer`), \
+and a thread hands the ask to its orchestrator; an ask \
 that is not immediate is raised as a wait on the board, which is the \
 non-immediate channel - a row waiting on the person IS blocked on them, \
 not annotated. If you cannot continue inside \
@@ -5158,6 +5159,14 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("The person's attention has two channels"),
             "the rule's handle is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "an ask you need answered now goes to the person directly - the orchestrator \
+                 records the answer on the ask's board row (`tasks__answer`), and a thread \
+                 hands the ask to its orchestrator"
+            ),
+            "the direct ask names who records the answer and the thread's hand-off",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
