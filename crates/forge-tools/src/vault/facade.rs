@@ -30850,4 +30850,68 @@ mod tests {
             "a non-candidate prepare failure writes no cached line",
         );
     }
+
+    #[tokio::test]
+    async fn a_partly_cached_reveal_widens_when_a_write_clears_and_reseeds_its_cached_fields() {
+        let keys = fixture_unlocked();
+        let v1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish")
+            .to_string();
+        let step = |body: &str| Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(body.to_owned()),
+            pause: None,
+        };
+        let address =
+            serve_recorded_steps(vec![step(&v1), step(&v1), step(&v1), step(&v1)]).await.0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let partial = parked_draft(&mut rx).await;
+        assert_eq!(partial.field.as_deref(), Some("notes"));
+        let spent_id = partial.id;
+
+        // A write clears the cached field while the card waits; a lagging
+        // read then reseeds the same rev-1 fact at the new epoch, so only the
+        // scope-epoch check tells the revalidation the cached field moved.
+        session.invalidate_item_write("item-1");
+        let generation = session.approval_generation();
+        let rev1 = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-1".to_owned()),
+            deleted: false,
+        });
+        for key in [
+            CacheKey::Metadata { seat: caller.clone(), item_id: "item-1".to_owned() },
+            CacheKey::Field {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+            },
+        ] {
+            session.approvals().remember(key, rev1.clone(), generation);
+        }
+        approve(&workspace, &caller, spent_id);
+        let fresh = parked_draft(&mut rx).await;
+        assert_ne!(fresh.id, spent_id, "the fresh card has a new id");
+        assert_eq!(fresh.field.as_deref(), Some("password, notes"));
+        decline(&workspace, &caller, fresh.id);
+        assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "approve");
+        assert_eq!(lines[1]["field"], "password, notes");
+        let result = lines[1]["result"].as_str().expect("a result");
+        assert!(
+            result.starts_with("failed: the cached fields changed while the card waited"),
+            "{result}",
+        );
+    }
 }
