@@ -349,9 +349,10 @@
              question; for a wait on the user, a look's approve sentence and
              the request's question; the wait's own detail; the row's detail;
              for a wait on the user, the trimmed subject; else the state's own
-             sentence. An ask that only repeats the header subject is dropped
-             to that sentence, and a seeded or legacy wait with no detail
-             keeps it. -->
+             sentence. An ask on a wait on the user that only repeats the
+             header subject is dropped to that sentence, and a seeded or
+             legacy wait with no detail keeps it; a non-user wait keeps its
+             ask. -->
         <div class="q">
           {askWords !== '' ? askWords : waitSentence(task)}
         </div>
