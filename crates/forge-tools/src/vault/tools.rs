@@ -162,9 +162,11 @@ impl VaultTools {
                  (audited `cached`); a write to the item, a changed item revision or deleted \
                  state, a different tab origin, or a vault lock re-approves it. The fill is \
                  keyed by item, field and the tab origin the card names (the target selector \
-                 is not part of the key), and a tab whose origin moved away from the origin \
-                 the card named refuses without typing (`the tab's origin changed; nothing \
-                 was typed`). The call is held unless this seat's identical read \
+                 is not part of the key); a tab whose origin moved to another of the item's \
+                 origins than the card named refuses without typing (`the tab's origin \
+                 changed; nothing was typed`), while a tab on an origin outside the item's \
+                 URIs takes the mismatch answer above. The call is held unless this seat's \
+                 identical read \
                  is already approved while the vault stays unlocked. The card names the item, \
                  the field and the origin (for the item's name, a locked card draws only the \
                  item id until unlock names it, while the field and the tab origin still \
@@ -2184,9 +2186,10 @@ mod tests {
         assert!(
             fill.contains(
                 "The fill is keyed by item, field and the tab origin the card names (the \
-                 target selector is not part of the key), and a tab whose origin moved away \
-                 from the origin the card named refuses without typing (`the tab's origin \
-                 changed; nothing was typed`)."
+                 target selector is not part of the key); a tab whose origin moved to another \
+                 of the item's origins than the card named refuses without typing (`the tab's \
+                 origin changed; nothing was typed`), while a tab on an origin outside the \
+                 item's URIs takes the mismatch answer above."
             ),
             "{fill}",
         );
