@@ -270,6 +270,8 @@ def _presentation_prefixes(xml: str) -> tuple[str, str]:
         relationship_prefix = relationship_used[0]
     elif not relationship_used and len(relationship_candidates) == 1:
         relationship_prefix = relationship_candidates[0]
+    elif len(relationship_candidates) > 1:
+        _die("presentation.xml has ambiguous relationship namespace prefixes")
 
     if presentation_prefix is None or relationship_prefix is None:
         _die("presentation.xml does not bind the presentationml and relationships namespaces")
