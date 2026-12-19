@@ -6395,6 +6395,79 @@ mod patches {
         assert!(encoded["blocks"].is_array(), "blocks is an array, not a string or null");
     }
 
+    /// **A non-dependency wait crosses with `on` as an empty JSON array**,
+    /// never omitted or null: a client narrowing `on` reads an array for
+    /// every wait kind.
+    #[test]
+    fn a_user_wait_row_carries_an_empty_on_array() {
+        let at = std::time::UNIX_EPOCH;
+        let row = forge_workspace::board::BoardRow {
+            task: forge_primitives::tasks::Task {
+                id: "t-user".into(),
+                project_name: "proj".to_owned(),
+                subject: "a user wait".to_owned(),
+                active_form: None,
+                detail: None,
+                status: forge_primitives::tasks::TaskStatus::Waiting,
+                kind: forge_primitives::tasks::TaskKind::Finite,
+                owner: None,
+                parent: None,
+                waiting_on: Some(forge_primitives::tasks::Waiting {
+                    kind: Some(forge_primitives::tasks::WaitingKind::User),
+                    detail: Some("which shape?".to_owned()),
+                    question: Some("Which shape?".to_owned()),
+                    on: Vec::new(),
+                    verification: false,
+                    parked: false,
+                    replan: false,
+                    since: None,
+                    due: None,
+                    acknowledged_at: None,
+                    snoozed: None,
+                    expired_at: None,
+                }),
+                request: None,
+                estimate: None,
+                cadence: None,
+                rank: None,
+                verify: None,
+                attested: None,
+                reserved: None,
+                links: Vec::new(),
+                evidence: None,
+                version: 1,
+                archived_at: None,
+                created_at: at,
+                updated_at: at,
+            },
+            worked_secs: 0,
+            updated_secs_ago: 0,
+            owner_live: true,
+            wait_secs: Some(0),
+            marks: forge_workspace::board::Marks::default(),
+            rollup: None,
+            parent_subject: None,
+            blocks: Vec::new(),
+            history: Vec::new(),
+            history_total: 0,
+        };
+        let encoded = super::window_row(&row);
+        assert_eq!(
+            encoded["task"]["waiting_on"]["kind"],
+            serde_json::json!("user"),
+            "the row's user wait crosses as itself",
+        );
+        assert_eq!(
+            encoded["task"]["waiting_on"]["on"],
+            serde_json::json!([]),
+            "a user wait crosses with an empty on array",
+        );
+        assert!(
+            encoded["task"]["waiting_on"]["on"].is_array(),
+            "on is an array for a user wait too, not omitted or null",
+        );
+    }
+
     /// A seat patch replaces whole fields - the seat's list fields have no
     /// ids to address, and its stream is versioned by its own frame numbers.
     ///

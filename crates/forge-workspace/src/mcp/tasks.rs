@@ -2519,6 +2519,11 @@ mod tests {
         assert_eq!(json["waiting"]["question"], "Release now?");
         assert_eq!(json["waiting"]["due_at"], "2023-11-14T22:13:20Z", "and its deadline");
         assert_eq!(json["waiting"]["default"], "escalate");
+        assert_eq!(
+            json["waiting"]["on"],
+            serde_json::json!([]),
+            "a user wait names no blockers and still emits an empty on array: {json}",
+        );
     }
 
     /// **The wait verb's own echo carries the wait it just wrote.** The
