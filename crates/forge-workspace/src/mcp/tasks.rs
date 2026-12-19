@@ -1504,8 +1504,8 @@ impl Tool for Wait {
          recommendation in one word in `detail` when one exists, and the orchestrator \
          re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
          demand - with `tasks__raise` on the row until it is answered, withdrawn, parked or \
-         snoozed; when it is overdue (its deadline default ran, or an acknowledgement was \
-         forgotten) the orchestrator puts the question to the user directly with \
+         snoozed; when its deadline default has run, or an acknowledgement was forgotten, \
+         the orchestrator puts the question to the user directly with \
          `AskUserQuestion` and records the answer on the row (`tasks__answer` or \
          `tasks__approve`). A look, \
          the `verify: user` gate's wait, carries no recommendation. Acknowledge and snooze are the \
@@ -1520,8 +1520,8 @@ impl Tool for Wait {
          person is blocked on them, not annotated. A direct ask parks the whole session: \
          crons, peer messages and thread reports queue behind it, so use a direct ask only \
          when the answer changes what this turn does and nothing else can run, or when the \
-         wait is overdue (its deadline default ran, or an acknowledgement was forgotten), \
-         where the direct ask is owed and the answer goes on the row with `tasks__answer` or \
+         wait's deadline default has run or an acknowledgement was forgotten, where the \
+         direct ask is owed and the answer goes on the row with `tasks__answer` or \
          `tasks__approve`; when a \
          recommendation exists and other work can proceed, raise the decision here, proceed on \
          the recommendation, and report both. Route a decision to the person when they asked for a hold, when something \
@@ -2078,9 +2078,9 @@ impl Tool for Raise {
          board notification fires again, while the wait keeps its own start and age. The \
          re-surface duty at every \
          sweep - at session start, on a drive nudge, and on demand - is this verb on each \
-         unparked, unsnoozed user wait, never a report line alone. When a user wait is \
-         overdue (its deadline default ran, or an acknowledgement was forgotten), put the \
-         question to the user directly with `AskUserQuestion` (the row's question and its \
+         unparked, unsnoozed user wait, never a report line alone. When a user wait's \
+         deadline default has run, or an acknowledgement was forgotten, put the question to \
+         the user directly with `AskUserQuestion` (the row's question and its \
          options; for a look, approve or send back) and record the answer on the row with \
          `tasks__answer` or `tasks__approve`. A task is named by its full id or any unique \
          prefix of one. Refused when the row is not waiting on the user, when the wait is \
@@ -4120,9 +4120,9 @@ mod tests {
             "crons, peer messages and thread reports queue behind it",
             "use a direct ask only when the answer changes what this turn does and nothing else \
              can run",
-            ", or when the wait is overdue (its deadline default ran, or an acknowledgement was \
-             forgotten), where the direct ask is owed and the answer goes on the row with \
-             `tasks__answer` or `tasks__approve`",
+            ", or when the wait's deadline default has run or an acknowledgement was forgotten, \
+             where the direct ask is owed and the answer goes on the row with `tasks__answer` \
+             or `tasks__approve`",
             "when a recommendation exists and other work can proceed, raise the decision here, \
              proceed on the recommendation, and report both",
             "An ask whose answer is a manual step only the person can perform (running a \
@@ -4155,8 +4155,8 @@ mod tests {
             "carries its recommendation in one word in `detail` when one exists",
             "with `tasks__raise` on the row until it is answered, withdrawn, parked or snoozed",
             "re-surfaces it at each board sweep",
-            "when it is overdue (its deadline default ran, or an acknowledgement was forgotten) \
-             the orchestrator puts the question to the user directly with `AskUserQuestion` and \
+            "when its deadline default has run, or an acknowledgement was forgotten, the \
+             orchestrator puts the question to the user directly with `AskUserQuestion` and \
              records the answer on the row (`tasks__answer` or `tasks__approve`)",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
@@ -4174,9 +4174,10 @@ mod tests {
     }
 
     /// The re-raise duty is shipped text on both doors: the new verb names
-    /// itself and the direct ask on an overdue wait, and the wait verb says
-    /// every ask is a board row re-raised with `tasks__raise`, asked
-    /// directly when overdue, and never a report line alone.
+    /// itself and the direct ask when a deadline default has run or an
+    /// acknowledgement was forgotten, and the wait verb says every ask is a
+    /// board row re-raised with `tasks__raise`, asked directly under that
+    /// same condition, and never a report line alone.
     #[tokio::test]
     async fn the_raise_description_and_wait_description_name_the_re_raise_duty() {
         let facade = MockTasksFacade::new().into_arc();
@@ -4192,7 +4193,7 @@ mod tests {
         for clause in [
             "never a report line alone",
             "AskUserQuestion",
-            "overdue",
+            "deadline default has run",
             "parked or its snooze is still active",
             "(the row's question and its options; for a look, approve or send back)",
         ] {
@@ -4204,7 +4205,7 @@ mod tests {
         for clause in [
             "tasks__raise",
             "AskUserQuestion",
-            "overdue",
+            "deadline default has run",
             "An ask whose answer is a manual step only the person can perform (running a \
              release, restarting forge) is raised the same way: a `clarification` whose \
              question states the step and whose answer marks it done, or a `decision` with \
@@ -4213,8 +4214,8 @@ mod tests {
             "re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise` on the row until it is answered, withdrawn, parked \
              or snoozed",
-            "when it is overdue (its deadline default ran, or an acknowledgement was forgotten) \
-             the orchestrator puts the question to the user directly with `AskUserQuestion` \
+            "when its deadline default has run, or an acknowledgement was forgotten, the \
+             orchestrator puts the question to the user directly with `AskUserQuestion` \
              and records the answer on the row (`tasks__answer` or `tasks__approve`)",
         ] {
             assert!(

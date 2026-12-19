@@ -482,7 +482,7 @@ dependency (other tasks - ids in `on`), resource (account, CI, machine), or orch
 person's acts: no tool writes them. An orchestrator who can continue but wants the person's \
 review raises the same wait - prose is not a surface; every ask on the person, manual steps \
 too, is a board row when it arises; re-surface with `tasks__raise`, never report-line prose; \
-when overdue (deadline default ran, or ack forgotten) ask directly with `AskUserQuestion`; \
+when the deadline default ran or an ack was forgotten, ask directly with `AskUserQuestion`; \
 record the answer on the row (`tasks__answer`, `tasks__approve`). **Urgency**: an ask \
 needed now goes to the person directly and its row records it; anything else waits - \
 blocked, not annotated. Findings: tasks__create under your epic, except a defect in the \
@@ -690,7 +690,7 @@ mod tests {
         for clause in [
             "every ask on the person, manual steps too, is a board row when it arises",
             "re-surface with `tasks__raise`, never report-line prose",
-            "when overdue (deadline default ran, or ack forgotten) ask directly with \
+            "when the deadline default ran or an ack was forgotten, ask directly with \
              `AskUserQuestion`",
             "record the answer on the row (`tasks__answer`, `tasks__approve`)",
             "**Urgency**: an ask needed now goes to the person directly and its row records \

@@ -441,9 +441,9 @@ surface. Every ask on the person - a choice, a fact, a disposition, a \
 lesson, or a manual step only they can perform such as running a release \
 or a restart - is a board row waiting on the user when it arises, never \
 only chat or handoff prose. A re-surface is `tasks__raise` on the row, \
-never a report line alone; when a user wait is overdue (its deadline \
-default ran, or an acknowledgement was forgotten), put the question to \
-the user directly with `AskUserQuestion` (the row's question and options; \
+never a report line alone; when a user wait's deadline default has run, \
+or an acknowledgement was forgotten, put the question to the user \
+directly with `AskUserQuestion` (the row's question and options; \
 for a look, approve or send back) and record the answer on the row \
 (`tasks__answer`, `tasks__approve`) - the one case beside an answer \
 needed now where the direct ask is owed. When your next step is blocked \
@@ -5185,13 +5185,13 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "when a user wait is overdue (its deadline default ran, or an acknowledgement \
-                 was forgotten), put the question to the user directly with `AskUserQuestion` \
+                "when a user wait's deadline default has run, or an acknowledgement was \
+                 forgotten, put the question to the user directly with `AskUserQuestion` \
                  (the row's question and options; for a look, approve or send back) and \
                  record the answer on the row (`tasks__answer`, `tasks__approve`) - the one \
                  case beside an answer needed now where the direct ask is owed"
             ),
-            "the overdue direct ask and its recording are pinned",
+            "the deadline-forgotten direct ask and its recording are pinned",
         );
         // A thread blocked on its orchestrator parks the row as data and
         // reaches out in the same turn: a waiting state is never a resting

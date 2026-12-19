@@ -27,8 +27,9 @@
 //! a wait, or raise a blocked row as a user ask - and say why for any that
 //! stays. Every unparked, unsnoozed waiting row is answered, advanced,
 //! re-raised or raised as a user ask, never merely annotated - a re-surface is
-//! `tasks__raise` on the row, never a report line alone, and an overdue wait is
-//! put to the user directly with `AskUserQuestion`; a hand-over wait is held
+//! `tasks__raise` on the row, never a report line alone, and a user wait whose
+//! deadline default ran or whose acknowledgement was forgotten is put to the user
+//! directly with `AskUserQuestion`; a hand-over wait is held
 //! only to its cut's merge or close. A wait on the user is a claim like any
 //! other: the drive names it so the orchestrator re-raises it at its next sweep
 //! or says why it stays.
@@ -561,9 +562,10 @@ impl Claims {
              with `tasks__wait` `kind: user` - and say why for any that stays. Every \
              unparked, unsnoozed waiting row is answered, advanced, re-raised or raised as a \
              user ask, never merely annotated - a re-surface is `tasks__raise` on the row, \
-             never a report line alone, and an overdue user wait is put to the user directly \
-             with `AskUserQuestion`; a hand-over wait is held only to its cut's merge or \
-             close. Run forge-board-sweep to work the board.",
+             never a report line alone, and a user wait whose deadline default ran or whose \
+             acknowledgement was forgotten is put to the user directly with \
+             `AskUserQuestion`; a hand-over wait is held only to its cut's merge or close. Run \
+             forge-board-sweep to work the board.",
             facts.join("; ")
         )
     }
@@ -1775,9 +1777,10 @@ mod tests {
         );
         assert!(
             text.contains(
-                "an overdue user wait is put to the user directly with `AskUserQuestion`"
+                "a user wait whose deadline default ran or whose acknowledgement was forgotten \
+                 is put to the user directly with `AskUserQuestion`"
             ),
-            "the nudge names the overdue direct ask: {text}",
+            "the nudge names the condition for the direct ask: {text}",
         );
         assert!(
             text.contains("a hand-over wait is held only to its cut's merge or close"),
