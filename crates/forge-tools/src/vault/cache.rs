@@ -147,22 +147,19 @@ impl ApprovalCache {
         self.inner.lock().retain(|key, _| key.seat() != seat);
     }
 
-    pub(crate) fn clear_item(&self, item_id: &str) {
-        self.inner.lock().retain(|key, _| key.item_id() != Some(item_id));
+    /// Clearing for an item write: that item's entries across every seat and
+    /// every search, under one lock.
+    pub(crate) fn clear_item_and_searches(&self, item_id: &str) {
+        self.inner.lock().retain(|key, _| key.item_id() != Some(item_id) && !key.is_search());
     }
 
     pub(crate) fn clear_searches(&self) {
         self.inner.lock().retain(|key, _| !key.is_search());
     }
 
-    pub(crate) fn clear_folder_lists(&self) {
-        self.inner.lock().retain(|key, _| !key.is_folder_list());
-    }
-
-    /// Clearing for a folder write: searches and folder lists.
+    /// Clearing for a folder write: searches and folder lists, under one lock.
     pub(crate) fn clear_folders(&self) {
-        self.clear_searches();
-        self.clear_folder_lists();
+        self.inner.lock().retain(|key, _| !key.is_search() && !key.is_folder_list());
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -571,8 +568,15 @@ mod tests {
             "other entry kinds are not folder-list candidates",
         );
 
-        cache.clear_folder_lists();
-        assert!(!cache.has_folder_list_for(&first), "clearing folder lists drops the candidate");
-        assert!(cache.contains_key_for_test(&search_key), "searches survive clearing folder lists");
+        cache.clear_folders();
+        assert!(!cache.has_folder_list_for(&first), "clearing folders drops the candidate");
+        assert!(!cache.contains_key_for_test(&search_key), "clearing folders clears searches");
+        assert!(
+            cache.contains_key_for_test(&CacheKey::Metadata {
+                seat: second.clone(),
+                item_id: "item-1".to_owned(),
+            }),
+            "item entries survive clearing folders",
+        );
     }
 }
