@@ -1092,6 +1092,40 @@ describe('the tasks card', () => {
     ]);
   });
 
+  it('names a dependency wait by the resolved blocker set the answer echoes', () => {
+    const chip = (input: Record<string, unknown>, on: string[]) => {
+      const card = forgeCardOf(
+        'mcp__forge__tasks__wait',
+        input,
+        result(
+          JSON.stringify({
+            ...RECORD,
+            status: 'waiting',
+            waiting: { kind: 'dependency', detail: null, on, verification: false, parked: false },
+          }),
+        ),
+      );
+      return card?.chips;
+    };
+    expect(
+      chip({ id: 't-1', kind: 'dependency', on: ['abc'] }, ['abcd']),
+      'the resolved prefix the answer echoes wins over the raw input id',
+    ).toEqual([{ text: 'on abcd', tone: 'warn' }]);
+    expect(
+      chip({ id: 't-1', kind: 'dependency', on: ['abcd', 'abc'] }, ['abcd']),
+      'the collapsed set the answer echoes wins over the raw two-id input',
+    ).toEqual([{ text: 'on abcd', tone: 'warn' }]);
+    // No echoed wait (a recorded transcript): the input still dedupes.
+    const fallback = forgeCardOf(
+      'mcp__forge__tasks__wait',
+      { id: 't-1', kind: 'dependency', on: ['t-9', 't-9'] },
+      result(JSON.stringify({ ...RECORD, status: 'waiting' })),
+    );
+    expect(fallback?.chips, 'the no-answer fallback still dedupes the input').toEqual([
+      { text: 'on t-9', tone: 'warn' },
+    ]);
+  });
+
   it("draws an orchestrator wait's words in either shape", () => {
     // The question comes off the call's own input - the same statement the
     // server wrote. A questionless one is the hand-over shape, whose words
