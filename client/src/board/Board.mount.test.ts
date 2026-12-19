@@ -4,8 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { boardWire, homeWire } from '../dev/fixture.data';
 import { violationsOf } from '../testing/axe';
-import type { AttentionWire, BoardWire } from '../wire/board';
-import type { BoardRow, HomeWire, Marks, Task, TaskLinkWire, TaskStatus } from '../wire/home';
+import {
+  applyDetail,
+  applyTasks,
+  carryDetail,
+  type AttentionWire,
+  type BoardWire,
+} from '../wire/board';
+import {
+  type BoardRow,
+  type HomeWire,
+  type Marks,
+  type Task,
+  type TaskLinkWire,
+  type TaskStatus,
+} from '../wire/home';
 import Board from './Board.svelte';
 import Frames from './testing/Frames.svelte';
 import { clockOf } from './window';
@@ -114,6 +127,23 @@ function summon(
     },
   });
   flushSync();
+}
+
+function summonFrames(
+  wires: { home: HomeWire; board: BoardWire },
+  mode: 'window' | 'board' = 'board',
+): { set: (next: { home: HomeWire; board: BoardWire }) => void } {
+  const frame = mount(Frames, {
+    target: document.body,
+    props: {
+      initial: wires,
+      mode,
+      onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+    },
+  }) as unknown as { set: (next: { home: HomeWire; board: BoardWire }) => void };
+  flushSync();
+  app = frame;
+  return frame;
 }
 
 const byText = (text: string): HTMLElement | null => {
@@ -1937,6 +1967,276 @@ describe("the row's own page", () => {
       document.querySelector('.w-tab[aria-selected="true"]')?.textContent?.trim(),
       'the board did not switch to its full face',
     ).toBe('full board');
+  });
+
+  /**
+   * **The drawer reads one row.** A whole read carries the drawer's copy
+   * into `detail` and a later `tasks_changed` shrinks the wait in the lanes
+   * only: the sentence, the note and the doors must move together.
+   */
+  it('updates the wait sentence, note, doors and blocks together when the blocker set shrinks', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const dependency = (...on: string[]) => ({
+      kind: 'dependency' as const,
+      detail: null,
+      on,
+      verification: false,
+    });
+    const step = {
+      from: 'pending' as const,
+      to: 'waiting' as const,
+      at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+      by: 'user' as const,
+    };
+    const blockers = [
+      row(task('b1', 'the board read', 'in_progress')),
+      row(task('b2', 'the store split', 'pending')),
+      row(task('b3', 'the policy note', 'in_progress')),
+    ];
+    const waiters = [
+      row(task('w2', 'publish the board snapshot', 'waiting', { waiting_on: dependency('w1') })),
+      row(task('w3', 'trim the wait schema', 'waiting', { waiting_on: dependency('w1') })),
+    ];
+    const seed = (on: string[], blocks: string[]): BoardRow =>
+      row(task('w1', 'wire the multi-blocker wait', 'waiting', { waiting_on: dependency(...on) }), {
+        blocks,
+      });
+    const initial = wireWith([...blockers, ...waiters, seed(['b1', 'b2', 'b3'], ['w2', 'w3'])]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe(
+      'Waiting on 3 tasks.',
+    );
+    expect(
+      [...document.querySelectorAll('.dr .dr-ask .from')].map((line) => line.textContent?.trim()),
+    ).toContain('all three must end before this row is released');
+    expect(document.querySelectorAll('.dr .dr-asks .dr-kid')).toHaveLength(3);
+    expect(document.querySelectorAll('.dr .dr-kids .dr-kid')).toHaveLength(2);
+
+    // The drawer's detail answer lands: the whole row, with a move.
+    const whole = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        waiting_on: dependency('b1', 'b2', 'b3'),
+      }),
+      { blocks: ['w2', 'w3'], history: [step], history_total: 1 },
+    );
+    const asked = applyDetail(initial.board, project, whole);
+    if (asked === null) throw new Error('the detail answer did not apply');
+    frame.set({ home: initial.home, board: asked });
+    flushSync();
+    expect(document.querySelector('.dr-hist')?.textContent).toContain('moved to waiting by you');
+
+    // A whole read lands stripped rows; the drawer's whole copy is carried
+    // into `detail`, stale from here on.
+    const stripped = wireWith([...blockers, ...waiters, seed(['b1', 'b2', 'b3'], ['w2', 'w3'])]);
+    const carried = carryDetail(asked, stripped.board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe(
+      'Waiting on 3 tasks.',
+    );
+
+    // The frame shrinks the wait in the lanes only.
+    const shrunk = applyTasks(
+      carried,
+      project,
+      [
+        ...blockers.map((entry) => entry.task),
+        ...waiters.map((entry) => entry.task),
+        task('w1', 'wire the multi-blocker wait', 'waiting', {
+          waiting_on: dependency('b2', 'b3'),
+        }),
+      ],
+      Date.now(),
+    );
+    if (shrunk === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: shrunk });
+    flushSync();
+    expect(
+      document.querySelector('.dr .dr-ask .q')?.textContent?.trim(),
+      'the sentence follows the fresh wait',
+    ).toBe('Waiting on 2 tasks.');
+    const notes = [...document.querySelectorAll('.dr .dr-ask .from')].map((line) =>
+      line.textContent?.trim(),
+    );
+    expect(notes, 'the note follows the fresh wait').toContain(
+      'both must end before this row is released',
+    );
+    expect(notes).not.toContain('all three must end before this row is released');
+    expect(
+      [...document.querySelectorAll('.dr .dr-asks .dr-kid .l')].map((label) => label.textContent),
+      'the doors are the fresh blockers',
+    ).toEqual(['Backlog \u{b7} the store split', 'In progress \u{b7} the policy note']);
+    expect(
+      document.querySelector('.dr-hist')?.textContent,
+      'the whole copy kept its history',
+    ).toContain('moved to waiting by you');
+
+    // The board patch refreshes the derived blocks list in the lanes.
+    const patched = {
+      ...shrunk,
+      projects: shrunk.projects.map((entry) =>
+        entry.project.org === project.org && entry.project.name === project.name
+          ? {
+              ...entry,
+              rows: entry.rows.map((candidate) =>
+                candidate.task.id === 'w1' ? { ...candidate, blocks: ['w2'] } : candidate,
+              ),
+            }
+          : entry,
+      ),
+    };
+    frame.set({ home: initial.home, board: patched });
+    flushSync();
+    expect(
+      [...document.querySelectorAll('.dr .dr-kids .dr-kid .l')].map((label) => label.textContent),
+      'the Blocks section follows the fresh blocks list',
+    ).toEqual(['Waiting \u{b7} publish the board snapshot']);
+  });
+
+  /**
+   * **A row the capped read dropped from the lanes is still held in
+   * `detail`**: its drawer draws the same sentence, doors, note and Blocks
+   * list from that one copy.
+   */
+  it('draws a detail-only row drawer consistently after a capped read drops it from the lanes', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const dependency = (...on: string[]) => ({
+      kind: 'dependency' as const,
+      detail: null,
+      on,
+      verification: false,
+    });
+    const blockers = [
+      row(task('b1', 'the board read', 'in_progress')),
+      row(task('b2', 'the store split', 'pending')),
+      row(task('b3', 'the policy note', 'in_progress')),
+    ];
+    const waiter = row(
+      task('w2', 'publish the board snapshot', 'waiting', { waiting_on: dependency('w1') }),
+    );
+    const seed = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        waiting_on: dependency('b1', 'b2', 'b3'),
+      }),
+      { blocks: ['w2'] },
+    );
+    const initial = wireWith([...blockers, waiter, seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    // The detail answer lands whole, then a capped read drops the live row
+    // from the lanes and the page carries the whole copy into `detail`.
+    const whole = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        waiting_on: dependency('b1', 'b2', 'b3'),
+      }),
+      {
+        blocks: ['w2'],
+        history: [
+          {
+            from: 'pending',
+            to: 'waiting',
+            at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 1,
+      },
+    );
+    const asked = applyDetail(initial.board, project, whole);
+    if (asked === null) throw new Error('the detail answer did not apply');
+    frame.set({ home: initial.home, board: asked });
+    flushSync();
+    const capped = wireWith([...blockers, waiter]);
+    const carried = carryDetail(asked, capped.board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+    expect(
+      document.querySelector('.b-card[data-id="w1"]'),
+      'the capped lanes dropped the row',
+    ).toBeNull();
+    const drawer = document.querySelector('.dr');
+    expect(drawer, 'the open drawer went away with the capped read').not.toBeNull();
+    expect(drawer?.querySelector('.dr-ask .q')?.textContent?.trim()).toBe('Waiting on 3 tasks.');
+    expect(
+      [...(drawer?.querySelectorAll('.dr-ask .from') ?? [])].map((line) =>
+        line.textContent?.trim(),
+      ),
+      'the detail copy draws its note',
+    ).toContain('all three must end before this row is released');
+    expect(
+      [...(drawer?.querySelectorAll('.dr-asks .dr-kid .l') ?? [])].map(
+        (label) => label.textContent,
+      ),
+      'the detail copy resolved its blockers against the lanes',
+    ).toEqual([
+      'In progress \u{b7} the board read',
+      'Backlog \u{b7} the store split',
+      'In progress \u{b7} the policy note',
+    ]);
+    expect(
+      [...(drawer?.querySelectorAll('h3') ?? [])].map((head) => head.textContent?.trim()),
+    ).toContain('Blocks');
+    expect(
+      [...(drawer?.querySelectorAll('.dr-kids .dr-kid .l') ?? [])].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(['Waiting \u{b7} publish the board snapshot']);
+  });
+
+  /**
+   * **A frame's task carries `detail` with no moves**: the history-less row
+   * it leaves in the lanes must not shadow the whole copy the drawer holds.
+   */
+  it('keeps the whole history over a frame row carrying detail with no moves', () => {
+    const brief = {
+      kind: 'dependency' as const,
+      detail: null,
+      on: ['b1'],
+      verification: false,
+    };
+    const hybrid = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        detail: 'the brief',
+        waiting_on: brief,
+      }),
+    );
+    const whole = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        detail: 'the brief',
+        waiting_on: brief,
+      }),
+      {
+        history: [
+          {
+            from: 'pending',
+            to: 'waiting',
+            at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 1,
+      },
+    );
+    const wires = wireWith([row(task('b1', 'the board read', 'in_progress')), hybrid]);
+    const first = wires.board.projects[0];
+    if (first === undefined) throw new Error('the fixture holds no project');
+    summon({
+      home: wires.home,
+      board: { ...wires.board, projects: [{ ...first, detail: [whole] }] },
+    });
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    expect(
+      document.querySelector('.dr-hist')?.textContent,
+      'the history-less hybrid shadowed the whole copy',
+    ).toContain('moved to waiting by you');
+    expect(document.querySelector('.dr')?.textContent).not.toContain('no moves recorded');
   });
 
   it('opens on Space as it does on Enter', () => {

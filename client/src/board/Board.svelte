@@ -32,7 +32,7 @@
   import Window from './Window.svelte';
   import type { BoardFieldHandle, BoardVoice } from './voice';
   import { agedBoard } from './clock';
-  import { applyMoves, boardView, DISPOSITIONS, landed } from './view';
+  import { applyMoves, boardView, DISPOSITIONS, landed, rowChildren, rowDoors } from './view';
   import type { BoardCardView, LaneView, PendingMove, WaitingView } from './view';
   import { clockOf, windowView } from './window';
   import type { ArchivedRead } from './archive';
@@ -347,28 +347,21 @@
       )?.rows ?? []
     );
   }
-  /**
-   * Every row this page holds whole: the lanes' own, plus the rows a drawer
-   * asked for read whole. The second set is how an archived shelf row's page
-   * opens - that row is not in the lanes' read at all.
-   */
-  function boardRowsOf(read: BoardRead): BoardRow[] {
+  /** A row's WHOLE copy when the page holds one: the drawer's own set is
+   *  the whole copies, and a lane row carrying a `tasks_changed` frame's
+   *  `detail` with no history must not shadow one. */
+  function wholeRowOf(read: BoardRead, id: string): BoardRow | null {
     const held = read.wire?.projects.find(
       (entry) => entry.project.org === org && entry.project.name === project,
     );
-    return [...(held?.rows ?? []), ...(held?.detail ?? [])];
-  }
-
-  /** A row's WHOLE copy when the page holds one: the lanes' bulk copy has
-   *  no brief and no history, and a carried full copy must not be shadowed
-   *  by it. */
-  function wholeRowOf(read: BoardRead, id: string): BoardRow | null {
-    const rows = boardRowsOf(read);
+    if (held === undefined) return null;
+    const detail = (held.detail ?? []).find((row) => row.task.id === id);
+    if (detail !== undefined) return detail;
+    const rows = held.rows.filter((row) => row.task.id === id);
     return (
-      rows.find(
-        (row) => row.task.id === id && (row.task.detail !== null || row.history_total > 0),
-      ) ??
-      rows.find((row) => row.task.id === id) ??
+      rows.find((row) => row.history_total > 0) ??
+      rows.find((row) => row.task.detail !== null) ??
+      rows[0] ??
       null
     );
   }
@@ -565,7 +558,36 @@
   /** The close that follows a jump: the target card takes the keyboard, so
       the drawer does not hand it back to the one it opened from. */
   let jumping = false;
-  const openedRow = $derived(opened === null ? null : (wholeRowOf(board, opened) ?? null));
+  const openedRow = $derived.by(() => {
+    if (opened === null) return null;
+    const whole = wholeRowOf(board, opened);
+    if (whole === null) return null;
+    // **The lanes' copy is the fresh one for the wait and its reverse
+    // list**: a frame or a patch moves them there while the page's whole
+    // copy keeps the brief and history it read. One row for the drawer.
+    const fresh = laneRowsOf(board).find((entry) => entry.task.id === opened);
+    if (fresh === undefined) return whole;
+    return {
+      ...whole,
+      task: { ...whole.task, waiting_on: fresh.task.waiting_on },
+      blocks: fresh.blocks,
+    };
+  });
+
+  /**
+   * The drawer's own doors, resolved from the row it draws against the fresh
+   * lane rows: the wait sentence, note, blocker doors, Blocks list and
+   * children all read one row.
+   */
+  const openedDoors = $derived.by(() => {
+    const rows = laneRowsOf(board);
+    const wait = openedRow?.task.waiting_on ?? null;
+    return {
+      tasks: openedRow === null ? [] : rowChildren(openedRow.task.id, rows),
+      blockers: wait !== null && wait.kind === 'dependency' ? rowDoors(wait.on, rows) : [],
+      blocks: openedRow === null ? [] : rowDoors(openedRow.blocks, rows),
+    };
+  });
 
   /** The waiting view of the open row, where it waits: the approve gate's
    * own instrument - `root` and `open` are the core's close rule, which the
@@ -1394,9 +1416,9 @@
       onact={act}
       onclose={closeDrawer}
       {voice}
-      tasks={cardOf(openedRow.task.id)?.children ?? []}
-      blockers={cardOf(openedRow.task.id)?.blockers ?? []}
-      blocks={cardOf(openedRow.task.id)?.blocks ?? []}
+      tasks={openedDoors.tasks}
+      blockers={openedDoors.blockers}
+      blocks={openedDoors.blocks}
       onjump={(id: string) => {
         const from = opener;
         jumping = true;

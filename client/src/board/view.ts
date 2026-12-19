@@ -19,6 +19,62 @@ export interface RowDoor {
   opens: boolean;
 }
 
+/** The lane each drawn status sits in, and the word the board calls it. */
+const DRAWN_LANE_NAMES = new Map<TaskStatus, string>([
+  ['pending', 'Backlog'],
+  ['waiting', 'Waiting'],
+  ['in_progress', 'In progress'],
+]);
+
+/** The word the board calls a row's lane: its drawn lane's name, else the state. */
+function laneNameOf(status: TaskStatus): string {
+  return DRAWN_LANE_NAMES.get(status) ?? status;
+}
+
+/** One drawn row as a door onto its card. */
+function doorOf(entry: BoardRow): RowDoor {
+  return {
+    id: entry.task.id,
+    label: `${laneNameOf(entry.task.status)} \u{b7} ${entry.task.subject}`,
+    who: entry.task.owner === null ? null : entry.task.owner.label,
+    opens: true,
+  };
+}
+
+/**
+ * The doors a row's wait or its blocks name, resolved by exact id against
+ * the rows the board draws: a row in a drawn lane is a door onto its card,
+ * and any other id (ended, or not carried at all) is a plain label with its
+ * raw id.
+ */
+export function rowDoors(ids: string[], rows: BoardRow[]): RowDoor[] {
+  const drawn = rows.filter((entry) => DRAWN_LANE_NAMES.has(entry.task.status));
+  return ids.map((id) => {
+    const entry = drawn.find((candidate) => candidate.task.id === id);
+    return entry === undefined ? { id, label: id, who: null, opens: false } : doorOf(entry);
+  });
+}
+
+/** The rank order the server dispatches from: rank first, then creation. */
+function orderedRows(rows: BoardRow[]): BoardRow[] {
+  return [...rows].sort((a, b) => {
+    const rankA = a.task.rank ?? Number.MAX_SAFE_INTEGER;
+    const rankB = b.task.rank ?? Number.MAX_SAFE_INTEGER;
+    if (rankA !== rankB) return rankA - rankB;
+    return a.task.created_at.secs_since_epoch - b.task.created_at.secs_since_epoch;
+  });
+}
+
+/** A parent's own tasks, in the queue's order, each labelled with its lane's word. */
+export function rowChildren(id: string, rows: BoardRow[]): { id: string; label: string }[] {
+  return orderedRows(rows)
+    .filter((entry) => entry.task.parent === id)
+    .map((entry) => ({
+      id: entry.task.id,
+      label: `${laneNameOf(entry.task.status)} \u{b7} ${entry.task.subject}`,
+    }));
+}
+
 /** One card on the board, resolved for the markup. */
 export interface BoardCardView {
   id: string;
@@ -533,39 +589,9 @@ export function boardView(
   }
   // The rank order the server would dispatch from: rank first, then
   // creation, so an unranked row sorts after the ranked ones.
-  const ordered = [...row.rows].sort((a, b) => {
-    const rankA = a.task.rank ?? Number.MAX_SAFE_INTEGER;
-    const rankB = b.task.rank ?? Number.MAX_SAFE_INTEGER;
-    if (rankA !== rankB) return rankA - rankB;
-    return a.task.created_at.secs_since_epoch - b.task.created_at.secs_since_epoch;
-  });
+  const ordered = orderedRows(row.rows);
   const subjectOf = (parent: string | null): string | null =>
     parent === null ? null : (ordered.find((e) => e.task.id === parent)?.task.subject ?? null);
-  const laneName = new Map<string, string>(lanes.map((lane) => [lane.key, lane.name]));
-  const drawn = ordered.filter(
-    (entry) =>
-      entry.task.status === 'pending' ||
-      entry.task.status === 'waiting' ||
-      entry.task.status === 'in_progress',
-  );
-  const doorOf = (entry: BoardRow): RowDoor => ({
-    id: entry.task.id,
-    label: `${laneName.get(entry.task.status) ?? entry.task.status} \u{b7} ${entry.task.subject}`,
-    who: entry.task.owner === null ? null : entry.task.owner.label,
-    opens: true,
-  });
-  const doorsFor = (ids: string[]): RowDoor[] =>
-    ids.map((id) => {
-      const entry = drawn.find((candidate) => candidate.task.id === id);
-      return entry === undefined ? { id, label: id, who: null, opens: false } : doorOf(entry);
-    });
-  const childrenOf = (id: string): { id: string; label: string }[] =>
-    ordered
-      .filter((e) => e.task.parent === id)
-      .map((e) => ({
-        id: e.task.id,
-        label: `${laneName.get(e.task.status) ?? e.task.status} \u{b7} ${e.task.subject}`,
-      }));
   for (const entry of ordered) {
     const target = lanes.find((lane) => lane.key === entry.task.status);
     if (target === undefined) continue;
@@ -574,9 +600,11 @@ export function boardView(
         entry,
         nowSecs,
         subjectOf(entry.task.parent),
-        childrenOf(entry.task.id),
-        entry.task.waiting_on?.kind === 'dependency' ? doorsFor(entry.task.waiting_on.on) : [],
-        doorsFor(entry.blocks),
+        rowChildren(entry.task.id, ordered),
+        entry.task.waiting_on?.kind === 'dependency'
+          ? rowDoors(entry.task.waiting_on.on, ordered)
+          : [],
+        rowDoors(entry.blocks, ordered),
       ),
     );
   }

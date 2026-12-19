@@ -376,8 +376,8 @@
             >
           </div>
         {/if}
-        {#if task.waiting_on.kind === 'dependency' && blockers.length > 1}
-          <div class="from">{blockerNote(blockers.length)}</div>
+        {#if task.waiting_on.kind === 'dependency' && task.waiting_on.on.length > 1}
+          <div class="from">{blockerNote(task.waiting_on.on.length)}</div>
         {/if}
         {#if blockers.length > 0}
           <div class="dr-asks">

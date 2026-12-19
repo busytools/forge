@@ -467,6 +467,46 @@ describe("the drawer's row", () => {
     expect(carryDetail(first, liveAgain).projects[0]?.detail).toEqual([]);
   });
 
+  it('keeps a real whole copy over a history-less row a task frame refreshed', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const step = {
+      from: 'pending',
+      to: 'waiting',
+      at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
+      by: 'user',
+    };
+    const whole = row({ id: 't-1', status: 'waiting', detail: 'the brief' }, [step]);
+    const hybrid = row({ id: 't-1', status: 'waiting', detail: 'the brief' });
+    const previous = narrowed({
+      projects: [
+        {
+          project,
+          rows: [hybrid],
+          detail: [whole],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    });
+    const next = narrowed({
+      projects: [
+        {
+          project,
+          rows: [row({ id: 't-1', status: 'waiting' })],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    });
+    const carried = carryDetail(previous, next);
+    expect(carried.projects[0]?.detail?.map((entry) => entry.task.id)).toEqual(['t-1']);
+    expect(
+      carried.projects[0]?.detail?.[0]?.history_total,
+      'the history-less hybrid shadowed the whole copy',
+    ).toBe(1);
+    expect(carried.projects[0]?.detail?.[0]?.history).toHaveLength(1);
+  });
+
   it('updates a drawer row in place rather than growing the set', () => {
     const first = applyDetail(
       wire(),

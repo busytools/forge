@@ -451,7 +451,11 @@ export function carryDetail(previous: BoardWire | null, next: BoardWire): BoardW
     };
     for (const row of before.detail ?? []) carry(row);
     for (const row of before.rows) {
-      if (row.task.detail !== null || row.history_total > 0) carry(row);
+      // **A row with no recorded history is not a whole copy**: a
+      // `tasks_changed` frame puts the task's own `detail` on a lane row
+      // without its moves, and that hybrid must not shadow the whole copy
+      // the drawer holds.
+      if (row.history_total > 0) carry(row);
     }
     return { ...held, detail };
   });
