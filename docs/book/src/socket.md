@@ -312,14 +312,16 @@ starts, before the new occupant can be seen on the seat, so even a crashed
 occupant that still owns the slot cannot pass its approvals on. `/new` and `/resume` on a live seat keep a seat's
 approvals, as do a connected occupant's crash exit while a heal is pending and
 the heal's resume spawn; a `/new` on a seat with no running session (including
-a handoff's fresh start naming its successor id) is a fresh spawn and clears
-them, while a `/resume` on a seat with no running session keeps them. A death
-forge will not
-heal (healing off, a seat that cannot be healed such as an ad-hoc seat or
+a handoff's fresh start naming its successor id, a new thread conversation a
+handoff starts under that explicit id rather than a resume of the stored one)
+is a fresh spawn and clears them, while a `/resume` on a seat with no running
+session keeps them. A death forge will not heal (healing off, a seat that
+cannot be healed such as an ad-hoc seat with no stored row of its own, or
 during shutdown, attempts used up, or the seat's project no longer configured)
 clears them only while the dying task still owns the slot (a stale death from
-a superseded task clears nothing, and a stopped seat's death clears nothing),
-so a replacement occupant never inherits them. A fill's
+a superseded task clears nothing, and a stopped seat's death - a seat
+deliberately stopped by a close or despawn - clears nothing), so a
+replacement occupant never inherits them. A fill's
 origin check refuses a mismatch: an unlocked session refuses an origin that
 differs from the item's URI before any card exists, while a locked session
 defers the check
