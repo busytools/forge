@@ -283,7 +283,41 @@ fn browser_text(parts: &[forge_primitives::browser::BrowserPart]) -> String {
 /// client's wire field names: the token a claim answers is the vault's.
 const VAULT_PURPOSE: &str = "vault";
 
+/// An unlocked vault session over no network, for this crate's test suites.
+#[cfg(test)]
+pub(crate) fn test_unlocked_vault_session() -> Result<Arc<VaultSession>, VaultError> {
+    use forge_tools::vault::VaultConfig;
+    use forge_tools::vault::crypto::{Unlocked, make_symmetric_key};
+    use forge_tools::vault::session::{test_install_unlocked, test_session};
+
+    let config = VaultConfig {
+        url: "http://127.0.0.1:1".to_owned(),
+        email: "vault@example.com".to_owned(),
+        idle_minutes: None,
+    };
+    let session = Arc::new(test_session(&config, None, "test")?);
+    test_install_unlocked(
+        &session,
+        Unlocked {
+            user_key: make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        },
+    );
+    Ok(session)
+}
+
 impl Workspace {
+    /// Drop the cached vault read approvals held for one seat; used when the
+    /// seat ends (despawn/close). `/new` and `/resume` never call this.
+    pub(crate) fn clear_vault_seat_approvals(&self, seat: &SessionSlot) {
+        if let Some(session) = self.session() {
+            session.clear_seat_approvals(seat);
+        }
+    }
+
     /// **An enrolment claim**: `Some` whenever this device's vault purpose
     /// row exists, with the refresh token the session holds now when it holds
     /// one.
@@ -387,28 +421,9 @@ mod tests {
     use super::*;
     use crate::protocol::Command;
     use forge_primitives::vault::{VaultAskAnswer, VaultAskDecision, VaultDraft, VaultTool};
-    use forge_tools::vault::VaultConfig;
-    use forge_tools::vault::crypto::{Unlocked, make_symmetric_key};
-    use forge_tools::vault::session::{test_install_unlocked, test_session};
 
     fn unlocked_session() -> Arc<VaultSession> {
-        let config = VaultConfig {
-            url: "http://127.0.0.1:1".to_owned(),
-            email: "vault@example.com".to_owned(),
-            idle_minutes: None,
-        };
-        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
-        test_install_unlocked(
-            &session,
-            Unlocked {
-                user_key: make_symmetric_key(),
-                private_key: None,
-                org_keys: std::collections::HashMap::new(),
-                failed_orgs: Vec::new(),
-                user_key_fingerprint: String::new(),
-            },
-        );
-        session
+        test_unlocked_vault_session().expect("a session")
     }
 
     /// **The vault lock is a command**, so its dispatch arm is pinned:
@@ -425,6 +440,27 @@ mod tests {
         workspace.dispatch(Command::VaultLock).expect("the lock routes");
         assert!(workspace.vault_state().expect("a vault").locked, "the shared session locked");
         assert!(session.is_locked(), "the session the family reads is the one that locked");
+    }
+
+    /// Any lock clears the whole approval cache: a cached read after the lock
+    /// has to park again for the password.
+    #[test]
+    fn the_lock_command_locks_and_clears_the_shared_vault_cache() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = unlocked_session();
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "reviewer");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&seat), "precondition: the seat is cached");
+        assert!(session.test_has_seat_approvals(&other), "precondition: the other seat is cached");
+
+        workspace.dispatch(Command::VaultLock).expect("the lock routes");
+
+        assert!(session.is_locked(), "the command locks the shared session");
+        assert!(!session.test_has_seat_approvals(&seat), "the lock clears the seat's cache");
+        assert!(!session.test_has_seat_approvals(&other), "and every other seat's too");
     }
 
     /// Through `Workspace::dispatch`, the route a view's dock answer takes;

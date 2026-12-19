@@ -2529,10 +2529,12 @@ pub(crate) fn handle_despawn_thread_within(
         workspace.stop_slack_subsystem_if_idle();
         workspace.delete_crons_for_thread(project_key, label);
         if let Some(view) = project_view.as_ref() {
+            let slot = SessionSlot::thread(&view.org, &view.name, label);
             workspace.expire_parked_for_slot(
-                &SessionSlot::thread(&view.org, &view.name, label),
+                &slot,
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
             );
+            workspace.clear_vault_seat_approvals(&slot);
         }
         tracing::info!(
             target: "forge_workspace::spawn",
@@ -8305,6 +8307,176 @@ provider = "anthropic"
             "the despawn announces the release ahead of the removal: {frames:?}",
         );
         assert_eq!(frames[0].1, frames[1].1, "and both name the seat that went");
+    }
+
+    /// **A live despawn clears the despawning seat's cached vault approvals**
+    /// and leaves every other seat's alone.
+    #[tokio::test]
+    async fn a_despawn_clears_the_threads_cached_approvals() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = ProjectKey::new("forge");
+        let entry = fake_thread_entry("r1", "thread-1");
+        let thread_seat = entry.slot.clone();
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&thread_seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", Some("password"), "rev-2");
+        workspace.insert_live_thread(&project, entry);
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "r1", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the live despawn lands: {result:?}",
+        );
+
+        assert!(
+            !session.test_has_seat_approvals(&thread_seat),
+            "the despawned thread's cached approvals are gone",
+        );
+        assert!(
+            !session.test_has_item_approval(&thread_seat, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+        assert!(
+            session.test_has_item_approval(&other, "item-2", Some("password")),
+            "including the item entry it holds",
+        );
+    }
+
+    /// **A stranded-row despawn clears the seat's cached vault approvals too**,
+    /// even though no live entry was left to announce a release for.
+    #[tokio::test]
+    async fn a_stranded_despawn_clears_the_threads_cached_approvals() {
+        let StoreBackedStub { workspace, project, .. } = store_backed_stub();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::thread("TestOrg", "proj-x", "stranded");
+        let other = SessionSlot::orchestrator("TestOrg", "proj-x");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        workspace
+            .record_thread_row(
+                &project,
+                "stranded",
+                "stranded-id",
+                "charter",
+                Some("kick"),
+                None,
+                false,
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
+                None,
+                None,
+            )
+            .expect("seed the row whose live thread is gone");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "stranded", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the stranded despawn lands: {result:?}",
+        );
+
+        assert!(
+            !session.test_has_seat_approvals(&seat),
+            "the stranded seat's cached approvals are cleared by the despawn",
+        );
+        assert!(
+            !session.test_has_item_approval(&seat, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+    }
+
+    async fn await_slot_connected(
+        updates: &mut tokio::sync::mpsc::UnboundedReceiver<SeatUpdate>,
+        slot: &SessionSlot,
+    ) {
+        tokio::time::timeout(spawn_wait(), async {
+            while let Some(seat) = updates.recv().await {
+                if matches!(&*seat.update, SessionUpdate::Connected { key, .. } if key == slot) {
+                    return;
+                }
+            }
+            panic!("the update stream closed before the thread's session connected");
+        })
+        .await
+        .expect("the thread's session reaches Connected");
+    }
+
+    /// **A re-spawned label does not inherit cached approvals**: the despawn
+    /// cleared the seat, and the new occupant starts with an empty cache.
+    #[tokio::test]
+    async fn a_respawned_label_does_not_inherit_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "tester");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        forge_agent::set_test_sdk_binary(Some(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../forge-sdk/tests/fixtures/mock_claude.sh")
+                .to_owned(),
+        ));
+        let mut updates = workspace.subscribe_mirror();
+
+        spawn_reply(&workspace, &project, "tester", false)
+            .await
+            .expect("reply channel")
+            .expect("the first spawn is admitted");
+        await_slot_connected(&mut updates, &slot).await;
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the first thread's despawn lands: {result:?}",
+        );
+        assert!(!session.test_has_seat_approvals(&slot), "the despawn cleared the seat");
+
+        spawn_reply(&workspace, &project, "tester", false)
+            .await
+            .expect("reply channel")
+            .expect("the same label spawns again");
+        await_slot_connected(&mut updates, &slot).await;
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the re-spawned label starts without the previous occupant's approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and none of its cached item entries",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the respawned thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
     }
 
     /// **A spawned seat warms the browser it resolves to.** The call is off

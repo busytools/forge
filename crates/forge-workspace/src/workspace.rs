@@ -9442,6 +9442,7 @@ impl Workspace {
                 let slot = SessionSlot::thread(&row.org, &row.project, &row.label);
                 self.clear_spawn_failure(&slot);
                 self.spend_death(&slot);
+                self.clear_vault_seat_approvals(&slot);
             }
         }
         // Announced before anything is torn down, so the seat's row starts
@@ -9484,6 +9485,7 @@ impl Workspace {
     /// the reader acting on the row, and a trace that outlived the seat kept
     /// it in the needs-you group with nothing left to act on.
     pub(crate) fn announce_release(self: &Arc<Self>, key: &SessionSlot) {
+        self.clear_vault_seat_approvals(key);
         self.clear_spawn_failure(key);
         self.spend_death(key);
         // A stop owns the seat from here: any heal attempt standing for it
@@ -9509,6 +9511,7 @@ impl Workspace {
     /// Use `release_session_with_cascade` instead when the caller is
     /// the orchestrator-row close gesture.
     pub(crate) fn release_session(self: &Arc<Self>, session_key: &SessionSlot) {
+        self.clear_vault_seat_approvals(session_key);
         // **A closed seat is gone now, not at the next sweep.** The fleet
         // hears the tombstone before the close work, so a hand-off resolved
         // after it does not keep the tab for a session that has ended; the
@@ -18403,6 +18406,58 @@ base_url = "https://openrouter.ai/api"
         );
     }
 
+    /// A `[vault]` reload rebuilds the session, so its approval cache starts
+    /// empty; an unrelated reload keeps both the session and its cache.
+    #[tokio::test]
+    async fn a_vault_reload_clears_cached_approvals_and_an_unrelated_reload_keeps_them() {
+        let dir = make_workspace_dir_declaring_model();
+        let path = forge_toml_path(dir.path());
+        let raw = fs::read_to_string(&path).expect("read fixture");
+        let raw = format!(
+            "{raw}\n[vault]\nurl = \"https://vault.example.com\"\nemail = \"vault@example.com\"\n"
+        );
+        fs::write(&path, &raw).expect("write vault section");
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        let before =
+            Arc::clone(workspace.vault.read().as_ref().expect("the fixture configures a vault"));
+        before.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        assert!(before.test_has_seat_approvals(&seat), "precondition: the seat is cached");
+
+        let unrelated = raw.replace(
+            "model = \"deepseek-v4.1-flash\"",
+            "model = \"deepseek-v4.1-flash\"\nmax_threads = 2",
+        );
+        fs::write(&path, unrelated).expect("write the unrelated edit");
+        workspace.reload_config().expect("the file still loads");
+
+        let kept = Arc::clone(workspace.vault.read().as_ref().expect("still configured"));
+        assert!(
+            Arc::ptr_eq(&before, &kept),
+            "an unrelated reload keeps the live vault session and its unlocked keys",
+        );
+        assert!(
+            kept.test_has_seat_approvals(&seat),
+            "and with it the approvals the session had cached",
+        );
+
+        let vault_changed = raw
+            .replace(
+                "model = \"deepseek-v4.1-flash\"",
+                "model = \"deepseek-v4.1-flash\"\nmax_threads = 2",
+            )
+            .replace("email = \"vault@example.com\"", "email = \"other@example.com\"");
+        fs::write(&path, vault_changed).expect("write the changed vault section");
+        workspace.reload_config().expect("the changed vault section loads");
+
+        let rebuilt = Arc::clone(workspace.vault.read().as_ref().expect("still configured"));
+        assert!(!Arc::ptr_eq(&before, &rebuilt), "a changed [vault] section rebuilds the session");
+        assert!(
+            !rebuilt.test_has_seat_approvals(&seat),
+            "and the rebuilt session's approval cache starts empty",
+        );
+    }
+
     /// A valid reload replaces the whole config, and the live value equals
     /// what a boot on the same file would load.
     #[tokio::test]
@@ -21679,6 +21734,109 @@ provider = "anthropic"
         assert!(!again_rx.try_recv().expect("response present"), "an absent id deletes nothing");
     }
 
+    /// `/new` and `/resume` swap a seat's occupant through the replacement
+    /// path and never clear the seat's cached vault approvals; only a
+    /// despawn or close does.
+    #[test]
+    fn new_and_resume_keep_the_seats_cached_approvals() {
+        use forge_agent::Agent;
+        use forge_agent::client::AgentEvent;
+
+        fn connected_event(session_id: &str, cwd: &str) -> AgentEvent {
+            AgentEvent::Connected {
+                session_id: session_id.to_owned(),
+                cwd: cwd.to_owned(),
+                current_model: forge_primitives::CurrentModel {
+                    resolved_id: "claude".to_owned(),
+                    display_name_short: "claude".to_owned(),
+                    display_name_long: "claude".to_owned(),
+                    requested_id: None,
+                    catalog_id: None,
+                    supports_effort: false,
+                    supported_effort_levels: Vec::new(),
+                    supports_auto_mode: None,
+                    supports_adaptive_thinking: None,
+                    is_authoritative: true,
+                },
+                available_models: Vec::new(),
+                mode: None,
+                history_updates: None,
+                compaction_count: 0,
+            }
+        }
+
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "proj", "handoff-seat");
+        let other = SessionSlot::orchestrator("TestOrg", "proj");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let handle = Arc::new(handle);
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let update_tx = workspace.update_sender();
+        let mut updates = workspace.subscribe_answerer();
+        let domain = Arc::new(Mutex::new(DomainSession::new(slot.clone(), Some(handle.clone()))));
+        let mut task = SessionTask {
+            key: slot.clone(),
+            handle,
+            command_rx,
+            domain,
+            update_tx,
+            connected_once: true,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+        task.domain.lock().session_id = Some(SessionId::new("old-session-id"));
+
+        let replaced_as = |updates: &mut tokio::sync::mpsc::UnboundedReceiver<SeatUpdate>| {
+            std::iter::from_fn(|| updates.try_recv().ok()).find_map(|frame| match &*frame.update {
+                SessionUpdate::SessionReplaced { key, session_id, .. } if key == &slot => {
+                    Some(session_id.as_str().to_owned())
+                }
+                _ => None,
+            })
+        };
+
+        // `/new` lands as a replacement whose Connected carries the fresh id.
+        let _ = task.translate_event(connected_event("new-session-id", "/tmp/forge"));
+        assert_eq!(
+            replaced_as(&mut updates).as_deref(),
+            Some("new-session-id"),
+            "precondition: the /new successor goes through the replacement path",
+        );
+        assert!(session.test_has_seat_approvals(&slot), "/new keeps the seat's cached approvals");
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and the item entry it holds",
+        );
+
+        // `/resume` lands as the same replacement path with the resumed id.
+        let _ = task.translate_event(connected_event("resumed-session-id", "/tmp/forge"));
+        assert_eq!(
+            replaced_as(&mut updates).as_deref(),
+            Some("resumed-session-id"),
+            "precondition: the /resume successor goes through the replacement path",
+        );
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "/resume keeps the seat's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and the item entry it holds",
+        );
+        assert!(
+            session.test_has_seat_approvals(&other),
+            "another seat's cached approvals are untouched too",
+        );
+    }
+
     /// `/new` and `/resume` re-spawn on the already-pooled handle, where
     /// the spawn-path stamp in `get_agent_handle_at_key` never
     /// runs - the launch settings must pick the pooled session's mode up
@@ -24365,6 +24523,48 @@ provider = "anthropic"
                     if *action == crate::protocol::ThreadStatusAction::Removed
             )),
             "and the cascade's own removal follows it: {announced:?}",
+        );
+    }
+
+    /// **The cascade clears the cached vault approvals of every seat it
+    /// ends**: the orchestrator's own, each live thread's, and each stranded
+    /// thread row's - and leaves other seats' entries alone.
+    #[tokio::test]
+    async fn release_session_with_cascade_clears_its_threads_cached_approvals() {
+        let dir = make_workspace_dir();
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace.list_projects().into_iter().next().expect("forge project");
+        let project_key = project.key.clone();
+        let orchestrator = orchestrator_slot();
+        let live = SessionSlot::thread("Default", "forge", "live");
+        let stranded = SessionSlot::thread("Default", "forge", "stranded");
+        let other = SessionSlot::thread("Default", "forge", "bystander");
+        session.test_seed_item_approval(&orchestrator, "item-1", None, "rev-1");
+        session.test_seed_item_approval(&live, "item-2", None, "rev-2");
+        session.test_seed_item_approval(&stranded, "item-3", None, "rev-3");
+        session.test_seed_item_approval(&other, "item-4", None, "rev-4");
+        workspace.insert_live_thread(&project_key, fake_entry("live"));
+        workspace.seed_test_thread_row(&project_key, "stranded");
+
+        workspace.release_session_with_cascade(&orchestrator);
+
+        assert!(
+            !session.test_has_seat_approvals(&orchestrator),
+            "the orchestrator's own cached approvals are cleared",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&live),
+            "the live thread's cached approvals are cleared",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&stranded),
+            "the stranded row's cached approvals are cleared",
+        );
+        assert!(
+            session.test_has_seat_approvals(&other),
+            "a seat the cascade did not end keeps its cached approvals",
         );
     }
 
