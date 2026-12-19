@@ -4816,7 +4816,11 @@ async fn a_v59_extensions_subscribe_is_answered_as_an_unknown_client_message() {
     };
     assert_eq!(what, "client_message", "the refusal a client console reports: {why}");
     assert_eq!(ask, Some(1), "the ask the subscribe carried is echoed");
-    assert!(why.contains("restart the client"), "the refusal names the likely fix: {why}");
+    assert_eq!(
+        why,
+        "that is not a message this server knows; if this client's build is older than the \
+         server's, restart the client so both speak the same protocol",
+    );
 
     send(&mut socket, ClientMessage::Ping).await;
     let ServerMessage::Pong = next_server(&mut socket).await else {
@@ -4842,7 +4846,17 @@ async fn a_v59_plugin_command_is_answered_as_a_dispatch_refusal() {
         panic!("an unreadable command is answered, not dropped");
     };
     assert_eq!(what, "dispatch", "the refusal a client draws where the answer came from: {why}");
-    assert!(why.contains("restart the client"), "the refusal names the likely fix: {why}");
+    assert_eq!(
+        why,
+        "this server could not read that command; if this client's build is older than the \
+         server's, restart the client so both speak the same protocol - the prompt it answered \
+         is still waiting",
+    );
+
+    send(&mut socket, ClientMessage::Ping).await;
+    let ServerMessage::Pong = next_server(&mut socket).await else {
+        panic!("the connection stayed open after the unreadable command");
+    };
 }
 
 /// A command aimed at a seat forge holds no session for is answered with an
