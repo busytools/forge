@@ -398,7 +398,9 @@ seat with no stored row of its own, or during shutdown, attempts used up, or
 the seat's project no longer configured) clears them only while the dying task
 still owns the slot (a stale death from a superseded task clears nothing, and
 a stopped seat's death - a seat deliberately stopped by a close or despawn -
-clears nothing), so a replacement occupant never inherits them. The shared
+clears nothing), so a stale death cannot clear a live successor's own cached
+approvals; what stops a replacement occupant inheriting them is the
+fresh-spawn registration clear above. The shared
 session asks for the master password in the dock's masked field on the
 first call after a start. A group's tools live with the crate that owns
 them: the vault, Slack and cron families and `settings` and `documents`

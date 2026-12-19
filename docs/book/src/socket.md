@@ -320,8 +320,10 @@ cannot be healed such as an ad-hoc seat with no stored row of its own, or
 during shutdown, attempts used up, or the seat's project no longer configured)
 clears them only while the dying task still owns the slot (a stale death from
 a superseded task clears nothing, and a stopped seat's death - a seat
-deliberately stopped by a close or despawn - clears nothing), so a
-replacement occupant never inherits them. A fill's
+deliberately stopped by a close or despawn - clears nothing), so a stale
+death cannot clear a live successor's own cached approvals; what stops a
+replacement occupant inheriting them is the fresh-spawn registration clear
+above. A fill's
 origin check refuses a mismatch: an unlocked session refuses an origin that
 differs from the item's URI before any card exists, while a locked session
 defers the check

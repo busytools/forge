@@ -920,7 +920,9 @@ not heal (healing off, a seat that cannot be healed such as an ad-hoc seat or
 during shutdown, attempts used up, or the seat's project no longer configured)
 clears them only while the dying task still owns the slot (a stale death from
 a superseded task clears nothing, and a stopped seat's death clears nothing),
-so a replacement occupant never inherits them. A cached read whose approval becomes
+so a stale death cannot clear a live successor's own cached approvals; what
+stops a replacement occupant inheriting them is the fresh-spawn registration
+clear above. A cached read whose approval becomes
 invalid while
 it is running - the vault locks, the seat is cleared, or a write clears the
 item or search - aborts without typing, writing or returning decrypted
