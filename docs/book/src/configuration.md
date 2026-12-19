@@ -1037,8 +1037,10 @@ names - the result rows'
 `item_name` (a fill row's summary also carries the item's URI origins as
 `(the item's URI is X)` for one distinct origin or `(the item's URIs are X,
 Y)` for several; an item with no URI fails with `the item has no URI, so
-there is nothing to check the tab against`; actions with no decryptable item
-stay as they were), while the headline stays the count line. A refused unlock that a retype
+there is nothing to check the tab against`; a fill whose tab moved away from
+the origin its card named (even to another of the item's origins) fails with
+`the tab's origin changed; nothing was typed`; actions with no decryptable
+item stay as they were), while the headline stays the count line. A refused unlock that a retype
 fixes re-parks a failure card whose headline is the refusal sentence:
 `the master password was refused; type it again to retry` (`LoginRefused`),
 `the vault locked while the card waited; unlock it again to retry` (`Locked`),
