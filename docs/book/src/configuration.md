@@ -904,9 +904,10 @@ stranded (a thread row with no live session). A fresh spawn (a new occupant
 rather than a resume) for the same label after a crash clears the seat's
 entries as it starts, before the new occupant can be seen on the seat, so even
 a crashed occupant that still owns the slot cannot pass its approvals on.
-`/new` and `/resume` keep them,
-as do a connected occupant's crash exit while a heal is pending and the
-heal's resume spawn. A death forge will not heal (healing off, ineligible,
+`/new` and `/resume` on a live seat keep them, as do a connected occupant's
+crash exit while a heal is pending and the heal's resume spawn; a task-less
+`/new` on a crashed seat is a fresh spawn and clears them, while a task-less
+`/resume` keeps them. A death forge will not heal (healing off, ineligible,
 attempts used up, or the seat's project no longer configured) clears them, so
 a replacement occupant never inherits them. A cached read whose approval becomes
 invalid while
