@@ -24108,6 +24108,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_carded_fill_whose_revision_changes_while_waiting_seeds_the_new_revision() {
+        let keys = fixture_unlocked();
+        let rev1 = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        )
+        .to_string();
+        let rev2 = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-2",
+            "https://bank.example/login",
+            "hunter2",
+        )
+        .to_string();
+        let step = |body: &str| Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(body.to_owned()),
+            pause: None,
+        };
+        let (address, paths) =
+            serve_recorded_steps(vec![step(&rev1), step(&rev2), step(&rev2)]).await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("finishes").expect("the carded fill runs");
+        assert_eq!(workspace.fills.lock().len(), 1);
+        let fill_key = CacheKey::Fill {
+            seat: caller.clone(),
+            item_id: "item-1".to_owned(),
+            field: "password".to_owned(),
+            origin: "https://bank.example".to_owned(),
+        };
+        let generation = session.approval_generation();
+        let rev2_fact = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-2".to_owned()),
+            deleted: false,
+        });
+        assert!(
+            session.approvals().lookup(&fill_key, generation, &rev2_fact),
+            "the fill seeded the revision the run read",
+        );
+
+        let notes = workspace.note_count();
+        let cached = cardless(facade.fill(&caller, "item-1", "password", None))
+            .await
+            .expect("the repeat fill runs cardless at the new revision");
+        assert_eq!(cached["filled"], true);
+        assert_eq!(workspace.fills.lock().len(), 2, "the cached fill types again");
+        assert_eq!(workspace.note_count(), notes);
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "ok");
+        assert_eq!(lines[1]["decision"], "cached");
+        assert_eq!(lines[1]["result"], "ok");
+        assert_eq!(paths.lock().len(), 3, "{:?}", paths.lock());
+    }
+
+    #[tokio::test]
     async fn a_failed_fill_is_not_cached() {
         let keys = fixture_unlocked();
         let cipher = encrypted_login(
@@ -24239,6 +24310,96 @@ mod tests {
             "the revision mismatch dropped the item's attachment entry",
         );
         let _ = dir;
+    }
+
+    #[tokio::test]
+    async fn a_carded_attachment_get_whose_revision_changes_while_waiting_seeds_the_new_revision() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let plain = b"streamed attachment contents".to_vec();
+        let (wrapped, encrypted_name, blob) =
+            keys.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher_rev1 = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "revisionDate": "rev-1",
+            "login": {},
+            "attachments": [
+                { "id": "att-1", "fileName": encrypted_name.clone(), "size": blob.len() },
+            ],
+        });
+        let mut cipher_rev2 = cipher_rev1.clone();
+        cipher_rev2["revisionDate"] = serde_json::json!("rev-2");
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher_rev1.to_string())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_rev2.to_string())),
+            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta.clone())),
+            step("/dl", Reply::Bytes(blob.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher_rev2.to_string())),
+            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
+            step("/dl", Reply::Bytes(blob)),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let first = call.await.expect("finishes").expect("the carded download runs");
+        let first_path = first["path"].as_str().expect("a path").to_owned();
+        assert_eq!(std::fs::read(&first_path).expect("the file"), plain);
+        std::fs::remove_file(&first_path).expect("remove the first download");
+        let expected = std::fs::canonicalize(dir.path())
+            .expect("canonical cwd")
+            .join("out.bin")
+            .display()
+            .to_string();
+        let key = CacheKey::Attachment {
+            seat: caller.clone(),
+            item_id: "item-1".to_owned(),
+            attachment_id: "att-1".to_owned(),
+            destination: "out.bin".to_owned(),
+            resolved_path: expected.clone(),
+        };
+        let generation = session.approval_generation();
+        let rev2_fact = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-2".to_owned()),
+            deleted: false,
+        });
+        assert!(
+            session.approvals().lookup(&key, generation, &rev2_fact),
+            "the attachment seeded the revision the run read",
+        );
+
+        let notes = workspace.note_count();
+        let cached = cardless(facade.attachment_get(&caller, "item-1", "att-1", "out.bin"))
+            .await
+            .expect("the repeat download runs cardless at the new revision");
+        assert_eq!(cached["path"], expected);
+        assert_eq!(std::fs::read(&expected).expect("the file is written live again"), plain);
+        assert_eq!(workspace.note_count(), notes);
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "ok");
+        assert_eq!(lines[1]["decision"], "cached");
+        assert_eq!(lines[1]["result"], "ok");
+        assert_eq!(paths.lock().len(), 7, "{:?}", paths.lock());
     }
 
     #[tokio::test]
@@ -26921,6 +27082,56 @@ mod tests {
         assert_eq!(lines.len(), 3, "{lines:?}");
         for line in &lines[1..] {
             assert_eq!(line["decision"], "approve", "every batch row audits approve: {line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unlocked_declined_or_sent_back_batch_sends_no_server_request() {
+        for ending in ["decline", "send_back"] {
+            let keys = fixture_unlocked();
+            let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+            // The canary step records any request that reaches the server.
+            let (address, paths) =
+                serve_recorded_steps(vec![step("/api/folders", Reply::Json("{}".to_owned()))])
+                    .await;
+            let (workspace, facade, caller, dir, mut rx, session) =
+                unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+            let actions = vec![
+                VaultAction::FolderList,
+                VaultAction::FolderCreate { name: "new-folder".to_owned() },
+            ];
+            let f = Arc::clone(&facade);
+            let c = caller.clone();
+            let call = tokio::spawn(async move { f.batch(&c, actions).await });
+            let draft = parked_batch(&mut rx).await;
+            assert!(!draft.needs_unlock, "the batch is drawn unlocked");
+            assert_eq!(draft.actions.len(), 2);
+            assert_eq!(draft.actions[0].tool, VaultTool::FolderList);
+            assert_eq!(draft.actions[1].tool, VaultTool::FolderCreate);
+            assert!(!call.is_finished(), "nothing runs before the answer");
+            if ending == "decline" {
+                decline(&workspace, &caller, draft.id);
+            } else {
+                send_back(&workspace, &caller, draft.id, "not now");
+            }
+            let result = call.await.expect("finishes");
+            match ending {
+                "decline" => assert!(matches!(result, Err(VaultToolError::Rejected))),
+                _ => assert!(matches!(result, Err(VaultToolError::SentBack { .. }))),
+            }
+            assert!(
+                paths.lock().is_empty(),
+                "{ending}: no vault request reached the server: {:?}",
+                paths.lock(),
+            );
+            assert_no_card_frames(&mut rx);
+            let lines = tool_audit_lines(&dir);
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            for line in &lines {
+                assert_eq!(line["decision"], ending);
+                assert_eq!(line["result"], "not run");
+            }
+            assert!(!session.test_has_seat_approvals(&caller), "{ending}: nothing is cached",);
         }
     }
 
