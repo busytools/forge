@@ -2,9 +2,10 @@
 //!
 //! An entry records an approval key, the live validation fact the approval
 //! was granted against, and the session's `lock_generation`. It never stores
-//! a value, item name, plaintext path or result row. Every cached read runs
-//! live against Vaultwarden; the entry only decides whether a fresh approval
-//! card is needed.
+//! a value, item name, generated reveal temp path or result row; an
+//! `attachment_get` key holds the destination string the call was given,
+//! which is not a secret. Every cached read runs live against Vaultwarden;
+//! the entry only decides whether a fresh approval card is needed.
 
 use std::collections::HashMap;
 
@@ -276,7 +277,8 @@ fn fnv1a(parts: &[&str], mut out: u64) -> u64 {
 
 /// An order-independent digest over every sync input a search result reads:
 /// each cipher's id, revisionDate, deleted flag and folderId, and each
-/// folder's id and name.
+/// folder's id and name; any other cipher content a search reads is covered
+/// through its revisionDate.
 pub(crate) fn sync_fingerprint(sync: &SyncData) -> u64 {
     let mut ciphers: Vec<&Value> = sync.ciphers.iter().collect();
     ciphers.sort_by(|left, right| cipher_id(left).cmp(cipher_id(right)));

@@ -1,14 +1,15 @@
 //! The vault family's MCP tools (`mcp__forge__vault__*`).
 //!
-//! Thirteen single tools plus `vault__batch`, each held for the reader's
-//! approval unless an identical repeat read by the same seat while the vault
-//! stays unlocked reuses its approval (audited `cached`): the blocked
-//! handler parks a `VaultDraft` (or one `VaultBatchDraft` for a batch) in the
-//! family's registry, the dock draws it, and no held operation runs in the
-//! vault unless the answer approved it. The card never carries a secret
-//! value, and neither does a result: a read answers with the path of a
-//! private temp file, and a fill types the value into the page without it
-//! ever crossing the call.
+//! Thirteen single tools plus `vault__batch`: every uncached call is held for
+//! the reader's approval, unless an identical repeat read by the same seat
+//! while the vault stays unlocked reuses its approval (audited `cached`), and
+//! a batch whose every action is an already-cached read runs with no card.
+//! Writes always park a card. The blocked handler parks a `VaultDraft` (or
+//! one `VaultBatchDraft` for a batch) in the family's registry, the dock draws
+//! it, and no held operation runs in the vault unless the answer approved it.
+//! The card never carries a secret value, and neither does a result: a read
+//! answers with the path of a private temp file, and a fill types the value
+//! into the page without it ever crossing the call.
 //!
 //! The family describes itself through `forge_mcp::ToolProvider`, so the
 //! host registers it without this crate depending on the CLI subprocess
@@ -49,17 +50,20 @@ impl VaultTools {
                  metadata only: {items: [{id, name, username, uris, folder, collection, \
                  updated_at}]}. The `collection` field is always null: this family does not \
                  read collections. Passwords, notes, TOTP seeds, card numbers and CVVs are \
-                 never decrypted by a search. Pass `detail: true` to add the vault__get \
-                 metadata object (type, folder_id, collection_ids, favorite, revision_date, \
-                 deleted_date, attachments, card_brand, totp, factor, custom_fields; never a \
-                 secret value) to each hit; default false returns the seven-key rows above. \
-                 A repeat search with the same query, limit and detail by the same seat while \
-                 the vault stays unlocked needs no card (it is audited `cached`); any vault \
-                 mutation, a changed vault fingerprint, or a vault lock re-approves it. The \
-                 call is held for the reader's approval; the \
-                 card shows the query, and the hit count when the session is open, since a \
-                 search needs no decrypted metadata to name itself. The card is the approval \
-                 for this call, so never pre-ask the same decision in chat first."
+                 never returned by a search: the seed is never returned; `detail` parses it \
+                 only for the non-secret otpauth parameters. Pass `detail: true` to add the \
+                 vault__get metadata object (type, folder_id, collection_ids, favorite, \
+                 revision_date, deleted_date, attachments, card_brand, totp, factor, \
+                 custom_fields; never a secret value) to each hit; default false returns the \
+                 seven-key rows above. A repeat search with the same normalized query \
+                 (trimmed, lowercased), effective limit (default 20, clamped 1 to 100) and \
+                 detail flag by the same seat while the vault stays unlocked needs no card \
+                 (it is audited `cached`); any vault mutation, a changed vault fingerprint \
+                 (any item or folder change), or a vault lock re-approves it. The call is held \
+                 unless this seat's identical read is already approved while the vault stays \
+                 unlocked. The card shows the query, and the hit count when the session is \
+                 open, since a search needs no decrypted metadata to name itself. The card is \
+                 the approval for this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Get => {
                 "Read one vault item. By default returns metadata only: id, name, type, \
@@ -79,12 +83,16 @@ impl VaultTools {
                  removes them. When a page needs the value typed, use vault__fill instead of \
                  revealing and retyping. A repeat metadata read, or a repeat of the same field \
                  for the same item, by the same seat while the vault stays unlocked needs no \
-                 card (audited `cached`); a write to the item, a changed item revision, or a \
-                 vault lock re-approves it. The call is held; the card names the item, the \
-                 fields and the destination (for the item's name, a locked card draws only \
-                 the item id until unlock names it, while the field list and destination \
-                 still draw). The card is the approval for this call, so never \
-                 pre-ask the same decision in chat first."
+                 card (audited `cached`); a write to the item, a changed item revision or \
+                 deleted state, or a vault lock re-approves it. Approving a get with `fields` \
+                 also records the metadata approval, and a repeat of any previously approved \
+                 field is skipped on the card (single calls only; batch rows keep the full \
+                 field list). The call is held unless this seat's identical read is already \
+                 approved while the vault stays unlocked. The card names the item, the fields \
+                 and the destination (for the item's name, a locked card draws only the item \
+                 id until unlock names it, while the field list and destination still draw). \
+                 The card is the approval for this call, so never pre-ask the same decision in \
+                 chat first."
             }
             VaultTool::Create => {
                 "Create a login, secure note or card. `type` defaults to login. A login sets \
@@ -151,28 +159,34 @@ impl VaultTools {
                  exists, while a locked session defers the check until unlock and checks \
                  before typing. Returns {filled, field}. A repeat fill of the same item, field \
                  and tab origin by the same seat while the vault stays unlocked needs no card \
-                 (audited `cached`); a write to the item, a changed item revision, a different \
-                 tab origin, or a vault lock re-approves it. The call is held; the card names \
-                 the item, the field and the origin (for the item's name, a locked card \
-                 draws only the item id until unlock names it, while the field and the tab \
-                 origin still draw). The card is the approval for this call, so never \
-                 pre-ask the same decision in chat first."
+                 (audited `cached`); a write to the item, a changed item revision or deleted \
+                 state, a different tab origin, or a vault lock re-approves it. The fill is \
+                 keyed by item, field and the tab origin the card names (the target selector \
+                 is not part of the key), and a tab whose origin moved while the card waited \
+                 refuses without typing. The call is held unless this seat's identical read \
+                 is already approved while the vault stays unlocked. The card names the item, \
+                 the field and the origin (for the item's name, a locked card draws only the \
+                 item id until unlock names it, while the field and the tab origin still \
+                 draw). The card is the approval for this call, so never pre-ask the same \
+                 decision in chat first."
             }
             VaultTool::AttachmentGet => {
                 "Download and decrypt one attachment to `destination`, which must resolve \
                  inside this session's working directory. Returns {path, size, sha256}; the \
                  file is written mode 0600, and the result carries no item name. A repeat \
                  download of the same item, attachment and destination by the same seat while \
-                 the vault stays unlocked needs no card (audited `cached`); a write to the item, \
-                 a changed item revision, a different destination, or a vault lock re-approves \
-                 it. The call is \
-                 held; the card names the item, the attachment and its size when the call \
+                 the vault stays unlocked needs no card (audited `cached`); a write to the \
+                 item, a changed item revision or deleted state, a different destination, or \
+                 a vault lock re-approves it. The destination key is the destination string \
+                 the call was given (the card draws its resolved path), so two spellings of \
+                 the same path are distinct keys. The call is held \
+                 unless this seat's identical read is already approved while the vault stays \
+                 unlocked. The card names the item, the attachment and its size when the call \
                  parks on an open session. On a locked card it draws only the item id, the \
                  attachment id and the destination; the unlock records the item name in the \
                  audit line (and a batch result row's summary), while the attachment stays \
-                 named by its id. \
-                 The card is the approval for this call, so never \
-                 pre-ask the same decision in chat first."
+                 named by its id. The card is the approval for this call, so never pre-ask \
+                 the same decision in chat first."
             }
             VaultTool::AttachmentPut => {
                 "Upload one file from `path`, which must resolve inside this session's working \
@@ -191,11 +205,12 @@ impl VaultTools {
                 "List the vault's folders as {folders: [{id, name}]}. A repeat folder list by \
                  the same seat while the vault's folders are unchanged and the vault stays \
                  unlocked needs no card (audited `cached`); a folder write, a changed folder \
-                 fingerprint, or a vault lock re-approves it. The call is held; the \
-                 card draws only its `list folders` summary and names no item or folder, and \
-                 the folder names are decrypted when the action runs after unlock. The card \
-                 is the approval for this call, so never pre-ask the same decision in chat \
-                 first."
+                 fingerprint, or a vault lock re-approves it. The call is held unless this \
+                 seat's identical read is already approved while the vault stays unlocked. \
+                 The card draws only its `list folders` summary and names no item or folder, \
+                 and the folder names are decrypted when the action runs after unlock. The \
+                 card is the approval for this call, so never pre-ask the same decision in \
+                 chat first."
             }
             VaultTool::FolderCreate => {
                 "Create a folder. The call is held; the card names the folder by the \
@@ -224,8 +239,10 @@ impl VaultTools {
 
     fn batch_description() -> &'static str {
         "Submit several vault actions in one held call: one approval card lists every \
-         action in the order given, and one decision covers every action: approving \
-         attempts them all in the listed order and declining runs none. `actions` is a \
+         action in the order given (or no card when every action is an already-cached read \
+         by the same seat while the vault stays unlocked), and one decision covers every \
+         action: approving attempts them all in the listed order and declining runs none. \
+         `actions` is a \
          list of `{tool, args}` where `tool` is any of the thirteen vault tools and \
          `args` is exactly the object that tool takes. Each action is parsed against \
          its own schema and its inputs are prepared (files read, the create type-field \
@@ -333,8 +350,11 @@ impl VaultTools {
          A batch whose every action is an already-cached read by the same seat while the \
          vault stays unlocked runs with no card (audited `cached`); a carded batch lists \
          every action and audits every row `approve`, caching its read actions and never a \
-         write. \
-         The call is held; the card \
+         write. An approved carded batch lists every action and audits every row `approve`, \
+         caching each read action that ran and succeeded and never a write; a decline or \
+         send-back runs nothing and audits its rows `not run`. \
+         The call is held unless every action is an already-cached read by the same seat \
+         while the vault stays unlocked; the card \
          is the approval for this call, so never pre-ask the same decision in chat \
          first."
     }
@@ -1129,9 +1149,9 @@ mod tests {
         assert!(text.contains("vault__search"), "{text}");
     }
 
-    /// **Every vault call is held, so every description says the card is
-    /// the approval.** The hold already asks the reader; pre-asking the
-    /// same call in chat buys a second approval for that call, and the
+    /// **Every uncached call is held; every description still states the
+    /// card is the approval.** The hold already asks the reader; pre-asking
+    /// the same call in chat buys a second approval for that call, and the
     /// caller reads only the description of the tool it is reaching for.
     #[test]
     fn every_held_description_says_the_card_is_the_approval() {
@@ -2066,29 +2086,32 @@ mod tests {
         let reads = [
             (
                 VaultTool::Search,
-                "A repeat search with the same query, limit and detail by the same seat while \
-                 the vault stays unlocked needs no card (it is audited `cached`); any vault \
-                 mutation, a changed vault fingerprint, or a vault lock re-approves it.",
+                "A repeat search with the same normalized query (trimmed, lowercased), \
+                 effective limit (default 20, clamped 1 to 100) and detail flag by the same \
+                 seat while the vault stays unlocked needs no card (it is audited `cached`); \
+                 any vault mutation, a changed vault fingerprint (any item or folder change), \
+                 or a vault lock re-approves it.",
             ),
             (
                 VaultTool::Get,
                 "A repeat metadata read, or a repeat of the same field for the same item, by \
                  the same seat while the vault stays unlocked needs no card (audited `cached`); \
-                 a write to the item, a changed item revision, or a vault lock re-approves it.",
+                 a write to the item, a changed item revision or deleted state, or a vault \
+                 lock re-approves it.",
             ),
             (
                 VaultTool::Fill,
                 "A repeat fill of the same item, field and tab origin by the same seat while \
                  the vault stays unlocked needs no card (audited `cached`); a write to the \
-                 item, a changed item revision, a different tab origin, or a vault lock \
-                 re-approves it.",
+                 item, a changed item revision or deleted state, a different tab origin, or a \
+                 vault lock re-approves it.",
             ),
             (
                 VaultTool::AttachmentGet,
                 "A repeat download of the same item, attachment and destination by the same \
                  seat while the vault stays unlocked needs no card (audited `cached`); a write \
-                 to the item, a changed item revision, a different destination, or a vault \
-                 lock re-approves it.",
+                 to the item, a changed item revision or deleted state, a different \
+                 destination, or a vault lock re-approves it.",
             ),
             (
                 VaultTool::FolderList,
@@ -2098,17 +2121,71 @@ mod tests {
             ),
         ];
         for (tool, sentence) in reads {
-            let description = VaultTools::describe(tool).replace("\\\n                 ", " ");
+            let description = VaultTools::describe(tool);
             assert!(
                 description.contains(sentence),
                 "{} must name its cached repeat: {description}",
                 tool.as_str(),
             );
+            assert!(
+                description.contains(
+                    "The call is held unless this seat's identical read is already approved \
+                     while the vault stays unlocked"
+                ),
+                "{} must qualify the held sentence: {description}",
+                tool.as_str(),
+            );
+            assert!(
+                !description.contains("The call is held;"),
+                "{} keeps the unqualified held sentence: {description}",
+                tool.as_str(),
+            );
         }
-        let search = VaultTools::describe(VaultTool::Search).replace("\\\n                 ", " ");
+        let search = VaultTools::describe(VaultTool::Search);
+        assert!(search.contains("Returns metadata only: {items: ["), "{search}");
+        assert!(search.contains("the seed is never returned"), "{search}");
+        assert!(
+            search.contains("`detail` parses it only for the non-secret otpauth parameters"),
+            "{search}",
+        );
         assert!(search.contains("Pass `detail: true`"), "{search}");
         assert!(search.contains("never a secret value"), "{search}");
+        assert!(
+            search.contains(
+                "(type, folder_id, collection_ids, favorite, revision_date, deleted_date, \
+                 attachments, card_brand, totp, factor, custom_fields"
+            ),
+            "the detail keys list stays: {search}",
+        );
         assert!(search.contains("default false returns the seven-key rows above"), "{search}");
+
+        let get = VaultTools::describe(VaultTool::Get);
+        assert!(
+            get.contains(
+                "Approving a get with `fields` also records the metadata approval, and a \
+                 repeat of any previously approved field is skipped on the card (single calls \
+                 only; batch rows keep the full field list)."
+            ),
+            "{get}",
+        );
+        let fill = VaultTools::describe(VaultTool::Fill);
+        assert!(
+            fill.contains(
+                "The fill is keyed by item, field and the tab origin the card names (the \
+                 target selector is not part of the key), and a tab whose origin moved while \
+                 the card waited refuses without typing."
+            ),
+            "{fill}",
+        );
+        let attachment = VaultTools::describe(VaultTool::AttachmentGet);
+        assert!(
+            attachment.contains(
+                "The destination key is the destination string the call was given (the card \
+                 draws its resolved path), so two spellings of the same path are distinct \
+                 keys."
+            ),
+            "{attachment}",
+        );
 
         for tool in [
             VaultTool::Create,
@@ -2120,14 +2197,14 @@ mod tests {
             VaultTool::FolderUpdate,
             VaultTool::FolderDelete,
         ] {
-            let description = VaultTools::describe(tool).replace("\\\n                 ", " ");
+            let description = VaultTools::describe(tool);
             assert!(
                 description.contains("A write is never cached; every call parks a card."),
                 "{} must say a write is never cached: {description}",
                 tool.as_str(),
             );
         }
-        let batch = VaultTools::batch_description().replace("\\\n         ", " ");
+        let batch = VaultTools::batch_description();
         assert!(
             batch.contains(
                 "A batch whose every action is an already-cached read by the same seat while \
@@ -2137,5 +2214,72 @@ mod tests {
             ),
             "{batch}",
         );
+        assert!(
+            batch.contains(
+                "An approved carded batch lists every action and audits every row `approve`, \
+                 caching each read action that ran and succeeded and never a write; a decline \
+                 or send-back runs nothing and audits its rows `not run`."
+            ),
+            "{batch}",
+        );
+        assert!(
+            batch.contains(
+                "one approval card lists every action in the order given (or no card when \
+                 every action is an already-cached read by the same seat while the vault \
+                 stays unlocked)"
+            ),
+            "{batch}",
+        );
+        assert!(
+            batch.contains(
+                "The call is held unless every action is an already-cached read by the same \
+                 seat while the vault stays unlocked"
+            ),
+            "{batch}",
+        );
+    }
+
+    /// The provider's emitted ToolSpecs carry the search `detail` property
+    /// and the new description sentences, so the host advertises exactly what
+    /// the family describes.
+    #[test]
+    fn the_emitted_specs_carry_search_detail_and_the_new_sentences() {
+        let facade = Arc::new(MockVaultFacade::new());
+        let family = VaultTools::new(
+            facade as Arc<dyn VaultFacade>,
+            SessionSlot::orchestrator("Default", "forge"),
+        );
+        let specs = family.tools();
+        let search = specs
+            .iter()
+            .find(|spec| spec.name == "vault__search")
+            .expect("the search spec is advertised");
+        assert_eq!(search.schema["properties"]["detail"]["type"], json!("boolean"));
+        assert!(search.schema["properties"].get("detail").is_some());
+        for sentence in [
+            "Returns metadata only: {items: [",
+            "the seed is never returned",
+            "`detail` parses it only for the non-secret otpauth parameters",
+            "effective limit (default 20, clamped 1 to 100)",
+            "a changed vault fingerprint (any item or folder change)",
+            "The call is held unless this seat's identical read is already approved while the \
+             vault stays unlocked",
+        ] {
+            assert!(
+                search.description.contains(sentence),
+                "missing {sentence:?}: {}",
+                search.description
+            );
+        }
+        let get = specs
+            .iter()
+            .find(|spec| spec.name == "vault__get")
+            .expect("the get spec is advertised");
+        assert!(get.description.contains("changed item revision or deleted state"));
+        let batch = specs
+            .iter()
+            .find(|spec| spec.name == "vault__batch")
+            .expect("the batch spec is advertised");
+        assert!(batch.description.contains("An approved carded batch lists every action"));
     }
 }
