@@ -299,7 +299,8 @@ releases the slot always clear that seat's entries. A spawn or heal attempt
 that fails before the seat connects also clears them, unless a live
 replacement already owns the slot (a new session already spawned for that
 seat and not yet released); a failed task records the failure on the seat
-before answering its teardown, so a racing spawn that registers first still
+before it releases the slot - when it exits before connecting, or in Drop
+before answering its teardown - so a racing spawn that registers first still
 clears at registration. A spawn refused before it is admitted - its label
 already live, its previous despawn still cleaning up, the project's thread
 cap reached, or its worktree already claimed or shared with another project -
