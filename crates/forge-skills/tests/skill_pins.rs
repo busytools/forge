@@ -2272,6 +2272,7 @@ fn add_slide_parses_presentation_by_namespace() {
         "findall(f\"{{{PRESENTATION_NS}}}sldId\")",
         "pres_prefix, rel_prefix = _presentation_prefixes(xml)",
         "_pres_prefix, rel_prefix = _presentation_prefixes(pres_xml)",
+        r#"re.findall(rf'\b{re.escape(rel_id_attr)}="rId(\d+)"', pres_xml)"#,
     ] {
         assert!(add_slide.contains(needle), "forge-pptx/scripts/add_slide.py drops '{needle}'");
     }
@@ -2279,6 +2280,36 @@ fn add_slide_parses_presentation_by_namespace() {
         add_slide.matches("_sld_id_open_tag(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
         2,
         "the precheck and insertion share one sldId open-tag predicate"
+    );
+    for (needle, count) in [
+        ("sld_id_lst_tag = _qualify(pres_prefix, \"sldIdLst\")", 2),
+        ("sld_master_id_lst_tag = _qualify(pres_prefix, \"sldMasterIdLst\")", 2),
+        ("sld_id_tag = _qualify(pres_prefix, \"sldId\")", 2),
+        ("rel_id_attr = _qualify(rel_prefix, \"id\")", 3),
+        ("pres_prefix, rel_prefix = _presentation_prefixes(xml)", 2),
+        ("findall(f\"{{{PRESENTATION_NS}}}sldId\")", 3),
+        ("tag = _qualify(prefix, local)", 1),
+        ("attr = _qualify(prefix, \"id\")", 1),
+    ] {
+        assert_eq!(
+            add_slide.matches(needle).count(),
+            count,
+            "add_slide.py must resolve '{needle}' at every call site"
+        );
+    }
+    let updated_parse = add_slide
+        .find("updated = _parse_presentation(xml)")
+        .expect("add_slide re-parses presentation.xml before writing it");
+    let pres_write = add_slide
+        .find("pres_path.write_text(xml, encoding=\"utf-8\")")
+        .expect("add_slide writes presentation.xml");
+    assert!(
+        updated_parse < pres_write,
+        "add_slide validates the edited presentation.xml before writing it"
+    );
+    assert!(
+        !add_slide.contains(".setdefault("),
+        "add_slide.py resolves prefixes by usage, not first declaration"
     );
     let parse_root = add_slide
         .find("root = _parse_presentation(xml)")
