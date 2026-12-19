@@ -271,6 +271,6 @@ ls -1 "$PWD"/slide-*.jpg
 
 ## Dependencies
 
-Prerequisites on the user's machine: Python 3.10 or newer; npm `pptxgenjs` for deck generation, and `react-icons`, `react`, `react-dom` and `sharp` only for icons; Python packages `python-pptx`, `Pillow`, `defusedxml` and `lxml` 5.0 or newer (for `slide_text.py`, `thumbnail.py`, `clean.py` and `validate.py`); system tools `zip` (Info-ZIP), LibreOffice (`soffice`) and Poppler (`pdftoppm`).
+Prerequisites on the user's machine: Python 3.10 or newer; npm `pptxgenjs` for deck generation, and `react-icons`, `react`, `react-dom` and `sharp` only for icons; Python packages `python-pptx`, `Pillow` and `defusedxml`, and `lxml` 5.0 or newer (for `slide_text.py`, `thumbnail.py`, `clean.py` and `validate.py`); system tools `zip` (Info-ZIP), LibreOffice (`soffice`) and Poppler (`pdftoppm`).
 
 Check each `require(...)` with Node and each Python import with `python3`; if a package is missing, install it in a virtual environment or an isolated directory outside the user's repository (never in the target project's cwd), or ask the user - never `npm install` into the target project silently. With LibreOffice installed, run conversions through `scripts/office/soffice.py`, which sets a temporary headless profile and temp dir; bare `soffice` can hang headless.

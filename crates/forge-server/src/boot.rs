@@ -2945,6 +2945,7 @@ port = {gateway_port}
     /// proves the gate precedes the subsystem wave, which is where the
     /// gateway listener binds; the boot entry reaches `serve_socket` only
     /// after `start_core` returns, so the gate precedes the socket too.
+    /// The shipped-assets install runs before the subsystem wave as well.
     /// This pins that second half, and the split itself panics if the tests
     /// module marker moves rather than silently reading the whole file.
     #[test]
@@ -2960,6 +2961,11 @@ port = {gateway_port}
             position(production, "run_startup_gate(&workspace.server_config())?")
                 < position(production, "start_subsystems(&workspace)"),
             "the gate must run before the wave that binds the gateway",
+        );
+        assert!(
+            position(production, "install_shipped_assets(config_dir);")
+                < position(production, "start_subsystems(&workspace)"),
+            "the shipped-assets install must run before the subsystem wave",
         );
         let bin = include_str!("bin/forge.rs");
         assert!(

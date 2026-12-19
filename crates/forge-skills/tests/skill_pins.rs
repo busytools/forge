@@ -2098,6 +2098,9 @@ fn shared_office_files_are_identical_across_office_skills() {
 
 /// **The document validators parse OOXML without external entities and the
 /// office skills require an lxml that does not resolve them by default.**
+/// base.py carries exactly two raw-parse calls - the trusted `_load_schema`
+/// XSD load and the `parse_xml` helper - and one `fromstring` in
+/// `parse_xml_bytes`, so a new unhardened document parse fails the count.
 #[test]
 fn document_validators_disable_external_entities_and_require_lxml_5() {
     for name in ["forge-docx", "forge-pptx", "forge-xlsx"] {
@@ -2110,6 +2113,16 @@ fn document_validators_disable_external_entities_and_require_lxml_5() {
         assert!(
             base.contains("no_network=True"),
             "{name} base validator parses XML with network access enabled"
+        );
+        assert_eq!(
+            base.matches("lxml.etree.parse(").count(),
+            2,
+            "{name} base validator must carry exactly the two reviewed lxml.etree.parse( calls"
+        );
+        assert_eq!(
+            base.matches("lxml.etree.fromstring(").count(),
+            1,
+            "{name} base validator must carry exactly the one reviewed lxml.etree.fromstring( call"
         );
     }
     for (name, file) in [
@@ -2126,13 +2139,73 @@ fn document_validators_disable_external_entities_and_require_lxml_5() {
             "{name}/{file} parses XML bytes with the default parser"
         );
     }
-    for name in ["forge-docx", "forge-pptx"] {
+    for name in ["forge-docx", "forge-pptx", "forge-xlsx"] {
         let text = skill_file(name, "SKILL.md").expect("the office skill ships");
         assert!(
             text.contains("`lxml` 5.0 or newer"),
             "{name}/SKILL.md does not require lxml 5.0 or newer"
         );
     }
+}
+
+/// **The office scripts keep the hardening their review rounds pinned.**
+/// accept_changes checks the error prefix and swaps staged output atomically;
+/// recalc reports a LibreOffice prepare failure instead of a zeroed success;
+/// the shared shim bounds its timeout and uses an atomic listener lock with
+/// an EINTR-safe read; clean.py matches the presentation namespace rather
+/// than the raw slide-id tag.
+#[test]
+fn office_scripts_keep_their_reviewed_hardening() {
+    let accept_changes = skill_file("forge-docx", "scripts/accept_changes.py")
+        .expect("forge-docx ships accept_changes.py");
+    for needle in [
+        "message.startswith(\"Error:\")",
+        ".accept_changes_",
+        "os.replace(staged, output_path)",
+        "shutil.rmtree(staging",
+    ] {
+        assert!(
+            accept_changes.contains(needle),
+            "forge-docx/scripts/accept_changes.py drops '{needle}'"
+        );
+    }
+    assert!(
+        !accept_changes.contains("\"Error\" in message"),
+        "forge-docx/scripts/accept_changes.py matches Error by substring instead of prefix"
+    );
+
+    let recalc = skill_file("forge-xlsx", "scripts/recalc.py").expect("forge-xlsx ships recalc.py");
+    for needle in ["except RuntimeError as e:", "Could not prepare LibreOffice:"] {
+        assert!(recalc.contains(needle), "forge-xlsx/scripts/recalc.py drops '{needle}'");
+    }
+    assert!(
+        !recalc.contains(
+            "\"status\": \"success\", \"total_errors\": 0, \"error_summary\": {}, \"total_formulas\": 0"
+        ),
+        "forge-xlsx/scripts/recalc.py keeps the zeroed success payload"
+    );
+
+    let soffice = skill_file("forge-docx", "scripts/office/soffice.py")
+        .expect("forge-docx ships the shared soffice shim");
+    for needle in [
+        "timeout=60",
+        "gcc is required to build the LibreOffice AF_UNIX shim",
+        "is_listener[1024]",
+        "__atomic_exchange_n",
+        "lock_state",
+        "while (real_read(r, &buf, 1) < 0 && errno == EINTR)",
+    ] {
+        assert!(soffice.contains(needle), "forge-docx/scripts/office/soffice.py drops '{needle}'");
+    }
+    assert!(
+        !soffice.contains("static int listener_fd"),
+        "forge-docx/scripts/office/soffice.py restores the static listener_fd"
+    );
+
+    let clean = skill_file("forge-pptx", "scripts/clean.py").expect("forge-pptx ships clean.py");
+    assert!(clean.contains("PRESENTATION_NS"), "forge-pptx/scripts/clean.py drops PRESENTATION_NS");
+    assert!(!clean.contains("<p:sldId"), "forge-pptx/scripts/clean.py matches the raw p:sldId tag");
+    assert!(clean.contains("RefusedToClean"), "forge-pptx/scripts/clean.py drops RefusedToClean");
 }
 
 /// **The D3 cross-links name the motion, UI-quality and research neighbours
