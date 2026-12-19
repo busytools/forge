@@ -8702,6 +8702,134 @@ provider = "anthropic"
         forge_agent::set_test_sdk_binary(None);
     }
 
+    /// **A pre-connect task dropped in the window between answering its
+    /// teardown and releasing its pool entry still clears the seat's cached
+    /// vault approvals when a racing spawn reaps the stale entry.** The
+    /// crashed occupant's kept approvals do not survive the failed attempt
+    /// into the rebuilding spawn.
+    #[tokio::test]
+    async fn a_pre_connect_task_reaped_mid_drop_clears_cached_approvals() {
+        use forge_agent::Agent;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "racer");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        // The pre-connect task's pool entry, sender, domain and teardown are
+        // still held while its Drop is mid-flight: the teardown is already
+        // answered, so a racing spawn's fast path treats the pooled handle
+        // as stale and reaps it.
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "failed-attempt-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (cmd_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(slot.clone(), cmd_tx);
+        let teardown = workspace.mint_session_teardown(&slot).expect("a task's teardown signal");
+        teardown.send_replace(true);
+        let task = crate::session_task::SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: Some(teardown),
+        };
+        let dying = Arc::new(parking_lot::Mutex::new(Some(task)));
+        let ran = Arc::new(AtomicBool::new(false));
+        let probe_dying = Arc::clone(&dying);
+        let probe_ran = Arc::clone(&ran);
+        *workspace.spawn_rebuild_probe.lock() = Some(Arc::new(move || {
+            let Some(task) = probe_dying.lock().take() else { return };
+            drop(task);
+            probe_ran.store(true, Ordering::SeqCst);
+        }));
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let resumed_id = "11111111-2222-3333-4444-555555555555";
+        let (tx, reply) = tokio::sync::oneshot::channel();
+        handle_spawn_thread(
+            &workspace,
+            project.clone(),
+            ThreadSpawnArgs {
+                label: "racer".to_owned(),
+                charter: "charter".to_owned(),
+                kick: None,
+                resume_kick: None,
+                interactive: false,
+                mcp_families: None,
+                cwd: None,
+                engine: None,
+            },
+            SessionSlot::from_str_for_test("orchestrator"),
+            Some(resumed_id),
+            false,
+            tx,
+        );
+        let reply =
+            reply.await.expect("reply channel").expect("the resume spawn rebuilds the stale seat");
+        assert!(ran.load(Ordering::SeqCst), "the racing spawn reaped the mid-Drop task");
+        await_slot_connected(&mut updates, &slot).await;
+        *workspace.spawn_rebuild_probe.lock() = None;
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the failed attempt's cached approvals are gone even though the racing spawn reaped it",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        assert_eq!(
+            workspace.running_session_id_for(&slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the rebuilding spawn registered its successor",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "racer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the rebuilt thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
     /// **A heal's resume spawn keeps the crashed seat's cached vault
     /// approvals.** The resumed occupant is the same seat continuing, not a
     /// replacement, and its approvals stand until a lock or despawn.

@@ -4021,7 +4021,15 @@ impl Drop for SessionTask {
             // must not leave a cache a later spawn under the same label
             // inherits. A connected occupant's drop keeps them for heal; a
             // superseded task's release returned false above.
-            if released && !self.connected_once {
+            //
+            // **A racing spawn's fast-path rebuild can reap this task's
+            // pooled entry first.** It sees the teardown already answered
+            // and removes the stale entry, so this task's own release
+            // returns false; the seat was still this task's when Drop began
+            // (`seat_is_current`, captured before the teardown answer), so
+            // the failed attempt still clears. The fenced helper re-checks
+            // under the pool lock that no live successor owns the slot.
+            if !self.connected_once && (released || seat_is_current) {
                 workspace.clear_vault_seat_approvals_after_failed_attempt(&self.key);
             }
         }

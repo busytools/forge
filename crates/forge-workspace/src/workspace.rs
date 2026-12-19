@@ -989,6 +989,11 @@ pub struct Workspace {
     /// spawn must survive.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) spawn_lookup_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run after [`Self::get_agent_handle_at_key`]'s fast path
+    /// reaps a stale pooled handle, so a test can drop the reaped task while
+    /// the rebuilding spawn races it.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) spawn_rebuild_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The runtime's progress stamp, which the boot's watchdog samples from
     /// an OS thread outside the runtime. Created with the workspace so the
     /// clock a reported elapsed is measured on starts at construction.
@@ -2963,6 +2968,8 @@ impl Workspace {
             vault_clear_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             spawn_lookup_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            spawn_rebuild_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
@@ -3963,6 +3970,10 @@ impl Workspace {
                 "a pooled handle has no session task behind it; rebuilding the session",
             );
             self.release_session_if_current(&session_slot, &existing);
+            #[cfg(any(test, feature = "testing"))]
+            if let Some(probe) = self.spawn_rebuild_probe.lock().clone() {
+                probe();
+            }
         }
 
         // Resolve which account this spawn lands under: the walk over
