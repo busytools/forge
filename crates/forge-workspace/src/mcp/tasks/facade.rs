@@ -1014,6 +1014,13 @@ impl TasksFacade for ProdTasksFacade {
         if ws.durable_tasks_unavailable() {
             return Err(TasksError::Unavailable);
         }
+        // **A wait that is not a dependency names no blockers**, including
+        // the ask path, which never reaches the engine: refuse it here with
+        // the sentence the tool and engine use, before any kind-specific
+        // refusal so every non-dependency kind hears the same sentence.
+        if kind != WaitingKind::Dependency && !on.is_empty() {
+            return Err(TasksError::Refused(crate::tasks::blockers_need_a_dependency(kind)));
+        }
         // **An orchestrator wait is a thread's block on its orchestrator.** The
         // orchestrator cannot park a row on itself, and the kind names no row and carries no
         // timer: it is answered, not waited out - except a hand-over wait, which carries no
@@ -1023,12 +1030,6 @@ impl TasksFacade for ProdTasksFacade {
                 return Err(TasksError::Refused(
                     "an orchestrator cannot wait on itself; a thread's block goes to its \
                      orchestrator, and a block on the person is a user wait"
-                        .to_owned(),
-                ));
-            }
-            if !on.is_empty() {
-                return Err(TasksError::Refused(
-                    "an orchestrator wait names no row: the project has one orchestrator"
                         .to_owned(),
                 ));
             }
@@ -1047,12 +1048,6 @@ impl TasksFacade for ProdTasksFacade {
                  your orchestrator and let it put the row to them"
                     .to_owned(),
             ));
-        }
-        // **A wait that is not a dependency names no blockers**, including
-        // the ask path, which never reaches the engine: refuse it here with
-        // the sentence the tool and engine use.
-        if kind != WaitingKind::Dependency && !on.is_empty() {
-            return Err(TasksError::Refused(crate::tasks::blockers_need_a_dependency(kind)));
         }
         let waited = if let Some(draft) = ask {
             let question = draft.question.trim();
@@ -2302,10 +2297,13 @@ mod prod_facade_tests {
                 None,
                 version,
             )
-            .expect_err("an orchestrator wait names no row");
-        assert!(
-            matches!(&refused, TasksError::Refused(said) if said.contains("an orchestrator wait names no row")),
-            "the refusal says the kind names nothing: {refused:?}",
+            .expect_err("an orchestrator wait names no blockers");
+        assert_eq!(
+            refused,
+            TasksError::Refused(crate::tasks::blockers_need_a_dependency(
+                WaitingKind::Orchestrator
+            )),
+            "the refusal is the one sentence naming the kind: {refused:?}",
         );
 
         let refused = facade
@@ -2916,7 +2914,7 @@ mod prod_facade_tests {
     /// sentence naming its kind.
     #[test]
     fn a_non_dependency_wait_refuses_on() {
-        let (_ws, facade, orchestrator, _thread) = fixture();
+        let (_ws, facade, orchestrator, thread) = fixture();
         let row = facade
             .create_task(&orchestrator, draft("still the ux", None, None))
             .expect("orchestrator creates");
@@ -2954,6 +2952,35 @@ mod prod_facade_tests {
             ),
             other => panic!("the refusal is the caller-facing one: {other:?}"),
         }
+
+        let thread_row = facade
+            .create_task(&orchestrator, draft("the thread's ask", Some("reviewer"), None))
+            .expect("orchestrator creates the thread's row");
+        let ask = AskDraft {
+            kind: AskKind::Clarification,
+            question: "Which way?".to_owned(),
+            options: Vec::new(),
+            class: None,
+            due: None,
+            default: None,
+        };
+        let refused = facade
+            .wait_task(
+                &thread,
+                &thread_row.id,
+                WaitingKind::User,
+                None,
+                None,
+                std::slice::from_ref(&thread_row.id),
+                Some(ask),
+                thread_row.version,
+            )
+            .expect_err("a thread's user ask carrying on is refused on `on` first");
+        assert_eq!(
+            refused,
+            TasksError::Refused(crate::tasks::blockers_need_a_dependency(WaitingKind::User)),
+            "the `on` refusal is checked before the ask-authority rule: {refused:?}",
+        );
     }
 
     /// **A timer stated beside a move that ends the wait is refused, not
