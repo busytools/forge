@@ -1127,8 +1127,9 @@ always. What it asks, and on what clock, is a constant in the code:
   the person can answer, so neither the dependency ask nor the drive names
   the dependency row for it; the user wait it ends on is the drive's to
   name on its own account, unless the orchestrator parked it. The chase
-  asks each chaseable blocker's owner - once the wait is past the 4-hour
-  window (and unparked), one message per non-terminal blocker whose own
+  asks each chaseable blocker's owner - once the row is overdue (its wait
+  past the 4-hour window and unparked, or a finite row past its estimate),
+  one message per non-terminal blocker whose own
   chain ends on neither the user nor the orchestrator, falling back to the
   orchestrator when the blocker has no live owner - so each blocker of a
   multi-blocker wait is chased on its own 30-minute clock.
