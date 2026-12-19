@@ -2057,18 +2057,26 @@ fn frames_record() -> Value {
             history_total: 0,
         })
         .expect("the sampled row encodes");
-        if let Some(object) = row.as_object_mut() {
-            object.remove("history");
-            object.remove("history_total");
-            object.insert("forgotten".to_owned(), Value::Bool(false));
-            if let Some(task) = object.get_mut("task").and_then(Value::as_object_mut) {
-                task.remove("detail");
-            }
-        }
-        if let Some(rows) = board_data.pointer_mut("/projects/0/rows").and_then(Value::as_array_mut)
-        {
-            rows.push(row);
-        }
+        let object = row.as_object_mut().expect("the sampled board row encodes as an object");
+        object.remove("history");
+        object.remove("history_total");
+        object.insert("forgotten".to_owned(), Value::Bool(false));
+        object
+            .get_mut("task")
+            .and_then(Value::as_object_mut)
+            .expect("the sampled row carries its task object")
+            .remove("detail");
+        let rows = board_data
+            .pointer_mut("/projects/0/rows")
+            .and_then(Value::as_array_mut)
+            .expect("the board fixture carries projects[0].rows as an array");
+        let rows_before = rows.len();
+        rows.push(row);
+        assert_eq!(
+            rows.len(),
+            rows_before + 1,
+            "the sampled row was appended to the board fixture's rows",
+        );
     }
     payload_sampled.insert(
         "SnapshotBoard".to_owned(),
