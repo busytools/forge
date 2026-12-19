@@ -50,9 +50,9 @@ impl VaultTools {
                  metadata only: {items: [{id, name, username, uris, folder, collection, \
                  updated_at}]}. The `collection` field is always null: this family does not \
                  read collections. Passwords, notes, TOTP seeds, card numbers and CVVs are \
-                 never returned by a search: the seed is never returned; `detail` parses it \
-                 only for the non-secret otpauth parameters. Pass `detail: true` to add the \
-                 vault__get metadata keys (type, folder_id, collection_ids, favorite, \
+                 never returned by a search: TOTP seeds are decrypted only to read the \
+                 non-secret otpauth parameters and are never returned. Pass `detail: true` to \
+                 add the vault__get metadata keys (type, folder_id, collection_ids, favorite, \
                  revision_date, deleted_date, attachments, card_brand, totp, factor, \
                  custom_fields; never a secret value) to each hit; default false returns the \
                  seven-key rows above. A repeat search with the same normalized query \
@@ -2146,11 +2146,15 @@ mod tests {
         }
         let search = VaultTools::describe(VaultTool::Search);
         assert!(search.contains("Returns metadata only: {items: ["), "{search}");
-        assert!(search.contains("the seed is never returned"), "{search}");
         assert!(
-            search.contains("`detail` parses it only for the non-secret otpauth parameters"),
+            search.contains(
+                "TOTP seeds are decrypted only to read the non-secret otpauth parameters and \
+                 are never returned."
+            ),
             "{search}",
         );
+        assert!(!search.contains("the seed is never returned"), "{search}");
+        assert!(!search.contains("`detail` parses it"), "{search}");
         assert!(search.contains("Pass `detail: true`"), "{search}");
         assert!(
             search.contains("to add the vault__get metadata keys (type, folder_id"),
@@ -2279,8 +2283,8 @@ mod tests {
         assert!(!detail_description.contains("metadata object"), "{detail_description}");
         for sentence in [
             "Returns metadata only: {items: [",
-            "the seed is never returned",
-            "`detail` parses it only for the non-secret otpauth parameters",
+            "TOTP seeds are decrypted only to read the non-secret otpauth parameters and are \
+             never returned.",
             "effective limit (default 20, clamped 1 to 100)",
             "a changed vault fingerprint (any item or folder change)",
             "The call is held unless this seat's identical read is already approved while the \
