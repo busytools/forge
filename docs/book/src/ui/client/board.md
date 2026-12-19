@@ -345,7 +345,11 @@ the orchestrator, waiting on the cut to land.` A dependency wait says
 `Waiting on <id>.` for one blocker, `Waiting on N tasks.` for more than
 one, and `Waiting on another row.` for an empty blocker set (a wait
 stored before the blocker-set shape; new writes refuse it). A resource
-wait says `Waiting on a resource.`
+wait says `Waiting on a resource.` A wait on the user says
+`A decision is waiting on you.`; a clarification, exception or teaching
+says `A question is waiting on your answer.`, `A fault is waiting on
+your disposition.` or `A recurring trouble is waiting on your lesson.`,
+and a look says `This row is finished and waits on your approval.`
 
 **A dependency wait names its blockers as doors.** Every blocker is a door
 in the drawer's own row grammar - `State · subject`, the owner at the
