@@ -235,6 +235,13 @@ def _listed_slide_rids(root) -> list[str] | None:
     ]
 
 
+def _sld_id_open_tag(xml: str, sld_id_tag: str, rel_id_attr: str, rid: str):
+    return re.search(
+        rf'<{re.escape(sld_id_tag)}\b[^>]*{re.escape(rel_id_attr)}="{re.escape(rid)}"[^>]*>',
+        xml,
+    )
+
+
 def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> str | None:
     pres_path = unpacked_dir / "ppt" / "presentation.xml"
     if not pres_path.exists():
@@ -251,7 +258,7 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
             "to add a slide - this is a parse failure, not an empty deck."
         )
 
-    pres_prefix, _rel_prefix = _presentation_prefixes(xml)
+    pres_prefix, rel_prefix = _presentation_prefixes(xml)
     sld_id_lst_tag = _qualify(pres_prefix, "sldIdLst")
     sld_master_id_lst_tag = _qualify(pres_prefix, "sldMasterIdLst")
     has_slot = (
@@ -280,7 +287,9 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
     if not after:
         return None
     after_rid = _rid_for_slide(unpacked_dir, after)
-    if after_rid not in (_listed_slide_rids(root) or []):
+    sld_id_tag = _qualify(pres_prefix, "sldId")
+    rel_id_attr = _qualify(rel_prefix, "id")
+    if not _sld_id_open_tag(xml, sld_id_tag, rel_id_attr, after_rid):
         _die(f"{after} ({after_rid}) is not listed in <p:sldIdLst>")
     return after_rid
 
@@ -434,10 +443,7 @@ def _insert_into_sld_id_lst(
         _die(f"presentation.xml already references {rid}; refusing to add a duplicate")
 
     if after_rid:
-        open_tag = re.search(
-            rf'<{re.escape(sld_id_tag)}\b[^>]*{re.escape(rel_id_attr)}="{re.escape(after_rid)}"[^>]*>',
-            xml,
-        )
+        open_tag = _sld_id_open_tag(xml, sld_id_tag, rel_id_attr, after_rid)
         if not open_tag:
             _die(f"{after_rid} is not listed in <p:sldIdLst>")
         end = open_tag.end()
