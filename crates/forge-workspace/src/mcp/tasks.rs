@@ -1515,10 +1515,11 @@ impl Tool for Wait {
          completion, not its dependency wait, so the row stays movable and deletable. A \
          dependency wait names one to 16 tasks in `on`: every blocker must end or be deleted \
          before the row is released; when one blocker ends or is deleted while others remain, \
-         the wait shrinks to what remains and keeps its start, the chase's re-plan marker and \
-         the orchestrator's `parked` deferral, and any deadline it held (a dependency wait \
-         itself takes no deadline); when the last blocker ends or is deleted, the wait clears \
-         and the row returns to pending. A \
+         the wait shrinks to what remains and keeps its start and the orchestrator's `parked` \
+         deferral, while a legacy wait stored with `on` on another kind also keeps the chase's \
+         re-plan marker and any deadline it held (a dependency wait itself takes no deadline); \
+         when the last blocker ends or is deleted, the wait clears and the row returns to \
+         pending. A \
          blocker that already ended, the row itself, and a cycle through dependency edges are \
          refused; a non-empty `on` is refused on any other wait kind. A blocked \
          row is never a parking spot: put it in waiting here and take up ready work; a \
@@ -2691,9 +2692,9 @@ mod tests {
             "A dependency wait names one to 16 tasks in `on`",
             "every blocker must end or be deleted before the row is released",
             "when one blocker ends or is deleted while others remain, the wait shrinks to what \
-             remains and keeps its start, the chase's re-plan marker and the orchestrator's \
-             `parked` deferral, and any deadline it held (a dependency wait itself takes no \
-             deadline)",
+             remains and keeps its start and the orchestrator's `parked` deferral, while a \
+             legacy wait stored with `on` on another kind also keeps the chase's re-plan marker \
+             and any deadline it held (a dependency wait itself takes no deadline)",
             "when the last blocker ends or is deleted, the wait clears and the row returns to \
              pending",
             "A blocker that already ended, the row itself, and a cycle through dependency edges \
