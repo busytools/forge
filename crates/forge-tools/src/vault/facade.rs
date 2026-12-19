@@ -2537,6 +2537,7 @@ impl ProdVaultFacade {
         prepared: &PreparedAction,
         generation: u64,
     ) -> Vec<String> {
+        let scope_epoch = prepared.scope_epoch;
         let PreparedState::Get { id, fields, revision, .. } = &prepared.state else {
             return Vec::new();
         };
@@ -2546,7 +2547,7 @@ impl ProdVaultFacade {
         let Some(revision) = revision else { return fields.clone() };
         let fact = ValidationFact::Item(revision.clone());
         let metadata_key = CacheKey::Metadata { seat: caller.clone(), item_id: id.clone() };
-        if !session.approvals().lookup(&metadata_key, generation, &fact) {
+        if !session.approvals().lookup_in_scope(&metadata_key, generation, &fact, scope_epoch) {
             return fields.clone();
         }
         fields
@@ -2557,7 +2558,7 @@ impl ProdVaultFacade {
                     item_id: id.clone(),
                     field: (*field).clone(),
                 };
-                !session.approvals().lookup(&key, generation, &fact)
+                !session.approvals().lookup_in_scope(&key, generation, &fact, scope_epoch)
             })
             .cloned()
             .collect()

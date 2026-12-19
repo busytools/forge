@@ -236,8 +236,28 @@ impl ApprovalCache {
     /// same scope, keeping any entry that already sits at the live fact and
     /// generation: the scope is every search, every folder-list entry, or
     /// every entry for that item across seats and kinds.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn lookup(&self, key: &CacheKey, generation: u64, fact: &ValidationFact) -> bool {
         let mut state = self.inner.lock();
+        Self::lookup_locked(&mut state, key, generation, fact)
+    }
+
+    /// Whether `key` is approved and still matches `fact` at `generation`,
+    /// only while its scope is not in flight and its invalidation epoch still
+    /// equals `scope_epoch`; checked under one lock without mutating the
+    /// cache.
+    pub(crate) fn lookup_in_scope(
+        &self,
+        key: &CacheKey,
+        generation: u64,
+        fact: &ValidationFact,
+        scope_epoch: u64,
+    ) -> bool {
+        let mut state = self.inner.lock();
+        let scope = key.scope();
+        if state.scope_in_flight(&scope) || state.scope_epoch(&scope) != scope_epoch {
+            return false;
+        }
         Self::lookup_locked(&mut state, key, generation, fact)
     }
 
@@ -1434,10 +1454,11 @@ mod tests {
         let keys = std::slice::from_ref(&key);
         assert!(cache.contains_all(keys, &fact, generation, epoch));
         assert!(cache.all_valid_in_scope(keys, &fact, generation, epoch));
+        assert!(cache.lookup_in_scope(&key, generation, &fact, epoch));
 
         cache.clear_item_and_searches("item-1");
         // A same-fact entry re-seeded at the new epoch passes the fact and
-        // generation comparison; both validators still refuse the stale epoch.
+        // generation comparison; the validators still refuse the stale epoch.
         cache.remember(key.clone(), fact.clone(), generation);
         assert!(
             !cache.contains_all(keys, &fact, generation, epoch),
@@ -1447,9 +1468,14 @@ mod tests {
             !cache.all_valid_in_scope(keys, &fact, generation, epoch),
             "all_valid_in_scope refuses a moved scope epoch even with a matching entry",
         );
+        assert!(
+            !cache.lookup_in_scope(&key, generation, &fact, epoch),
+            "lookup_in_scope refuses a moved scope epoch even with a matching entry",
+        );
         let current = cache.scope_epoch(&item_scope);
         assert!(cache.contains_all(keys, &fact, generation, current));
         assert!(cache.all_valid_in_scope(keys, &fact, generation, current));
+        assert!(cache.lookup_in_scope(&key, generation, &fact, current));
     }
 
     #[test]
