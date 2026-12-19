@@ -2266,6 +2266,38 @@ fn add_slide_parses_presentation_by_namespace() {
         2,
         "the precheck and insertion share one sldId open-tag predicate"
     );
+    let parse_root = add_slide
+        .find("root = _parse_presentation(xml)")
+        .expect("add_slide parses presentation.xml before its structural checks");
+    let slide_list_check = add_slide
+        .find("if on_disk and _listed_slide_rids(root) is None:")
+        .expect("add_slide checks the on-disk slides against the parsed slide list");
+    assert!(
+        parse_root < slide_list_check,
+        "add_slide parses presentation.xml before checking the on-disk slide list"
+    );
+    let after_rid_call = "after_rid = _precheck_registration(unpacked_dir, after, dest)";
+    let after_rid_calls: Vec<usize> =
+        add_slide.match_indices(after_rid_call).map(|(index, _)| index).collect();
+    assert_eq!(
+        after_rid_calls.len(),
+        2,
+        "the layout and duplicate entry points each call the precheck once"
+    );
+    let layout_write = add_slide
+        .find("(slides_dir / dest).write_text(MINIMAL_SLIDE_XML, encoding=\"utf-8\")")
+        .expect("the layout entry point writes the minimal slide");
+    let duplicate_copy = add_slide
+        .find("shutil.copy2(source_slide, slides_dir / dest)")
+        .expect("the duplicate entry point copies the source slide");
+    assert!(
+        after_rid_calls[0] < layout_write,
+        "the layout entry point prechecks before writing slide1"
+    );
+    assert!(
+        after_rid_calls[1] < duplicate_copy,
+        "the duplicate entry point prechecks before copying the source slide"
+    );
     for raw in [
         "</p:sldIdLst>",
         "</p:sldMasterIdLst>",
