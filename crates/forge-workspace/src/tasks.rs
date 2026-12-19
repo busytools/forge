@@ -10539,25 +10539,64 @@ mod tests {
         let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(sample_task("b-1", "proj"));
         ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(sample_task("b-3", "proj"));
         ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
-        let first = wait_task_on_set(&ws, "t-1", &seat, &["b-1"]).expect("the owner may wait");
-        let since = first.waiting_on.as_ref().and_then(|wait| wait.since).expect("stamped");
-        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
-            if let Some(wait) = task.waiting_on.as_mut() {
-                wait.parked = true;
-                wait.replan = true;
-            }
-        })
-        .expect("no refusal")
-        .expect("the row is there");
+        wait_task_on_set(&ws, "t-1", &seat, &["b-1"]).expect("the owner may wait");
+        let past = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let mark = |ws: &Workspace| {
+            ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+                if let Some(wait) = task.waiting_on.as_mut() {
+                    wait.parked = true;
+                    wait.replan = true;
+                    wait.since = Some(past);
+                }
+            })
+            .expect("no refusal")
+            .expect("the row is there");
+        };
+        mark(&ws);
 
-        let second = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+        // Adding a blocker is a new wait: the markers clear and the start
+        // moves past the old one.
+        let added = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
             .expect("the owner may restate with another blocker");
-        let wait = second.waiting_on.as_ref().expect("a wait holds");
+        let wait = added.waiting_on.as_ref().expect("a wait holds");
         assert_eq!(wait.on, vec![TaskId::from("b-1"), TaskId::from("b-2")]);
-        assert!(!wait.parked, "a changed set is a new wait: the park clears");
+        assert!(!wait.parked, "an added blocker is a new wait: the park clears");
         assert!(!wait.replan, "and the chase marker clears");
-        assert!(wait.since.is_some_and(|stamped| stamped >= since), "and the wait is restamped");
+        assert!(
+            wait.since.is_some_and(|stamped| stamped > past),
+            "and the wait is restamped past its past start: {:?}",
+            wait.since,
+        );
+
+        // Removing a blocker starts a new wait too.
+        mark(&ws);
+        let removed = wait_task_on_set(&ws, "t-1", &seat, &["b-1"])
+            .expect("the owner may restate without one blocker");
+        let wait = removed.waiting_on.as_ref().expect("a wait holds");
+        assert_eq!(wait.on, vec![TaskId::from("b-1")]);
+        assert!(!wait.parked, "a removed blocker is a new wait: the park clears");
+        assert!(!wait.replan, "and the chase marker clears");
+        assert!(
+            wait.since.is_some_and(|stamped| stamped > past),
+            "and the wait is restamped past its past start: {:?}",
+            wait.since,
+        );
+
+        // Replacing a blocker starts a new wait too.
+        mark(&ws);
+        let replaced = wait_task_on_set(&ws, "t-1", &seat, &["b-3"])
+            .expect("the owner may replace the blocker");
+        let wait = replaced.waiting_on.as_ref().expect("a wait holds");
+        assert_eq!(wait.on, vec![TaskId::from("b-3")]);
+        assert!(!wait.parked, "a replaced blocker is a new wait: the park clears");
+        assert!(!wait.replan, "and the chase marker clears");
+        assert!(
+            wait.since.is_some_and(|stamped| stamped > past),
+            "and the wait is restamped past its past start: {:?}",
+            wait.since,
+        );
     }
 
     #[test]
