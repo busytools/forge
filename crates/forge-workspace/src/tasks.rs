@@ -1033,6 +1033,16 @@ fn effective_verify(tasks: &[Task], index: usize) -> Verify {
     bound_verify(&tasks[index])
 }
 
+/// What removing a set of ended or deleted blocker ids from the waiting rows
+/// did: the rows whose wait cleared and returned to pending, whether anything
+/// changed at all, and every (waiter, blocker) pair that left a wait set.
+#[derive(Debug, Default)]
+struct WaitResolution {
+    released: Vec<Task>,
+    changed: bool,
+    removed_pairs: Vec<(TaskId, TaskId)>,
+}
+
 impl Workspace {
     /// Lock the task list and apply `f`. Every mutation routes through here
     /// to take the lock, and the mutation site persists what it changed from
@@ -1427,10 +1437,21 @@ impl Workspace {
                     self.delete_stored_task(project_name, &task.id);
                 }
             }
-            Ok(Some((next, prior, removed)))
+            // A blocker's end and its waiters' shrink or release land in one
+            // critical section: no reopen or fresh wait can slip between the
+            // terminal write and the resolve. A closing tree's removed rows
+            // ended with it, so every id in `removed` is a blocker too.
+            let resolution = if next.status.is_terminal() {
+                let mut blockers: Vec<TaskId> = vec![next.id.clone()];
+                blockers.extend(removed.iter().map(|held| held.id.clone()));
+                self.resolve_waiters_in(tasks, project_name, &blockers, at)
+            } else {
+                WaitResolution::default()
+            };
+            Ok(Some((next, prior, removed, resolution)))
         })?;
 
-        let Some((task, prior, removed)) = outcome else { return Ok(None) };
+        let Some((task, prior, removed, resolution)) = outcome else { return Ok(None) };
         if !removed.is_empty()
             && let Some(db) = self.db.lock().as_ref()
             && let Err(error) = crate::store::task_archive::append(db, &removed)
@@ -1449,12 +1470,15 @@ impl Workspace {
             // with it, so a reopen asks again rather than treating a stale
             // ask as still standing.
             self.forget_estimate_chases(project_name, &task.id);
-            self.resolve_wait_on(project_name, &task.id);
-            for held in &removed {
-                if held.id != task.id {
-                    self.resolve_wait_on(project_name, &held.id);
-                }
-            }
+        }
+        for released in &resolution.released {
+            self.record_transition(
+                project_name,
+                &released.id,
+                Some(TaskStatus::Waiting),
+                TaskStatus::Pending,
+                By::System,
+            );
         }
         self.announce_tasks_changed(project_name);
         Ok(Some(task))
@@ -1930,23 +1954,35 @@ impl Workspace {
                 .iter()
                 .position(|task| task.project_name == project_name && task.id == *id)?;
             let prior = tasks[index].status;
-            let task = &mut tasks[index];
-            if let Some(wait) = task.waiting_on.as_mut() {
-                wait.expired_at = Some(now);
+            let blocker = tasks[index].id.clone();
+            {
+                let task = &mut tasks[index];
+                if let Some(wait) = task.waiting_on.as_mut() {
+                    wait.expired_at = Some(now);
+                }
+                append_words(task, reason);
+                task.status = TaskStatus::Canceled;
+                task.version = task.version.saturating_add(1);
+                task.updated_at = now;
+                self.persist_task(task);
             }
-            append_words(task, reason);
-            task.status = TaskStatus::Canceled;
-            task.version = task.version.saturating_add(1);
-            task.updated_at = now;
-            self.persist_task(task);
-            Some((task.clone(), prior))
+            let resolution = self.resolve_waiters_in(tasks, project_name, &[blocker], now);
+            Some((tasks[index].clone(), prior, resolution))
         })?;
-        let (task, prior) = outcome;
+        let (task, prior, resolution) = outcome;
         self.record_transition(project_name, &task.id, Some(prior), task.status, By::System);
         // A deadline's cancel is a terminal move like any other: the row's
         // estimate asks ended with it, so a reopen asks again.
         self.forget_estimate_chases(project_name, &task.id);
-        self.resolve_wait_on(project_name, &task.id);
+        for released in &resolution.released {
+            self.record_transition(
+                project_name,
+                &released.id,
+                Some(TaskStatus::Waiting),
+                TaskStatus::Pending,
+                By::System,
+            );
+        }
         self.announce_tasks_changed(project_name);
         Some(task)
     }
@@ -2912,44 +2948,68 @@ impl Workspace {
         Ok(task)
     }
 
+    /// Remove every id in `blockers` from the waiting rows' `on` sets inside
+    /// the caller's tasks lock. A non-empty remainder shrinks the wait
+    /// (version + 1, updated_at = now, status stays Waiting); an empty
+    /// remainder clears the wait and sets the row Pending with version + 1
+    /// and updated_at = now. Each changed row is persisted here, in the same
+    /// critical section as the write that ended or removed the blocker.
+    fn resolve_waiters_in(
+        &self,
+        tasks: &mut [Task],
+        project_name: &str,
+        blockers: &[TaskId],
+        now: SystemTime,
+    ) -> WaitResolution {
+        let mut resolution = WaitResolution::default();
+        if blockers.is_empty() {
+            return resolution;
+        }
+        for task in tasks.iter_mut() {
+            if task.project_name != project_name || task.status != TaskStatus::Waiting {
+                continue;
+            }
+            let Some(wait) = task.waiting_on.as_mut() else { continue };
+            if wait.kind != Some(WaitingKind::Dependency) {
+                continue;
+            }
+            let removed: Vec<TaskId> =
+                wait.on.iter().filter(|id| blockers.contains(id)).cloned().collect();
+            if removed.is_empty() {
+                continue;
+            }
+            wait.on.retain(|id| !blockers.contains(id));
+            let emptied = wait.on.is_empty();
+            if emptied {
+                task.waiting_on = None;
+                task.status = TaskStatus::Pending;
+            }
+            task.version = task.version.saturating_add(1);
+            task.updated_at = now;
+            for blocker in removed {
+                resolution.removed_pairs.push((task.id.clone(), blocker));
+            }
+            resolution.changed = true;
+            if emptied {
+                resolution.released.push(task.clone());
+            }
+            self.persist_task(task);
+        }
+        resolution
+    }
+
     /// Remove `blocker` from every waiting dependency set in the project:
     /// an empty remainder releases the row, while a non-empty one shrinks
     /// the wait and keeps it. Returns the rows released, so the caller can
-    /// message their owners.
+    /// message their owners. Test-only: production writers resolve inside
+    /// their own critical section through `resolve_waiters_in`.
+    #[cfg(test)]
     pub(crate) fn resolve_wait_on(&self, project_name: &str, blocker: &TaskId) -> Vec<Task> {
-        let (released, shrunk) = self.with_tasks_mut(|tasks| {
-            let now = SystemTime::now();
-            let mut released: Vec<Task> = Vec::new();
-            let mut shrunk: Vec<Task> = Vec::new();
-            for task in tasks.iter_mut() {
-                if task.project_name != project_name || task.status != TaskStatus::Waiting {
-                    continue;
-                }
-                let emptied = task.waiting_on.as_mut().and_then(|wait| {
-                    if wait.kind != Some(WaitingKind::Dependency) {
-                        return None;
-                    }
-                    let before = wait.on.len();
-                    wait.on.retain(|id| id != blocker);
-                    (wait.on.len() != before).then_some(wait.on.is_empty())
-                });
-                let Some(emptied) = emptied else { continue };
-                if emptied {
-                    task.waiting_on = None;
-                    task.status = TaskStatus::Pending;
-                }
-                task.version = task.version.saturating_add(1);
-                task.updated_at = now;
-                if emptied {
-                    released.push(task.clone());
-                } else {
-                    shrunk.push(task.clone());
-                }
-                self.persist_task(task);
-            }
-            (released, shrunk)
+        let now = SystemTime::now();
+        let resolution = self.with_tasks_mut(|tasks| {
+            self.resolve_waiters_in(tasks, project_name, std::slice::from_ref(blocker), now)
         });
-        for task in &released {
+        for task in &resolution.released {
             self.record_transition(
                 project_name,
                 &task.id,
@@ -2958,10 +3018,10 @@ impl Workspace {
                 By::System,
             );
         }
-        if !released.is_empty() || !shrunk.is_empty() {
+        if resolution.changed {
             self.announce_tasks_changed(project_name);
         }
-        released
+        resolution.released
     }
 
     /// Whether a seat has something behind it right now: a registered
@@ -3088,7 +3148,8 @@ impl Workspace {
         id: &TaskId,
         expected: Option<u64>,
     ) -> Result<Vec<Task>, MoveError> {
-        let removed = self.with_tasks_mut(|tasks| {
+        let now = SystemTime::now();
+        let outcome = self.with_tasks_mut(|tasks| {
             if let Some(expected) = expected {
                 // A delete is a write like any other: it names the version
                 // it read, so a row another writer moved is not removed
@@ -3096,7 +3157,7 @@ impl Workspace {
                 let Some(task) =
                     tasks.iter().find(|task| task.project_name == project_name && task.id == *id)
                 else {
-                    return Ok(Vec::new());
+                    return Ok((Vec::new(), WaitResolution::default()));
                 };
                 if task.version != expected {
                     return Err(MoveError::VersionMismatch { expected, current: task.version });
@@ -3144,13 +3205,23 @@ impl Workspace {
             for task in &removed {
                 self.delete_stored_task(project_name, &task.id);
             }
-            Ok(removed)
+            // A removed row can never end, so its waiters are released in
+            // the removal's own critical section - the other half of "any
+            // terminal end clears the wait".
+            let blockers: Vec<TaskId> = removed.iter().map(|task| task.id.clone()).collect();
+            let resolution = self.resolve_waiters_in(tasks, project_name, &blockers, now);
+            Ok((removed, resolution))
         })?;
+        let (removed, resolution) = outcome;
         if !removed.is_empty() {
-            // A removed row can never end, so its waiters are released
-            // here - the other half of "any terminal end clears the wait".
-            for task in &removed {
-                self.resolve_wait_on(project_name, &task.id);
+            for released in &resolution.released {
+                self.record_transition(
+                    project_name,
+                    &released.id,
+                    Some(TaskStatus::Waiting),
+                    TaskStatus::Pending,
+                    By::System,
+                );
             }
             self.announce_tasks_changed(project_name);
         }
@@ -9539,6 +9610,92 @@ mod tests {
             );
             assert_eq!(waiter.waiting_on, None, "{id} keeps no dangling blocker");
         }
+    }
+
+    /// A blocker's end shrinks the wait in the same pass as the end itself,
+    /// so one action emits one `TasksChanged` frame, not one per resolve plus
+    /// the move's own.
+    #[test]
+    fn a_shrinking_blocker_end_emits_one_tasks_changed_frame() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-announce-shrink");
+        install_db(&ws, dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting_on_blockers(&["b-1", "b-2"])),
+            ..sample_task("t-1", "proj")
+        });
+        while rx.try_recv().is_ok() {}
+
+        ws.update_task("proj", &TaskId::from("b-1"), By::Seat(orchestrator), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+
+        let (_key, tasks) = next_tasks_changed(&mut rx);
+        assert!(
+            tasks
+                .iter()
+                .any(|task| task.id == TaskId::from("t-1") && task.status == TaskStatus::Waiting),
+            "the announced set carries the shrunk waiter",
+        );
+        let extra = rx.try_recv();
+        assert!(
+            extra.is_err(),
+            "one shrinking blocker end emits one TasksChanged frame: {extra:?}",
+        );
+    }
+
+    /// Closing a tree resolves every removed row in the close's own critical
+    /// section, and the whole action announces once.
+    #[test]
+    fn a_closing_tree_releasing_two_waiters_emits_one_tasks_changed_frame() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-announce-close");
+        install_db(&ws, dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(sample_task("epic", "proj"));
+        ws.push_task(Task {
+            status: TaskStatus::Completed,
+            parent: Some(TaskId::from("epic")),
+            ..sample_task("done", "proj")
+        });
+        for (waiter, blocker) in [("w-root", "epic"), ("w-child", "done")] {
+            ws.push_task(Task {
+                status: TaskStatus::Waiting,
+                waiting_on: Some(waiting_on_blockers(&[blocker])),
+                ..sample_task(waiter, "proj")
+            });
+        }
+        while rx.try_recv().is_ok() {}
+
+        ws.update_task("proj", &TaskId::from("epic"), By::Seat(orchestrator), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the root is there");
+
+        let (_key, tasks) = next_tasks_changed(&mut rx);
+        for id in ["w-root", "w-child"] {
+            let waiter =
+                tasks.iter().find(|task| task.id == TaskId::from(id)).expect("waiter in the set");
+            assert_eq!(
+                waiter.status,
+                TaskStatus::Pending,
+                "{id} is released in the one announced set",
+            );
+        }
+        let extra = rx.try_recv();
+        assert!(
+            extra.is_err(),
+            "closing a tree releases its waiters with one TasksChanged frame: {extra:?}",
+        );
     }
 
     #[test]
