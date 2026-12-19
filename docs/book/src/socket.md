@@ -430,7 +430,10 @@ shared session stays unlocked runs with no card and no
 the normal `{results:[...]}`; a batch that is not all-cached parks as
 `vault_batch_ask_pending` on the seat (below). The
 first invalid action refuses the whole batch at prepare, naming
-its position and tool, with nothing parked and nothing audited. The attachment files an
+its position and tool, with nothing parked and nothing audited (a
+prepare-time fetch failure for an action whose seat holds a cached candidate
+still writes one `cached` line with result `failed:<class>` before the batch
+errors; an invalid or refused action without a candidate writes none). The attachment files an
 `attachment_put` action reads count against the single attachment cap across
 the batch: the total prepared bytes may not exceed 525 MiB
 (`MAX_ATTACHMENT_BYTES`), and the action that crosses it refuses the whole

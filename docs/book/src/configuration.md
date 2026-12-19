@@ -1089,9 +1089,14 @@ value. The fields are `at`, `caller`, `tool`, `item_id`, `item_name`,
 `field`, `decision` and `result`; a search line adds `query`, so a non-search
 line keeps exactly those eight base keys. The decision is `approve`, `cached`,
 `decline` or `send_back` (a cardless run records `cached`), and the result is
-`ok`, `not run` or a failure string. Every action of a batch that is approved, declined, sent back or
+`ok`, `not run` or a failure string. A prepare-time fetch failure for a read
+whose seat holds a cached candidate writes one `cached` line with a
+`failed:<class>` result before the call errors, on a single call and a batch
+action alike; an invalid or refused call without a candidate writes none.
+Every action of a batch that is approved, declined, sent back or
 fails after it is parked appends its own line on the same terms (a batch
-refused at prepare writes none; one whose seat is torn down after prepare but
+refused at prepare writes none, apart from the prepare-time candidate fetch
+failure above; one whose seat is torn down after prepare but
 before its card is shown writes a failed line for each action; and one
 abandoned by a seat teardown while its card is parked writes no per-action
 line, as a single call does);
