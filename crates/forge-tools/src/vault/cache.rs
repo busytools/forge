@@ -110,6 +110,27 @@ impl CacheKey {
     pub(crate) fn is_folder_list(&self) -> bool {
         matches!(self, Self::FolderList { .. })
     }
+
+    pub(crate) fn scope(&self) -> CacheScope {
+        match self {
+            Self::Search { .. } => CacheScope::Search,
+            Self::FolderList { .. } => CacheScope::Folder,
+            Self::Metadata { item_id, .. }
+            | Self::Field { item_id, .. }
+            | Self::Fill { item_id, .. }
+            | Self::Attachment { item_id, .. } => CacheScope::Item(item_id.clone()),
+        }
+    }
+}
+
+/// The invalidation scope a cache key belongs to: one item, every search, or
+/// every folder list. A write clear advances its scope's epoch so a prepared
+/// call can tell its captured epoch moved and fence its seed or cached run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CacheScope {
+    Item(String),
+    Search,
+    Folder,
 }
 
 /// What the approval was validated against.
@@ -131,6 +152,32 @@ struct CacheState {
     entries: HashMap<CacheKey, Entry>,
     seat_epochs: HashMap<SessionSlot, u64>,
     clear_epoch: u64,
+    item_epochs: HashMap<String, u64>,
+    search_epoch: u64,
+    folder_epoch: u64,
+}
+
+impl CacheState {
+    /// The current invalidation epoch of `scope`: 0 until a write clear
+    /// advances it.
+    fn scope_epoch(&self, scope: &CacheScope) -> u64 {
+        match scope {
+            CacheScope::Item(item_id) => self.item_epochs.get(item_id).copied().unwrap_or(0),
+            CacheScope::Search => self.search_epoch,
+            CacheScope::Folder => self.folder_epoch,
+        }
+    }
+
+    fn bump_scope(&mut self, scope: &CacheScope) {
+        match scope {
+            CacheScope::Item(item_id) => {
+                let epoch = self.item_epochs.entry(item_id.clone()).or_insert(0);
+                *epoch = epoch.wrapping_add(1);
+            }
+            CacheScope::Search => self.search_epoch = self.search_epoch.wrapping_add(1),
+            CacheScope::Folder => self.folder_epoch = self.folder_epoch.wrapping_add(1),
+        }
+    }
 }
 
 /// The in-memory cache; one per `VaultSession`.
@@ -147,6 +194,15 @@ impl ApprovalCache {
     /// every entry for that item across seats and kinds.
     pub(crate) fn lookup(&self, key: &CacheKey, generation: u64, fact: &ValidationFact) -> bool {
         let mut state = self.inner.lock();
+        Self::lookup_locked(&mut state, key, generation, fact)
+    }
+
+    fn lookup_locked(
+        state: &mut CacheState,
+        key: &CacheKey,
+        generation: u64,
+        fact: &ValidationFact,
+    ) -> bool {
         let Some(entry) = state.entries.get(key) else {
             return false;
         };
@@ -186,28 +242,63 @@ impl ApprovalCache {
         self.inner.lock().clear_epoch
     }
 
-    /// Whether every key exists with a matching generation and validation
-    /// fact, read under one lock without mutating the cache.
+    /// The current invalidation epoch of `scope`, for a prepared call to
+    /// compare against the epoch it captured at prepare entry.
+    pub(crate) fn scope_epoch(&self, scope: &CacheScope) -> u64 {
+        self.inner.lock().scope_epoch(scope)
+    }
+
+    /// The current invalidation epoch of the scope shared by `keys`, or
+    /// `None` when `keys` is empty.
+    pub(crate) fn scope_epoch_for(&self, keys: &[CacheKey]) -> Option<u64> {
+        let first = keys.first()?;
+        Some(self.inner.lock().scope_epoch(&first.scope()))
+    }
+
+    /// Whether every key validates against `fact` at `generation` while the
+    /// shared scope's invalidation epoch still equals `scope_epoch`, read
+    /// under one lock without mutating the cache.
     pub(crate) fn contains_all(
         &self,
         keys: &[CacheKey],
         fact: &ValidationFact,
         generation: u64,
+        scope_epoch: u64,
     ) -> bool {
         let state = self.inner.lock();
         keys.iter().all(|key| {
-            state
-                .entries
-                .get(key)
-                .is_some_and(|entry| entry.generation == generation && &entry.fact == fact)
+            state.scope_epoch(&key.scope()) == scope_epoch
+                && state
+                    .entries
+                    .get(key)
+                    .is_some_and(|entry| entry.generation == generation && &entry.fact == fact)
         })
     }
 
+    /// Whether every key validates against `fact` at `generation` while the
+    /// shared scope's invalidation epoch still equals `scope_epoch`, checked
+    /// in one lock; a mismatch sends the key through `lookup_locked`, which
+    /// drops stale entries in its scope as `lookup` does.
+    pub(crate) fn all_valid_in_scope(
+        &self,
+        keys: &[CacheKey],
+        fact: &ValidationFact,
+        generation: u64,
+        scope_epoch: u64,
+    ) -> bool {
+        let mut state = self.inner.lock();
+        let Some(first) = keys.first() else { return true };
+        if state.scope_epoch(&first.scope()) != scope_epoch {
+            return false;
+        }
+        keys.iter().all(|key| Self::lookup_locked(&mut state, key, generation, fact))
+    }
+
     /// Record an approval with the generation it was validated under, the
-    /// seat epoch and the store-wide clear epoch both captured when the card
-    /// was prepared. The insert lands only when neither epoch has moved since,
-    /// checked under the cache's one lock; a clear that landed while the call
-    /// ran makes this a no-op.
+    /// seat epoch, the store-wide clear epoch and the scope epoch, all
+    /// captured when the call prepared. The insert lands only when none has
+    /// moved since, checked under the cache's one lock; a clear or a write
+    /// that landed while the call ran makes this a no-op.
     pub(crate) fn remember_for_seat(
         &self,
         key: CacheKey,
@@ -215,21 +306,29 @@ impl ApprovalCache {
         generation: u64,
         seat_epoch: u64,
         clear_epoch: u64,
+        scope_epoch: u64,
     ) {
         let mut state = self.inner.lock();
         let current_epoch = state.seat_epochs.get(key.seat()).copied().unwrap_or(0);
-        if current_epoch == seat_epoch && state.clear_epoch == clear_epoch {
+        if current_epoch == seat_epoch
+            && state.clear_epoch == clear_epoch
+            && state.scope_epoch(&key.scope()) == scope_epoch
+        {
             state.entries.insert(key, Entry { fact, generation });
         }
     }
 
     #[cfg(test)]
     pub(crate) fn remember(&self, key: CacheKey, fact: ValidationFact, generation: u64) {
-        let (seat_epoch, clear_epoch) = {
+        let (seat_epoch, clear_epoch, scope_epoch) = {
             let state = self.inner.lock();
-            (state.seat_epochs.get(key.seat()).copied().unwrap_or(0), state.clear_epoch)
+            (
+                state.seat_epochs.get(key.seat()).copied().unwrap_or(0),
+                state.clear_epoch,
+                state.scope_epoch(&key.scope()),
+            )
         };
-        self.remember_for_seat(key, fact, generation, seat_epoch, clear_epoch);
+        self.remember_for_seat(key, fact, generation, seat_epoch, clear_epoch, scope_epoch);
     }
 
     /// Remove every entry and advance the store-wide clear epoch so a call
@@ -252,21 +351,28 @@ impl ApprovalCache {
     }
 
     /// Clearing for an item write: that item's entries across every seat and
-    /// every search, under one lock.
+    /// every search, under one lock; the item's and the search scope's
+    /// invalidation epochs advance.
     pub(crate) fn clear_item_and_searches(&self, item_id: &str) {
-        self.inner
-            .lock()
-            .entries
-            .retain(|key, _| key.item_id() != Some(item_id) && !key.is_search());
+        let mut state = self.inner.lock();
+        state.entries.retain(|key, _| key.item_id() != Some(item_id) && !key.is_search());
+        state.bump_scope(&CacheScope::Item(item_id.to_owned()));
+        state.bump_scope(&CacheScope::Search);
     }
 
     pub(crate) fn clear_searches(&self) {
-        self.inner.lock().entries.retain(|key, _| !key.is_search());
+        let mut state = self.inner.lock();
+        state.entries.retain(|key, _| !key.is_search());
+        state.bump_scope(&CacheScope::Search);
     }
 
-    /// Clearing for a folder write: searches and folder lists, under one lock.
+    /// Clearing for a folder write: searches and folder lists, under one
+    /// lock; the search and folder scope invalidation epochs advance.
     pub(crate) fn clear_folders(&self) {
-        self.inner.lock().entries.retain(|key, _| !key.is_search() && !key.is_folder_list());
+        let mut state = self.inner.lock();
+        state.entries.retain(|key, _| !key.is_search() && !key.is_folder_list());
+        state.bump_scope(&CacheScope::Search);
+        state.bump_scope(&CacheScope::Folder);
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -403,6 +509,18 @@ mod tests {
             revision_date: Some(revision.to_owned()),
             deleted: false,
         })
+    }
+
+    fn search_key(seat: &SessionSlot, query: &str) -> CacheKey {
+        CacheKey::Search { seat: seat.clone(), query: query.to_owned(), limit: 20, detail: false }
+    }
+
+    fn folder_key(seat: &SessionSlot) -> CacheKey {
+        CacheKey::FolderList { seat: seat.clone() }
+    }
+
+    fn metadata_key(seat: &SessionSlot, item_id: &str) -> CacheKey {
+        CacheKey::Metadata { seat: seat.clone(), item_id: item_id.to_owned() }
     }
 
     #[test]
@@ -702,7 +820,15 @@ mod tests {
         assert_eq!(cache.seat_epoch(&second), 0);
         let old_epoch = cache.seat_epoch(&first);
         let clear_epoch = cache.clear_epoch();
-        cache.remember_for_seat(key.clone(), fact.clone(), generation, old_epoch, clear_epoch);
+        let scope_epoch = cache.scope_epoch(&CacheScope::Item("item-1".to_owned()));
+        cache.remember_for_seat(
+            key.clone(),
+            fact.clone(),
+            generation,
+            old_epoch,
+            clear_epoch,
+            scope_epoch,
+        );
         assert!(cache.contains_key_for_test(&key));
 
         cache.clear_seat(&first);
@@ -712,12 +838,26 @@ mod tests {
         assert!(!cache.contains_key_for_test(&key), "the cleared seat loses its entries");
         assert_eq!(cache.seat_epoch(&second), 0, "another seat's epoch does not move");
 
-        cache.remember_for_seat(key.clone(), fact.clone(), generation, old_epoch, clear_epoch);
+        cache.remember_for_seat(
+            key.clone(),
+            fact.clone(),
+            generation,
+            old_epoch,
+            clear_epoch,
+            scope_epoch,
+        );
         assert!(
             !cache.contains_key_for_test(&key),
             "a seed carrying the pre-clear epoch is rejected",
         );
-        cache.remember_for_seat(key.clone(), fact.clone(), generation, new_epoch, clear_epoch);
+        cache.remember_for_seat(
+            key.clone(),
+            fact.clone(),
+            generation,
+            new_epoch,
+            clear_epoch,
+            scope_epoch,
+        );
         assert!(cache.contains_key_for_test(&key), "a seed at the current epoch lands");
 
         cache.clear_all();
@@ -730,7 +870,14 @@ mod tests {
             "clear_all drops the recorded seat epochs; the clear epoch fences the seat",
         );
         assert_eq!(cache.seat_epoch(&second), 0, "an unrecorded seat stays at 0");
-        cache.remember_for_seat(key.clone(), fact.clone(), generation, new_epoch, clear_epoch);
+        cache.remember_for_seat(
+            key.clone(),
+            fact.clone(),
+            generation,
+            new_epoch,
+            clear_epoch,
+            scope_epoch,
+        );
         assert!(
             !cache.contains_key_for_test(&key),
             "a late seed for a recorded seat is rejected after clear_all",
@@ -741,18 +888,34 @@ mod tests {
             generation,
             cache.seat_epoch(&first),
             new_clear,
+            scope_epoch,
         );
         assert!(
             cache.contains_key_for_test(&key),
             "a recorded seat's seed at the post-clear epochs lands",
         );
         let second_key = CacheKey::Metadata { seat: second.clone(), item_id: "item-2".to_owned() };
-        cache.remember_for_seat(second_key.clone(), fact.clone(), generation, 0, clear_epoch);
+        let second_scope_epoch = cache.scope_epoch(&CacheScope::Item("item-2".to_owned()));
+        cache.remember_for_seat(
+            second_key.clone(),
+            fact.clone(),
+            generation,
+            0,
+            clear_epoch,
+            second_scope_epoch,
+        );
         assert!(
             !cache.contains_key_for_test(&second_key),
             "a seat never cleared is still fenced by the bumped clear epoch",
         );
-        cache.remember_for_seat(second_key.clone(), fact.clone(), generation, 0, new_clear);
+        cache.remember_for_seat(
+            second_key.clone(),
+            fact.clone(),
+            generation,
+            0,
+            new_clear,
+            second_scope_epoch,
+        );
         assert!(
             cache.contains_key_for_test(&second_key),
             "a seat never cleared seeds at its untouched seat epoch and the current clear epoch",
@@ -767,18 +930,19 @@ mod tests {
         let fact = item_fact("rev-1");
         let key = CacheKey::Metadata { seat: unrecorded.clone(), item_id: "item-1".to_owned() };
         let clear_epoch = cache.clear_epoch();
-        cache.remember_for_seat(key.clone(), fact.clone(), generation, 0, clear_epoch);
+        let scope_epoch = cache.scope_epoch(&CacheScope::Item("item-1".to_owned()));
+        cache.remember_for_seat(key.clone(), fact.clone(), generation, 0, clear_epoch, scope_epoch);
         assert!(cache.contains_key_for_test(&key));
 
         cache.clear_all();
         let new_clear = cache.clear_epoch();
         assert_eq!(cache.seat_epoch(&unrecorded), 0, "the seat's own epoch is still 0");
-        cache.remember_for_seat(key.clone(), fact.clone(), generation, 0, clear_epoch);
+        cache.remember_for_seat(key.clone(), fact.clone(), generation, 0, clear_epoch, scope_epoch);
         assert!(
             !cache.contains_key_for_test(&key),
             "a pre-clear seed is rejected for an unrecorded seat",
         );
-        cache.remember_for_seat(key.clone(), fact.clone(), generation, 0, new_clear);
+        cache.remember_for_seat(key.clone(), fact.clone(), generation, 0, new_clear, scope_epoch);
         assert!(cache.contains_key_for_test(&key), "the current clear epoch lands");
     }
 
@@ -833,5 +997,355 @@ mod tests {
             }),
             "item entries survive clearing folders",
         );
+    }
+
+    #[test]
+    fn clear_searches_bumps_only_the_search_epoch() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let fact = item_fact("rev-1");
+        let item = metadata_key(&first, "item-1");
+        let folder = folder_key(&first);
+        let search = search_key(&first, "bank");
+        let item_scope = CacheScope::Item("item-1".to_owned());
+        let item_epoch = cache.scope_epoch(&item_scope);
+        let search_epoch = cache.scope_epoch(&CacheScope::Search);
+        let folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+
+        cache.clear_searches();
+
+        assert_eq!(cache.scope_epoch(&CacheScope::Search), search_epoch + 1);
+        assert_eq!(cache.scope_epoch(&item_scope), item_epoch, "an item epoch does not move");
+        assert_eq!(
+            cache.scope_epoch(&CacheScope::Folder),
+            folder_epoch,
+            "a folder epoch does not move"
+        );
+        let (seat_epoch, clear_epoch) = (cache.seat_epoch(&first), cache.clear_epoch());
+        cache.remember_for_seat(item.clone(), fact, 1, seat_epoch, clear_epoch, item_epoch);
+        assert!(cache.contains_key_for_test(&item), "an item seed at its unchanged epoch lands");
+        cache.remember_for_seat(
+            folder.clone(),
+            ValidationFact::FolderFingerprint(2),
+            1,
+            seat_epoch,
+            clear_epoch,
+            folder_epoch,
+        );
+        assert!(cache.contains_key_for_test(&folder), "a folder seed at its unchanged epoch lands");
+        cache.remember_for_seat(
+            search.clone(),
+            ValidationFact::SyncFingerprint(3),
+            1,
+            seat_epoch,
+            clear_epoch,
+            search_epoch,
+        );
+        assert!(
+            !cache.contains_key_for_test(&search),
+            "a search seed carrying the pre-clear search epoch is rejected",
+        );
+        cache.remember_for_seat(
+            search.clone(),
+            ValidationFact::SyncFingerprint(3),
+            1,
+            seat_epoch,
+            clear_epoch,
+            cache.scope_epoch(&CacheScope::Search),
+        );
+        assert!(cache.contains_key_for_test(&search), "a search seed at the new epoch lands");
+    }
+
+    #[test]
+    fn clear_folders_bumps_search_and_folder_epochs() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let item = metadata_key(&first, "item-1");
+        let search = search_key(&first, "bank");
+        let folder = folder_key(&first);
+        let item_scope = CacheScope::Item("item-1".to_owned());
+        let item_epoch = cache.scope_epoch(&item_scope);
+        let search_epoch = cache.scope_epoch(&CacheScope::Search);
+        let folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+
+        cache.clear_folders();
+
+        assert_eq!(cache.scope_epoch(&CacheScope::Search), search_epoch + 1);
+        assert_eq!(cache.scope_epoch(&CacheScope::Folder), folder_epoch + 1);
+        assert_eq!(cache.scope_epoch(&item_scope), item_epoch, "an item epoch does not move");
+        let (seat_epoch, clear_epoch) = (cache.seat_epoch(&first), cache.clear_epoch());
+        cache.remember_for_seat(
+            item.clone(),
+            item_fact("rev-1"),
+            1,
+            seat_epoch,
+            clear_epoch,
+            item_epoch,
+        );
+        assert!(cache.contains_key_for_test(&item), "an item seed at its unchanged epoch lands");
+        cache.remember_for_seat(
+            search.clone(),
+            ValidationFact::SyncFingerprint(3),
+            1,
+            seat_epoch,
+            clear_epoch,
+            search_epoch,
+        );
+        assert!(
+            !cache.contains_key_for_test(&search),
+            "a search seed carrying the pre-clear search epoch is rejected",
+        );
+        cache.remember_for_seat(
+            folder.clone(),
+            ValidationFact::FolderFingerprint(4),
+            1,
+            seat_epoch,
+            clear_epoch,
+            folder_epoch,
+        );
+        assert!(
+            !cache.contains_key_for_test(&folder),
+            "a folder seed carrying the pre-clear folder epoch is rejected",
+        );
+    }
+
+    #[test]
+    fn scope_epochs_are_isolated_per_scope() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let (seat_epoch, clear_epoch) = (cache.seat_epoch(&first), cache.clear_epoch());
+        let item_one_scope = CacheScope::Item("item-1".to_owned());
+        let item_two_scope = CacheScope::Item("item-2".to_owned());
+        let item_one_epoch = cache.scope_epoch(&item_one_scope);
+        let item_two_epoch = cache.scope_epoch(&item_two_scope);
+        let search_epoch = cache.scope_epoch(&CacheScope::Search);
+        let folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+
+        cache.clear_item_and_searches("item-1");
+
+        assert_eq!(cache.scope_epoch(&item_one_scope), item_one_epoch + 1);
+        assert_eq!(cache.scope_epoch(&CacheScope::Search), search_epoch + 1);
+        assert_eq!(
+            cache.scope_epoch(&item_two_scope),
+            item_two_epoch,
+            "another item's epoch does not move",
+        );
+        assert_eq!(cache.scope_epoch(&CacheScope::Folder), folder_epoch);
+        let item_two = metadata_key(&first, "item-2");
+        cache.remember_for_seat(
+            item_two.clone(),
+            item_fact("rev-1"),
+            1,
+            seat_epoch,
+            clear_epoch,
+            item_two_epoch,
+        );
+        assert!(
+            cache.contains_key_for_test(&item_two),
+            "an unrelated item's seed still lands at its captured epoch",
+        );
+        let item_one = metadata_key(&first, "item-1");
+        cache.remember_for_seat(
+            item_one.clone(),
+            item_fact("rev-1"),
+            1,
+            seat_epoch,
+            clear_epoch,
+            item_one_epoch,
+        );
+        assert!(
+            !cache.contains_key_for_test(&item_one),
+            "the invalidated item's stale seed is rejected",
+        );
+    }
+
+    #[test]
+    fn remember_for_seat_rejects_a_moved_scope_epoch_for_each_scope() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let generation = 3;
+        let (seat_epoch, clear_epoch) = (cache.seat_epoch(&first), cache.clear_epoch());
+        let item_scope = CacheScope::Item("item-1".to_owned());
+
+        let item = metadata_key(&first, "item-1");
+        let item_epoch = cache.scope_epoch(&item_scope);
+        cache.clear_item_and_searches("item-1");
+        cache.remember_for_seat(
+            item.clone(),
+            item_fact("rev-1"),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            item_epoch,
+        );
+        assert!(!cache.contains_key_for_test(&item), "a stale item-scope seed is rejected");
+        let current_item = cache.scope_epoch(&item_scope);
+        cache.remember_for_seat(
+            item.clone(),
+            item_fact("rev-1"),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            current_item,
+        );
+        assert!(
+            cache.contains_key_for_test(&item),
+            "an item-scope seed at the current epoch lands"
+        );
+
+        let search = search_key(&first, "bank");
+        let search_epoch = cache.scope_epoch(&CacheScope::Search);
+        cache.clear_searches();
+        cache.remember_for_seat(
+            search.clone(),
+            ValidationFact::SyncFingerprint(1),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            search_epoch,
+        );
+        assert!(!cache.contains_key_for_test(&search), "a stale search-scope seed is rejected");
+        let current_search = cache.scope_epoch(&CacheScope::Search);
+        cache.remember_for_seat(
+            search.clone(),
+            ValidationFact::SyncFingerprint(1),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            current_search,
+        );
+        assert!(
+            cache.contains_key_for_test(&search),
+            "a search-scope seed at the current epoch lands"
+        );
+
+        let folder = folder_key(&first);
+        let folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+        cache.clear_folders();
+        cache.remember_for_seat(
+            folder.clone(),
+            ValidationFact::FolderFingerprint(2),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            folder_epoch,
+        );
+        assert!(!cache.contains_key_for_test(&folder), "a stale folder-scope seed is rejected");
+        let current_folder = cache.scope_epoch(&CacheScope::Folder);
+        cache.remember_for_seat(
+            folder.clone(),
+            ValidationFact::FolderFingerprint(2),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            current_folder,
+        );
+        assert!(
+            cache.contains_key_for_test(&folder),
+            "a folder-scope seed at the current epoch lands"
+        );
+        assert_eq!(cache.seat_epoch(&first), seat_epoch, "scope clears leave the seat epoch");
+        assert_eq!(cache.clear_epoch(), clear_epoch, "scope clears leave the clear epoch");
+    }
+
+    #[test]
+    fn clear_all_clear_seat_and_lookup_mismatch_leave_scope_epochs_unchanged() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let generation = 4;
+        let item_key = metadata_key(&first, "item-1");
+        let search = search_key(&first, "bank");
+        let folder = folder_key(&first);
+        let item_scope = CacheScope::Item("item-1".to_owned());
+        let item_epoch = cache.scope_epoch(&item_scope);
+        let search_epoch = cache.scope_epoch(&CacheScope::Search);
+        let folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+
+        cache.remember(item_key.clone(), item_fact("rev-1"), generation);
+        cache.remember(search.clone(), ValidationFact::SyncFingerprint(1), generation);
+        cache.remember(folder.clone(), ValidationFact::FolderFingerprint(2), generation);
+
+        assert!(
+            !cache.lookup(&item_key, generation, &item_fact("rev-2")),
+            "a fact mismatch misses"
+        );
+        assert!(!cache.lookup(&search, generation, &ValidationFact::SyncFingerprint(2)));
+        assert!(!cache.lookup(&folder, generation, &ValidationFact::FolderFingerprint(3)));
+        assert_eq!(
+            cache.scope_epoch(&item_scope),
+            item_epoch,
+            "a mismatch drop does not bump the item epoch",
+        );
+        assert_eq!(cache.scope_epoch(&CacheScope::Search), search_epoch);
+        assert_eq!(cache.scope_epoch(&CacheScope::Folder), folder_epoch);
+
+        cache.clear_seat(&first);
+        assert_eq!(cache.scope_epoch(&item_scope), item_epoch, "clear_seat leaves scope epochs");
+        assert_eq!(cache.scope_epoch(&CacheScope::Search), search_epoch);
+        assert_eq!(cache.scope_epoch(&CacheScope::Folder), folder_epoch);
+
+        let pre_clear = cache.clear_epoch();
+        cache.clear_all();
+        assert_eq!(cache.scope_epoch(&item_scope), item_epoch, "clear_all leaves scope epochs");
+        assert_eq!(cache.scope_epoch(&CacheScope::Search), search_epoch);
+        assert_eq!(cache.scope_epoch(&CacheScope::Folder), folder_epoch);
+        let seat_epoch = cache.seat_epoch(&first);
+        let clear_epoch = cache.clear_epoch();
+        cache.remember_for_seat(
+            item_key.clone(),
+            item_fact("rev-1"),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            item_epoch,
+        );
+        assert!(
+            cache.contains_key_for_test(&item_key),
+            "a post-lock seed at the unchanged scope epochs lands",
+        );
+        let other = metadata_key(&first, "item-2");
+        cache.remember_for_seat(
+            other.clone(),
+            item_fact("rev-1"),
+            generation,
+            seat_epoch,
+            pre_clear,
+            item_epoch,
+        );
+        assert!(
+            !cache.contains_key_for_test(&other),
+            "a pre-clear seed is still rejected by the clear epoch",
+        );
+    }
+
+    #[test]
+    fn validation_checks_fence_the_scope_epoch_under_one_lock() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let generation = 2;
+        let key = metadata_key(&first, "item-1");
+        let fact = item_fact("rev-1");
+        let item_scope = CacheScope::Item("item-1".to_owned());
+        cache.remember(key.clone(), fact.clone(), generation);
+        let epoch = cache.scope_epoch(&item_scope);
+        let keys = std::slice::from_ref(&key);
+        assert!(cache.contains_all(keys, &fact, generation, epoch));
+        assert!(cache.all_valid_in_scope(keys, &fact, generation, epoch));
+
+        cache.clear_item_and_searches("item-1");
+        // A same-fact entry re-seeded at the new epoch passes the fact and
+        // generation comparison; both validators still refuse the stale epoch.
+        cache.remember(key.clone(), fact.clone(), generation);
+        assert!(
+            !cache.contains_all(keys, &fact, generation, epoch),
+            "contains_all refuses a moved scope epoch even with a matching entry",
+        );
+        assert!(
+            !cache.all_valid_in_scope(keys, &fact, generation, epoch),
+            "all_valid_in_scope refuses a moved scope epoch even with a matching entry",
+        );
+        let current = cache.scope_epoch(&item_scope);
+        assert!(cache.contains_all(keys, &fact, generation, current));
+        assert!(cache.all_valid_in_scope(keys, &fact, generation, current));
     }
 }

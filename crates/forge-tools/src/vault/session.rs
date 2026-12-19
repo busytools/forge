@@ -22,7 +22,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::vault::cache::ApprovalCache;
 #[cfg(any(test, feature = "testing"))]
-use crate::vault::cache::{CacheKey, ItemRevision, ValidationFact};
+use crate::vault::cache::{CacheKey, CacheScope, ItemRevision, ValidationFact};
 use crate::vault::crypto::{self, Unlocked};
 use crate::vault::models::{Prelogin, SyncData, TokenResponse, TwoFactorCode};
 use crate::vault::{VaultClient, VaultEmit, VaultError, VaultUpdate};
@@ -1050,6 +1050,7 @@ impl VaultSession {
         let generation = self.approval_generation();
         let seat_epoch = self.approval_cache.seat_epoch(seat);
         let clear_epoch = self.approval_cache.clear_epoch();
+        let scope_epoch = self.approval_cache.scope_epoch(&CacheScope::Item(item_id.to_owned()));
         let fact = ValidationFact::Item(ItemRevision {
             revision_date: Some(revision_date.to_owned()),
             deleted: false,
@@ -1069,6 +1070,7 @@ impl VaultSession {
                 generation,
                 seat_epoch,
                 clear_epoch,
+                scope_epoch,
             );
         }
     }

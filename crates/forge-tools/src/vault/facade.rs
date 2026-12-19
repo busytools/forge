@@ -39,7 +39,7 @@ use crate::vault::VaultError;
 use crate::vault::VaultHost;
 use crate::vault::ask::{CallIntent, VaultAsks};
 use crate::vault::cache::{
-    CacheKey, ItemRevision, ValidationFact, effective_search_limit, folder_fingerprint,
+    CacheKey, CacheScope, ItemRevision, ValidationFact, effective_search_limit, folder_fingerprint,
     normalized_query, sync_fingerprint,
 };
 use crate::vault::crypto::Unlocked;
@@ -747,11 +747,18 @@ impl ProdVaultFacade {
             !locked
                 && !prepared.force_full_card
                 && session.approval_generation() == prepared.generation
+                && Self::prepared_scope_current(&session, caller, prepared)
         };
         if cache_eligible
             && let Some(cache_keys) = Self::cache_keys(caller, prepared)
             && let Some(fact) = Self::prepared_fact(prepared)
-            && Self::cache_all_valid(&session, &cache_keys, &fact, prepared.generation)
+            && Self::cache_all_valid(
+                &session,
+                &cache_keys,
+                &fact,
+                prepared.generation,
+                prepared.scope_epoch,
+            )
         {
             let keys = match session.keys() {
                 Ok(keys) => keys,
@@ -783,6 +790,7 @@ impl ProdVaultFacade {
                 generation: prepared.generation,
                 seat_epoch: prepared.seat_epoch,
                 clear_epoch: prepared.clear_epoch,
+                scope_epoch: prepared.scope_epoch,
                 cache_keys,
                 cache_fact: Some(fact),
             };
@@ -950,6 +958,8 @@ impl ProdVaultFacade {
                         prepared.generation = session.approval_generation();
                         prepared.seat_epoch = session.approvals().seat_epoch(caller);
                         prepared.clear_epoch = session.approvals().clear_epoch();
+                        prepared.scope_epoch =
+                            Self::prepared_scope_epoch(&session, caller, prepared);
                         return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
                     }
                     Err(error) => {
@@ -1026,7 +1036,12 @@ impl ProdVaultFacade {
                         field: field.clone(),
                     });
                 }
-                let coverage_ok = session.approvals().contains_all(&keys, &fact, generation);
+                let coverage_ok = session.approvals().contains_all(
+                    &keys,
+                    &fact,
+                    generation,
+                    prepared.scope_epoch,
+                );
                 if revision_changed || !coverage_ok {
                     guard.armed = false;
                     self.asks.settle(id, caller, VaultAskEnding::Approved);
@@ -1046,6 +1061,8 @@ impl ProdVaultFacade {
                             prepared.generation = session.approval_generation();
                             prepared.seat_epoch = session.approvals().seat_epoch(caller);
                             prepared.clear_epoch = session.approvals().clear_epoch();
+                            prepared.scope_epoch =
+                                Self::prepared_scope_epoch(&session, caller, prepared);
                             return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
                         }
                         Err(error) => {
@@ -1676,7 +1693,13 @@ impl ProdVaultFacade {
                 item.generation == generation
                     && Self::cache_keys(caller, item).is_some_and(|keys| {
                         Self::prepared_fact(item).is_some_and(|fact| {
-                            Self::cache_all_valid(session, &keys, &fact, item.generation)
+                            Self::cache_all_valid(
+                                session,
+                                &keys,
+                                &fact,
+                                item.generation,
+                                item.scope_epoch,
+                            )
                         })
                     })
             });
@@ -2328,6 +2351,7 @@ impl ProdVaultFacade {
             generation,
             seat_epoch: prepared.seat_epoch,
             clear_epoch: prepared.clear_epoch,
+            scope_epoch: prepared.scope_epoch,
             cache_keys,
             cache_fact: None,
         })
@@ -2425,16 +2449,43 @@ impl ProdVaultFacade {
         }
     }
 
-    /// True only when every key validates against `fact` at `generation`.
-    /// Callers check the unlocked and generation guard first; lookup is never
-    /// called otherwise.
+    /// True only when every key validates against `fact` at `generation`
+    /// while the shared scope's epoch still equals `scope_epoch`, in one
+    /// cache lock. Callers check the unlocked and generation guard first;
+    /// lookup is never called otherwise.
     fn cache_all_valid(
         session: &VaultSession,
         keys: &[CacheKey],
         fact: &ValidationFact,
         generation: u64,
+        scope_epoch: u64,
     ) -> bool {
-        keys.iter().all(|key| session.approvals().lookup(key, generation, fact))
+        session.approvals().all_valid_in_scope(keys, fact, generation, scope_epoch)
+    }
+
+    /// Whether a prepared read's captured scope epoch still equals the
+    /// current epoch of the scope its keys belong to. Writes have no cache
+    /// keys and are never scope-eligible.
+    fn prepared_scope_current(
+        session: &VaultSession,
+        caller: &SessionSlot,
+        prepared: &PreparedAction,
+    ) -> bool {
+        Self::cache_keys(caller, prepared)
+            .and_then(|keys| session.approvals().scope_epoch_for(&keys))
+            == Some(prepared.scope_epoch)
+    }
+
+    /// The current scope epoch of a prepared read's cache keys, re-read when
+    /// a partial-reveal card re-parks under the current session state.
+    fn prepared_scope_epoch(
+        session: &VaultSession,
+        caller: &SessionSlot,
+        prepared: &PreparedAction,
+    ) -> u64 {
+        Self::cache_keys(caller, prepared)
+            .and_then(|keys| session.approvals().scope_epoch_for(&keys))
+            .unwrap_or(prepared.scope_epoch)
     }
 
     /// For a get with fields: the requested fields that still need approval.
@@ -2505,6 +2556,10 @@ impl ProdVaultFacade {
         reveal: RevealSlot,
         attachment_budget: Option<(u64, u64)>,
     ) -> Result<PreparedAction, VaultToolError> {
+        let scope_epoch = match action_scope(&action) {
+            Some(scope) => session.approvals().scope_epoch(&scope),
+            None => 0,
+        };
         match action {
             VaultAction::Search { query, limit, detail } => {
                 let limit = limit.unwrap_or(20).clamp(1, 100);
@@ -2567,6 +2622,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::Search { query, limit, detail, items, sync },
                 })
@@ -2655,6 +2711,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::Get {
                         id,
@@ -2758,6 +2815,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::Create { input, kind },
                 })
@@ -2858,6 +2916,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::Update { id, patch, changed },
                 })
@@ -2891,6 +2950,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::Trash { id },
                 })
@@ -2924,6 +2984,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::Restore { id },
                 })
@@ -3010,6 +3071,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::Fill {
                         item_id,
@@ -3107,6 +3169,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::AttachmentGet {
                         item_id,
@@ -3219,6 +3282,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::AttachmentPut {
                         item_id,
@@ -3261,6 +3325,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::FolderList { folders, fingerprint },
                 })
@@ -3277,6 +3342,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::FolderCreate { name },
                 })
@@ -3295,6 +3361,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::FolderUpdate { id, name },
                 })
@@ -3338,6 +3405,7 @@ impl ProdVaultFacade {
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
                     clear_epoch: session.approvals().clear_epoch(),
+                    scope_epoch,
                     force_full_card: false,
                     state: PreparedState::FolderDelete { id, result_name },
                 })
@@ -4112,6 +4180,28 @@ impl Drop for SlotGuard {
     }
 }
 
+/// The cache scope a read action's keys belong to, or `None` for a write.
+/// Captured before the prepare's live fetch so a write landing during that
+/// fetch fences the read.
+fn action_scope(action: &VaultAction) -> Option<CacheScope> {
+    match action {
+        VaultAction::Search { .. } => Some(CacheScope::Search),
+        VaultAction::FolderList => Some(CacheScope::Folder),
+        VaultAction::Get { id, .. } => Some(CacheScope::Item(id.clone())),
+        VaultAction::Fill { item_id, .. } | VaultAction::AttachmentGet { item_id, .. } => {
+            Some(CacheScope::Item(item_id.clone()))
+        }
+        VaultAction::Create(_)
+        | VaultAction::Update { .. }
+        | VaultAction::Trash { .. }
+        | VaultAction::Restore { .. }
+        | VaultAction::AttachmentPut { .. }
+        | VaultAction::FolderCreate { .. }
+        | VaultAction::FolderUpdate { .. }
+        | VaultAction::FolderDelete { .. } => None,
+    }
+}
+
 /// One action prepared before its card parks: the session it was prepared
 /// against, the host it reached (when its prepare needed one), the tool, the
 /// draft its card draws, the generation it was prepared under, and the
@@ -4124,6 +4214,9 @@ struct PreparedAction {
     generation: u64,
     seat_epoch: u64,
     clear_epoch: u64,
+    /// The cache-scope invalidation epoch captured at prepare entry, before
+    /// any live fetch; 0 for writes.
+    scope_epoch: u64,
     force_full_card: bool,
     state: PreparedState,
 }
@@ -4602,6 +4695,9 @@ struct Approved {
     generation: u64,
     seat_epoch: u64,
     clear_epoch: u64,
+    /// The cache-scope invalidation epoch captured at prepare entry, before
+    /// any live fetch; 0 for writes.
+    scope_epoch: u64,
     cache_keys: Vec<CacheKey>,
     cache_fact: Option<ValidationFact>,
 }
@@ -4623,7 +4719,12 @@ impl Approved {
         }
         let still_valid = self.session.approvals().seat_epoch(&self.caller) == self.seat_epoch
             && self.cache_fact.as_ref().is_some_and(|fact| {
-                self.session.approvals().contains_all(&self.cache_keys, fact, self.generation)
+                self.session.approvals().contains_all(
+                    &self.cache_keys,
+                    fact,
+                    self.generation,
+                    self.scope_epoch,
+                )
             });
         if !still_valid {
             return Err(VaultToolError::Message(CACHED_INVALID.to_owned()));
@@ -4672,6 +4773,7 @@ impl Approved {
                     self.generation,
                     self.seat_epoch,
                     self.clear_epoch,
+                    self.scope_epoch,
                 );
             }
         }
@@ -5002,6 +5104,7 @@ impl ProdVaultFacade {
                 generation,
                 seat_epoch: item.seat_epoch,
                 clear_epoch: item.clear_epoch,
+                scope_epoch: item.scope_epoch,
                 cache_keys,
                 cache_fact,
             };
@@ -7822,6 +7925,7 @@ mod tests {
             generation: 0,
             seat_epoch: 0,
             clear_epoch: 0,
+            scope_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -7869,6 +7973,7 @@ mod tests {
             generation: 0,
             seat_epoch: 0,
             clear_epoch: 0,
+            scope_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -8790,6 +8895,7 @@ mod tests {
             generation: 0,
             seat_epoch: 0,
             clear_epoch: 0,
+            scope_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -14022,6 +14128,7 @@ mod tests {
             generation: 0,
             seat_epoch: 0,
             clear_epoch: 0,
+            scope_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -27418,7 +27525,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_approved_mixed_batch_caches_reads_never_caches_writes_and_audits_approve() {
+    async fn an_approved_mixed_batch_refuses_pre_write_read_seeds_and_audits_approve() {
         use crate::vault::crypto::sha256_hex;
 
         let keys = fixture_unlocked();
@@ -27539,12 +27646,14 @@ mod tests {
             .expect("the batch search audit line");
         assert_eq!(search_batch["decision"], "approve");
 
-        // The reads were cached from the live reads the batch ran, refreshed
-        // to the revision the get read; the write added nothing.
+        // The batch's write invalidated the reads' scopes after both were
+        // prepared, so neither reseeds at its captured scope epoch: the fence
+        // refuses a seed whose scope was invalidated, and the write added
+        // nothing.
         assert_eq!(
             session.approvals().snapshot_for_test().len(),
-            2,
-            "only the get and search entries are cached after the mixed batch",
+            0,
+            "the write's invalidation fences both prepared reads' seeds",
         );
         let generation = session.approval_generation();
         let rev2_fact = ValidationFact::Item(ItemRevision {
@@ -27552,14 +27661,14 @@ mod tests {
             deleted: false,
         });
         assert!(
-            session.approvals().lookup(
+            !session.approvals().lookup(
                 &CacheKey::Metadata { seat: caller.clone(), item_id: "item-1".to_owned() },
                 generation,
                 &rev2_fact,
             ),
-            "the get cached the refreshed revision it read",
+            "the get does not reseed even the refreshed revision under its pre-write epoch",
         );
-        assert!(has_cache_key(
+        assert!(!has_cache_key(
             &session,
             &CacheKey::Search {
                 seat: caller.clone(),
@@ -27690,22 +27799,25 @@ mod tests {
         assert_eq!(search["items"].as_array().expect("rows").len(), 1);
         assert_no_card_frames(&mut rx);
 
-        let notes = workspace.note_count();
-        let cached = cardless(facade.batch(
-            &caller,
-            vec![
-                VaultAction::Get { id: "item-1".to_owned(), fields: Vec::new() },
-                VaultAction::Get { id: "item-1".to_owned(), fields: Vec::new() },
-            ],
-        ))
-        .await
-        .expect("the two cached metadata gets run with no card");
-        assert_eq!(cached.results.len(), 2);
-        for row in &cached.results {
-            let value = row.result.as_ref().expect("the cached get runs");
-            assert_eq!(value["name"], "renamed-bank");
-        }
-        assert_eq!(workspace.note_count(), notes, "the cached batch notes nothing");
+        // The mixed batch's write invalidated the reads' scopes after they
+        // were prepared, so the batch seeded nothing; the same two gets
+        // re-park one fresh card rather than running cardless.
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.batch(
+                &c,
+                vec![
+                    VaultAction::Get { id: "item-1".to_owned(), fields: Vec::new() },
+                    VaultAction::Get { id: "item-1".to_owned(), fields: Vec::new() },
+                ],
+            )
+            .await
+        });
+        let next = parked_batch(&mut rx).await;
+        assert_eq!(next.actions.len(), 2, "the repeat parks one card for both gets");
+        decline(&workspace, &caller, next.id);
+        assert!(call.await.expect("finishes").is_err(), "the declined batch runs nothing");
         assert_no_card_frames(&mut rx);
         assert_eq!(paths.lock().len(), 8, "{:?}", paths.lock());
 
@@ -27719,7 +27831,7 @@ mod tests {
         let cached_rows: Vec<&serde_json::Value> =
             lines.iter().filter(|line| line["decision"] == "cached").collect();
         assert_eq!(approved.len(), 3, "{lines:?}");
-        assert_eq!(cached_rows.len(), 2, "{lines:?}");
+        assert_eq!(cached_rows.len(), 0, "{lines:?}");
         assert!(
             lines.iter().any(|line| line["tool"] == "vault__search"
                 && line["decision"] == "approve"
@@ -27939,6 +28051,690 @@ mod tests {
             !session.test_has_seat_approvals(&caller),
             "no batch row re-seeds after the seat was cleared during the run",
         );
+    }
+
+    #[tokio::test]
+    async fn a_carded_read_finishing_after_an_item_write_does_not_reseed_the_pre_write_fact() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+
+        // Carded get: the run's post-gate cipher read is paused while a write
+        // invalidates item-1, then released with the pre-write snapshot.
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text),
+                pause: Some((seen_tx, release_rx)),
+            },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.get(&c, "item-1", &["password".to_owned()]).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("the run's cipher read paused");
+        session.invalidate_item_write("item-1");
+        release_tx.send(()).expect("the paused cipher read is released");
+        call.await.expect("the call finishes").expect("the read succeeds");
+        assert!(
+            !session.test_has_item_approval(&caller, "item-1", None),
+            "the metadata approval is not reseeded with the pre-write fact",
+        );
+        assert!(
+            !session.test_has_item_approval(&caller, "item-1", Some("password")),
+            "the field approval is not reseeded with the pre-write fact",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&caller),
+            "the invalidation during the run fences every seed",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cached_fill_prepared_before_a_write_never_types_the_old_password() {
+        let keys = fixture_unlocked();
+        let old = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        )
+        .to_string();
+        let new = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-2",
+            "https://bank.example/login",
+            "hunter2-new",
+        )
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (seen_r2_tx, seen_r2_rx) = tokio::sync::oneshot::channel();
+        let (release_r2_tx, release_r2_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            // R1's carded prepare reads rev-1.
+            step("/api/ciphers/item-1", Reply::Json(old.clone())),
+            // R1's run read reads rev-1 before the write.
+            step("/api/ciphers/item-1", Reply::Json(old.clone())),
+            // R2's cached-fill prepare read starts before the write and is
+            // paused; it is answered the pre-write rev-1 after the write.
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(old),
+                pause: Some((seen_r2_tx, release_r2_rx)),
+            },
+            // R2's run after a fresh approval reads the post-write rev-2.
+            step("/api/ciphers/item-1", Reply::Json(new)),
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+
+        // R1: a carded fill prepared against rev-1, approved and in flight.
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let r1 = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::Fill);
+        let (seen_origin_rx, release_origin_tx) = workspace.pause_origin_after(0).await;
+        approve(&workspace, &caller, draft.id);
+        seen_origin_rx.await.expect("R1's run origin read paused");
+
+        // R2: a fill prepared while the cache held a rev-1 approval; its
+        // prepare read is paused across the write.
+        session.approvals().remember(
+            CacheKey::Fill {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+                origin: "https://bank.example".to_owned(),
+            },
+            ValidationFact::Item(ItemRevision {
+                revision_date: Some("rev-1".to_owned()),
+                deleted: false,
+            }),
+            session.approval_generation(),
+        );
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let mut r2 = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        seen_r2_rx.await.expect("R2's prepare read paused");
+
+        // The writer updates item-1 to rev-2 and invalidates the item while
+        // both calls are in flight.
+        session.invalidate_item_write("item-1");
+
+        // R1 finishes after the write.
+        release_origin_tx.send(()).expect("R1's origin read is released");
+        r1.await.expect("R1 finishes").expect("R1 succeeds");
+        let fills_before_r2 = workspace.fills.lock().len();
+        assert_eq!(fills_before_r2, 1, "only R1's approved fill typed");
+
+        // R2 finishes its prepare with the pre-write snapshot. It must not
+        // run on the pre-write approval: it asks for a fresh card and, once
+        // approved, types the post-write password.
+        release_r2_tx.send(()).expect("R2's read is released");
+        let fresh = tokio::select! {
+            draft = parked_draft(&mut rx) => draft,
+            result = &mut r2 => {
+                panic!(
+                    "a fill prepared before the write must re-ask, not run on the pre-write approval: {:?}",
+                    result.expect("R2 finishes"),
+                );
+            }
+        };
+        assert_eq!(
+            workspace.fills.lock().len(),
+            fills_before_r2,
+            "nothing is typed for R2 before the fresh card is approved",
+        );
+        approve(&workspace, &caller, fresh.id);
+        r2.await.expect("R2 finishes").expect("the fresh approval runs");
+        let fills = workspace.fills.lock();
+        assert_eq!(fills.len(), fills_before_r2 + 1);
+        assert_eq!(
+            fills.last().map(|(_, value, _)| value.as_str()),
+            Some("hunter2-new"),
+            "the fresh approval types the post-write password, never the old password",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prepare_fetch_spanning_an_item_write_does_not_seed_the_fact_it_read() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            // Prepare's live fetch is paused across the write and answered
+            // the pre-write snapshot.
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: Some((seen_tx, release_rx)),
+            },
+            // The run's post-gate fetch returns the same rev-1 snapshot.
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher_text), pause: None },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.get(&c, "item-1", &["password".to_owned()]).await });
+        seen_rx.await.expect("the prepare fetch paused");
+        session.invalidate_item_write("item-1");
+        release_tx.send(()).expect("the prepare fetch is released");
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the read succeeds");
+        assert!(
+            !session.test_has_seat_approvals(&caller),
+            "a prepare fetch that spanned the write seeds nothing",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cached_fill_reparks_when_a_lagging_seed_lands_after_a_write_during_prepare() {
+        let keys = fixture_unlocked();
+        let old = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        )
+        .to_string();
+        let new = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-2",
+            "https://bank.example/login",
+            "hunter2-new",
+        )
+        .to_string();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            // The cached fill's prepare fetch is paused across the write; the
+            // reply is the pre-write rev-1 snapshot.
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(old),
+                pause: Some((seen_tx, release_rx)),
+            },
+            // The run after a fresh card reads the post-write rev-2.
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(new), pause: None },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let fill_key = CacheKey::Fill {
+            seat: caller.clone(),
+            item_id: "item-1".to_owned(),
+            field: "password".to_owned(),
+            origin: "https://bank.example".to_owned(),
+        };
+        let fact = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-1".to_owned()),
+            deleted: false,
+        });
+        session.approvals().remember(fill_key.clone(), fact.clone(), session.approval_generation());
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let mut call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        seen_rx.await.expect("the prepare fetch paused");
+        session.invalidate_item_write("item-1");
+        // A lagging post-write read seeds the pre-write fact at the new epoch.
+        session.approvals().remember(fill_key, fact, session.approval_generation());
+        release_tx.send(()).expect("the prepare fetch is released");
+        let fresh = tokio::select! {
+            draft = parked_draft(&mut rx) => draft,
+            result = &mut call => {
+                panic!(
+                    "a cached fill whose scope epoch moved must re-park, not run or fail cached: {:?}",
+                    result.expect("finishes"),
+                );
+            }
+        };
+        assert_eq!(fresh.tool, VaultTool::Fill);
+        assert!(workspace.fills.lock().is_empty(), "nothing is typed before the fresh card");
+        approve(&workspace, &caller, fresh.id);
+        call.await.expect("finishes").expect("the fresh approval runs");
+        let fills = workspace.fills.lock();
+        assert_eq!(fills.len(), 1);
+        assert_eq!(fills[0].1, "hunter2-new", "the fresh approval types the post-write password");
+    }
+
+    #[tokio::test]
+    async fn a_cached_batch_reparks_when_an_item_write_lands_between_prepare_and_gate() {
+        let keys = fixture_unlocked();
+        let one = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2-one",
+        )
+        .to_string();
+        let two = encrypted_login(
+            &keys,
+            "item-2",
+            "mail",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2-two",
+        )
+        .to_string();
+        let one_new = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-2",
+            "https://bank.example/login",
+            "hunter2-one-new",
+        )
+        .to_string();
+        let two_new = encrypted_login(
+            &keys,
+            "item-2",
+            "mail",
+            "rev-2",
+            "https://bank.example/login",
+            "hunter2-two-new",
+        )
+        .to_string();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_recorded_steps(vec![
+            // Row 1's prepare fetch is paused across the write.
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(one),
+                pause: Some((seen_tx, release_rx)),
+            },
+            // Row 2's prepare fetch.
+            step("/api/ciphers/item-2", Reply::Json(two)),
+            // Row 1 and row 2's run fetches after the fresh card.
+            step("/api/ciphers/item-1", Reply::Json(one_new)),
+            step("/api/ciphers/item-2", Reply::Json(two_new)),
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let fact = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-1".to_owned()),
+            deleted: false,
+        });
+        let fill_key = |item: &str| CacheKey::Fill {
+            seat: caller.clone(),
+            item_id: item.to_owned(),
+            field: "password".to_owned(),
+            origin: "https://bank.example".to_owned(),
+        };
+        for item in ["item-1", "item-2"] {
+            session.approvals().remember(
+                fill_key(item),
+                fact.clone(),
+                session.approval_generation(),
+            );
+        }
+        let actions = vec![
+            VaultAction::Fill {
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+                target: None,
+            },
+            VaultAction::Fill {
+                item_id: "item-2".to_owned(),
+                field: "password".to_owned(),
+                target: None,
+            },
+        ];
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let mut call = tokio::spawn(async move { f.batch(&c, actions).await });
+        seen_rx.await.expect("the first prepare fetch paused");
+        session.invalidate_item_write("item-1");
+        session.approvals().remember(fill_key("item-1"), fact, session.approval_generation());
+        release_tx.send(()).expect("the first prepare fetch is released");
+        let draft = tokio::select! {
+            draft = parked_batch(&mut rx) => draft,
+            result = &mut call => {
+                panic!(
+                    "a cached batch with a stale row must park one card, not run cached: {:?}",
+                    result.expect("finishes"),
+                );
+            }
+        };
+        assert_eq!(draft.actions.len(), 2);
+        assert!(workspace.fills.lock().is_empty(), "nothing is typed before the fresh card");
+        approve(&workspace, &caller, draft.id);
+        let outcome = call.await.expect("finishes").expect("the fresh approval runs");
+        assert_eq!(outcome.results.len(), 2);
+        assert!(outcome.results.iter().all(|row| row.result.is_ok()), "{outcome:?}");
+        let fills = workspace.fills.lock();
+        let values: Vec<&str> = fills.iter().map(|(_, value, _)| value.as_str()).collect();
+        assert_eq!(values, ["hunter2-one-new", "hunter2-two-new"]);
+    }
+
+    #[tokio::test]
+    async fn a_cached_fill_reseeded_at_the_new_epoch_while_reading_the_origin_fails_cached_invalid()
+    {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let address = serve_recorded_steps(vec![Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(cipher_text),
+            pause: None,
+        }])
+        .await
+        .0;
+        let (workspace, facade, caller, dir, _rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let fill_key = CacheKey::Fill {
+            seat: caller.clone(),
+            item_id: "item-1".to_owned(),
+            field: "password".to_owned(),
+            origin: "https://bank.example".to_owned(),
+        };
+        let fact = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-1".to_owned()),
+            deleted: false,
+        });
+        session.approvals().remember(fill_key.clone(), fact.clone(), session.approval_generation());
+
+        // The cached fill passes its gate on the rev-1 approval and pauses
+        // in the run's origin read.
+        let (seen_rx, release_tx) = workspace.pause_origin_after(1).await;
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        seen_rx.await.expect("the cached fill reached its run origin read");
+        session.invalidate_item_write("item-1");
+        // A lagging seed at the new scope epoch recreates an entry at the
+        // same fact, so contains_all alone would pass.
+        session.approvals().remember(fill_key, fact, session.approval_generation());
+        release_tx.send(()).expect("the origin read is released");
+        let error = call.await.expect("finishes").expect_err("the stale approval is refused");
+        match &error {
+            VaultToolError::Message(message) => assert_eq!(message, CACHED_INVALID),
+            other => panic!("a moved scope epoch returns CACHED_INVALID: {other:?}"),
+        }
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "cached");
+        let result = lines[0]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:") && result.contains("no longer valid"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn a_carded_search_prepared_across_a_create_write_does_not_seed() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let sync = sync_json(None, Vec::new(), vec![cipher]);
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![Step {
+            path: "/api/sync",
+            reply: Reply::Json(sync),
+            pause: Some((seen_tx, release_rx)),
+        }])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.search(&c, "bank", None, false).await });
+        seen_rx.await.expect("the prepare sync paused");
+        session.invalidate_create_write();
+        release_tx.send(()).expect("the prepare sync is released");
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::Search);
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the search succeeds");
+        assert!(
+            !session.test_has_seat_approvals(&caller),
+            "a search prepared across a create write seeds nothing",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cached_search_reparks_when_a_create_write_lands_during_prepare() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let sync = sync_json(None, Vec::new(), vec![cipher]);
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_recorded_steps(vec![
+            // The first, carded search prepares from this sync and seeds.
+            step("/api/sync", Reply::Json(sync.clone())),
+            // The cached repeat's prepare sync is paused across the create
+            // write and answered the pre-write sync.
+            Step {
+                path: "/api/sync",
+                reply: Reply::Json(sync),
+                pause: Some((seen_tx, release_rx)),
+            },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_search(&workspace, &facade, &caller, &mut rx, "bank", None, false)
+            .await
+            .expect("the first search is approved and seeds");
+        let search_key = CacheKey::Search {
+            seat: caller.clone(),
+            query: "bank".to_owned(),
+            limit: 20,
+            detail: false,
+        };
+        let fact = session
+            .approvals()
+            .snapshot_for_test()
+            .into_iter()
+            .find_map(|(key, fact, _)| (key == search_key).then_some(fact))
+            .expect("the approved search seeded its key");
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let mut call = tokio::spawn(async move { f.search(&c, "bank", None, false).await });
+        seen_rx.await.expect("the cached prepare sync paused");
+        session.invalidate_create_write();
+        // A lagging seed at the new search epoch recreates the same fact.
+        session.approvals().remember(search_key, fact, session.approval_generation());
+        release_tx.send(()).expect("the prepare sync is released");
+        let fresh = tokio::select! {
+            draft = parked_draft(&mut rx) => draft,
+            result = &mut call => {
+                panic!(
+                    "a cached search whose scope epoch moved must re-park: {:?}",
+                    result.expect("finishes"),
+                );
+            }
+        };
+        assert_eq!(fresh.tool, VaultTool::Search);
+        approve(&workspace, &caller, fresh.id);
+        let result = call.await.expect("finishes").expect("the fresh approval runs");
+        assert_eq!(result["items"][0]["id"], "item-1");
+    }
+
+    #[tokio::test]
+    async fn a_carded_folder_list_whose_run_fetch_is_paused_across_a_folder_write_does_not_seed() {
+        use crate::vault::crypto::sha256_hex;
+
+        let keys = fixture_unlocked();
+        let sync = sync_json(Some("unlocked-key"), Vec::new(), Vec::new());
+        let folders = serde_json::json!({
+            "data": [folder_json(&keys, "folder-1", "Bank")],
+            "object": "list",
+            "continuationToken": null,
+        })
+        .to_string();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            Step { path: "/api/sync", reply: Reply::Json(sync), pause: None },
+            Step {
+                path: "/api/folders",
+                reply: Reply::Json(folders),
+                pause: Some((seen_tx, release_rx)),
+            },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.folder_list(&c).await });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::FolderList);
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("the run's folders fetch paused");
+        session.invalidate_folder_write();
+        release_tx.send(()).expect("the run's folders fetch is released");
+        call.await.expect("the call finishes").expect("the folder list succeeds");
+        assert!(
+            !session.test_has_seat_approvals(&caller),
+            "a folder list whose run fetch spanned a folder write seeds nothing",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cached_folder_list_reparks_when_a_folder_write_lands_during_prepare() {
+        use crate::vault::crypto::sha256_hex;
+
+        let keys = fixture_unlocked();
+        let sync = sync_json(Some("unlocked-key"), Vec::new(), Vec::new());
+        let folders = serde_json::json!({
+            "data": [folder_json(&keys, "folder-1", "Bank")],
+            "object": "list",
+            "continuationToken": null,
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            // The first, carded folder list: run sync then folders.
+            step("/api/sync", Reply::Json(sync.clone())),
+            step("/api/folders", Reply::Json(folders.clone())),
+            // The cached repeat's prepare fetch is paused across the folder
+            // write; answered the pre-write folders.
+            Step {
+                path: "/api/folders",
+                reply: Reply::Json(folders.clone()),
+                pause: Some((seen_tx, release_rx)),
+            },
+            // The fresh card's run after approval: sync then folders.
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/folders", Reply::Json(folders)),
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
+        let first = {
+            let f = Arc::clone(&facade);
+            let c = caller.clone();
+            let call = tokio::spawn(async move { f.folder_list(&c).await });
+            let draft = parked_draft(&mut rx).await;
+            approve(&workspace, &caller, draft.id);
+            call.await.expect("finishes").expect("the first folder list runs")
+        };
+        assert_eq!(first["folders"][0]["name"], "Bank");
+        let folder_key = CacheKey::FolderList { seat: caller.clone() };
+        let fact = session
+            .approvals()
+            .snapshot_for_test()
+            .into_iter()
+            .find_map(|(key, fact, _)| (key == folder_key).then_some(fact))
+            .expect("the approved folder list seeded its key");
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let mut call = tokio::spawn(async move { f.folder_list(&c).await });
+        seen_rx.await.expect("the cached prepare fetch paused");
+        session.invalidate_folder_write();
+        // A lagging seed at the new folder epoch recreates the same fact.
+        session.approvals().remember(folder_key, fact, session.approval_generation());
+        release_tx.send(()).expect("the prepare fetch is released");
+        let fresh = tokio::select! {
+            draft = parked_draft(&mut rx) => draft,
+            result = &mut call => {
+                panic!(
+                    "a cached folder list whose scope epoch moved must re-park: {:?}",
+                    result.expect("finishes"),
+                );
+            }
+        };
+        assert_eq!(fresh.tool, VaultTool::FolderList);
+        approve(&workspace, &caller, fresh.id);
+        let result = call.await.expect("finishes").expect("the fresh approval runs");
+        assert_eq!(result["folders"][0]["name"], "Bank");
     }
 
     #[tokio::test]
