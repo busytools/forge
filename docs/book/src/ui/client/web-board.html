@@ -237,6 +237,11 @@
 .w-line .w-why {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* A blocked wait wraps rather than clipping: the clearing seat sits at the
+   end of the words, so the row grows instead. */
+.w-stack .w-line .w-why {
+  white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip;
+}
 .w-line .w-who {
   display: inline-flex; align-items: baseline; gap: 4px;
   min-width: 0; white-space: nowrap;
@@ -362,6 +367,12 @@
   .dr-fields dd .dim { color: var(--dim); }
   .dr-fields a { color: var(--blue); text-decoration: none; }
   .dr-head.tree { border-left: 2px solid rgba(97,160,224,.35); }
+  /* a face drawn in flow rather than as the fixed overlay above */
+  .dr.dr-inline {
+    position: static; inset: auto; width: min(520px, 100%);
+    border: 1px solid var(--line); border-radius: var(--r);
+    box-shadow: 0 18px 40px rgba(0,0,0,.35);
+  }
   /* a parent's own tasks: each row a door onto its card */
   .dr-kids { display: flex; flex-direction: column; gap: 4px; }
   .dr-kid {
@@ -369,8 +380,13 @@
     background: var(--s2); border: 0; border-radius: 8px; padding: 8px 10px;
     color: var(--text); font: inherit; font-family: var(--mono); font-size: 12.5px; cursor: pointer;
   }
+  .dr-kid:hover { background: var(--s3); }
+  .dr-kid:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
   .dr-kid .l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dr-kid .who { color: var(--dim); font-size: 11.5px; white-space: nowrap; }
   .dr-kid .go { color: var(--dim); }
+  .dr-kid.dr-kid-plain { cursor: default; }
+  .dr-kid.dr-kid-plain:hover { background: var(--s2); }
   .dr h3 {
     margin: 20px 0 8px; font-size: 11px; letter-spacing: .09em;
     text-transform: uppercase; color: var(--dim); font-weight: 500;
@@ -381,6 +397,7 @@
   }
   .dr-ask .q { color: var(--text); font-size: 13px; }
   .dr-ask .from { color: var(--dim); font-family: var(--mono); font-size: 11px; margin-top: 3px; }
+  .dr-asks { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
   .dr-ask .answer { display: flex; gap: 8px; margin-top: 10px; }
   .dr-ask input {
     flex: 1; min-width: 0; background: var(--s2); color: var(--text);
@@ -620,16 +637,20 @@
     </section>
 
     <section aria-labelledby="d-blocked">
-      <h2 class="w-h" id="d-blocked">BLOCKED <span class="w-n">2</span></h2>
-      <ul class="w-list w-lines">
+      <h2 class="w-h" id="d-blocked">BLOCKED <span class="w-n">3</span></h2>
+      <ul class="w-list w-lines w-stack">
         <li class="w-line">
-          <button class="w-link t">the additive wire shape</button>
-          <span class="w-why">waiting on the orchestrator</span>
-          <span class="age-r">5h</span></li>
+          <button class="w-link t">wire the multi-blocker wait</button>
+          <span class="w-why">waiting on the board read (fleet), the store split (steward), the policy note (orchestrator)</span>
+          <span class="age-r">3h</span></li>
         <li class="w-line">
           <button class="w-link t">seed the look's data</button>
           <span class="w-why">waiting on the window store (steward)</span>
           <span class="age-r">3h</span></li>
+        <li class="w-line">
+          <button class="w-link t">drop the old socket fold</button>
+          <span class="w-why">waiting on t-9f2a</span>
+          <span class="age-r">1h</span></li>
       </ul>
     </section>
 
@@ -915,43 +936,41 @@
         <div class="b-row1">
           <span class="b-mark b-wait"></span>
           <span class="b-sub">
-            <span class="b-line">the fleet row: every cell from the server's own read</span>
+            <span class="b-line">wire the multi-blocker wait</span>
           </span>
         </div>
         <div class="b-meta">
-          <span class="b-owner"><span class="b-ava">F</span>fleet</span>
+          <span class="b-owner"><span class="b-ava">W</span>wire-cut</span>
           <span class="b-chips">
-            <span class="b-chip warn">waiting on you</span>
+            <span class="b-chip warn">on 3 rows</span>
             <span class="b-chip bad">waiting 3h</span>
+            <span class="b-chip blue" title="2 rows wait on this one">blocks 2</span>
           </span>
         </div>
         <div class="b-last">
-          <span class="b-prog">
-            <span class="b-time">worked 1d 2h / 1d</span>
-            <span class="b-bar"><span class="b-fill" style="width:100%"></span></span>
-          </span>
-          <span class="b-wrote">wrote 22m ago</span>
-          <span class="b-acts"><button class="b-pick">fleet &#9662;</button></span>
+          <span class="b-prog"><span class="b-time">worked 35m / 2h</span></span>
+          <span class="b-wrote">wrote 12m ago</span>
+          <span class="b-acts"><button class="b-pick">wire-cut &#9662;</button></span>
         </div>
       </article>
       <article class="b-card">
         <div class="b-row1">
           <span class="b-mark b-wait"></span>
           <span class="b-sub">
-            <span class="b-line">the additive wire shape</span>
+            <span class="b-line">seed the look's data</span>
           </span>
         </div>
         <div class="b-meta">
-          <span class="b-owner"><span class="b-ava">V</span>vault-secrets</span>
+          <span class="b-owner"><span class="b-ava">S</span>steward</span>
           <span class="b-chips">
-            <span class="b-chip warn">waiting on the orchestrator</span>
-            <span class="b-chip bad">waiting 5h</span>
+            <span class="b-chip warn">on t-window-store</span>
+            <span class="b-chip bad">waiting 3h</span>
           </span>
         </div>
         <div class="b-last">
-          <span class="b-prog"><span class="b-time">worked 12m</span></span>
-          <span class="b-wrote">wrote 1h ago</span>
-          <span class="b-acts"><button class="b-pick">vault-secrets &#9662;</button></span>
+          <span class="b-prog"><span class="b-time">worked 20m</span></span>
+          <span class="b-wrote">wrote 3m ago</span>
+          <span class="b-acts"><button class="b-pick">steward &#9662;</button></span>
         </div>
       </article>
     </section>
@@ -1085,6 +1104,75 @@
       </div>
     </div>
   </div>
+
+  <div class="face-cap">the row page of a multi-blocker wait: its blocker doors and the derived Blocks list</div>
+
+  <div class="dr dr-inline" role="dialog" aria-label="a multi-blocker task">
+    <div class="dr-head">
+      <span class="dr-state warn">waiting</span>
+      <div class="dr-title">
+        <div class="t">wire the multi-blocker wait</div>
+      </div>
+      <button class="dr-x" aria-label="close">&#10005;</button>
+    </div>
+    <div class="dr-body">
+      <dl class="dr-fields">
+        <dt>state</dt><dd>waiting</dd>
+        <dt>owner</dt><dd>wire-cut</dd>
+        <dt>estimate</dt><dd>2h</dd>
+        <dt>worked</dt><dd>35m <span class="dim">of 2h</span></dd>
+        <dt>created</dt><dd>09:12</dd>
+        <dt>updated</dt><dd>09:47 <span class="dim">12m ago</span></dd>
+        <dt>links</dt><dd><a href="#">#3482</a></dd>
+      </dl>
+      <h3>What it waits on</h3>
+      <div class="dr-ask">
+        <div class="q">Waiting on 3 tasks.</div>
+        <div class="from">all three must end before this row is released</div>
+        <div class="dr-asks">
+          <button class="dr-kid" aria-label="jump to the board read">
+            <span class="l">In progress &middot; the board read</span>
+            <span class="who">fleet</span>
+            <span class="go" aria-hidden="true">&rarr;</span>
+          </button>
+          <button class="dr-kid" aria-label="jump to the store split">
+            <span class="l">Backlog &middot; the store split</span>
+            <span class="who">steward</span>
+            <span class="go" aria-hidden="true">&rarr;</span>
+          </button>
+          <button class="dr-kid" aria-label="jump to the policy note">
+            <span class="l">Waiting &middot; the policy note</span>
+            <span class="who">orchestrator</span>
+            <span class="go" aria-hidden="true">&rarr;</span>
+          </button>
+        </div>
+      </div>
+      <h3>Blocks</h3>
+      <div class="dr-kids">
+        <button class="dr-kid" aria-label="jump to publish the board snapshot">
+          <span class="l">Waiting &middot; publish the board snapshot</span>
+          <span class="who">steward</span>
+          <span class="go" aria-hidden="true">&rarr;</span>
+        </button>
+        <button class="dr-kid" aria-label="jump to trim the wait schema">
+          <span class="l">Waiting &middot; trim the wait schema</span>
+          <span class="who">docs-cut</span>
+          <span class="go" aria-hidden="true">&rarr;</span>
+        </button>
+      </div>
+      <h3>History</h3>
+      <div class="dr-hist">
+        <div class="h"><span class="w">09:12</span><span class="what">created by <b>wire-cut</b></span></div>
+        <div class="h"><span class="w">09:15</span><span class="what">moved to <b>waiting</b> by wire-cut</span></div>
+      </div>
+    </div>
+  </div>
+  <p class="note">
+    the multi-blocker wait names every blocker as a door; a single blocker draws the same
+    list with one door and no note, and a blocker the board does not carry draws its id
+    as plain text. Blocks lists the live rows waiting directly on this row and is drawn
+    only when it has any.
+  </p>
 
   <p class="note">
     one project only: nothing of any other project appears here. a drag moves a card
