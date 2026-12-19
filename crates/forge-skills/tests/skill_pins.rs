@@ -2222,6 +2222,52 @@ fn office_scripts_keep_their_reviewed_hardening() {
     );
 }
 
+/// **`add_slide.py` resolves the presentation's prefixes instead of
+/// matching literal `p:` tags.** A deck binding presentationml as the
+/// default namespace is valid, so the script parses presentation.xml
+/// through `defusedxml.ElementTree` and builds its text anchors from the
+/// prefixes the document declares, refusing malformed or namespace-less
+/// files before any write. The literal `p:` match patterns must not come
+/// back, and none of this adds an lxml dependency.
+#[test]
+fn add_slide_parses_presentation_by_namespace() {
+    let add_slide =
+        skill_file("forge-pptx", "scripts/add_slide.py").expect("forge-pptx ships add_slide.py");
+    for needle in [
+        "PRESENTATION_NS",
+        "RELATIONSHIP_NS",
+        "events=(\"start-ns\",)",
+        "if prefix else local",
+        "{{{PRESENTATION_NS}}}sldIdLst",
+        "presentation.xml has no readable sldIdLst, so the ",
+        "this is a parse failure, not an empty deck",
+        "presentation.xml is unreadable (",
+        "presentation.xml does not bind the presentationml and relationships namespaces",
+        "presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)",
+        " is not listed in <p:sldIdLst>",
+        "refusing to add a duplicate",
+        "unclosed <p:sldId> for",
+        "is still registered in",
+        "run clean.py first",
+    ] {
+        assert!(add_slide.contains(needle), "forge-pptx/scripts/add_slide.py drops '{needle}'");
+    }
+    for raw in [
+        "</p:sldIdLst>",
+        "</p:sldMasterIdLst>",
+        "</p:sldId>",
+        r"<p:sldId\b",
+        r"<p:sldId[",
+        r"<p:sldIdLst\s*/>",
+    ] {
+        assert!(
+            !add_slide.contains(raw),
+            "forge-pptx/scripts/add_slide.py matches the raw p: tag '{raw}'"
+        );
+    }
+    assert!(!add_slide.contains("lxml"), "forge-pptx/scripts/add_slide.py adds an lxml dependency");
+}
+
 /// **The D3 cross-links name the motion, UI-quality and research neighbours
 /// beside the skills that own the work.**
 #[test]

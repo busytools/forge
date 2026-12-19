@@ -26,6 +26,7 @@ A duplicated slide still holds the source's content: edit ppt/slides/slideN.xml
 """
 
 import argparse
+import io
 import posixpath
 import re
 import shutil
@@ -36,6 +37,7 @@ import zipfile
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+import defusedxml.ElementTree as ET
 import defusedxml.minidom
 from defusedxml.common import DefusedXmlException
 
@@ -74,6 +76,10 @@ RELATIONSHIP_RE = re.compile(r"<Relationship\b[^>]*?(?:/>|>.*?</Relationship\s*>
 
 SLIDE_ID_MIN = 256
 SLIDE_ID_MAX = 2147483647
+
+PRESENTATION_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+RELATIONSHIP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+RELATIONSHIP_ID_ATTR = f"{{{RELATIONSHIP_NS}}}id"
 
 
 def _die(msg: str) -> NoReturn:
@@ -190,16 +196,68 @@ def _with_own_tags_part(unpacked_dir: Path, relationship: str, slide_part: str) 
     return relationship.replace(target.group(0), f'Target="{relative}"')
 
 
+def _qualify(prefix: str, local: str) -> str:
+    return f"{prefix}:{local}" if prefix else local
+
+
+def _parse_presentation(xml: str):
+    try:
+        return ET.fromstring(xml)
+    except (ET.ParseError, DefusedXmlException, ValueError) as e:
+        _die(
+            f"presentation.xml is unreadable ({e}); refusing to add a slide - "
+            "this is a parse failure, not an empty deck"
+        )
+
+
+def _presentation_prefixes(xml: str) -> tuple[str, str]:
+    found: dict[str, str] = {}
+    for _event, (prefix, uri) in ET.iterparse(io.StringIO(xml), events=("start-ns",)):
+        if uri in (PRESENTATION_NS, RELATIONSHIP_NS):
+            found.setdefault(uri, prefix)
+    if PRESENTATION_NS not in found or RELATIONSHIP_NS not in found:
+        _die("presentation.xml does not bind the presentationml and relationships namespaces")
+    return found[PRESENTATION_NS], found[RELATIONSHIP_NS]
+
+
+def _sld_id_lst(root):
+    return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")
+
+
+def _listed_slide_rids(root) -> list[str] | None:
+    sld_id_lst = _sld_id_lst(root)
+    if sld_id_lst is None:
+        return None
+    return [
+        rid
+        for sld_id in sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId")
+        if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))
+    ]
+
+
 def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> str | None:
     pres_path = unpacked_dir / "ppt" / "presentation.xml"
     if not pres_path.exists():
         _die(f"{pres_path} not found - is this an unpacked PPTX?")
     xml = pres_path.read_text(encoding="utf-8")
+    root = _parse_presentation(xml)
 
+    slides_dir = unpacked_dir / "ppt" / "slides"
+    on_disk = sorted(slides_dir.glob("slide*.xml")) if slides_dir.is_dir() else []
+    if on_disk and _listed_slide_rids(root) is None:
+        _die(
+            "presentation.xml has no readable sldIdLst, so the "
+            f"{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing "
+            "to add a slide - this is a parse failure, not an empty deck."
+        )
+
+    pres_prefix, _rel_prefix = _presentation_prefixes(xml)
+    sld_id_lst_tag = _qualify(pres_prefix, "sldIdLst")
+    sld_master_id_lst_tag = _qualify(pres_prefix, "sldMasterIdLst")
     has_slot = (
-        "</p:sldIdLst>" in xml
-        or re.search(r"<p:sldIdLst\s*/>", xml)
-        or "</p:sldMasterIdLst>" in xml
+        f"</{sld_id_lst_tag}>" in xml
+        or re.search(rf"<{re.escape(sld_id_lst_tag)}\s*/>", xml)
+        or f"</{sld_master_id_lst_tag}>" in xml
     )
     if not has_slot:
         _die("presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)")
@@ -222,7 +280,7 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
     if not after:
         return None
     after_rid = _rid_for_slide(unpacked_dir, after)
-    if not re.search(rf'<p:sldId\b[^>]*r:id="{re.escape(after_rid)}"[^>]*>', xml):
+    if after_rid not in (_listed_slide_rids(root) or []):
         _die(f"{after} ({after_rid}) is not listed in <p:sldIdLst>")
     return after_rid
 
@@ -317,8 +375,10 @@ def _add_to_presentation_rels(unpacked_dir: Path, dest: str) -> str:
         return existing
 
     pres_xml = (unpacked_dir / "ppt" / "presentation.xml").read_text(encoding="utf-8")
+    _pres_prefix, rel_prefix = _presentation_prefixes(pres_xml)
+    rel_id_attr = _qualify(rel_prefix, "id")
     used = {int(n) for n in re.findall(r'\bId="rId(\d+)"', pres_rels)}
-    used |= {int(n) for n in re.findall(r'\br:id="rId(\d+)"', pres_xml)}
+    used |= {int(n) for n in re.findall(rf'\b{re.escape(rel_id_attr)}="rId(\d+)"', pres_xml)}
     rid = f"rId{max(used) + 1 if used else 1}"
 
     new_rel = f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/{dest}"/>'
@@ -340,7 +400,14 @@ def _find_slide_relationship(pres_rels: str, slide_name: str) -> str | None:
 
 def _get_next_slide_id(unpacked_dir: Path) -> int:
     pres_content = (unpacked_dir / "ppt" / "presentation.xml").read_text(encoding="utf-8")
-    used = {int(m) for m in re.findall(r'<p:sldId[^>]*\bid="(\d+)"', pres_content)}
+    root = _parse_presentation(pres_content)
+    sld_id_lst = _sld_id_lst(root)
+    used = set()
+    if sld_id_lst is not None:
+        for sld_id in sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId"):
+            value = sld_id.get("id", "")
+            if re.fullmatch(r"\d+", value):
+                used.add(int(value))
 
     candidate = max((i for i in used if i >= SLIDE_ID_MIN), default=SLIDE_ID_MIN - 1) + 1
     if candidate <= SLIDE_ID_MAX and candidate not in used:
@@ -356,39 +423,55 @@ def _insert_into_sld_id_lst(
 ) -> tuple[int, int]:
     pres_path = unpacked_dir / "ppt" / "presentation.xml"
     xml = pres_path.read_text(encoding="utf-8")
-    entry = f'<p:sldId id="{slide_id}" r:id="{rid}"/>'
+    pres_prefix, rel_prefix = _presentation_prefixes(xml)
+    sld_id_lst_tag = _qualify(pres_prefix, "sldIdLst")
+    sld_master_id_lst_tag = _qualify(pres_prefix, "sldMasterIdLst")
+    sld_id_tag = _qualify(pres_prefix, "sldId")
+    rel_id_attr = _qualify(rel_prefix, "id")
+    entry = f'<{sld_id_tag} id="{slide_id}" {rel_id_attr}="{rid}"/>'
 
-    if f'r:id="{rid}"' in xml:
+    if f'{rel_id_attr}="{rid}"' in xml:
         _die(f"presentation.xml already references {rid}; refusing to add a duplicate")
 
     if after_rid:
-        open_tag = re.search(rf'<p:sldId\b[^>]*r:id="{re.escape(after_rid)}"[^>]*>', xml)
+        open_tag = re.search(
+            rf'<{re.escape(sld_id_tag)}\b[^>]*{re.escape(rel_id_attr)}="{re.escape(after_rid)}"[^>]*>',
+            xml,
+        )
         if not open_tag:
             _die(f"{after_rid} is not listed in <p:sldIdLst>")
         end = open_tag.end()
         if not open_tag.group(0).endswith("/>"):
-            close = xml.find("</p:sldId>", end)
+            close = xml.find(f"</{sld_id_tag}>", end)
             if close == -1:
                 _die(f"unclosed <p:sldId> for {after_rid} in presentation.xml")
-            end = close + len("</p:sldId>")
+            end = close + len(f"</{sld_id_tag}>")
         xml = xml[:end] + entry + xml[end:]
-    elif "</p:sldIdLst>" in xml:
-        xml = xml.replace("</p:sldIdLst>", f"{entry}</p:sldIdLst>", 1)
-    elif re.search(r"<p:sldIdLst\s*/>", xml):
-        xml = re.sub(r"<p:sldIdLst\s*/>", f"<p:sldIdLst>{entry}</p:sldIdLst>", xml, count=1)
-    elif "</p:sldMasterIdLst>" in xml:
+    elif f"</{sld_id_lst_tag}>" in xml:
+        xml = xml.replace(f"</{sld_id_lst_tag}>", f"{entry}</{sld_id_lst_tag}>", 1)
+    elif re.search(rf"<{re.escape(sld_id_lst_tag)}\s*/>", xml):
+        xml = re.sub(
+            rf"<{re.escape(sld_id_lst_tag)}\s*/>",
+            f"<{sld_id_lst_tag}>{entry}</{sld_id_lst_tag}>",
+            xml,
+            count=1,
+        )
+    elif f"</{sld_master_id_lst_tag}>" in xml:
         xml = xml.replace(
-            "</p:sldMasterIdLst>", f"</p:sldMasterIdLst><p:sldIdLst>{entry}</p:sldIdLst>", 1
+            f"</{sld_master_id_lst_tag}>",
+            f"</{sld_master_id_lst_tag}><{sld_id_lst_tag}>{entry}</{sld_id_lst_tag}>",
+            1,
         )
     else:
         _die("presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)")
 
     pres_path.write_text(xml, encoding="utf-8")
 
-    lst = re.search(r"<p:sldIdLst>(.*)</p:sldIdLst>", xml, re.DOTALL)
-    entries = re.findall(r"<p:sldId\b[^>]*>", lst.group(1)) if lst else []
+    updated = _parse_presentation(xml)
+    updated_lst = _sld_id_lst(updated)
+    entries = updated_lst.findall(f"{{{PRESENTATION_NS}}}sldId") if updated_lst is not None else []
     position = next(
-        (i for i, e in enumerate(entries, 1) if f'r:id="{rid}"' in e), len(entries)
+        (i for i, e in enumerate(entries, 1) if e.get(RELATIONSHIP_ID_ATTR) == rid), len(entries)
     )
     return position, len(entries)
 
