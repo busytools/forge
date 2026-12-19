@@ -1054,7 +1054,7 @@ mod tests {
         let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
         workspace.test_install_vault_session(Arc::clone(&session));
         session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        let (restart, _calls) = recorder(Ok(Some("session-healed".to_owned())));
+        let (restart, calls) = recorder(Ok(Some("session-healed".to_owned())));
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
@@ -1064,6 +1064,11 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
 
+        assert_eq!(
+            calls.lock().expect("recorder").as_slice(),
+            std::slice::from_ref(&slot),
+            "the scheduled heal attempt ran on the dead seat",
+        );
         assert!(session.test_has_seat_approvals(&slot), "a healed seat keeps its cached approvals");
         assert!(
             session.test_has_item_approval(&slot, "item-1", Some("password")),

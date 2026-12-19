@@ -7845,6 +7845,54 @@ provider = "anthropic"
         );
     }
 
+    /// **A fresh spawn refused at admission leaves the seat's cached vault
+    /// approvals intact.** The refusal happens before any occupant registers,
+    /// so an earlier occupant's approvals survive the refused attempt.
+    #[tokio::test]
+    async fn a_spawn_refused_at_the_cap_leaves_the_seats_cached_approvals() {
+        let (workspace, _config_dir) = stub_with_project_cap(1);
+        let project = seeded_project(&workspace);
+        workspace.insert_live_thread(&project, fake_thread_entry("w1", "w1"));
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::thread("Default", "forge", "w2");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&seat), "precondition: the seat is cached");
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle_spawn_thread(
+            &workspace,
+            project,
+            ThreadSpawnArgs {
+                label: "w2".to_owned(),
+                charter: "charter".to_owned(),
+                kick: None,
+                resume_kick: None,
+                interactive: false,
+                mcp_families: None,
+                cwd: None,
+                engine: None,
+            },
+            SessionSlot::from_str_for_test("orchestrator"),
+            None,
+            false,
+            tx,
+        );
+        let err = rx.await.expect("reply").expect_err("the at-cap fresh spawn is refused");
+        assert!(err.contains("thread limit reached"), "names the refusal: {err}");
+        assert!(
+            session.test_has_seat_approvals(&seat),
+            "a spawn refused before admission leaves the seat's cached approvals alone",
+        );
+        assert!(
+            session.test_has_item_approval(&seat, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+    }
+
     /// The cap is PER PROJECT: the gate counts only the spawning
     /// project's live threads, against that project's own
     /// `max_threads` override, else the default of
