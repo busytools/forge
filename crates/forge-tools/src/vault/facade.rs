@@ -776,6 +776,7 @@ impl ProdVaultFacade {
                 decision: Decision::Cached,
                 generation: prepared.generation,
                 seat_epoch: prepared.seat_epoch,
+                clear_epoch: prepared.clear_epoch,
                 cache_keys,
                 cache_fact: Some(fact),
             };
@@ -927,6 +928,7 @@ impl ProdVaultFacade {
                     Ok(()) => {
                         prepared.generation = session.approval_generation();
                         prepared.seat_epoch = session.approvals().seat_epoch(caller);
+                        prepared.clear_epoch = session.approvals().clear_epoch();
                         return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
                     }
                     Err(error) => {
@@ -1003,6 +1005,7 @@ impl ProdVaultFacade {
                         Ok(()) => {
                             prepared.generation = session.approval_generation();
                             prepared.seat_epoch = session.approvals().seat_epoch(caller);
+                            prepared.clear_epoch = session.approvals().clear_epoch();
                             return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
                         }
                         Err(error) => {
@@ -2282,6 +2285,7 @@ impl ProdVaultFacade {
             decision: Decision::Approve,
             generation,
             seat_epoch: prepared.seat_epoch,
+            clear_epoch: prepared.clear_epoch,
             cache_keys,
             cache_fact: None,
         })
@@ -2498,6 +2502,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::Search { query, limit, detail, items, sync },
                 })
@@ -2559,6 +2564,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::Get {
                         id,
@@ -2661,6 +2667,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::Create { input, kind },
                 })
@@ -2760,6 +2767,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::Update { id, patch, changed },
                 })
@@ -2792,6 +2800,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::Trash { id },
                 })
@@ -2824,6 +2833,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::Restore { id },
                 })
@@ -2887,6 +2897,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::Fill {
                         item_id,
@@ -2960,6 +2971,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::AttachmentGet {
                         item_id,
@@ -3071,6 +3083,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::AttachmentPut {
                         item_id,
@@ -3098,6 +3111,7 @@ impl ProdVaultFacade {
                     draft: VaultDraft::new(VaultTool::FolderList, "list folders"),
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::FolderList { folders, fingerprint },
                 })
@@ -3113,6 +3127,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::FolderCreate { name },
                 })
@@ -3130,6 +3145,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::FolderUpdate { id, name },
                 })
@@ -3172,6 +3188,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    clear_epoch: session.approvals().clear_epoch(),
                     force_full_card: false,
                     state: PreparedState::FolderDelete { id, result_name },
                 })
@@ -3909,6 +3926,7 @@ struct PreparedAction {
     draft: VaultDraft,
     generation: u64,
     seat_epoch: u64,
+    clear_epoch: u64,
     force_full_card: bool,
     state: PreparedState,
 }
@@ -4355,6 +4373,7 @@ struct Approved {
     decision: Decision,
     generation: u64,
     seat_epoch: u64,
+    clear_epoch: u64,
     cache_keys: Vec<CacheKey>,
     cache_fact: Option<ValidationFact>,
 }
@@ -4421,6 +4440,7 @@ impl Approved {
                     fact.clone(),
                     self.generation,
                     self.seat_epoch,
+                    self.clear_epoch,
                 );
             }
         }
@@ -4750,6 +4770,7 @@ impl ProdVaultFacade {
                 decision: approval.decision,
                 generation,
                 seat_epoch: item.seat_epoch,
+                clear_epoch: item.clear_epoch,
                 cache_keys,
                 cache_fact,
             };
@@ -7546,6 +7567,7 @@ mod tests {
             decision: Decision::Approve,
             generation: 0,
             seat_epoch: 0,
+            clear_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -7592,6 +7614,7 @@ mod tests {
             decision: Decision::Approve,
             generation: 0,
             seat_epoch: 0,
+            clear_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -8512,6 +8535,7 @@ mod tests {
             decision: Decision::Approve,
             generation: 0,
             seat_epoch: 0,
+            clear_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -13743,6 +13767,7 @@ mod tests {
             decision: Decision::Approve,
             generation: 0,
             seat_epoch: 0,
+            clear_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
