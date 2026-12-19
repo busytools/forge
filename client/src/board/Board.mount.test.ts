@@ -2064,10 +2064,9 @@ describe("the row's own page", () => {
     await vi.waitFor(() => {
       expect(document.querySelector('.dr'), 'the press did not close the row page').toBeNull();
       const tab = document.querySelector<HTMLElement>('.w-tab[aria-selected="true"]');
-      expect(
-        tab?.textContent?.trim(),
-        'the board did not switch to its full face',
-      ).toBe('full board');
+      expect(tab?.textContent?.trim(), 'the board did not switch to its full face').toBe(
+        'full board',
+      );
       expect(document.activeElement, 'a missed jump left focus on the page body').toBe(tab);
     });
   });

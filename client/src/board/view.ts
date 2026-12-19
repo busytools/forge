@@ -688,9 +688,8 @@ export function boardView(
         // Counted from the rows themselves, NOT from the rollup: the rollup's
         // first number counts completed children, and a failed or canceled
         // child is one the close no longer waits for.
-        open: (byParent.get(entry.task.id) ?? []).filter(
-          (child) => !terminal(child.task.status),
-        ).length,
+        open: (byParent.get(entry.task.id) ?? []).filter((child) => !terminal(child.task.status))
+          .length,
         rollup: entry.rollup === null ? null : `${entry.rollup[0]}/${entry.rollup[1]}`,
       };
     });
