@@ -4,7 +4,16 @@ import { boardWire, homeWire } from '../dev/fixture.data';
 import type { BoardWire } from '../wire/board';
 import type { BoardRow, HomeWire, Marks, Task, TaskStatus, TaskLinkWire } from '../wire/home';
 import { agedRow } from './clock';
-import { applyMoves, boardView, blockerNote, fmtSecs, landed, waitAsk, waitSentence } from './view';
+import {
+  applyMoves,
+  boardView,
+  blockerNote,
+  fmtSecs,
+  landed,
+  rowDoors,
+  waitAsk,
+  waitSentence,
+} from './view';
 import { windowView } from './window';
 
 function task(id: string, subject: string, status: TaskStatus, over: Partial<Task> = {}): Task {
@@ -523,6 +532,25 @@ describe("one project's board", () => {
       { id: 'gone', label: 'gone', who: null, opens: false },
     ]);
     expect(card('b2')?.blocks).toEqual([]);
+  });
+
+  it('resolves row doors only by exact id against the drawn lanes', () => {
+    const fleet = { org: 'TestOrg', project: 'proj', label: 'fleet' };
+    const rows = [
+      row(task('b1', 'the board read', 'in_progress', { owner: fleet })),
+      row(task('b10', 'a longer id', 'pending')),
+      row(task('c1', 'an ended row', 'completed')),
+      row(task('w1', 'wire the multi-blocker wait', 'waiting')),
+    ];
+    expect(rowDoors(['b1', 'b', 'b10', 'c1', 'ghost'], rows)).toEqual([
+      { id: 'b1', label: 'In progress \u{b7} the board read', who: 'fleet', opens: true },
+      { id: 'b', label: 'b', who: null, opens: false },
+      { id: 'b10', label: 'Backlog \u{b7} a longer id', who: null, opens: true },
+      { id: 'c1', label: 'c1', who: null, opens: false },
+      { id: 'ghost', label: 'ghost', who: null, opens: false },
+    ]);
+    expect(rowDoors([], rows)).toEqual([]);
+    expect(rowDoors(['b1'], [])).toEqual([{ id: 'b1', label: 'b1', who: null, opens: false }]);
   });
 
   /**

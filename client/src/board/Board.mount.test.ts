@@ -939,6 +939,44 @@ describe("the board's controls", () => {
     expect(unowned, 'the unclaimed card names its owner-less state').not.toBeUndefined();
   });
 
+  it('draws the blocks chip with its count and the title that explains it', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress'), { blocks: ['w1', 'w2'] }),
+        row(
+          task('w1', 'publish the board snapshot', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+        row(
+          task('w2', 'trim the wait schema', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="b1"]');
+    if (card === null) throw new Error('no blocker card');
+    const chip = [...card.querySelectorAll<HTMLElement>('.b-chip')].find(
+      (candidate) => candidate.textContent?.trim() === 'blocks 2',
+    );
+    expect(chip, 'the card drew no blocks chip').not.toBeUndefined();
+    expect(chip?.getAttribute('title'), 'the blocks count has no explanation for a reader').toBe(
+      '2 rows wait on this one',
+    );
+    expect(chip?.classList.contains('blue'), 'the blocks chip keeps its tone').toBe(true);
+  });
+
   /**
    * **The measure line's words, with their spaces.** The compiler trims a
    * leading space in markup, so the string the card draws is pinned whole -
@@ -2317,6 +2355,75 @@ describe("the row's own page", () => {
       drawer?.querySelector('.dr-kids .dr-kid .l')?.textContent,
       'the waiter door is drawn once',
     ).toBe('Waiting \u{b7} publish the board snapshot');
+  });
+
+  /**
+   * **A blocker or waiter the lanes do not draw is a plain label.** A
+   * terminal row and an id the board does not carry alike draw as
+   * `span.dr-kid.dr-kid-plain` with no jump.
+   */
+  it('draws an undrawn blocker or waiter as a plain label with no jump', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress')),
+        row(task('b2', 'an ended row', 'completed')),
+        row(
+          task('w2', 'publish the board snapshot', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+        row(
+          task('w1', 'wire the multi-blocker wait', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1', 'b2', 'ghost'],
+              verification: false,
+            },
+          }),
+          { blocks: ['w2', 'gone'] },
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    const blockers = [...document.querySelectorAll<HTMLElement>('.dr .dr-asks .dr-kid')];
+    expect(blockers.map((door) => door.querySelector('.l')?.textContent)).toEqual([
+      'In progress \u{b7} the board read',
+      'b2',
+      'ghost',
+    ]);
+    expect(blockers[0]?.tagName, 'a drawn blocker is a button').toBe('BUTTON');
+    for (const plain of blockers.slice(1)) {
+      expect(plain.tagName, 'an undrawn blocker is not a button').toBe('SPAN');
+      expect(plain.classList.contains('dr-kid-plain'), 'the plain class marks it').toBe(true);
+      expect(plain.getAttribute('aria-label'), 'a plain label has no jump name').toBeNull();
+      expect(plain.querySelector('.go'), 'a plain label carries no arrow').toBeNull();
+    }
+    const blocked = [...document.querySelectorAll<HTMLElement>('.dr .dr-kids .dr-kid')];
+    expect(blocked.map((door) => door.querySelector('.l')?.textContent)).toEqual([
+      'Waiting \u{b7} publish the board snapshot',
+      'gone',
+    ]);
+    expect(blocked[0]?.tagName, 'a drawn waiter is a button').toBe('BUTTON');
+    expect(blocked[1]?.tagName, 'an undrawn waiter is not a button').toBe('SPAN');
+    expect(blocked[1]?.classList.contains('dr-kid-plain')).toBe(true);
+    const asked = acts.length;
+    blockers[1]?.click();
+    blocked[1]?.click();
+    flushSync();
+    expect(
+      document.querySelector('.dr'),
+      'a plain label closed or jumped the drawer',
+    ).not.toBeNull();
+    expect(acts.length, 'a plain label sent a command').toBe(asked);
+    expect(document.activeElement, 'a plain label took focus').not.toBe(blockers[1]);
   });
 
   it('opens on Space as it does on Enter', () => {
