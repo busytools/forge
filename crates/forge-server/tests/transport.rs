@@ -4380,9 +4380,8 @@ async fn an_answer_off_the_read_loop_carries_its_reply_to() {
 
 /// **A refused dispatch answers the press that made it.** The connection
 /// reads the dispatch id off the command and echoes it on the refusal, which
-/// is the whole of the attribution: a page holding a draft until its own
-/// dispatch answers compares this against the id it minted, so a sibling
-/// action's refusal - naming its own or none - never disposes of that draft.
+/// is what lets a composer with sends out on two seats mark the one the core
+/// refused rather than both (#1583).
 ///
 /// This is the protocol-mismatch arm (`reply_to` on a command that has no
 /// reply). The arm a fire-and-forget press travels is the one below.
