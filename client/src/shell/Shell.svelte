@@ -204,6 +204,12 @@
   });
 
   /**
+   * Whether a notification click has already routed this page while its
+   * launch was booting; the newer explicit route outranks the launch target.
+   */
+  let routedByNotification = false;
+
+  /**
    * Open on the remembered address: the home when something answers there,
    * and the door carrying the reason when nothing does.
    *
@@ -249,12 +255,13 @@
       // them off the file they just shared. A push onto the sheet the reader
       // is already on would leave a second entry of the same page behind them.
       if (get(currentRoute).name !== 'share') goTo({ name: 'share' });
-    } else if (target !== null) {
+    } else if (target !== null && !routedByNotification) {
       // **The target a tap named outranks the home the launch would land
       // on**: the person asked for it, and the launch's own route is only a
-      // guess. A wait opens its board, an ask its seat.
+      // guess. A wait opens its board, an ask its seat. A click that routed
+      // while this boot was in flight is newer and keeps its route.
       goTo(target);
-    } else if (launched.route !== null) {
+    } else if (launched.route !== null && !routedByNotification) {
       // `null` is a route the app was addressed at. A launch opens the socket
       // its page reads but leaves the page itself alone.
       currentRoute.set(launched.route);
@@ -398,7 +405,10 @@
 
   /** A shell's notification click names its seat; the page owns the route. */
   $effect(() => {
-    return platform().onNotificationRoute((route) => goTo(route));
+    return platform().onNotificationRoute((route) => {
+      routedByNotification = true;
+      goTo(route);
+    });
   });
 
   /**

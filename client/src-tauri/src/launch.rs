@@ -262,22 +262,28 @@ fn next_id() -> i32 {
     seed.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Remember a notification's seat before it is raised, and answer the id the
-/// notification must carry for a tap on it to name the seat.
+/// Remember one notification's target before it is raised, and answer the id
+/// the notification must carry for a tap on it to name that target.
 #[cfg(any(target_os = "android", target_os = "macos"))]
-pub(crate) fn remember(app: &tauri::AppHandle, seat: &SessionSlot, board: bool) -> i32 {
+pub(crate) fn remember_target(app: &tauri::AppHandle, target: &TapTarget) -> i32 {
     let id = next_id();
-    let target = TapTarget { seat: seat.clone(), board };
     match Seats::open(app) {
-        Some(seats) => seats.record(id, &target),
+        Some(seats) => seats.record(id, target),
         None => {
             tauri_plugin_log::log::warn!(
                 "the seat of {} was not remembered: the app's data dir is not there",
-                seat.display(),
+                target.seat.display(),
             );
         }
     }
     id
+}
+
+/// Remember a notification's seat before it is raised, and answer the id the
+/// notification must carry for a tap on it to name the seat.
+#[cfg(target_os = "android")]
+pub(crate) fn remember(app: &tauri::AppHandle, seat: &SessionSlot, board: bool) -> i32 {
+    remember_target(app, &TapTarget { seat: seat.clone(), board })
 }
 
 /// The Kotlin handle: the notification the activity was launched from.

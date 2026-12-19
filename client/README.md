@@ -284,10 +284,19 @@ that seat is news again. A decision wait on the board notifies once per raise,
 with no focus exemption. The page runs the rule on every client
 (`src/notify.ts`) and hands the notice to `platform.notify`.
 
-The Tauri shell delivers through `tauri-plugin-notification`
-(`src-tauri/src/notify.rs`): the notification carries the seat, a click brings
+The Tauri shell delivers per platform (`src-tauri/src/notify.rs`). On macOS
+`src-tauri/src/notify/macos.rs` posts through `NSUserNotificationCenter` with
+a delegate installed before the app runs, remembers each notification's
+target (the seat, or the project's board for a decision wait) under its
+identifier, presents a wait even while the app is focused, and routes a click
+- warm, or on the launch the click makes - once the page's
+`client://notification` listener has acknowledged it is attached
+(`client_notifications_ready`); a cold launch answers `client_tap_seat` from
+the same remembered target. On Android the shell delivers through
+`tauri-plugin-notification`: the notification carries the seat, a click brings
 the window forward and the page opens that seat (or the board, for a decision
-wait). **Android needs both the `POST_NOTIFICATIONS` permission and the
+wait), and a cold launch asks `client_tap_seat` for the remembered target.
+**Android needs both the `POST_NOTIFICATIONS` permission and the
 `asks` channel**, and both are registered at startup; the Tauri host holds a
 notice while Android cannot show a permission prompt and asks when the person
 is back in the app. A browser page delivers through its own `Notification`

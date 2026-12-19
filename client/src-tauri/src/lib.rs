@@ -327,6 +327,7 @@ mod mobile_failure {
 #[cfg(target_os = "macos")]
 fn on_web_content_process_terminate_with(label: &str, reload: impl FnOnce() -> Result<(), String>) {
     crate::chords::reset_keyboard();
+    crate::notify::listener_gone();
     match reload() {
         Ok(()) => tauri_plugin_log::log::info!(
             "the webview content process terminated and the webview was reloaded (event_name \
@@ -401,6 +402,7 @@ pub fn run() -> u8 {
             share::client_share_ready,
             share::client_share_ack,
             notify::client_notify,
+            notify::client_notifications_ready,
             native::client_pick_files,
             native::client_save_download,
             native::client_share_read,
@@ -446,6 +448,7 @@ pub fn run() -> u8 {
             share::client_share_ready,
             share::client_share_ack,
             notify::client_notify,
+            notify::client_notifications_ready,
             native::client_pick_files,
             native::client_save_download,
             native::client_share_read,
@@ -620,10 +623,7 @@ async fn client_mic_state(app: tauri::AppHandle) -> Result<Option<crate::mic::Mi
 /// that comes up. Every other launch, on every platform, answers `None`.
 #[tauri::command]
 async fn client_tap_seat(app: tauri::AppHandle) -> Option<crate::launch::TapTarget> {
-    let target = crate::launch::take(&app).await;
-    #[cfg(target_os = "macos")]
-    crate::notify::page_ready();
-    target
+    crate::launch::take(&app).await
 }
 
 /// Whether the shell's key monitor is installed and claims the three host

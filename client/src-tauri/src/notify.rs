@@ -3,10 +3,12 @@
 //!
 //! **The page decides which asks to raise** (`client/src/notify.ts`), on
 //! every client and through the platform seam; this half is the platform's
-//! delivery - the plugin on the desktop and the phone, a channel and the
-//! runtime permission on Android, and the click that brings the window forward
-//! and names the seat back to the page. The page reaches it through
-//! `client_notify`.
+//! delivery. On Android the notification plugin carries the channel, the
+//! runtime permission and the click; on macOS `NSUserNotificationCenter`
+//! delivers and routes clicks through `macos.rs`, whose delegate and route
+//! worker remember each seat in `launch.rs`'s store under the notification's
+//! identifier and emit the page's `client://notification` route once the
+//! page's listener is attached. The page reaches both through `client_notify`.
 //!
 //! **Every plugin call runs on one worker thread.** On Android and iOS each
 //! notification call is a blocking `run_mobile_plugin` whose answer the main
@@ -407,7 +409,9 @@ impl<P: Platform> Worker<P> {
     }
 }
 
-/// Register the channel and the click that opens the seat it was posted for.
+/// Register the Android channel and the plugin's click handler, for the
+/// non-macOS delivery path; macOS installs its delegate in `macos.rs` before
+/// the app runs.
 ///
 /// **A registration that fails does not stop the client**: a channel or a
 /// listener this platform refuses costs notifications, which is not worth a
@@ -503,11 +507,21 @@ fn jobs(app: &AppHandle) -> &'static mpsc::Sender<Job> {
 }
 
 /// Start the notification thread, which registers the channel and the click
-/// before its first raise.
+/// before its first raise; on macOS it also starts the route worker.
 pub fn init(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     macos::record_app(app);
     let _ = jobs(app);
+}
+
+/// The page's notification listener was attached or torn down; macOS holds
+/// queued clicks until it is attached and drains them when it is.
+#[tauri::command]
+pub fn client_notifications_ready(listening: bool) {
+    #[cfg(target_os = "macos")]
+    macos::set_listening(listening);
+    #[cfg(not(target_os = "macos"))]
+    let _ = listening;
 }
 
 /// Install the macOS notification delegate before the app runs, so a click
@@ -517,10 +531,11 @@ pub(crate) fn install_delegate() {
     macos::install_delegate();
 }
 
-/// Note that the page has mounted and can receive notification routes.
+/// A page reload tore its notification listener down; clicks queue until the
+/// new page's listener attaches.
 #[cfg(target_os = "macos")]
-pub(crate) fn page_ready() {
-    macos::page_ready();
+pub(crate) fn listener_gone() {
+    macos::set_listening(false);
 }
 
 /// The seat a macOS notification click named before the page asked for it.

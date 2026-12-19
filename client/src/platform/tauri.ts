@@ -98,8 +98,17 @@ export const tauriPlatform: Platform = {
       if (route !== null) cb(route);
     })
       .then((off) => {
-        if (closed) off();
-        else stop = off;
+        if (closed) {
+          off();
+          return;
+        }
+        stop = off;
+        // **The shell holds clicks until this acknowledgement**: a click
+        // that lands before the listener is attached waits instead of
+        // emitting into a page that would drop it.
+        void invoke('client_notifications_ready', { listening: true }).catch((why: unknown) => {
+          report('the shell was not told the notification listener is up', why);
+        });
       })
       .catch((why: unknown) => {
         report('the notification click listener could not be installed', why);
@@ -107,6 +116,9 @@ export const tauriPlatform: Platform = {
     return () => {
       closed = true;
       stop?.();
+      void invoke('client_notifications_ready', { listening: false }).catch((why: unknown) => {
+        report('the shell was not told the notification listener is gone', why);
+      });
     };
   },
 

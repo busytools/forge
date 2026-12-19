@@ -373,6 +373,8 @@ describe('a cold start from a notification', () => {
   it('routes a clicked notification by its target', async () => {
     vi.resetModules();
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    const invoke = vi.fn(() => Promise.resolve(null));
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     const handlers: ((event: { payload: unknown }) => void)[] = [];
     vi.doMock('@tauri-apps/api/event', () => ({
       listen: (_name: string, fn: (event: { payload: unknown }) => void) => {
@@ -384,6 +386,12 @@ describe('a cold start from a notification', () => {
     const fresh = await import('./platform');
     const routes = await import('./routes');
     const stop = fresh.platform().onNotificationRoute((route) => routes.goTo(route));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invoke, 'the shell is told only after the listener attaches').toHaveBeenCalledWith(
+      'client_notifications_ready',
+      { listening: true },
+    );
     const handler = handlers[0];
     if (handler === undefined) throw new Error('the click listener was not registered');
     handler({ payload: { ...OTHER, board: true } });
@@ -398,6 +406,10 @@ describe('a cold start from a notification', () => {
       slot: OTHER,
     });
     stop();
+    expect(invoke, 'a torn-down listener is announced too').toHaveBeenCalledWith(
+      'client_notifications_ready',
+      { listening: false },
+    );
     vi.doUnmock('@tauri-apps/api/event');
   });
 
