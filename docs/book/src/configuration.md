@@ -1140,7 +1140,7 @@ always. What it asks, and on what clock, is a constant in the code:
   changed claim speaks, not how old a wait must be - and once the wait is
   past the window the chase tells the orchestrator every 30 minutes to answer it
   (or, for a hand-over wait, land the cut) or say why it has to stay open. A dependency chain through a blocker that ends on an orchestrator
-  wait asks the thread nothing for that blocker, for the same reason a
+  wait asks the blocker's owner nothing for that blocker, for the same reason a
   chain that ends on the user asks nobody: only the orchestrator can end it.
 - **The drive names a live thread whose turn ended with a Pending or
   InProgress row it owns not moving.** Past ten minutes untouched, and a
