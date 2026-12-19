@@ -48,10 +48,11 @@
 //! for the next stop - this pass owns the stopped orchestrator, and nothing
 //! interrupts a turn in flight.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use forge_primitives::tasks::{DefaultIfIgnored, TaskId, TaskStatus, WaitingKind};
+use forge_primitives::tasks::{DefaultIfIgnored, Task, TaskId, TaskStatus, WaitingKind};
 use tracing::Instrument;
 
 use crate::SessionSlot;
@@ -573,6 +574,9 @@ impl Workspace {
     /// holder.
     fn claims_on(&self, orchestrator: &SessionSlot, now: SystemTime) -> Claims {
         let tasks = self.tasks_for_project(orchestrator.project());
+        // One id index serves every blocker lookup and chain walk below, so
+        // no blocker is resolved by a scan of the project's rows.
+        let by_id: HashMap<&TaskId, &Task> = tasks.iter().map(|task| (&task.id, task)).collect();
         let mut claims = Claims::default();
         for task in &tasks {
             if task.owner.as_ref() == Some(orchestrator) && task.status == TaskStatus::InProgress {
@@ -610,6 +614,7 @@ impl Workspace {
                 && let Some(wait) = task.waiting_on.as_ref()
                 && !wait.parked
             {
+                let find = |id: &TaskId| by_id.get(id).copied();
                 match wait.kind {
                     Some(WaitingKind::User) => {
                         // A snoozed ask is quiet: the person deferred it, so
@@ -628,28 +633,36 @@ impl Workspace {
                         }
                     }
                     Some(WaitingKind::Dependency) => {
-                        let find = |id: &TaskId| tasks.iter().find(|candidate| candidate.id == *id);
                         for blocker_id in &wait.on {
-                            let Some(blocker) = find(blocker_id) else { continue };
-                            // A dependency on a live row the orchestrator owns is
-                            // already named by the sharper blocked-on-yours claim.
-                            if blocker.owner.as_ref() == Some(orchestrator)
-                                && !blocker.status.is_terminal()
-                            {
+                            let Some(blocker) = by_id.get(blocker_id).copied() else {
                                 continue;
-                            }
+                            };
                             // A chain that ends on the user is not the
                             // orchestrator's to end; the user wait at its end is
                             // named on its own account.
                             if crate::tasks::chain_waits_on_user(blocker, find) {
                                 continue;
                             }
-                            claims.waiting_on_dependency.push(DependencyWait {
-                                waiting_id: task.id.clone(),
-                                waiting: task.subject.clone(),
-                                blocker: blocker.subject.clone(),
-                                holder: holder(task),
-                            });
+                            // A dependency on a live row the orchestrator owns is
+                            // named by the sharper blocked-on-yours claim, not the
+                            // dependency list; an ended blocker stays named as a
+                            // dependency the row must still resolve.
+                            if blocker.owner.as_ref() == Some(orchestrator)
+                                && !blocker.status.is_terminal()
+                            {
+                                claims.blocked_on_orchestrator.push(BlockedOnOrchestrator::Row {
+                                    waiting_id: task.id.clone(),
+                                    waiting: task.subject.clone(),
+                                    blocker: blocker.subject.clone(),
+                                });
+                            } else {
+                                claims.waiting_on_dependency.push(DependencyWait {
+                                    waiting_id: task.id.clone(),
+                                    waiting: task.subject.clone(),
+                                    blocker: blocker.subject.clone(),
+                                    holder: holder(task),
+                                });
+                            }
                         }
                     }
                     Some(WaitingKind::Resource) => {
@@ -661,27 +674,6 @@ impl Workspace {
                     // Orchestrator waits are claimed above with the shape that
                     // says how the orchestrator answers them.
                     _ => {}
-                }
-            }
-            if task.status == TaskStatus::Waiting
-                && let Some(wait) = task.waiting_on.as_ref()
-                && wait.kind == Some(WaitingKind::Dependency)
-                && !wait.parked
-            {
-                let find = |id: &TaskId| tasks.iter().find(|candidate| candidate.id == *id);
-                for blocker_id in &wait.on {
-                    let Some(blocker) = find(blocker_id) else { continue };
-                    if blocker.owner.as_ref() != Some(orchestrator)
-                        || blocker.status.is_terminal()
-                        || crate::tasks::chain_waits_on_user(blocker, find)
-                    {
-                        continue;
-                    }
-                    claims.blocked_on_orchestrator.push(BlockedOnOrchestrator::Row {
-                        waiting_id: task.id.clone(),
-                        waiting: task.subject.clone(),
-                        blocker: blocker.subject.clone(),
-                    });
                 }
             }
         }

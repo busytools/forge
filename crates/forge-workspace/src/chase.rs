@@ -29,6 +29,7 @@
 //! chase NEVER spawns a session - the board already shows the state, and
 //! waking a project is a cost the chase does not get to spend.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -193,8 +194,24 @@ fn due(
 /// upgrade does not re-fire once while a subject-less firing from an
 /// earlier wait kind (whose restate moved `since` past it) cannot suppress
 /// the new wait's first nudge.
+/// The newest firing per (task, rung, subject) from the chase log: one pass
+/// over `fired` answers every per-blocker cadence check.
+type FiredIndex<'a> = HashMap<(&'a TaskId, ChaseRung, Option<&'a str>), SystemTime>;
+
+fn index_fired(fired: &[TaskChase]) -> FiredIndex<'_> {
+    let mut latest = FiredIndex::new();
+    for chase in fired {
+        let Some(id) = chase.task_id.as_ref() else { continue };
+        let slot = latest.entry((id, chase.rung, chase.subject.as_deref())).or_insert(chase.at);
+        if chase.at > *slot {
+            *slot = chase.at;
+        }
+    }
+    latest
+}
+
 fn due_on(
-    fired: &[TaskChase],
+    latest: &FiredIndex<'_>,
     rung: ChaseRung,
     id: &TaskId,
     subject: &str,
@@ -202,16 +219,14 @@ fn due_on(
     cadence: u64,
     now: SystemTime,
 ) -> bool {
-    let last = fired
-        .iter()
-        .filter(|chase| {
-            chase.rung == rung
-                && chase.task_id.as_ref() == Some(id)
-                && since.is_none_or(|floor| chase.at >= floor)
-                && (chase.subject.as_deref() == Some(subject) || chase.subject.is_none())
-        })
-        .map(|chase| chase.at)
-        .max();
+    let within_floor = |at: &SystemTime| since.is_none_or(|floor| *at >= floor);
+    let last = [
+        latest.get(&(id, rung, Some(subject))).copied().filter(within_floor),
+        latest.get(&(id, rung, None)).copied().filter(within_floor),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
     last.is_none_or(|at| since_secs(at, now) >= cadence)
 }
 
@@ -286,6 +301,10 @@ pub(crate) fn crossings(
     let stamp = |at: SystemTime| {
         at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string()
     };
+    // One id index serves every blocker lookup and chain walk below, so no
+    // per-blocker row scan or per-node walk over the whole row set.
+    let by_id: HashMap<&TaskId, &Task> = rows.iter().map(|row| (&row.task.id, &row.task)).collect();
+    let latest = index_fired(fired);
     let mut out = Vec::new();
     for row in rows {
         let id = &row.task.id;
@@ -515,17 +534,16 @@ pub(crate) fn crossings(
             && !parked
             && let Some(wait) = wait
         {
-            let find =
-                |id: &TaskId| rows.iter().find(|held| held.task.id == *id).map(|held| &held.task);
+            let find = |id: &TaskId| by_id.get(id).copied();
             for blocker_id in &wait.on {
-                let Some(blocker) = rows.iter().find(|held| held.task.id == *blocker_id) else {
+                let Some(blocker) = by_id.get(blocker_id).copied() else {
                     continue;
                 };
-                if blocker.task.status.is_terminal()
-                    || crate::tasks::chain_waits_on_user(&blocker.task, find)
-                    || crate::tasks::chain_waits_on_orchestrator(&blocker.task, find)
+                if blocker.status.is_terminal()
+                    || crate::tasks::chain_waits_on_user(blocker, find)
+                    || crate::tasks::chain_waits_on_orchestrator(blocker, find)
                     || !due_on(
-                        fired,
+                        &latest,
                         ChaseRung::WaitStall,
                         id,
                         blocker_id.as_str(),
@@ -540,13 +558,13 @@ pub(crate) fn crossings(
                     rung: ChaseRung::WaitStall,
                     task_id: Some(id.clone()),
                     subject: Some(blocker_id.as_str().to_owned()),
-                    seat: blocker.task.owner.clone(),
+                    seat: blocker.owner.clone(),
                     text: format!(
                         "task board: \"{}\" has waited {} on \"{}\" - end it, unblock it, or \
                          say why it has to stay open.",
                         row.task.subject,
                         fmt_secs(row.task.wait_age_secs(now).unwrap_or(row.updated_secs_ago)),
-                        blocker.task.subject,
+                        blocker.subject,
                     ),
                 });
             }

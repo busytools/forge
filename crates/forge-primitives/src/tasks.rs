@@ -695,7 +695,7 @@ pub struct TaskTransition {
 
 /// A chase rung that fired. Each fires once per row (or seat) per
 /// threshold; the chase log is what makes that a fact rather than a hope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChaseRung {
     /// An in-progress finite row's worked time passed its estimate: the one
