@@ -58,7 +58,8 @@ pub(crate) const DEPENDENCY_WAIT_TIMER_REFUSAL: &str =
 pub(crate) const RESOURCE_WAIT_TIMER_REFUSAL: &str =
     "a resource wait carries no `due` or `default`: what it waits on ends it, not a timer";
 /// The most blockers a dependency wait may name: a wider set is refused and
-/// pointed at a gate row, so one overdue wait cannot fan out without bound.
+/// pointed at one row that waits on the others, so one overdue wait cannot
+/// fan out without bound.
 pub(crate) const MAX_DEPENDENCY_BLOCKERS: usize = 16;
 
 /// The status as a refusal spells it.
@@ -946,8 +947,8 @@ impl std::fmt::Display for MoveError {
             Self::BlockerNotFound(id) => write!(f, "no such blocker row: {}", id.as_str()),
             Self::TooManyBlockers { count, max } => write!(
                 f,
-                "a dependency wait names {count} blockers; the limit is {max} - wait on a gate \
-                 row or split the wait"
+                "a dependency wait names {count} blockers; the limit is {max} - wait on one row \
+                 that waits on the others, or split the wait"
             ),
         }
     }
@@ -9575,8 +9576,8 @@ mod tests {
         assert_eq!(refused, MoveError::TooManyBlockers { count: 17, max: 16 });
         assert_eq!(
             refused.to_string(),
-            "a dependency wait names 17 blockers; the limit is 16 - wait on a gate row or \
-             split the wait",
+            "a dependency wait names 17 blockers; the limit is 16 - wait on one row that waits \
+             on the others, or split the wait",
         );
         let held = ws.tasks_for_project("proj");
         let waiter = held.iter().find(|task| task.id == TaskId::from("t-1")).expect("waiter");
