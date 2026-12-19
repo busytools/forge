@@ -1498,7 +1498,7 @@ mod tests {
     }
 
     #[test]
-    fn an_in_flight_write_fences_seeds_and_validations_until_it_settles() {
+    fn an_in_flight_item_write_fences_seeds_and_validations_until_it_settles() {
         let cache = ApprovalCache::default();
         let first = seat("first");
         let generation = 6;
@@ -1578,6 +1578,15 @@ mod tests {
         assert!(cache.contains_key_for_test(&item), "a seed at the settled epoch lands");
         assert!(cache.contains_all(keys, &item_fact_value, generation, settled_epoch));
         assert!(cache.all_valid_in_scope(keys, &item_fact_value, generation, settled_epoch));
+    }
+
+    #[test]
+    fn an_in_flight_create_write_fences_seeds_and_validations_until_it_settles() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let generation = 6;
+        let seat_epoch = cache.seat_epoch(&first);
+        let clear_epoch = cache.clear_epoch();
 
         // A create write fences every search scope.
         let search = search_key(&first, "bank");
@@ -1645,14 +1654,26 @@ mod tests {
         assert!(cache.contains_key_for_test(&search), "a search seed at the settled epoch lands");
         assert!(cache.contains_all(search_keys, &search_fact, generation, settled_search));
         assert!(cache.all_valid_in_scope(search_keys, &search_fact, generation, settled_search));
+    }
+
+    #[test]
+    fn an_in_flight_folder_write_fences_seeds_and_validations_until_it_settles() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let generation = 6;
+        let seat_epoch = cache.seat_epoch(&first);
+        let clear_epoch = cache.clear_epoch();
 
         // A folder write fences folder lists and advances both the search and
         // folder scopes.
+        let search = search_key(&first, "bank");
+        let search_fact = ValidationFact::SyncFingerprint(11);
         let folder = folder_key(&first);
         let folder_fact = ValidationFact::FolderFingerprint(7);
         let pre_folder_epoch = cache.scope_epoch(&CacheScope::Folder);
         let pre_folder_search_epoch = cache.scope_epoch(&CacheScope::Search);
         cache.remember(folder.clone(), folder_fact.clone(), generation);
+        cache.remember(search.clone(), search_fact.clone(), generation);
         cache.begin_folder_write();
         let in_flight_folder = cache.scope_epoch(&CacheScope::Folder);
         let in_flight_folder_search = cache.scope_epoch(&CacheScope::Search);
@@ -1699,6 +1720,7 @@ mod tests {
             .entries
             .insert(search.clone(), Entry { fact: search_fact.clone(), generation });
         let folder_keys = std::slice::from_ref(&folder);
+        let search_keys = std::slice::from_ref(&search);
         assert!(
             !cache.contains_all(folder_keys, &folder_fact, generation, in_flight_folder),
             "contains_all refuses a folder list while a folder write is in flight",
