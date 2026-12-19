@@ -172,9 +172,18 @@ describe("the takeover bar's history arrows", () => {
   /// resolves true, or when it resolves false or rejects, the arrows stay
   /// plain rather than naming chords the shell's monitor does not claim.
   it('leaves the chords unnamed until the shell resolves and when it refuses', async () => {
-    setPlatform(fakePlatform({ shellBrowserChords: () => Promise.resolve(false) }));
+    let settle: (claimed: boolean) => void = () => undefined;
+    const answer = new Promise<boolean>((resolve) => {
+      settle = resolve;
+    });
+    setPlatform(fakePlatform({ shellBrowserChords: () => answer }));
     try {
       const plain = await bar({ can_back: true, can_forward: true }, () => {});
+      expect(arrow(plain, 'back').title, 'no chord is named while the shell is silent').toBe(
+        'back',
+      );
+      expect(arrow(plain, 'forward').title, 'nor on forward while it is silent').toBe('forward');
+      settle(false);
       await Promise.resolve();
       flushSync();
       expect(arrow(plain, 'back').title).toBe('back');
@@ -182,13 +191,19 @@ describe("the takeover bar's history arrows", () => {
     } finally {
       setPlatform(null);
     }
-    setPlatform(
-      fakePlatform({
-        shellBrowserChords: () => Promise.reject(new Error('the monitor did not install')),
-      }),
-    );
+
+    let refuse: (why: unknown) => void = () => undefined;
+    const refusal = new Promise<boolean>((_resolve, reject) => {
+      refuse = reject;
+    });
+    setPlatform(fakePlatform({ shellBrowserChords: () => refusal }));
     try {
       const refused = await bar({ can_back: true, can_forward: true }, () => {});
+      expect(arrow(refused, 'back').title, 'pending refusal: still plain').toBe('back');
+      expect(arrow(refused, 'forward').title, 'pending refusal: still plain').toBe('forward');
+      refuse(new Error('the monitor did not install'));
+      await Promise.resolve();
+      await Promise.resolve();
       await Promise.resolve();
       flushSync();
       expect(arrow(refused, 'back').title).toBe('back');
