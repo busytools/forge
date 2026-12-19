@@ -26,6 +26,11 @@
 //! is [`reserved_label`]'s two migrations, the one-time first pass and the
 //! follow-up that runs until it stamps; they must run before the drop. The
 //! other two tables have no reader at all.
+//!
+//! A fourth table, `plugin_updates`, was retired when the plugin host module
+//! was deleted (2026-12-20). It is deliberately left orphaned and unread in
+//! existing stores with no boot drop, and its name stays reserved: a future
+//! tenant must pick another name rather than reuse it.
 
 use std::path::Path;
 
