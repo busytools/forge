@@ -2343,8 +2343,18 @@ fn add_slide_parses_presentation_by_namespace() {
         !add_slide.contains(".setdefault("),
         "add_slide.py resolves prefixes by usage, not first declaration"
     );
+    assert_eq!(
+        add_slide.matches("\n    root = _parse_presentation(xml)").count(),
+        1,
+        "the precheck parses presentation.xml into root once"
+    );
+    assert_eq!(
+        add_slide.matches("parsed_root = _parse_presentation(xml)").count(),
+        1,
+        "the resolver parses presentation.xml into parsed_root once"
+    );
     let parse_root = add_slide
-        .find("root = _parse_presentation(xml)")
+        .find("\n    root = _parse_presentation(xml)")
         .expect("add_slide parses presentation.xml before its structural checks");
     let slide_list_check = add_slide
         .find("if on_disk and _listed_slide_rids(root) is None:")
