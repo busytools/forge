@@ -211,13 +211,40 @@ def _parse_presentation(xml: str):
 
 
 def _presentation_prefixes(xml: str) -> tuple[str, str]:
-    found: dict[str, str] = {}
+    presentation_candidates: list[str] = []
+    relationship_candidates: list[str] = []
     for _event, (prefix, uri) in ET.iterparse(io.StringIO(xml), events=("start-ns",)):
-        if uri in (PRESENTATION_NS, RELATIONSHIP_NS):
-            found.setdefault(uri, prefix)
-    if PRESENTATION_NS not in found or RELATIONSHIP_NS not in found:
+        if uri == PRESENTATION_NS and prefix not in presentation_candidates:
+            presentation_candidates.append(prefix)
+        elif uri == RELATIONSHIP_NS and prefix and prefix not in relationship_candidates:
+            relationship_candidates.append(prefix)
+
+    presentation_prefix = None
+    for local in ("sldIdLst", "sldMasterIdLst", "presentation"):
+        opening = []
+        for prefix in presentation_candidates:
+            tag = _qualify(prefix, local)
+            if re.search(rf"<{re.escape(tag)}(?=[\s/>])", xml):
+                opening.append(prefix)
+        if opening:
+            if len(opening) == 1:
+                presentation_prefix = opening[0]
+            break
+
+    relationship_used = []
+    for prefix in relationship_candidates:
+        attr = _qualify(prefix, "id")
+        if re.search(rf"\b{re.escape(attr)}\s*=", xml):
+            relationship_used.append(prefix)
+    relationship_prefix = None
+    if len(relationship_used) == 1:
+        relationship_prefix = relationship_used[0]
+    elif not relationship_used and len(relationship_candidates) == 1:
+        relationship_prefix = relationship_candidates[0]
+
+    if presentation_prefix is None or relationship_prefix is None:
         _die("presentation.xml does not bind the presentationml and relationships namespaces")
-    return found[PRESENTATION_NS], found[RELATIONSHIP_NS]
+    return presentation_prefix, relationship_prefix
 
 
 def _sld_id_lst(root):
