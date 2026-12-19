@@ -236,7 +236,7 @@ impl ApprovalCache {
     /// same scope, keeping any entry that already sits at the live fact and
     /// generation: the scope is every search, every folder-list entry, or
     /// every entry for that item across seats and kinds.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     pub(crate) fn lookup(&self, key: &CacheKey, generation: u64, fact: &ValidationFact) -> bool {
         let mut state = self.inner.lock();
         Self::lookup_locked(&mut state, key, generation, fact)
@@ -486,13 +486,13 @@ impl ApprovalCache {
     /// Clearing for an item write: that item's entries across every seat and
     /// every search, under one lock; the item's and the search scope's
     /// invalidation epochs advance.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     pub(crate) fn clear_item_and_searches(&self, item_id: &str) {
         let mut state = self.inner.lock();
         CacheState::clear_item_and_searches_locked(&mut state, item_id);
     }
 
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     pub(crate) fn clear_searches(&self) {
         let mut state = self.inner.lock();
         CacheState::clear_searches_locked(&mut state);
@@ -500,7 +500,7 @@ impl ApprovalCache {
 
     /// Clearing for a folder write: searches and folder lists, under one
     /// lock; the search and folder scope invalidation epochs advance.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     pub(crate) fn clear_folders(&self) {
         let mut state = self.inner.lock();
         CacheState::clear_folders_locked(&mut state);
