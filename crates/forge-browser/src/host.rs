@@ -2066,11 +2066,13 @@ fn push_audio(pending: &Pending, packet: crate::channel::Audio) {
     wake.notify_one();
 }
 
-/// One tab's frame worker: **the interval is spent waiting, never dropping**.
-/// The queue keeps one frame, replaced by each newer paint, so a burst's last
-/// state is what gets encoded; a paint dropped for landing too close to the
-/// last send was a state no later paint repaired - a typed character or a
-/// reload that never reached the viewer.
+/// One tab's frame worker: **the interval is a floor between sends, never a
+/// drop**. The queue keeps one frame, replaced by each newer paint, so a
+/// burst's last state is what gets encoded; a paint dropped for landing too
+/// close to the last send was a state no later paint repaired - a typed
+/// character or a reload that never reached the viewer. The worker encodes
+/// first and then waits only the interval's remainder, so the configured
+/// rate is not added to the encoder's time.
 fn start_tab_encoder(
     pending: Arc<Pending>,
     stop: Arc<AtomicBool>,
@@ -2101,17 +2103,21 @@ fn start_tab_encoder(
                     if key_asked.swap(false, Ordering::AcqRel) {
                         sink.force_key();
                     }
-                    let wait = sink.interval_remaining();
-                    if !wait.is_zero() {
-                        std::thread::sleep(wait);
-                    }
                     let newest = {
                         let (queue, _) = &*pending;
                         let mut held = queue.lock().unwrap_or_else(PoisonError::into_inner);
                         take_for_encode(&mut held)
                     };
                     let job = encode_target(job, newest);
-                    sink.offer(&job.pixels, job.width, job.height, job.page);
+                    let Some(prepared) = sink.prepare(&job.pixels, job.width, job.height, job.page)
+                    else {
+                        continue;
+                    };
+                    let wait = sink.interval_remaining();
+                    if !wait.is_zero() {
+                        std::thread::sleep(wait);
+                    }
+                    sink.write_prepared(prepared);
                 }
                 // **Audio never waits on the frame rate**: it is a clock of
                 // its own, and the paused state is the viewer's.
