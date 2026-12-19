@@ -297,12 +297,12 @@ clears on any vault lock, a `[vault]` reload that rebuilds the session, a
 process restart, and any session release (a despawn, a close, a cascade, a
 failed transition that releases the slot, or a failed spawn before the seat
 connects); a crash-and-heal or `/new`/`/resume`
-keeps a seat's approvals until lock or despawn. Unlike a cached repeat, a
-fill's origin check refuses without a card: an unlocked
-session refuses an origin that differs from the item's URI before any card
-exists, while a locked session defers the check until unlock and runs it
-before typing (a mismatch types nothing, leaves the session unlocked and
-draws no card); an item with no URI is refused with `the item has no URI, so
+keeps a seat's approvals until lock or despawn. A fill's origin check refuses
+a mismatch: an unlocked session refuses an origin that differs from the
+item's URI before any card exists, while a locked session defers the check
+until unlock and runs it before typing (the approved card was already spent,
+and a mismatch types nothing, leaves the session unlocked and draws no retry
+card); an item with no URI is refused with `the item has no URI, so
 there is nothing to check the tab against`. The draft (`VaultDraft`) draws no
 secret: the tool; on an open session it draws the item's name and id, while
 a locked card shows the id in place of the decrypted name for a card naming an
@@ -350,7 +350,7 @@ are deduplicated, so URIs naming the same origin count once); a tab whose
 origin moved to another of the item's origins than the card named answers
 `the tab's origin changed; nothing was typed`; an item with no URI answers
 `the item has no URI, so there is nothing to check the tab against`; it types
-nothing, leaves the session unlocked and draws no card. A refused unlock that a retype fixes settles the
+nothing, leaves the session unlocked and draws no retry card. A refused unlock that a retype fixes settles the
 spent card as approved, records the failure class in the audit, and re-parks
 a failure card under a fresh id whose headline `summary` is the refusal
 sentence; the card re-parks from the draft as it was parked, so a card
