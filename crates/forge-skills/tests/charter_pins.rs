@@ -1665,8 +1665,10 @@ fn the_charter_carries_the_zero_waits_goal() {
              every open ask stays on its own board row; when a user wait's deadline default \
              has run, or an acknowledgement was forgotten, put the question to the user \
              directly with `AskUserQuestion` (the row's question and its options; for a \
-             look, approve or send back) and record the answer on the row with `tasks__answer` \
-             or `tasks__approve`",
+             look, approve or send back); record the answer on the row - an ask's with \
+             `tasks__answer`, an approve with `tasks__approve`, and a send-back appended to \
+             the row's detail with the row moved back to in_progress and its owner told to \
+             resume",
             "the re-raise duty and the condition direct ask on the standing goal",
         ),
         (

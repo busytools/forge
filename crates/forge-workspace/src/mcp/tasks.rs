@@ -1506,8 +1506,9 @@ impl Tool for Wait {
          demand - with `tasks__raise` on the row until it is answered, withdrawn, parked or \
          snoozed; when its deadline default has run, or an acknowledgement was forgotten, \
          the orchestrator puts the question to the user directly with \
-         `AskUserQuestion` and records the answer on the row (`tasks__answer` or \
-         `tasks__approve`). A look, \
+         `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
+         an approve with `tasks__approve`, and a send-back appended to the row's detail with \
+         the row moved back to in_progress and its owner told to resume. A look, \
          the `verify: user` gate's wait, carries no recommendation. Acknowledge and snooze are the \
          person's own acts on the board, never tools. A look is not this door's: it is the \
          verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
@@ -1521,8 +1522,8 @@ impl Tool for Wait {
          crons, peer messages and thread reports queue behind it, so use a direct ask only \
          when the answer changes what this turn does and nothing else can run, or when the \
          wait's deadline default has run or an acknowledgement was forgotten, where the \
-         direct ask is owed and the answer goes on the row with `tasks__answer` or \
-         `tasks__approve`; when a \
+         direct ask is owed and the answer goes on the row (`tasks__answer`, `tasks__approve`, \
+         or a send-back appended to the row's detail for its owner to resume); when a \
          recommendation exists and other work can proceed, raise the decision here, proceed on \
          the recommendation, and report both. Route a decision to the person when they asked for a hold, when something \
          is still genuinely ambiguous after the decision model, peer opinions and the team's \
@@ -2081,8 +2082,10 @@ impl Tool for Raise {
          unparked, unsnoozed user wait, never a report line alone. When a user wait's \
          deadline default has run, or an acknowledgement was forgotten, put the question to \
          the user directly with `AskUserQuestion` (the row's question and its \
-         options; for a look, approve or send back) and record the answer on the row with \
-         `tasks__answer` or `tasks__approve`. A task is named by its full id or any unique \
+         options; for a look, approve or send back) and record the answer on the row - \
+         `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back appended to \
+         the row's detail with the row moved back to in_progress and its owner told to resume. \
+         A task is named by its full id or any unique \
          prefix of one. Refused when the row is not waiting on the user, when the wait is \
          parked or its snooze is still active, when the version you named is stale, or when \
          the caller is not the orchestrator. Returns the record in waiting."
@@ -4121,8 +4124,9 @@ mod tests {
             "use a direct ask only when the answer changes what this turn does and nothing else \
              can run",
             ", or when the wait's deadline default has run or an acknowledgement was forgotten, \
-             where the direct ask is owed and the answer goes on the row with `tasks__answer` \
-             or `tasks__approve`",
+             where the direct ask is owed and the answer goes on the row (`tasks__answer`, \
+             `tasks__approve`, or a send-back appended to the row's detail for its owner to \
+             resume)",
             "when a recommendation exists and other work can proceed, raise the decision here, \
              proceed on the recommendation, and report both",
             "An ask whose answer is a manual step only the person can perform (running a \
@@ -4157,7 +4161,9 @@ mod tests {
             "re-surfaces it at each board sweep",
             "when its deadline default has run, or an acknowledgement was forgotten, the \
              orchestrator puts the question to the user directly with `AskUserQuestion` and \
-             records the answer on the row (`tasks__answer` or `tasks__approve`)",
+             records the answer on the row - an ask's with `tasks__answer`, an approve with \
+             `tasks__approve`, and a send-back appended to the row's detail with the row moved \
+             back to in_progress and its owner told to resume",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
             "put it in waiting here and take up ready work",
@@ -4196,6 +4202,8 @@ mod tests {
             "deadline default has run",
             "parked or its snooze is still active",
             "(the row's question and its options; for a look, approve or send back)",
+            "a send-back appended to the row's detail with the row moved back to in_progress \
+             and its owner told to resume",
         ] {
             assert!(
                 raise_text.contains(clause),
@@ -4216,7 +4224,10 @@ mod tests {
              or snoozed",
             "when its deadline default has run, or an acknowledgement was forgotten, the \
              orchestrator puts the question to the user directly with `AskUserQuestion` \
-             and records the answer on the row (`tasks__answer` or `tasks__approve`)",
+             and records the answer on the row - an ask's with `tasks__answer`, an approve \
+             with `tasks__approve`, and a send-back appended to the row's detail with the row \
+             moved back to in_progress and its owner told to resume",
+            "a send-back appended to the row's detail for its owner to resume",
         ] {
             assert!(
                 wait_text.contains(clause),

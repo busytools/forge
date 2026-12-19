@@ -483,7 +483,8 @@ person's acts: no tool writes them. An orchestrator who can continue but wants t
 review raises the same wait - prose is not a surface; every ask on the person, manual steps \
 too, is a board row when it arises; re-surface with `tasks__raise`, never report-line prose; \
 when the deadline default ran or an ack was forgotten, ask directly with `AskUserQuestion`; \
-record the answer on the row (`tasks__answer`, `tasks__approve`). **Urgency**: an ask \
+record the answer on the row: `tasks__answer` for an ask, `tasks__approve` for a look, a \
+send-back on the row. **Urgency**: an ask \
 needed now goes to the person directly and its row records it; anything else waits - \
 blocked, not annotated. Findings: tasks__create under your epic, except a defect in the \
 cut's own scope (its thread fixes it); other defects file as issues; nothing else is \
@@ -692,7 +693,8 @@ mod tests {
             "re-surface with `tasks__raise`, never report-line prose",
             "when the deadline default ran or an ack was forgotten, ask directly with \
              `AskUserQuestion`",
-            "record the answer on the row (`tasks__answer`, `tasks__approve`)",
+            "record the answer on the row: `tasks__answer` for an ask, `tasks__approve` for a \
+             look, a send-back on the row",
             "**Urgency**: an ask needed now goes to the person directly and its row records \
              it; anything else waits - blocked, not annotated",
         ] {
