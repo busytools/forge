@@ -974,7 +974,7 @@ impl ProdVaultFacade {
                 let live_revision = ItemRevision::of(&live);
                 let revision_changed = prepared_revision.as_ref() != Some(&live_revision);
                 let generation = session.approval_generation();
-                let fact = ValidationFact::Item(live_revision);
+                let fact = ValidationFact::Item(live_revision.clone());
                 let mut keys =
                     vec![CacheKey::Metadata { seat: caller.clone(), item_id: item_id.clone() }];
                 for field in &cached_fields {
@@ -1020,6 +1020,15 @@ impl ProdVaultFacade {
                             return Err(error);
                         }
                     }
+                }
+                // The cached fields validated against this snapshot at this
+                // revision; the approved run reveals and seeds from it rather
+                // than fetching a later value the card never approved.
+                if let PreparedState::Get { cipher: slot, revision: slot_revision, .. } =
+                    &mut prepared.state
+                {
+                    *slot = Some(live);
+                    *slot_revision = Some(live_revision);
                 }
             }
         }
@@ -3233,12 +3242,18 @@ impl ProdVaultFacade {
                     Err(error) => approved.fail(error),
                 }
             }
-            PreparedState::Get { id, fields, prepared: mut guard, cipher, .. } => {
+            PreparedState::Get {
+                id, fields, prepared: mut guard, cipher, cached_fields, ..
+            } => {
                 let mut approved = approved;
                 if let Err(error) = approved.cached_guard() {
                     return approved.fail(error);
                 }
                 let cached = approved.decision == Decision::Cached;
+                // A partly cached reveal card validated its cached fields
+                // against the revalidated snapshot the gate stored; its run
+                // uses that snapshot too instead of fetching a newer revision.
+                let validated = cached || !cached_fields.is_empty();
                 let keys = Arc::clone(&approved.keys);
                 let session = Arc::clone(&approved.session);
                 let caller = approved.caller.clone();
@@ -3247,7 +3262,7 @@ impl ProdVaultFacade {
                     // **The item as it stands after the gate**, never the copy read
                     // before the card parked: a value changed while the card waited
                     // is the value the person approved reading.
-                    let cipher = if cached {
+                    let cipher = if validated {
                         let Some(cipher) = cipher else {
                             return Err(VaultToolError::Message(CACHED_LOST.to_owned()));
                         };
@@ -26146,6 +26161,87 @@ mod tests {
         assert_eq!(lines[2]["decision"], "approve");
         assert_eq!(lines[2]["field"], "password, notes");
         assert_eq!(lines[2]["result"], "ok");
+    }
+
+    #[tokio::test]
+    async fn a_partly_cached_reveal_uses_the_revalidated_revision_for_its_run() {
+        let keys = fixture_unlocked();
+        let v1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish")
+            .to_string();
+        let v2 = encrypted_two_field_login(&keys, "rev-2", "hunter2-new", "the new safe word")
+            .to_string();
+        let step = |body: &str| Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(body.to_owned()),
+            pause: None,
+        };
+        let (address, paths) =
+            serve_recorded_steps(vec![step(&v1), step(&v1), step(&v1), step(&v1), step(&v2)]).await;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let partial = parked_draft(&mut rx).await;
+        assert_eq!(partial.field.as_deref(), Some("notes"));
+        approve(&workspace, &caller, partial.id);
+        let result = call.await.expect("finishes").expect("the partial card runs");
+        let values = result["values"].as_array().expect("values");
+        assert_eq!(values.len(), 2);
+        assert_eq!(
+            std::fs::read(values[0]["path"].as_str().expect("password path")).expect("the file"),
+            b"hunter2",
+            "the cached field is revealed at the revision that revalidated it",
+        );
+        assert_eq!(
+            std::fs::read(values[1]["path"].as_str().expect("notes path")).expect("the file"),
+            b"the safe word is swordfish",
+            "the run reads the revalidated snapshot, not a later fetch",
+        );
+        assert_eq!(paths.lock().len(), 4, "the run did not refetch the cipher: {:?}", paths.lock());
+        let generation = session.approval_generation();
+        let rev1 = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-1".to_owned()),
+            deleted: false,
+        });
+        for key in [
+            CacheKey::Metadata { seat: caller.clone(), item_id: "item-1".to_owned() },
+            CacheKey::Field {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+            },
+            CacheKey::Field {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "notes".to_owned(),
+            },
+        ] {
+            assert!(
+                session.approvals().lookup(&key, generation, &rev1),
+                "the partial approval seeds the revalidated revision: {key:?}",
+            );
+        }
+
+        // The next call sees the moved revision at prepare and re-parks.
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let next = parked_draft(&mut rx).await;
+        assert_eq!(next.tool, VaultTool::Get, "the moved revision re-parks");
+        assert_eq!(next.field.as_deref(), Some("password, notes"));
+        decline(&workspace, &caller, next.id);
+        assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
+        assert_eq!(paths.lock().len(), 5, "{:?}", paths.lock());
     }
 
     #[tokio::test]
