@@ -2198,6 +2198,9 @@ fn office_scripts_keep_their_reviewed_hardening() {
         "__atomic_compare_exchange_n",
         "SLOT_WAKE",
         "SLOT_GEN_SHIFT",
+        "SLOT_LISTENER",
+        "((gen & SLOT_GEN_MASK) << SLOT_GEN_SHIFT)",
+        "cur & ~SLOT_WAKE",
         "while (real_read(r, &buf, 1) < 0 && errno == EINTR)",
     ] {
         assert!(soffice.contains(needle), "forge-docx/scripts/office/soffice.py drops '{needle}'");
