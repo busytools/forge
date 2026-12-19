@@ -4484,7 +4484,7 @@ async fn a_refused_command_is_not_logged_as_dispatched() {
 /// lost its attribution.
 #[tokio::test]
 async fn a_fire_and_forget_refusal_echoes_the_dispatch_its_press_named() {
-    let (url, _) = a_server().await;
+    let (url, _fleet) = a_server().await;
     let mut socket = connect(&url).await;
 
     send(
@@ -4801,7 +4801,8 @@ async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
 /// the connection stays up for the next frame.
 #[tokio::test]
 async fn a_v59_extensions_subscribe_is_answered_as_an_unknown_client_message() {
-    let mut socket = connected().await;
+    let (url, _fleet) = a_server().await;
+    let mut socket = connect(&url).await;
     let sent = serde_json::json!({
         "kind": "subscribe",
         "what": "extensions",
@@ -4834,7 +4835,8 @@ async fn a_v59_extensions_subscribe_is_answered_as_an_unknown_client_message() {
 /// where the answer would have come from.
 #[tokio::test]
 async fn a_v59_plugin_command_is_answered_as_a_dispatch_refusal() {
-    let mut socket = connected().await;
+    let (url, _fleet) = a_server().await;
+    let mut socket = connect(&url).await;
     let sent = serde_json::json!({
         "kind": "command",
         "command": { "marketplace_add": { "source": "owner/repo", "dispatch_id": 1 } },
