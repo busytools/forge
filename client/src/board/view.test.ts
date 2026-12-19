@@ -553,6 +553,26 @@ describe("one project's board", () => {
     expect(rowDoors(['b1'], [])).toEqual([{ id: 'b1', label: 'b1', who: null, opens: false }]);
   });
 
+  /** **The lanes and the doors name a lane from the same table**: a lane
+   *  rename moves the heading and every door together. */
+  it("labels every drawn lane's doors with the lane's own name", () => {
+    const rows = [
+      row(task('p1', 'a queued row', 'pending')),
+      row(task('w1', 'a waiting row', 'waiting')),
+      row(task('r1', 'a running row', 'in_progress')),
+    ];
+    const wire = wireWith(rows);
+    const view = boardView(wire.home, wire.board, 'TestOrg', 'proj');
+    for (const lane of view.lanes) {
+      const card = lane.cards[0];
+      expect(card, `no card in ${lane.key}`).toBeDefined();
+      const door = rowDoors([card?.id ?? ''], rows)[0];
+      expect(door?.label, `the door label drifts from the ${lane.key} lane name`).toBe(
+        `${lane.name} \u{b7} ${card?.subject}`,
+      );
+    }
+  });
+
   /**
    * **An orchestrator wait names the orchestrator, and its question is the
    * ask.** It is not the reader's to answer, so it stays out of the waiting

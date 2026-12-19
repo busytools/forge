@@ -19,12 +19,16 @@ export interface RowDoor {
   opens: boolean;
 }
 
-/** The lane each drawn status sits in, and the word the board calls it. */
-const DRAWN_LANE_NAMES = new Map<TaskStatus, string>([
+/** The drawn lanes, in the order the board draws and its keyboard walks
+ *  them: each status and the word the board calls its lane. */
+const DRAWN_LANES = [
   ['pending', 'Backlog'],
   ['waiting', 'Waiting'],
   ['in_progress', 'In progress'],
-]);
+] as const;
+
+/** The lane each drawn status sits in, and the word the board calls it. */
+const DRAWN_LANE_NAMES: ReadonlyMap<TaskStatus, string> = new Map(DRAWN_LANES);
 
 /** The word the board calls a row's lane: its drawn lane's name, else the state. */
 function laneNameOf(status: TaskStatus): string {
@@ -569,13 +573,12 @@ export function boardView(
   // **Live work only.** A terminal row leaves the bulk board at once (the
   // read drops it), so a Completed, Failed or Canceled lane here would
   // draw empty forever; finished work is the `archived` toggle's.
-  const lanes = (
-    [
-      ['pending', 'Backlog'],
-      ['waiting', 'Waiting'],
-      ['in_progress', 'In progress'],
-    ] as const
-  ).map(([key, name]) => ({ key, name, count: 0, cards: [] as BoardCardView[] }));
+  const lanes = DRAWN_LANES.map(([key, name]) => ({
+    key,
+    name,
+    count: 0,
+    cards: [] as BoardCardView[],
+  }));
   if (row === undefined) {
     return {
       name: project,
