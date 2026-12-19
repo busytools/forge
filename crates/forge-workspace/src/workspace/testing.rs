@@ -604,6 +604,7 @@ impl Workspace {
             release_probe: Mutex::new(None),
             sweep_probe: Mutex::new(None),
             vault_clear_probe: Mutex::new(None),
+            death_clear_probe: Mutex::new(None),
             spawn_lookup_probe: Mutex::new(None),
             spawn_rebuild_probe: Mutex::new(None),
             session_drop_probe: Mutex::new(None),
