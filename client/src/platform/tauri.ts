@@ -100,12 +100,16 @@ export const tauriPlatform: Platform = {
   onNotificationRoute(cb: (route: Route) => void): () => void {
     let closed = false;
     let stop: UnlistenFn | null = null;
+    let epoch: number | null = null;
     // **An unknown epoch is never guessed at**: the shell matches an epoch
     // against its own counter, so a made-up value lets a stale page disarm a
     // reloaded one. A failed read is reported and nothing downstream is told.
     const epochReady: Promise<number | null> = invoke<unknown>('client_notifications_epoch')
       .then((value) => {
-        if (typeof value === 'number') return value;
+        if (typeof value === 'number') {
+          epoch = value;
+          return value;
+        }
         report('the notification epoch was not a number', value);
         return null;
       })
@@ -153,10 +157,22 @@ export const tauriPlatform: Platform = {
     return () => {
       closed = true;
       stop?.();
+      // **The teardown is sent in this same task once the epoch is known**: a
+      // subscription that mounts straight after the stop reads its own epoch
+      // immediately, so a deferred teardown would land after that read rather
+      // than disarming this listener first.
+      if (epoch !== null) {
+        void invoke('client_notifications_ready', { listening: false, epoch }).catch(
+          (why: unknown) => {
+            report('the shell was not told the notification listener is gone', why);
+          },
+        );
+        return;
+      }
       void epochReady
-        .then((epoch) => {
-          if (epoch === null) return undefined;
-          return invoke('client_notifications_ready', { listening: false, epoch });
+        .then((resolved) => {
+          if (resolved === null) return undefined;
+          return invoke('client_notifications_ready', { listening: false, epoch: resolved });
         })
         .catch((why: unknown) => {
           report('the shell was not told the notification listener is gone', why);

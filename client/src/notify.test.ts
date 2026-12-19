@@ -431,12 +431,58 @@ describe('a cold start from a notification', () => {
       { id: 42, epoch: 7 },
     );
     stop();
+    expect(
+      invoke,
+      'a torn-down listener is announced synchronously in the same task',
+    ).toHaveBeenLastCalledWith('client_notifications_ready', { listening: false, epoch: 7 });
+    vi.doUnmock('@tauri-apps/api/event');
+  });
+
+  /// **The old listener is torn down before the next subscription reads its
+  /// epoch**: a subscription mounted straight after a stop in the same task
+  /// mints its own epoch, and the shell needs the teardown to land first so
+  /// the new listener's ready is not left behind it.
+  it('a new subscription reads its epoch after the old listener teardown is sent', async () => {
+    vi.resetModules();
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    const events: string[] = [];
+    let epochCalls = 0;
+    const invoke = vi.fn((command: string, args?: unknown) => {
+      if (command === 'client_notifications_epoch') {
+        const value = epochCalls === 0 ? 7 : 8;
+        epochCalls += 1;
+        events.push(`epoch:${String(value)}`);
+        return Promise.resolve(value);
+      }
+      if (command === 'client_notifications_ready') {
+        const { listening, epoch } = args as { listening: boolean; epoch: number };
+        events.push(`ready:${String(listening)}:${String(epoch)}`);
+      }
+      return Promise.resolve(null);
+    });
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: () => Promise.resolve(() => undefined),
+      emit: () => Promise.resolve(),
+    }));
+    const fresh = await import('./platform');
+    const first = fresh.platform().onNotificationRoute(() => undefined);
     await Promise.resolve();
     await Promise.resolve();
-    expect(invoke, 'a torn-down listener is announced too').toHaveBeenCalledWith(
-      'client_notifications_ready',
-      { listening: false, epoch: 7 },
-    );
+    await Promise.resolve();
+    first();
+    const second = fresh.platform().onNotificationRoute(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events, 'the teardown lands between the old and new subscription epochs').toEqual([
+      'epoch:7',
+      'ready:true:7',
+      'ready:false:7',
+      'epoch:8',
+      'ready:true:8',
+    ]);
+    second();
     vi.doUnmock('@tauri-apps/api/event');
   });
 

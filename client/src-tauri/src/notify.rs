@@ -519,8 +519,10 @@ pub fn init(app: &AppHandle) {
     let _ = jobs(app);
 }
 
-/// The page's current notification teardown epoch; a ready acknowledgement
-/// carries it so a stale page cannot arm a reloaded one.
+/// Mint a fresh notification epoch for one subscription; its ready, teardown
+/// and acknowledgements carry it, so a newer subscription supersedes an older
+/// listener's ready, teardown and acknowledgement and a stale page's epoch is
+/// rejected.
 #[tauri::command]
 pub fn client_notifications_epoch() -> u64 {
     #[cfg(target_os = "macos")]
@@ -568,8 +570,8 @@ pub(crate) fn install_delegate() {
     macos::install_delegate();
 }
 
-/// A page reload tore its notification listener down; clicks queue until the
-/// new page's listener attaches.
+/// The webview content process terminated; clicks queue until the new page's
+/// listener attaches.
 #[cfg(target_os = "macos")]
 pub(crate) fn listener_gone() {
     macos::listener_gone();
@@ -903,6 +905,26 @@ mod tests {
                 serde_json::from_value(serde_json::json!(spelling)).expect("a wire spelling");
             assert_eq!(parsed, kind, "{spelling}");
         }
+    }
+
+    /// **The acknowledgement command stays `async`**: a sync Tauri command
+    /// runs on the main thread, and `client_notification_received` does file
+    /// IO and takes the routing lock, so it must not run there.
+    #[test]
+    fn the_notification_ack_command_runs_async() {
+        let source = include_str!("notify.rs");
+        let at = source
+            .find("pub fn client_notification_received")
+            .expect("the notification acknowledgement command exists");
+        let before = &source[..at];
+        let start = before
+            .rfind("#[tauri::command")
+            .expect("the acknowledgement command carries a tauri command attribute");
+        let attribute = before[start..].lines().next().unwrap_or_default().trim();
+        assert_eq!(
+            attribute, "#[tauri::command(async)]",
+            "client_notification_received does file IO and must not run on the main thread",
+        );
     }
 
     /// The title names the seat the way a page title does: an orchestrator is

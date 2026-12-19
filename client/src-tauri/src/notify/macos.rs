@@ -61,8 +61,9 @@ const LIVE_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 #[derive(Debug)]
 struct Routing {
     ready: bool,
-    /// Bumped on every page teardown; a ready acknowledgement from an older
-    /// page is ignored.
+    /// Minted on every subscription read and bumped on a content-process
+    /// crash; a ready, teardown or acknowledgement from an older listener is
+    /// ignored.
     epoch: u64,
     queue: VecDeque<i32>,
     /// Ids drained to the page and not yet acknowledged by it.
@@ -81,10 +82,20 @@ impl Routing {
         self.ready
     }
 
+    /// Mint a fresh epoch for a new listener subscription; every read is a
+    /// new epoch so a newer subscription supersedes an older listener's
+    /// ready, teardown and acknowledgement.
+    fn mint_epoch(&mut self) -> u64 {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.epoch
+    }
+
     /// Record whether the page's listener is attached; answers whether the
     /// route worker should be woken for a queued click. A stale epoch from an
-    /// older page is ignored; a teardown at the current epoch advances it so
-    /// the torn-down page's later acknowledgements are stale too.
+    /// older listener is ignored; a teardown at the current epoch stops
+    /// delivery and requeues in-flight routes without bumping the epoch (the
+    /// next subscription's read mints its own, and a same-epoch stale ack is
+    /// harmless because `gone` moved the id out of `inflight`).
     fn set_listening(&mut self, listening: bool, epoch: u64) -> bool {
         if epoch != self.epoch {
             return false;
@@ -93,14 +104,14 @@ impl Routing {
             self.ready = true;
             !self.queue.is_empty()
         } else {
-            self.epoch = self.epoch.wrapping_add(1);
             self.gone();
             false
         }
     }
 
-    /// A page reload tore its listener down: bump the epoch, stop delivering,
-    /// and put in-flight routes back at the head of the queue in order.
+    /// The webview content process terminated: bump the epoch so the old
+    /// page's ready and acknowledgements are stale, stop delivering, and put
+    /// in-flight routes back at the head of the queue in order.
     fn listener_gone(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.gone();
@@ -317,9 +328,11 @@ fn activated(center: &NSUserNotificationCenter, notification: &NSUserNotificatio
     }
 }
 
-/// The page's current teardown epoch.
+/// Mint a fresh epoch for one subscription: each subscription reads its own,
+/// so a newer subscription supersedes an older listener's ready, teardown and
+/// acknowledgement, and a stale page's epoch is rejected.
 pub(crate) fn epoch() -> u64 {
-    STATE.lock().unwrap_or_else(PoisonError::into_inner).epoch
+    STATE.lock().unwrap_or_else(PoisonError::into_inner).mint_epoch()
 }
 
 /// Record whether the page's notification listener is attached.
@@ -333,7 +346,8 @@ pub(crate) fn set_listening(listening: bool, epoch: u64) {
     }
 }
 
-/// A page reload tore its listener down.
+/// The webview content process terminated; clicks queue until the new page's
+/// listener attaches.
 pub(crate) fn listener_gone() {
     STATE.lock().unwrap_or_else(PoisonError::into_inner).listener_gone();
 }
@@ -435,13 +449,23 @@ fn emit_route(
     true
 }
 
+/// Build one route's payload from the stored target and schedule it,
+/// requeueing the id when the payload cannot be built or the schedule fails.
+fn hand_route(
+    id: i32,
+    target: &TapTarget,
+    schedule: impl FnOnce(serde_json::Value) -> Result<(), String>,
+    requeue: &mut impl FnMut(i32),
+) -> bool {
+    schedule_route(id, route_payload(id, target), schedule, requeue)
+}
+
 /// Bring the window forward and hand the route to the page.
 fn show_and_route(app: &AppHandle, id: i32, target: &TapTarget) {
-    let payload = route_payload(id, target);
     let mut requeue = requeue_id;
-    let _ = schedule_route(
+    let _ = hand_route(
         id,
-        payload,
+        target,
         |payload| {
             let main = app.clone();
             app.run_on_main_thread(move || {
@@ -500,17 +524,28 @@ enum Step {
 
 /// What one drained id asks for, without holding the routing lock across the
 /// target lookup's file I/O: check inflight under the lock, drop it for the
-/// lookup, then lock once more to acknowledge a missing target.
+/// lookup, then lock once more to confirm the listener is still attached and
+/// acknowledge a missing target.
 fn step_for(state: &Mutex<Routing>, id: i32, look: impl FnOnce(i32) -> Option<TapTarget>) -> Step {
     let inflight = state.lock().unwrap_or_else(PoisonError::into_inner).is_inflight(id);
     if !inflight {
         return Step::Skip;
     }
-    if let Some(target) = look(id) {
-        return Step::Route(target);
+    let found = look(id);
+    let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
+    if !held.is_inflight(id) {
+        return Step::Skip;
     }
-    let acked = state.lock().unwrap_or_else(PoisonError::into_inner).ack(id);
-    if acked { Step::Focus } else { Step::Skip }
+    match found {
+        Some(target) => Step::Route(target),
+        None => {
+            if held.ack(id) {
+                Step::Focus
+            } else {
+                Step::Skip
+            }
+        }
+    }
 }
 
 /// Route one batch of clicked ids: a stored target goes to the page, and a
@@ -608,17 +643,17 @@ mod tests {
         let mut routing = Routing::new();
         assert!(!routing.activate(4), "nothing listening: queued, no wake");
         assert!(!routing.set_listening(false, 0), "still not listening");
-        assert_eq!(routing.epoch, 1, "the teardown advances the epoch");
+        assert_eq!(routing.epoch, 0, "a teardown does not advance the epoch");
         assert!(routing.drain_ready().is_empty(), "nothing drains before the listener attaches");
-        assert!(routing.set_listening(true, 1), "attaching wakes for the queued click");
+        assert!(routing.set_listening(true, 0), "attaching wakes for the queued click");
         assert_eq!(routing.drain_ready(), vec![4], "queued ids drain in order");
         assert!(routing.drain_ready().is_empty(), "and are taken once");
         assert!(routing.ack(4), "the page acknowledges the route");
         assert!(!routing.ack(4), "an acknowledgement is taken once");
         assert!(routing.activate(7), "a click while listening wakes at once");
         assert_eq!(routing.drain_ready(), vec![7]);
-        routing.set_listening(false, 1);
-        assert_eq!(routing.epoch, 2, "the page's teardown advances the epoch");
+        routing.set_listening(false, 0);
+        assert_eq!(routing.epoch, 0, "the page's teardown does not advance the epoch");
         assert!(!routing.activate(9), "a click after the listener goes is queued again");
         assert_eq!(routing.drain_ready(), Vec::<i32>::new());
     }
@@ -640,24 +675,89 @@ mod tests {
         assert_eq!(routing.drain_ready(), vec![4]);
     }
 
-    /// **A page's own teardown advances the epoch and requeues its in-flight
-    /// routes**, so a stale ready or acknowledgement from that page is
-    /// ignored.
+    /// **A page's own teardown requeues its in-flight routes and marks the
+    /// listener not ready**, and the next subscription's minted epoch
+    /// supersedes it, so the torn-down listener's ready is ignored and the
+    /// new epoch's ready drains the requeued route.
     #[test]
-    fn a_page_teardown_advances_the_epoch_and_requeues_inflight_clicks() {
+    fn a_page_teardown_requeues_inflight_clicks_and_a_new_subscription_mints_the_epoch() {
         let mut routing = Routing::new();
         routing.activate(4);
         assert!(routing.set_listening(true, 0));
         assert_eq!(routing.drain_ready(), vec![4]);
         assert!(!routing.set_listening(false, 0), "a teardown is not a wake");
-        assert_eq!(routing.epoch, 1, "the page's teardown advances the epoch");
+        assert_eq!(routing.epoch, 0, "a teardown does not advance the epoch");
         assert!(!routing.ready, "the listener is no longer attached");
         assert!(!routing.is_inflight(4), "the in-flight route returned to the queue");
+        assert_eq!(routing.mint_epoch(), 1, "the next subscription mints a new epoch");
         assert!(!routing.set_listening(true, 0), "a ready from the torn-down epoch is stale");
         assert!(!routing.set_listening(false, 0), "a stale teardown changes nothing");
-        assert_eq!(routing.epoch, 1, "and does not advance the epoch again");
+        assert_eq!(routing.epoch, 1, "and does not mint another epoch");
         assert!(routing.set_listening(true, 1), "the new page's epoch is accepted");
         assert_eq!(routing.drain_ready(), vec![4], "the requeued route is delivered again");
+    }
+
+    /// **A resubscription mints its own epoch without a teardown bumping
+    /// it**, so a teardown that lands after the new subscription's read
+    /// cannot strand its ready; the superseded listener's late
+    /// acknowledgement is ignored and the new epoch's consumes the target
+    /// once.
+    #[test]
+    fn a_resubscription_mints_a_fresh_epoch_and_the_old_epoch_ack_is_ignored() {
+        *STATE.lock().expect("the routing state") = Routing::new();
+        let first = epoch();
+        assert_eq!(first, 1, "the first subscription mints epoch 1");
+        set_listening(true, first);
+        {
+            let mut held = STATE.lock().expect("the routing state");
+            held.activate(8);
+            assert_eq!(held.drain_ready(), vec![8], "the route drains to listener 1");
+        }
+        set_listening(false, first);
+        assert!(!listening_for_test(), "listener 1's teardown marks the listener not ready");
+        {
+            let held = STATE.lock().expect("the routing state");
+            assert!(!held.is_inflight(8), "listener 1's teardown requeued the route");
+            assert!(held.queue.contains(&8), "and the route waits for the next listener");
+        }
+        let second = epoch();
+        assert_eq!(second, 2, "the second subscription mints epoch 2");
+        set_listening(true, second);
+        {
+            let mut held = STATE.lock().expect("the routing state");
+            assert_eq!(held.drain_ready(), vec![8], "listener 2 drains the same id");
+        }
+        let mut taken = 0_u8;
+        assert!(
+            !ack_route(&STATE, 8, first, || {
+                assert!(STATE.try_lock().is_ok(), "the routing lock is released before take");
+                taken += 1;
+            }),
+            "listener 1's ack is ignored",
+        );
+        assert_eq!(taken, 0, "a stale ack does not consume the target");
+        assert!(
+            STATE.lock().expect("the routing state").is_inflight(8),
+            "listener 2's route stays in flight",
+        );
+        assert!(
+            ack_route(&STATE, 8, second, || {
+                assert!(STATE.try_lock().is_ok(), "the routing lock is released before take");
+                taken += 1;
+            }),
+            "listener 2's ack is accepted",
+        );
+        assert_eq!(taken, 1, "the target is consumed once");
+        assert!(!STATE.lock().expect("the routing state").is_inflight(8), "and only once");
+        assert!(
+            !ack_route(&STATE, 8, second, || {
+                assert!(STATE.try_lock().is_ok(), "the routing lock is released before take");
+                taken += 1;
+            }),
+            "a repeat of it is refused",
+        );
+        assert_eq!(taken, 1, "and consumes nothing more");
+        *STATE.lock().expect("the routing state") = Routing::new();
     }
 
     /// **`gone` keeps every in-flight id ahead of the queued ids, in order**,
@@ -691,7 +791,13 @@ mod tests {
             assert_eq!(held.drain_ready(), vec![5], "the new page drains the same id");
         }
         let mut taken = 0_u8;
-        assert!(!ack_route(&state, 5, 0, || taken += 1), "the old epoch's ack is ignored");
+        assert!(
+            !ack_route(&state, 5, 0, || {
+                assert!(state.try_lock().is_ok(), "the routing lock is released before take");
+                taken += 1;
+            }),
+            "the old epoch's ack is ignored",
+        );
         assert_eq!(taken, 0, "a stale ack does not consume the target");
         assert!(
             state.lock().expect("the routing state").is_inflight(5),
@@ -711,10 +817,22 @@ mod tests {
             assert_eq!(held.drain_ready(), vec![6]);
         }
         let mut taken = 0_u8;
-        assert!(ack_route(&state, 6, 0, || taken += 1), "the current epoch acks the route");
+        assert!(
+            ack_route(&state, 6, 0, || {
+                assert!(state.try_lock().is_ok(), "the routing lock is released before take");
+                taken += 1;
+            }),
+            "the current epoch acks the route",
+        );
         assert_eq!(taken, 1, "the target is consumed once");
         assert!(!state.lock().expect("the routing state").is_inflight(6), "and only once");
-        assert!(!ack_route(&state, 6, 0, || taken += 1), "a second ack is refused");
+        assert!(
+            !ack_route(&state, 6, 0, || {
+                assert!(state.try_lock().is_ok(), "the routing lock is released before take");
+                taken += 1;
+            }),
+            "a second ack is refused",
+        );
         assert_eq!(taken, 1, "and consumes nothing more");
     }
 
@@ -801,9 +919,10 @@ mod tests {
         }
         let step = step_for(&state, 2, |id| {
             assert_eq!(id, 2);
+            assert!(state.try_lock().is_ok(), "the routing lock is not held across the lookup");
             assert!(
                 state.lock().expect("the routing state").is_inflight(2),
-                "the routing lock is not held across the lookup",
+                "the id stays in flight during the lookup",
             );
             Some(target.clone())
         });
@@ -825,18 +944,37 @@ mod tests {
     }
 
     /// **A listener teardown during the target lookup skips the id** rather
-    /// than acknowledging or focusing a route that is no longer in flight.
+    /// than routing, acknowledging or focusing a route that is no longer in
+    /// flight, whether or not the lookup found a target.
     #[test]
     fn a_route_step_skips_when_the_listener_leaves_during_the_lookup() {
+        let target = TapTarget { seat: orchestrator(), board: false };
         let state = inflight_state(3);
         let step = step_for(&state, 3, |_| {
-            state.lock().expect("the routing state").listener_gone();
+            let mut held =
+                state.try_lock().expect("the routing lock is not held across the lookup");
+            held.listener_gone();
+            Some(target)
+        });
+        assert!(matches!(step, Step::Skip), "a found target is skipped after the teardown");
+        {
+            let held = state.lock().expect("the routing state");
+            assert!(!held.is_inflight(3), "the teardown took it out of flight");
+            assert!(held.queue.contains(&3), "and it waits for the next listener");
+        }
+
+        let state = inflight_state(4);
+        let step = step_for(&state, 4, |_| {
+            state
+                .try_lock()
+                .expect("the routing lock is not held across the lookup")
+                .listener_gone();
             None
         });
-        assert!(matches!(step, Step::Skip), "the id was requeued under the lookup");
+        assert!(matches!(step, Step::Skip), "a missing target is skipped after the teardown");
         let held = state.lock().expect("the routing state");
-        assert!(!held.is_inflight(3), "the teardown took it out of flight");
-        assert!(held.queue.contains(&3), "and it waits for the next listener");
+        assert!(!held.is_inflight(4), "the teardown took it out of flight");
+        assert!(held.queue.contains(&4), "and it waits for the next listener");
     }
 
     /// **A route whose payload cannot be built or whose schedule fails is
@@ -846,66 +984,225 @@ mod tests {
         let payload = serde_json::json!({ "notice_id": 7 });
 
         let mut requeued = Vec::new();
+        let mut seen = None;
         let scheduled = {
             let mut requeue = |id: i32| requeued.push(id);
             schedule_route(
                 7,
                 Some(payload.clone()),
-                |_| Err("the main thread is gone".to_owned()),
+                |passed| {
+                    seen = Some(passed);
+                    Err("the main thread is gone".to_owned())
+                },
                 &mut requeue,
             )
         };
         assert!(!scheduled, "a failed schedule did not schedule");
+        assert_eq!(
+            seen,
+            Some(payload.clone()),
+            "the schedule closure receives the payload passed in",
+        );
         assert_eq!(requeued, vec![7], "a failed schedule requeues the id");
 
         let mut requeued = Vec::new();
+        let mut invoked = false;
         let built = {
             let mut requeue = |id: i32| requeued.push(id);
-            schedule_route(8, None, |_| Ok(()), &mut requeue)
+            schedule_route(
+                8,
+                None,
+                |_| {
+                    invoked = true;
+                    Ok(())
+                },
+                &mut requeue,
+            )
         };
         assert!(!built, "a route with no payload does not schedule");
+        assert!(!invoked, "a missing payload never invokes the schedule closure");
         assert_eq!(requeued, vec![8], "a missing payload requeues the id");
 
         let mut requeued = Vec::new();
+        let mut scheduled_payload = None;
         let scheduled = {
             let mut requeue = |id: i32| requeued.push(id);
-            schedule_route(9, Some(payload), |_| Ok(()), &mut requeue)
+            schedule_route(
+                9,
+                Some(payload.clone()),
+                |passed| {
+                    scheduled_payload = Some(passed);
+                    Ok(())
+                },
+                &mut requeue,
+            )
         };
         assert!(scheduled, "a scheduled route answers true");
+        assert_eq!(
+            scheduled_payload,
+            Some(payload),
+            "the successful schedule receives the payload passed in",
+        );
         assert!(requeued.is_empty(), "a scheduled route requeues nothing");
     }
 
     /// **A failed emit still focuses the window and requeues the route once**,
-    /// while a successful emit focuses once and requeues nothing.
+    /// while a successful emit focuses once and requeues nothing; both
+    /// receive the payload passed in.
     #[test]
     fn an_emit_failure_focuses_once_and_requeues_the_route() {
         let payload = serde_json::json!({ "notice_id": 4 });
 
         let mut focused = 0_u8;
         let mut requeued = Vec::new();
+        let mut emitted_payload = None;
         let emitted = {
             let mut requeue = |id: i32| requeued.push(id);
             emit_route(
                 4,
                 payload.clone(),
                 || focused += 1,
-                |_| Err("the page is gone".to_owned()),
+                |passed| {
+                    emitted_payload = Some(passed);
+                    Err("the page is gone".to_owned())
+                },
                 &mut requeue,
             )
         };
         assert!(!emitted, "a failed emit answers false");
+        assert_eq!(
+            emitted_payload,
+            Some(payload.clone()),
+            "the failed emit receives the payload passed in",
+        );
         assert_eq!(focused, 1, "the window is focused even when the emit fails");
         assert_eq!(requeued, vec![4], "the failed emit requeues the id once");
 
         let mut focused = 0_u8;
         let mut requeued = Vec::new();
+        let mut emitted_payload = None;
         let emitted = {
             let mut requeue = |id: i32| requeued.push(id);
-            emit_route(5, payload, || focused += 1, |_| Ok(()), &mut requeue)
+            emit_route(
+                5,
+                payload.clone(),
+                || focused += 1,
+                |passed| {
+                    emitted_payload = Some(passed);
+                    Ok(())
+                },
+                &mut requeue,
+            )
         };
         assert!(emitted, "a successful emit answers true");
+        assert_eq!(
+            emitted_payload,
+            Some(payload),
+            "the successful emit receives the payload passed in",
+        );
         assert_eq!(focused, 1, "the window is focused once");
         assert!(requeued.is_empty(), "a successful emit requeues nothing");
+    }
+
+    /// **The payload built from the stored target reaches the emit** through
+    /// `hand_route` for an ask and a wait alike: the seat fields, the board
+    /// flag and the notice id all arrive, the window is focused once, and a
+    /// successful emit requeues nothing.
+    #[test]
+    fn a_handed_route_emits_the_payload_built_from_the_target() {
+        for board in [true, false] {
+            let id = 11;
+            let target = TapTarget { seat: orchestrator(), board };
+            let expected = route_payload(id, &target).expect("a payload");
+            assert_eq!(expected["org"], "Busytools");
+            assert_eq!(expected["project"], "forge");
+            assert_eq!(expected["label"], "orchestrator");
+            assert_eq!(expected["board"], board);
+            assert_eq!(expected["notice_id"], id);
+
+            let mut focused = 0_u8;
+            let mut emitted = None;
+            let mut emit_requeued = Vec::new();
+            let mut requeued = Vec::new();
+            let handed = {
+                let mut requeue = |id: i32| requeued.push(id);
+                hand_route(
+                    id,
+                    &target,
+                    |payload| {
+                        let mut requeue = |id: i32| emit_requeued.push(id);
+                        let routed = emit_route(
+                            id,
+                            payload,
+                            || focused += 1,
+                            |passed| {
+                                emitted = Some(passed);
+                                Ok(())
+                            },
+                            &mut requeue,
+                        );
+                        assert!(routed, "the emitted route succeeded");
+                        Ok(())
+                    },
+                    &mut requeue,
+                )
+            };
+            assert!(handed, "the route scheduled");
+            assert_eq!(
+                emitted,
+                Some(expected),
+                "the emit receives the payload built from the target",
+            );
+            assert_eq!(focused, 1, "the window is focused once");
+            assert!(requeued.is_empty(), "a successful hand requeues nothing");
+            assert!(emit_requeued.is_empty(), "a successful emit requeues nothing");
+        }
+    }
+
+    /// **A failed emit through `hand_route` still focuses the window and
+    /// requeues the route once**, receiving the payload built from the target.
+    #[test]
+    fn a_handed_route_requeues_once_when_the_emit_fails() {
+        let id = 12;
+        let target = TapTarget { seat: orchestrator(), board: false };
+        let expected = route_payload(id, &target).expect("a payload");
+
+        let mut focused = 0_u8;
+        let mut emitted = None;
+        let mut emit_requeued = Vec::new();
+        let mut requeued = Vec::new();
+        let handed = {
+            let mut requeue = |id: i32| requeued.push(id);
+            hand_route(
+                id,
+                &target,
+                |payload| {
+                    let mut requeue = |id: i32| emit_requeued.push(id);
+                    let routed = emit_route(
+                        id,
+                        payload,
+                        || focused += 1,
+                        |passed| {
+                            emitted = Some(passed);
+                            Err("the page is gone".to_owned())
+                        },
+                        &mut requeue,
+                    );
+                    assert!(!routed, "the failed emit answered false");
+                    Ok(())
+                },
+                &mut requeue,
+            )
+        };
+        assert!(handed, "the schedule itself answered true");
+        assert_eq!(
+            emitted,
+            Some(expected),
+            "the failed emit still receives the payload built from the target",
+        );
+        assert_eq!(focused, 1, "the window is focused even when the emit fails");
+        assert_eq!(emit_requeued, vec![id], "the failed emit requeues the id once");
+        assert!(requeued.is_empty(), "the schedule did not fail, so hand_route requeues nothing");
     }
 
     /// **A delivery whose notification could not be scheduled forgets its

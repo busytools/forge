@@ -1151,9 +1151,9 @@ mod tests {
     }
 
     /// **A content-process termination clears notification listener
-    /// readiness and advances the epoch**, so the reloaded page must
-    /// acknowledge its own listener with the new epoch before a queued click
-    /// drains, and a stale ready from the old epoch is ignored.
+    /// readiness**, so the reloaded page must subscribe for a fresh epoch
+    /// and acknowledge its listener with it before a queued click drains,
+    /// and a ready with the old epoch is ignored.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_webview_termination_clears_notification_readiness() {
@@ -1165,7 +1165,7 @@ mod tests {
         on_web_content_process_terminate_with("main", || Ok(()));
         assert!(!crate::notify::listening_for_test(), "the reload needs a fresh ack");
         let after = crate::notify::client_notifications_epoch();
-        assert_ne!(after, epoch, "the termination advanced the teardown epoch");
+        assert_ne!(after, epoch, "a later subscription reads a fresh epoch after termination");
         crate::notify::client_notifications_ready(true, epoch);
         assert!(!crate::notify::listening_for_test(), "a ready with the old epoch is ignored");
         crate::notify::client_notifications_ready(true, after);
