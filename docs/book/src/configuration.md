@@ -852,9 +852,9 @@ approval; a declined or sent-back call is refused rather than approved. A
 read the seat already had approved, repeated identically while the shared
 session stays unlocked, reuses that approval and runs live against
 Vaultwarden with no card, no `vault_ask_pending` frame and no pending bump
-(the seat's pending-request counter, `pending_seq` / `pending_request_seq`,
-rises for every parked ask; a cached read adds no pending entry and does not
-move it); its audit line records the decision `cached`. Five read tools cache,
+(the seat's `pending_request_seq` counter rises for every parked ask; a cached
+read adds no pending entry and does not move it); its audit line records the
+decision `cached`. Five read tools cache,
 across six key kinds: `vault__search` per normalized query (trimmed and
 lowercased), effective limit (default 20, clamped 1 to 100) and `detail` flag;
 `vault__folder_list` one key per seat; `vault__get` metadata; `vault__get`

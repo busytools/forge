@@ -194,8 +194,8 @@ file's own name only, so none of those three carries the item name); a batch res
 attachment name and size appear only when the session was already open as the call parked.
 A cached repeat read draws no card: the same seat repeating an identical read while the vault
 session stays unlocked reuses its approval, runs live, and the conversation's tool row carries
-the result with no dock card, ask frame or pending bump (the seat's `pending_seq` /
-`pending_request_seq` counter rises for every parked ask; a cached read adds no pending entry
+the result with no dock card, ask frame or pending bump (the seat's `pending_request_seq`
+counter rises for every parked ask; a cached read adds no pending entry
 and does not move it). Identity is per key: search by normalized query (trimmed and
 lowercased), effective limit (default 20, clamped 1 to 100) and
 `detail`; folder list one per seat; get metadata and each field separately; fill by item,
