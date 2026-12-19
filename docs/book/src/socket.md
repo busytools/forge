@@ -344,9 +344,11 @@ states). A fill's origin check on the locked path runs after the unlock
 before typing: a mismatch answers `the tab is on X but the item's URI is Y;
 nothing was typed` when the item has one distinct origin, or `the tab is on X
 but the item's URIs are Y, Z; nothing was typed` when it has several (origins
-are deduplicated, so URIs naming the same origin count once); an item with no
-URI answers `the item has no URI, so there is nothing to check the tab
-against`; it types nothing, leaves the session unlocked and draws no card. A refused unlock that a retype fixes settles the
+are deduplicated, so URIs naming the same origin count once); a tab whose
+origin moved to another of the item's origins than the card named answers
+`the tab's origin changed; nothing was typed`; an item with no URI answers
+`the item has no URI, so there is nothing to check the tab against`; it types
+nothing, leaves the session unlocked and draws no card. A refused unlock that a retype fixes settles the
 spent card as approved, records the failure class in the audit, and re-parks
 a failure card under a fresh id whose headline `summary` is the refusal
 sentence; the card re-parks from the draft as it was parked, so a card
