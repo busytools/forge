@@ -31099,4 +31099,79 @@ mod tests {
         decline(&workspace, &caller, fresh.id);
         assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
     }
+
+    #[tokio::test]
+    async fn a_stale_prepared_get_does_not_narrow_its_card_on_a_moved_epoch() {
+        let keys = fixture_unlocked();
+        let v1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish")
+            .to_string();
+        let step = |body: &str| Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(body.to_owned()),
+            pause: None,
+        };
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            step(&v1),
+            step(&v1),
+            // The second get's prepare fetch is paused across the write.
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(v1.clone()),
+                pause: Some((seen_tx, release_rx)),
+            },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let mut call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        seen_rx.await.expect("the prepare fetch paused");
+        session.invalidate_item_write("item-1");
+        // A lagging read reseeds the rev-1 fact at the new epoch, so only the
+        // scope-epoch check tells the gate the cached password moved.
+        let generation = session.approval_generation();
+        let rev1 = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-1".to_owned()),
+            deleted: false,
+        });
+        for key in [
+            CacheKey::Metadata { seat: caller.clone(), item_id: "item-1".to_owned() },
+            CacheKey::Field {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+            },
+        ] {
+            session.approvals().remember(key, rev1.clone(), generation);
+        }
+        release_tx.send(()).expect("the prepare fetch is released");
+        let draft = tokio::select! {
+            draft = parked_draft(&mut rx) => draft,
+            result = &mut call => {
+                panic!(
+                    "a prepared get whose scope epoch moved must park a full-field card: {:?}",
+                    result.expect("finishes"),
+                );
+            }
+        };
+        assert_eq!(draft.tool, VaultTool::Get);
+        assert_eq!(
+            draft.field.as_deref(),
+            Some("password, notes"),
+            "the moved epoch makes the gate treat no requested field as cached",
+        );
+        decline(&workspace, &caller, draft.id);
+        assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
+    }
 }
