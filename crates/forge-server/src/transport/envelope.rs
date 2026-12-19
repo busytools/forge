@@ -2284,7 +2284,7 @@ mod tests {
             },
         ];
         for seal in &seals {
-            assert!(is_seal(seal), "a record replacer must seal: {seal:?}");
+            assert!(is_seal(seal), "a seal frame must seal: {seal:?}");
         }
 
         assert!(
