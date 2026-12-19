@@ -2047,6 +2047,16 @@ impl Workspace {
             Some((tasks[index].clone(), prior, resolution, wait_on))
         })?;
         let (task, prior, resolution, wait_on) = outcome;
+        // Test-only: a fresh wait can land right after the tasks lock drops;
+        // the released rows' transitions were already recorded under the
+        // lock, so this window cannot interleave a stale transition.
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let hook = self.move_interleave.lock().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         self.record_transition(project_name, &task.id, Some(prior), task.status, By::System);
         // A deadline's cancel is a terminal move like any other: the row's
         // estimate asks ended with it, so a reopen asks again.
@@ -3414,6 +3424,16 @@ impl Workspace {
             Ok((removed, resolution))
         })?;
         let (removed, resolution) = outcome;
+        // Test-only: a fresh wait can land right after the tasks lock drops;
+        // the released rows' transitions were already recorded under the
+        // lock, so this window cannot interleave a stale transition.
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let hook = self.move_interleave.lock().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         if !removed.is_empty() {
             let mut ended: Vec<(TaskId, Vec<TaskId>)> = removed
                 .iter()
@@ -10631,6 +10651,128 @@ mod tests {
         })
         .expect("no refusal")
         .expect("the blocker is there");
+
+        let waiter_history: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| transition.task_id == TaskId::from("t-1"))
+            .collect();
+        assert_eq!(
+            waiter_history.iter().filter(|t| t.from == Some(TaskStatus::Waiting)).count(),
+            1,
+            "the release records exactly one Waiting transition: {waiter_history:?}",
+        );
+        assert_eq!(
+            waiter_history.last().map(|transition| (transition.from, transition.to)),
+            Some((Some(TaskStatus::Pending), TaskStatus::Waiting)),
+            "the fresh wait is the newest transition, with no stale release after it: \
+             {waiter_history:?}",
+        );
+    }
+
+    /// The expire path records the released rows' transitions in the same
+    /// critical section that persisted the release too: a fresh wait landing
+    /// right after the lock drops cannot leave a stale release after it.
+    #[test]
+    fn a_release_transition_lands_before_a_fresh_wait_can_interleave_on_expire() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-release-race-expire");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("which shape".to_owned()),
+                question: None,
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                since: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+            }),
+            ..sample_task("b-1", "proj")
+        });
+        ws.push_task(sample_task("c-1", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let waited = wait_task_on_set(&ws, "t-1", &seat, &["b-1"]).expect("the owner may wait");
+        let released_version = waited.version.saturating_add(1);
+
+        let hook_ws = std::sync::Arc::clone(&ws);
+        let hook_seat = seat.clone();
+        let fresh_blocker = TaskId::from("c-1");
+        *ws.move_interleave.lock() = Some(Box::new(move || {
+            hook_ws
+                .wait_task_at_version(
+                    "proj",
+                    &TaskId::from("t-1"),
+                    &hook_seat,
+                    WaitingKind::Dependency,
+                    None,
+                    None,
+                    std::slice::from_ref(&fresh_blocker),
+                    Some(released_version),
+                )
+                .expect("the fresh wait lands in the post-lock window");
+        }));
+        ws.expire_ask("proj", &TaskId::from("b-1"), SystemTime::now(), "the ask expired")
+            .expect("the ask row expires");
+
+        let waiter_history: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| transition.task_id == TaskId::from("t-1"))
+            .collect();
+        assert_eq!(
+            waiter_history.iter().filter(|t| t.from == Some(TaskStatus::Waiting)).count(),
+            1,
+            "the release records exactly one Waiting transition: {waiter_history:?}",
+        );
+        assert_eq!(
+            waiter_history.last().map(|transition| (transition.from, transition.to)),
+            Some((Some(TaskStatus::Pending), TaskStatus::Waiting)),
+            "the fresh wait is the newest transition, with no stale release after it: \
+             {waiter_history:?}",
+        );
+    }
+
+    /// The delete path records the released rows' transitions in the same
+    /// critical section that persisted the release too: a fresh wait landing
+    /// right after the lock drops cannot leave a stale release after it.
+    #[test]
+    fn a_release_transition_lands_before_a_fresh_wait_can_interleave_on_delete() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-release-race-delete");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("c-1", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let waited = wait_task_on_set(&ws, "t-1", &seat, &["b-1"]).expect("the owner may wait");
+        let released_version = waited.version.saturating_add(1);
+
+        let hook_ws = std::sync::Arc::clone(&ws);
+        let hook_seat = seat.clone();
+        let fresh_blocker = TaskId::from("c-1");
+        *ws.move_interleave.lock() = Some(Box::new(move || {
+            hook_ws
+                .wait_task_at_version(
+                    "proj",
+                    &TaskId::from("t-1"),
+                    &hook_seat,
+                    WaitingKind::Dependency,
+                    None,
+                    None,
+                    std::slice::from_ref(&fresh_blocker),
+                    Some(released_version),
+                )
+                .expect("the fresh wait lands in the post-lock window");
+        }));
+        ws.remove_task_tree("proj", &TaskId::from("b-1")).expect("the blocker is deleted");
 
         let waiter_history: Vec<_> = history_of(&ws, "proj")
             .into_iter()
