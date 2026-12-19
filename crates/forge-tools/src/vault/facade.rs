@@ -2356,14 +2356,19 @@ impl ProdVaultFacade {
                 field: field.clone(),
                 origin: tab.clone(),
             }]),
-            PreparedState::AttachmentGet { item_id, attachment_id, destination_shown, .. } => {
-                Some(vec![CacheKey::Attachment {
-                    seat: caller.clone(),
-                    item_id: item_id.clone(),
-                    attachment_id: attachment_id.clone(),
-                    destination: destination_shown.clone(),
-                }])
-            }
+            PreparedState::AttachmentGet {
+                item_id,
+                attachment_id,
+                destination_shown,
+                path,
+                ..
+            } => Some(vec![CacheKey::Attachment {
+                seat: caller.clone(),
+                item_id: item_id.clone(),
+                attachment_id: attachment_id.clone(),
+                destination: destination_shown.clone(),
+                resolved_path: path.display().to_string(),
+            }]),
             _ => None,
         }
     }
@@ -2916,9 +2921,9 @@ impl ProdVaultFacade {
                     (Some(name), Some(file_name), Some(size), Some(cipher), Some(revision))
                 };
                 // The drawn destination string is the caller's spelling, shown
-                // beside the resolved path it still writes to; the cache key
-                // uses that drawn spelling, so two spellings of the same path
-                // are distinct keys.
+                // beside the resolved path it writes to. The cache key holds
+                // both: two spellings of one path are distinct keys, and a
+                // spelling that resolves to another path misses and re-parks.
                 let destination_shown = destination.clone();
                 let destination_label = attachment_destination_label(&destination_shown, &path);
                 let mut draft = VaultDraft::new(
@@ -6758,7 +6763,7 @@ mod tests {
     struct TestHost {
         vault: Arc<RwLock<Option<Arc<VaultSession>>>>,
         asks: Arc<VaultAsks>,
-        cwd: PathBuf,
+        cwd: parking_lot::Mutex<PathBuf>,
         /// The origin the tab reports, and the fills that reached it.
         origin: Arc<parking_lot::Mutex<String>>,
         /// A one-shot pause inside `browser_origin`, so a test can lock the
@@ -6777,6 +6782,10 @@ mod tests {
     impl TestHost {
         fn set_seat_live(&self, live: bool) {
             self.seat_live.store(live, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn set_cwd(&self, path: PathBuf) {
+            *self.cwd.lock() = path;
         }
 
         fn fail_next_fill(&self) {
@@ -6808,7 +6817,7 @@ mod tests {
         }
 
         fn cwd(&self, _seat: &SessionSlot) -> Option<PathBuf> {
-            Some(self.cwd.clone())
+            Some(self.cwd.lock().clone())
         }
 
         fn seat_live(&self, _seat: &SessionSlot) -> bool {
@@ -6889,7 +6898,7 @@ mod tests {
             Arc::new(TestHost {
                 vault,
                 asks,
-                cwd: dir.to_path_buf(),
+                cwd: parking_lot::Mutex::new(dir.to_path_buf()),
                 origin: Arc::new(parking_lot::Mutex::new("https://bank.example".to_owned())),
                 origin_pause: tokio::sync::Mutex::new(None),
                 fills: Arc::new(parking_lot::Mutex::new(Vec::new())),
@@ -22980,6 +22989,7 @@ mod tests {
                 item_id: item_id.to_owned(),
                 attachment_id: "att-1".to_owned(),
                 destination: "/tmp/out".to_owned(),
+                resolved_path: "/tmp/out".to_owned(),
             },
         ] {
             session.approvals().remember(key, fact.clone(), generation);
@@ -24752,6 +24762,7 @@ mod tests {
                     item_id: item.to_owned(),
                     attachment_id: "att-1".to_owned(),
                     destination: "/tmp/out".to_owned(),
+                    resolved_path: "/tmp/out".to_owned(),
                 },
             ]
         };
@@ -25215,6 +25226,7 @@ mod tests {
                     item_id: "item-1".to_owned(),
                     attachment_id: "att-1".to_owned(),
                     destination: "/tmp/out".to_owned(),
+                    resolved_path: "/tmp/out".to_owned(),
                 },
             ]
         };
@@ -27258,8 +27270,12 @@ mod tests {
             item_id: "item-1".to_owned(),
             attachment_id: "att-1".to_owned(),
             destination: "out.bin".to_owned(),
+            resolved_path: expected.clone(),
         };
-        assert!(has_cache_key(&session, &drawn_key), "the drawn destination is the key");
+        assert!(
+            has_cache_key(&session, &drawn_key),
+            "the key holds both the spelling and the resolved path",
+        );
         assert_no_card_frames(&mut rx);
 
         // `./out.bin` resolves to the same path but is a distinct drawn string,
@@ -27282,11 +27298,107 @@ mod tests {
                     item_id: "item-1".to_owned(),
                     attachment_id: "att-1".to_owned(),
                     destination: "./out.bin".to_owned(),
+                    resolved_path: expected,
                 }
             ),
             "the second spelling was never approved",
         );
         assert_eq!(paths.lock().len(), 5, "{:?}", paths.lock());
+    }
+
+    #[tokio::test]
+    async fn an_attachment_get_key_includes_the_resolved_destination_path() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let plain = b"attachment contents".to_vec();
+        let (wrapped, encrypted_name, blob) =
+            keys.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "revisionDate": "rev-1",
+            "login": {},
+            "attachments": [
+                { "id": "att-1", "fileName": encrypted_name.clone(), "size": blob.len() },
+            ],
+        });
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
+            step("/dl", Reply::Bytes(blob)),
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let root = std::fs::canonicalize(dir.path()).expect("the canonical root");
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).expect("the nested cwd");
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let first = call.await.expect("finishes").expect("the first download runs");
+        let first_resolved = root.join("out.bin").display().to_string();
+        assert_eq!(first["path"], first_resolved);
+        let first_key = CacheKey::Attachment {
+            seat: caller.clone(),
+            item_id: "item-1".to_owned(),
+            attachment_id: "att-1".to_owned(),
+            destination: "out.bin".to_owned(),
+            resolved_path: first_resolved.clone(),
+        };
+        assert!(has_cache_key(&session, &first_key), "the first key is cached");
+        assert_no_card_frames(&mut rx);
+
+        // The same spelling now resolves under the moved cwd: a different
+        // resolved path misses the cache and parks.
+        workspace.set_cwd(sub.clone());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::AttachmentGet, "the moved resolution re-parks");
+        let second_resolved = sub.join("out.bin").display().to_string();
+        assert!(draft.summary.contains(&second_resolved), "{}", draft.summary);
+        assert!(draft.summary.contains("given as out.bin"), "{}", draft.summary);
+        decline(&workspace, &caller, draft.id);
+        assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
+        assert!(has_cache_key(&session, &first_key), "the old path's approval stays cached");
+        assert!(
+            !has_cache_key(
+                &session,
+                &CacheKey::Attachment {
+                    seat: caller.clone(),
+                    item_id: "item-1".to_owned(),
+                    attachment_id: "att-1".to_owned(),
+                    destination: "out.bin".to_owned(),
+                    resolved_path: second_resolved,
+                }
+            ),
+            "the new resolved path was never approved",
+        );
+        assert_eq!(
+            paths.lock().len(),
+            5,
+            "the repeat re-parked before any download: {:?}",
+            paths.lock(),
+        );
     }
 
     #[tokio::test]

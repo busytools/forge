@@ -2375,6 +2375,7 @@ mod tests {
             item_id: item_id.to_owned(),
             attachment_id: "att-1".to_owned(),
             destination: "/tmp/out".to_owned(),
+            resolved_path: "/tmp/out".to_owned(),
         }
     }
 

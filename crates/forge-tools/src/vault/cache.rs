@@ -3,10 +3,11 @@
 //! An entry records an approval key, the live validation fact the approval
 //! was granted against, and the session's `lock_generation`. It never stores
 //! a value, item name, generated reveal temp path or result row; an
-//! `attachment_get` key holds the drawn destination string (the call's
-//! spelling), which is not a secret. Every cached read runs live against
-//! Vaultwarden; the entry only decides whether a fresh approval card is
-//! needed.
+//! `attachment_get` key holds both the caller's destination spelling and the
+//! resolved destination path, which are not secrets: two spellings of the
+//! same path stay distinct, and a spelling that resolves to another path
+//! misses. Every cached read runs live against Vaultwarden; the entry only
+//! decides whether a fresh approval card is needed.
 
 use std::collections::HashMap;
 
@@ -47,12 +48,37 @@ impl ItemRevision {
 /// The identity of one cached approval.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CacheKey {
-    Search { seat: SessionSlot, query: String, limit: usize, detail: bool },
-    FolderList { seat: SessionSlot },
-    Metadata { seat: SessionSlot, item_id: String },
-    Field { seat: SessionSlot, item_id: String, field: String },
-    Fill { seat: SessionSlot, item_id: String, field: String, origin: String },
-    Attachment { seat: SessionSlot, item_id: String, attachment_id: String, destination: String },
+    Search {
+        seat: SessionSlot,
+        query: String,
+        limit: usize,
+        detail: bool,
+    },
+    FolderList {
+        seat: SessionSlot,
+    },
+    Metadata {
+        seat: SessionSlot,
+        item_id: String,
+    },
+    Field {
+        seat: SessionSlot,
+        item_id: String,
+        field: String,
+    },
+    Fill {
+        seat: SessionSlot,
+        item_id: String,
+        field: String,
+        origin: String,
+    },
+    Attachment {
+        seat: SessionSlot,
+        item_id: String,
+        attachment_id: String,
+        destination: String,
+        resolved_path: String,
+    },
 }
 
 impl CacheKey {
@@ -506,6 +532,7 @@ mod tests {
             item_id: item.to_owned(),
             attachment_id: "att-1".to_owned(),
             destination: "/tmp/out".to_owned(),
+            resolved_path: "/tmp/out".to_owned(),
         };
 
         let sync_fact = ValidationFact::SyncFingerprint(10);
