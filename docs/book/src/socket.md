@@ -145,9 +145,12 @@ for anything:
 `version` is the protocol the server speaks; this revision is v58, which makes
 a dependency wait's blockers a set and derives blocks: `waiting.on` is a JSON
 array of task ids on board snapshots, archived snapshots, `tasks_changed`
-frames and tool JSON (one-element for a single blocker, empty for every other
-wait kind, sorted and deduplicated at write), and a board row gains `blocks`,
-the ids of the live rows waiting on it directly, sorted and empty when none.
+frames and tool JSON (one id per blocker, one-element for a single blocker;
+empty for every wait kind written since the blocker-set shape and for a
+legacy dependency wait stored with no blocker; a pre-cut non-dependency
+record may still carry an id in `on`, which `blocks` and the board ignore;
+sorted and deduplicated at write), and a board row gains `blocks`, the ids
+of the live rows waiting on it directly, sorted and empty when none.
 The shape change moves the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
