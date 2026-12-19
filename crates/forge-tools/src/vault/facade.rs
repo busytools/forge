@@ -4399,7 +4399,8 @@ fn audit_outcome(error: &VaultToolError) -> String {
 
 /// Audit one prepare-time vault fetch failure for a seat holding a cache
 /// candidate for the read: had the fetch succeeded the call would have been
-/// checked against that candidate, so the failure is recorded as `cached`.
+/// checked against that candidate, so the failure is recorded as `cached`
+/// with result `failed:<class>`.
 fn audit_prepare_candidate_failure(
     session: &VaultSession,
     caller: &SessionSlot,
@@ -4514,8 +4515,9 @@ impl Drop for SettleOnDrop {
 
 /// Whether an execution answered a card or ran on a cached approval. The
 /// audit line records it: `approve` for a card-answered call (including a
-/// carded batch every row of which audits `approve`) and `cached` only for a
-/// cardless execution.
+/// carded batch every row of which audits `approve`), and `cached` for a
+/// cardless execution and for a prepare-time cache-candidate fetch failure,
+/// which is recorded `cached` with `failed:<class>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Decision {
     Approve,
