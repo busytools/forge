@@ -243,6 +243,7 @@ function boardRow(task: Task): BoardRow {
     },
     rollup: null,
     parent_subject: null,
+    blocks: [],
     history: [],
     history_total: 0,
   };

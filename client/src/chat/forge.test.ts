@@ -1008,7 +1008,7 @@ describe('the tasks card', () => {
   it('names a wait by what it waits on, and labels the words the caller left', () => {
     const card = forgeCardOf(
       'mcp__forge__tasks__wait',
-      { id: 't-1', kind: 'dependency', detail: 'the board read has to land first', on: 't-9' },
+      { id: 't-1', kind: 'dependency', detail: 'the board read has to land first', on: ['t-9'] },
       result(JSON.stringify({ ...RECORD, status: 'waiting', detail: 'One agents family.' })),
     );
     expect(card?.title).toBe(RECORD.subject);
@@ -1058,6 +1058,80 @@ describe('the tasks card', () => {
       chips({ id: 't-1', kind: 'orchestrator' }),
       "a thread's block on its orchestrator",
     ).toEqual([{ text: 'waiting on the orchestrator', tone: 'warn' }]);
+  });
+
+  it('names a dependency wait by its blocker set', () => {
+    const chip = (on?: string | string[]) => {
+      const card = forgeCardOf(
+        'mcp__forge__tasks__wait',
+        on === undefined
+          ? { id: 't-1', kind: 'dependency' }
+          : { id: 't-1', kind: 'dependency', on },
+        result(JSON.stringify({ ...RECORD, status: 'waiting' })),
+      );
+      return card?.chips;
+    };
+    expect(chip(['t-9']), 'one blocker names its id').toEqual([{ text: 'on t-9', tone: 'warn' }]);
+    expect(chip('t-9'), 'a legacy single-string input still names its id').toEqual([
+      { text: 'on t-9', tone: 'warn' },
+    ]);
+    expect(chip(['t-9', 't-10']), 'several blockers are a count').toEqual([
+      { text: 'on 2 rows', tone: 'warn' },
+    ]);
+    expect(chip(['t-9', 't-9']), 'a repeated blocker is one blocker').toEqual([
+      { text: 'on t-9', tone: 'warn' },
+    ]);
+    expect(chip(['t-9', 't-10', 't-9']), 'duplicates do not inflate the count').toEqual([
+      { text: 'on 2 rows', tone: 'warn' },
+    ]);
+    expect(chip([]), 'an empty array names no blocker').toEqual([
+      { text: 'on another row', tone: 'warn' },
+    ]);
+    expect(chip(), 'an absent on names no blocker').toEqual([
+      { text: 'on another row', tone: 'warn' },
+    ]);
+    expect(
+      forgeCardOf(
+        'mcp__forge__tasks__wait',
+        { id: 't-1', kind: 'dependency', on: ['t-9', 5, null] },
+        result(JSON.stringify({ ...RECORD, status: 'waiting' })),
+      )?.chips,
+      'a non-string entry in the input array is not a blocker',
+    ).toEqual([{ text: 'on t-9', tone: 'warn' }]);
+  });
+
+  it('names a dependency wait by the resolved blocker set the answer echoes', () => {
+    const chip = (input: Record<string, unknown>, on: string[]) => {
+      const card = forgeCardOf(
+        'mcp__forge__tasks__wait',
+        input,
+        result(
+          JSON.stringify({
+            ...RECORD,
+            status: 'waiting',
+            waiting: { kind: 'dependency', detail: null, on, verification: false, parked: false },
+          }),
+        ),
+      );
+      return card?.chips;
+    };
+    expect(
+      chip({ id: 't-1', kind: 'dependency', on: ['abc'] }, ['abcd']),
+      'the resolved prefix the answer echoes wins over the raw input id',
+    ).toEqual([{ text: 'on abcd', tone: 'warn' }]);
+    expect(
+      chip({ id: 't-1', kind: 'dependency', on: ['abcd', 'abc'] }, ['abcd']),
+      'the collapsed set the answer echoes wins over the raw two-id input',
+    ).toEqual([{ text: 'on abcd', tone: 'warn' }]);
+    // No echoed wait (a recorded transcript): the input still dedupes.
+    const fallback = forgeCardOf(
+      'mcp__forge__tasks__wait',
+      { id: 't-1', kind: 'dependency', on: ['t-9', 't-9'] },
+      result(JSON.stringify({ ...RECORD, status: 'waiting' })),
+    );
+    expect(fallback?.chips, 'the no-answer fallback still dedupes the input').toEqual([
+      { text: 'on t-9', tone: 'warn' },
+    ]);
   });
 
   it("draws an orchestrator wait's words in either shape", () => {
@@ -1126,9 +1200,10 @@ describe('the tasks card', () => {
   it('spells its wait words the way the board spells them', () => {
     // One wait, one reading: the chat's chips must be the board's own
     // (client/src/board/view.ts), and this reads that arm out of its source so
-    // the two cannot drift apart again. The dependency arm is a template and is
-    // read BOTH ways - with a blocker and with the board's own fallback phrase -
-    // so neither half is a value this side substituted in.
+    // the two cannot drift apart again. The dependency arm carries two
+    // templates - one blocker with the board's own fallback phrase, and several
+    // blockers as a count - so neither half is a value this side substituted
+    // in.
     const board = readFileSync(new URL('../board/view.ts', import.meta.url), 'utf8');
     const arm = board.slice(board.indexOf('if (task.waiting_on !== null)'));
     const labels = [
@@ -1137,11 +1212,13 @@ describe('the tasks card', () => {
     // Located by shape, not position: the arm also spells the inherited-park
     // case ("waiting"), which this tool never sends.
     const onYou = labels.find((label) => label === 'waiting on you') ?? '';
-    const template = labels.find((label) => label.includes('${')) ?? '';
+    const template = labels.find((label) => label.includes('another row')) ?? '';
+    const multi = labels.find((label) => label.includes('wait.on.length')) ?? '';
     const resource = labels.find((label) => label.includes('resource')) ?? '';
     const orchestratorWord = labels.find((label) => label === 'waiting on the orchestrator') ?? '';
     expect(onYou, 'the board arm was found and read').toBe('waiting on you');
-    expect(template, 'the dependency template was found').not.toBe('');
+    expect(template, 'the single-blocker dependency template was found').not.toBe('');
+    expect(multi, 'the multi-blocker dependency template was found').not.toBe('');
     expect(resource, 'the resource word was found').toBe('waiting on a resource');
     expect(orchestratorWord, 'the orchestrator word was found').toBe('waiting on the orchestrator');
     const withBlocker = template.replace(/\$\{[^}]*\}/g, 't-9');
@@ -1159,9 +1236,13 @@ describe('the tasks card', () => {
     };
     expect(chatWord({ id: 't-1', kind: 'user' }), "the board's decision word").toBe(onYou);
     expect(
-      chatWord({ id: 't-1', kind: 'dependency', on: 't-9' }),
-      "the board's dependency word, with a blocker",
+      chatWord({ id: 't-1', kind: 'dependency', on: ['t-9'] }),
+      "the board's dependency word, with one blocker",
     ).toBe(withBlocker);
+    expect(
+      chatWord({ id: 't-1', kind: 'dependency', on: ['t-9', 't-10'] }),
+      "the board's dependency word, with several blockers",
+    ).toBe(multi.replace('${wait.on.length}', '2'));
     expect(
       chatWord({ id: 't-1', kind: 'dependency' }),
       "the board's dependency word, with its own fallback",

@@ -24,7 +24,7 @@
             "waiting_on": {
               "kind": "user",
               "detail": null,
-              "on": null,
+              "on": [],
               "verification": true,
               "since": {
                 "secs_since_epoch": 0,
@@ -97,7 +97,7 @@
             "waiting_on": {
               "kind": "user",
               "detail": null,
-              "on": null,
+              "on": [],
               "verification": false,
               "since": {
                 "secs_since_epoch": 0,
@@ -164,7 +164,7 @@
             "waiting_on": {
               "kind": "user",
               "detail": null,
-              "on": null,
+              "on": [],
               "verification": false,
               "since": {
                 "secs_since_epoch": 0,
@@ -228,7 +228,7 @@
             "waiting_on": {
               "kind": "user",
               "detail": null,
-              "on": null,
+              "on": [],
               "verification": false,
               "since": {
                 "secs_since_epoch": 0,
@@ -292,7 +292,7 @@
             "waiting_on": {
               "kind": "user",
               "detail": null,
-              "on": null,
+              "on": [],
               "verification": false,
               "since": {
                 "secs_since_epoch": 0,
@@ -546,7 +546,7 @@
             "waiting_on": {
               "kind": "dependency",
               "detail": null,
-              "on": "flight-2",
+              "on": ["flight-2"],
               "verification": false,
               "since": {
                 "secs_since_epoch": 0,
@@ -606,7 +606,7 @@
               "kind": "orchestrator",
               "detail": null,
               "question": "Does the new field need a PROTOCOL_VERSION bump?",
-              "on": null,
+              "on": [],
               "verification": false,
               "since": {
                 "secs_since_epoch": 0,

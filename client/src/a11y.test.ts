@@ -164,7 +164,7 @@ describe('axe over the rendered pages', () => {
                 waiting_on: {
                   kind: 'user' as const,
                   detail: 'the mockup',
-                  on: null,
+                  on: [],
                   verification: true,
                 },
                 estimate: null,
@@ -203,6 +203,7 @@ describe('axe over the rendered pages', () => {
               },
               rollup: null,
               parent_subject: null,
+              blocks: [],
               history: [],
               history_total: 0,
             },

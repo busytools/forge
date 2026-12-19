@@ -31,7 +31,7 @@ struct TaskRecord {
     #[serde(default)]
     parent: Option<forge_primitives::tasks::TaskId>,
     #[serde(default)]
-    waiting_on: Option<Waiting>,
+    waiting_on: Option<RecordWaiting>,
     #[serde(default)]
     estimate: Option<RecordEstimate>,
     #[serde(default)]
@@ -83,6 +83,70 @@ enum RecordEstimate {
     Parsed(Estimate),
 }
 
+/// A stored wait's blocker field: the current array, or the legacy single id
+/// or null an earlier writer left. Decoded only here; writes emit the array.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RecordOn {
+    One(forge_primitives::tasks::TaskId),
+    Many(Vec<forge_primitives::tasks::TaskId>),
+}
+
+/// A stored wait record, decoded into the current `Waiting` shape.
+#[derive(serde::Deserialize)]
+struct RecordWaiting {
+    #[serde(default)]
+    kind: Option<forge_primitives::tasks::WaitingKind>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    question: Option<String>,
+    #[serde(default)]
+    on: Option<RecordOn>,
+    #[serde(default)]
+    verification: bool,
+    #[serde(default)]
+    parked: bool,
+    #[serde(default)]
+    replan: bool,
+    #[serde(default)]
+    since: Option<std::time::SystemTime>,
+    #[serde(default)]
+    due: Option<forge_primitives::tasks::Deadline>,
+    #[serde(default)]
+    acknowledged_at: Option<std::time::SystemTime>,
+    #[serde(default)]
+    snoozed: Option<forge_primitives::tasks::Snooze>,
+    #[serde(default)]
+    expired_at: Option<std::time::SystemTime>,
+}
+
+impl RecordWaiting {
+    fn into_waiting(self) -> Waiting {
+        let mut on: Vec<forge_primitives::tasks::TaskId> = match self.on {
+            None => Vec::new(),
+            Some(RecordOn::One(id)) => vec![id],
+            Some(RecordOn::Many(ids)) => ids,
+        };
+        on.sort();
+        on.dedup();
+        Waiting {
+            kind: self.kind,
+            detail: self.detail,
+            question: self.question,
+            on,
+            verification: self.verification,
+            parked: self.parked,
+            replan: self.replan,
+            since: self.since,
+            due: self.due,
+            acknowledged_at: self.acknowledged_at,
+            snoozed: self.snoozed,
+            expired_at: self.expired_at,
+        }
+    }
+}
+
 impl TaskRecord {
     fn into_task(self) -> Task {
         let blocked = matches!(self.status, RecordStatus::Blocked);
@@ -125,7 +189,7 @@ impl TaskRecord {
                     kind: None,
                     detail: None,
                     question: None,
-                    on: None,
+                    on: Vec::new(),
                     verification: false,
                     parked: false,
                     replan: false,
@@ -136,7 +200,7 @@ impl TaskRecord {
                     expired_at: None,
                 })
             } else {
-                self.waiting_on
+                self.waiting_on.map(RecordWaiting::into_waiting)
             },
             estimate: self.estimate.map(|estimate| match estimate {
                 // Words the grammar cannot read keep their text and carry
@@ -173,6 +237,12 @@ fn row_key_for(project_name: &str, id: &TaskId) -> String {
     format!("{project_name}\u{0}{}", id.as_str())
 }
 
+/// Decode one persisted row through the record seam, so live and archived
+/// rows share every legacy spelling's handling.
+pub(super) fn decode_record(bytes: &[u8]) -> Result<Task, serde_json::Error> {
+    serde_json::from_slice::<TaskRecord>(bytes).map(TaskRecord::into_task)
+}
+
 /// Every persisted task.
 pub fn list(db: &Db) -> anyhow::Result<Vec<Task>> {
     let txn = db.database().begin_read()?;
@@ -186,8 +256,8 @@ pub fn list(db: &Db) -> anyhow::Result<Vec<Task>> {
     let mut out = Vec::new();
     for entry in table.iter()? {
         let (key, value) = entry?;
-        match serde_json::from_slice::<TaskRecord>(value.value()) {
-            Ok(record) => out.push(record.into_task()),
+        match decode_record(value.value()) {
+            Ok(task) => out.push(task),
             // One undecodable record (schema drift, a corrupt blob) must not
             // wipe the rest of the durable set - skip it and warn.
             Err(err) => tracing::warn!(
@@ -283,7 +353,7 @@ mod tests {
         task.waiting_on = Some(forge_primitives::tasks::Waiting {
             kind: Some(forge_primitives::tasks::WaitingKind::User),
             detail: Some("sign this off".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -460,7 +530,7 @@ mod tests {
                 kind: None,
                 detail: None,
                 question: None,
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -502,6 +572,46 @@ mod tests {
         );
     }
 
+    /// Every field of a stored `Waiting` round-trips through the record
+    /// seam: a field missing from `RecordWaiting` would be silently dropped
+    /// on load, so a populated wait must read back equal to what was written.
+    #[test]
+    fn every_wait_field_round_trips_through_the_store() {
+        use forge_primitives::tasks::{
+            Deadline, DefaultIfIgnored, Snooze, SnoozeUntil, WaitingKind,
+        };
+        let dir = tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700);
+        let mut task = sample_task("t-full", "forge");
+        task.status = TaskStatus::Waiting;
+        task.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: Some("waiting on the two blockers".to_owned()),
+            question: Some("is this the shape?".to_owned()),
+            on: vec![TaskId::from("b-1"), TaskId::from("b-2")],
+            verification: true,
+            parked: true,
+            replan: true,
+            since: Some(at + std::time::Duration::from_secs(10)),
+            due: Some(Deadline {
+                at: at + std::time::Duration::from_secs(20),
+                default: DefaultIfIgnored::Escalate,
+                ran_at: Some(at + std::time::Duration::from_secs(30)),
+                period_secs: Some(1_800),
+            }),
+            acknowledged_at: Some(at + std::time::Duration::from_secs(40)),
+            snoozed: Some(Snooze {
+                until: SnoozeUntil::At(at + std::time::Duration::from_secs(50)),
+                since: at + std::time::Duration::from_secs(45),
+            }),
+            expired_at: Some(at + std::time::Duration::from_secs(60)),
+        });
+        upsert(&db, &task).expect("write");
+        let read = list(&db).expect("list");
+        assert_eq!(read, vec![task], "every Waiting field survives the record seam");
+    }
+
     /// A fresh row round-trips through the record shape unchanged.
     #[test]
     fn a_current_row_round_trips_through_the_store() {
@@ -519,5 +629,104 @@ mod tests {
         });
         upsert(&db, &task).expect("write");
         assert_eq!(list(&db).expect("list"), vec![task], "no migration touches a current row");
+    }
+
+    /// A dependency wait stored before blocker sets: the old single id, a
+    /// null, and an absent key all decode; a two-blocker set round-trips
+    /// sorted, and an unsorted duplicated array decodes sorted and deduped.
+    #[test]
+    fn legacy_wait_records_decode_their_single_blocker_into_a_set() {
+        let dir = tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        write_raw(
+            &db,
+            "forge\u{0}t-1",
+            r#"{
+                "id": "t-1", "project_name": "forge", "subject": "legacy one",
+                "status": "waiting",
+                "waiting_on": {"kind": "dependency", "on": "t-9"},
+                "created_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0},
+                "updated_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0}
+            }"#,
+        );
+        write_raw(
+            &db,
+            "forge\u{0}t-2",
+            r#"{
+                "id": "t-2", "project_name": "forge", "subject": "legacy null",
+                "status": "waiting",
+                "waiting_on": {"kind": "dependency", "on": null},
+                "created_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0},
+                "updated_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0}
+            }"#,
+        );
+        write_raw(
+            &db,
+            "forge\u{0}t-3",
+            r#"{
+                "id": "t-3", "project_name": "forge", "subject": "legacy absent",
+                "status": "waiting",
+                "waiting_on": {"kind": "dependency"},
+                "created_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0},
+                "updated_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0}
+            }"#,
+        );
+        write_raw(
+            &db,
+            "forge\u{0}t-5",
+            r#"{
+                "id": "t-5", "project_name": "forge", "subject": "legacy unsorted",
+                "status": "waiting",
+                "waiting_on": {"kind": "dependency", "on": ["b", "a", "a"]},
+                "created_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0},
+                "updated_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0}
+            }"#,
+        );
+        let read = list(&db).expect("list");
+        assert_eq!(read.len(), 4, "all four legacy records decode: {read:?}");
+        let on_of = |id: &str| {
+            read.iter()
+                .find(|task| task.id == TaskId::from(id))
+                .and_then(|task| task.waiting_on.as_ref())
+                .map(|wait| wait.on.clone())
+                .expect("the row holds its wait")
+        };
+        assert_eq!(
+            on_of("t-1"),
+            vec![TaskId::from("t-9")],
+            "a single id becomes a one-element set",
+        );
+        assert!(on_of("t-2").is_empty(), "a null decodes as an empty set");
+        assert!(on_of("t-3").is_empty(), "an absent key decodes as an empty set");
+        assert_eq!(
+            on_of("t-5"),
+            vec![TaskId::from("a"), TaskId::from("b")],
+            "an unsorted duplicated array decodes sorted and deduped",
+        );
+
+        let mut two = sample_task("t-4", "forge");
+        two.waiting_on = Some(Waiting {
+            kind: Some(forge_primitives::tasks::WaitingKind::Dependency),
+            detail: None,
+            question: None,
+            on: vec![TaskId::from("t-1"), TaskId::from("t-2")],
+            verification: false,
+            parked: false,
+            replan: false,
+            since: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+        });
+        upsert(&db, &two).expect("write");
+        let read = list(&db).expect("list");
+        let stored =
+            read.iter().find(|task| task.id == TaskId::from("t-4")).expect("the two-blocker row");
+        assert_eq!(
+            stored.waiting_on.as_ref().map(|wait| wait.on.clone()),
+            Some(vec![TaskId::from("t-1"), TaskId::from("t-2")]),
+            "a two-blocker record round-trips sorted",
+        );
     }
 }

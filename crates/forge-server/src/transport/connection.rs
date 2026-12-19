@@ -17568,7 +17568,7 @@ mod tests {
             waiting_on: Some(forge_primitives::tasks::Waiting {
                 kind: Some(forge_primitives::tasks::WaitingKind::User),
                 detail: Some(words.to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,

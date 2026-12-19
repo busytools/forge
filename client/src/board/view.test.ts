@@ -4,7 +4,16 @@ import { boardWire, homeWire } from '../dev/fixture.data';
 import type { BoardWire } from '../wire/board';
 import type { BoardRow, HomeWire, Marks, Task, TaskStatus, TaskLinkWire } from '../wire/home';
 import { agedRow } from './clock';
-import { applyMoves, boardView, fmtSecs, landed, waitAsk, waitSentence } from './view';
+import {
+  applyMoves,
+  boardView,
+  blockerNote,
+  fmtSecs,
+  landed,
+  rowDoors,
+  waitAsk,
+  waitSentence,
+} from './view';
 import { windowView } from './window';
 
 function task(id: string, subject: string, status: TaskStatus, over: Partial<Task> = {}): Task {
@@ -55,6 +64,7 @@ function row(task: Task, over: Partial<BoardRow> = {}): BoardRow {
     marks: marks(),
     rollup: null,
     parent_subject: null,
+    blocks: [],
     history: [],
     history_total: 0,
     ...over,
@@ -85,12 +95,12 @@ describe("one project's board", () => {
       row(task('child', 'a child', 'in_progress', { parent: 'early' })),
       row(
         task('dep', 'a dependency', 'waiting', {
-          waiting_on: { kind: 'dependency', detail: null, on: 'other', verification: false },
+          waiting_on: { kind: 'dependency', detail: null, on: ['other'], verification: false },
         }),
       ),
       row(
         task('ask', 'a question', 'waiting', {
-          waiting_on: { kind: 'user', detail: null, on: null, verification: false },
+          waiting_on: { kind: 'user', detail: null, on: [], verification: false },
         }),
       ),
     ]);
@@ -180,7 +190,7 @@ describe("one project's board", () => {
       row(
         task('verify', 'a look', 'waiting', {
           verify: 'user',
-          waiting_on: { kind: 'user', detail: 'the mock', on: null, verification: true },
+          waiting_on: { kind: 'user', detail: 'the mock', on: [], verification: true },
         }),
         // An epic with two of its four children still open: the strip has to
         // carry that, because the core refuses the approve over it.
@@ -188,12 +198,12 @@ describe("one project's board", () => {
       ),
       row(
         task('ask', 'a question', 'waiting', {
-          waiting_on: { kind: 'user', detail: 'which shape', on: null, verification: false },
+          waiting_on: { kind: 'user', detail: 'which shape', on: [], verification: false },
         }),
       ),
       row(
         task('dep', 'a dependency', 'waiting', {
-          waiting_on: { kind: 'dependency', detail: null, on: 'other', verification: false },
+          waiting_on: { kind: 'dependency', detail: null, on: ['other'], verification: false },
         }),
       ),
       row(task('run', 'running', 'in_progress')),
@@ -235,7 +245,7 @@ describe("one project's board", () => {
         waiting_on: {
           kind: 'user',
           detail: 'which shape',
-          on: null,
+          on: [],
           verification: false,
           since: { secs_since_epoch: waitSince, nanos_since_epoch: 0 },
         },
@@ -276,12 +286,12 @@ describe("one project's board", () => {
       row(
         task('own', 'a minted look', 'waiting', {
           verify: 'user',
-          waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+          waiting_on: { kind: 'user', detail: null, on: [], verification: true },
         }),
       ),
       row(
         task('inherited', 'an inherited park', 'waiting', {
-          waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+          waiting_on: { kind: 'user', detail: null, on: [], verification: true },
         }),
       ),
     ]);
@@ -330,7 +340,7 @@ describe("one project's board", () => {
       row(
         task('epic2', 'the epic', 'waiting', {
           verify: 'user',
-          waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+          waiting_on: { kind: 'user', detail: null, on: [], verification: true },
         }),
         { rollup: [1, 3] },
       ),
@@ -350,7 +360,7 @@ describe("one project's board", () => {
         task('kid', 'a child', 'waiting', {
           parent: 'root3',
           verify: 'user',
-          waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+          waiting_on: { kind: 'user', detail: null, on: [], verification: true },
         }),
         { rollup: [0, 1] },
       ),
@@ -386,7 +396,7 @@ describe("one project's board", () => {
       ),
       row(
         task('t2', 'waits', 'waiting', {
-          waiting_on: { kind: 'resource', detail: null, on: null, verification: false },
+          waiting_on: { kind: 'resource', detail: null, on: [], verification: false },
         }),
         { updated_secs_ago: 18_000, wait_secs: 18_000, marks: marks({ overdue: true }) },
       ),
@@ -416,6 +426,153 @@ describe("one project's board", () => {
     );
   });
 
+  it('chips a multi-blocker wait as a count and leaves a single blocker as on row', () => {
+    const wire = wireWith([
+      row(
+        task('multi', 'waits on three', 'waiting', {
+          waiting_on: {
+            kind: 'dependency',
+            detail: null,
+            on: ['a', 'b', 'c'],
+            verification: false,
+          },
+        }),
+      ),
+      row(
+        task('single', 'waits on one', 'waiting', {
+          waiting_on: { kind: 'dependency', detail: null, on: ['a'], verification: false },
+        }),
+      ),
+    ]);
+    const cards = boardView(wire.home, wire.board, 'TestOrg', 'proj').lanes.flatMap(
+      (lane) => lane.cards,
+    );
+    const chips = (id: string) => cards.find((card) => card.id === id)?.chips ?? [];
+    expect(chips('multi')).toEqual([{ label: 'on 3 rows', tone: 'warn' }]);
+    expect(chips('single')).toEqual([{ label: 'on a', tone: 'warn' }]);
+  });
+
+  it('adds a blue blocks chip only when the row blocks something', () => {
+    const wire = wireWith([
+      row(
+        task('many', 'blocks two', 'waiting', {
+          waiting_on: { kind: 'dependency', detail: null, on: ['a', 'b'], verification: false },
+        }),
+        {
+          wait_secs: 7_200,
+          marks: marks({ overdue: true, in_review: true }),
+          blocks: ['w1', 'w2'],
+        },
+      ),
+      row(task('one', 'blocks one', 'in_progress'), { blocks: ['w3'] }),
+      row(task('none', 'blocks none', 'in_progress')),
+    ]);
+    const cards = boardView(wire.home, wire.board, 'TestOrg', 'proj').lanes.flatMap(
+      (lane) => lane.cards,
+    );
+    const chips = (id: string) => cards.find((card) => card.id === id)?.chips ?? [];
+    expect(chips('many')).toEqual([
+      { label: 'on 2 rows', tone: 'warn' },
+      { label: 'waiting 2h', tone: 'bad' },
+      { label: 'blocks 2', tone: 'blue', title: '2 rows wait on this one' },
+      { label: 'in review', tone: 'blue' },
+    ]);
+    expect(chips('one')).toEqual([
+      { label: 'blocks 1', tone: 'blue', title: '1 row waits on this one' },
+    ]);
+    expect(chips('none')).toEqual([]);
+  });
+
+  it('words a dependency wait sentence by its blocker count', () => {
+    const wait = (on: string[]) =>
+      task('w', 'a wait', 'waiting', {
+        waiting_on: { kind: 'dependency', detail: null, on, verification: false },
+      });
+    expect(waitSentence(wait(['a', 'b', 'c']))).toBe('Waiting on 3 tasks.');
+    expect(waitSentence(wait(['a']))).toBe('Waiting on a.');
+    expect(waitSentence(wait([]))).toBe('Waiting on another row.');
+  });
+
+  it('words how many blockers must end before a row is released', () => {
+    expect(blockerNote(2)).toBe('both must end before this row is released');
+    expect(blockerNote(3)).toBe('all three must end before this row is released');
+    expect(blockerNote(4)).toBe('all 4 must end before this row is released');
+  });
+
+  it('resolves doors only against the drawn cards and falls back to the raw id', () => {
+    const fleet = { org: 'TestOrg', project: 'proj', label: 'fleet' };
+    const wire = wireWith([
+      row(task('b1', 'the board read', 'in_progress', { owner: fleet }), {
+        blocks: ['w1', 'gone'],
+      }),
+      row(task('b2', 'the store split', 'pending')),
+      row(task('b3', 'an ended row', 'completed')),
+      row(
+        task('w1', 'wire the multi-blocker wait', 'waiting', {
+          waiting_on: {
+            kind: 'dependency',
+            detail: null,
+            on: ['b1', 'b3', 'ghost'],
+            verification: false,
+          },
+        }),
+      ),
+    ]);
+    const cards = boardView(wire.home, wire.board, 'TestOrg', 'proj').lanes.flatMap(
+      (lane) => lane.cards,
+    );
+    const card = (id: string) => cards.find((entry) => entry.id === id);
+    expect(card('w1')?.blockers).toEqual([
+      { id: 'b1', label: 'In progress \u{b7} the board read', who: 'fleet', opens: true },
+      { id: 'b3', label: 'b3', who: null, opens: false },
+      { id: 'ghost', label: 'ghost', who: null, opens: false },
+    ]);
+    expect(card('b1')?.blocks).toEqual([
+      { id: 'w1', label: 'Waiting \u{b7} wire the multi-blocker wait', who: null, opens: true },
+      { id: 'gone', label: 'gone', who: null, opens: false },
+    ]);
+    expect(card('b2')?.blocks).toEqual([]);
+  });
+
+  it('resolves row doors only by exact id against the drawn lanes', () => {
+    const fleet = { org: 'TestOrg', project: 'proj', label: 'fleet' };
+    const rows = [
+      row(task('b1', 'the board read', 'in_progress', { owner: fleet })),
+      row(task('b10', 'a longer id', 'pending')),
+      row(task('c1', 'an ended row', 'completed')),
+      row(task('w1', 'wire the multi-blocker wait', 'waiting')),
+    ];
+    expect(rowDoors(['b1', 'b', 'b10', 'c1', 'ghost'], rows)).toEqual([
+      { id: 'b1', label: 'In progress \u{b7} the board read', who: 'fleet', opens: true },
+      { id: 'b', label: 'b', who: null, opens: false },
+      { id: 'b10', label: 'Backlog \u{b7} a longer id', who: null, opens: true },
+      { id: 'c1', label: 'c1', who: null, opens: false },
+      { id: 'ghost', label: 'ghost', who: null, opens: false },
+    ]);
+    expect(rowDoors([], rows)).toEqual([]);
+    expect(rowDoors(['b1'], [])).toEqual([{ id: 'b1', label: 'b1', who: null, opens: false }]);
+  });
+
+  /** **The lanes and the doors name a lane from the same table**: a lane
+   *  rename moves the heading and every door together. */
+  it("labels every drawn lane's doors with the lane's own name", () => {
+    const rows = [
+      row(task('p1', 'a queued row', 'pending')),
+      row(task('w1', 'a waiting row', 'waiting')),
+      row(task('r1', 'a running row', 'in_progress')),
+    ];
+    const wire = wireWith(rows);
+    const view = boardView(wire.home, wire.board, 'TestOrg', 'proj');
+    for (const lane of view.lanes) {
+      const card = lane.cards[0];
+      expect(card, `no card in ${lane.key}`).toBeDefined();
+      const door = rowDoors([card?.id ?? ''], rows)[0];
+      expect(door?.label, `the door label drifts from the ${lane.key} lane name`).toBe(
+        `${lane.name} \u{b7} ${card?.subject}`,
+      );
+    }
+  });
+
   /**
    * **An orchestrator wait names the orchestrator, and its question is the
    * ask.** It is not the reader's to answer, so it stays out of the waiting
@@ -430,7 +587,7 @@ describe("one project's board", () => {
         kind: 'orchestrator',
         detail: null,
         question: 'ship the additive shape?',
-        on: null,
+        on: [],
         verification: false,
       },
     });
@@ -457,7 +614,7 @@ describe("one project's board", () => {
         kind: 'orchestrator',
         detail: 'the why it is blocked',
         question: null,
-        on: null,
+        on: [],
         verification: false,
       },
     });

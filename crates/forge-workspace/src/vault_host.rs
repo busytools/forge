@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use forge_agent::AgentHandle;
 use forge_primitives::{AskSink, PendingInteractionKind, SessionSlot};
 use forge_tools::vault::{
     VaultClient, VaultEmit, VaultError, VaultHost, VaultSession, VaultState, VaultUpdate,
@@ -257,9 +258,7 @@ fn fill_sentinel(text: &str) -> Result<(), String> {
     let answer = evaluate_string(text);
     match answer.as_str() {
         "filled" => Ok(()),
-        "origin moved" => {
-            Err("the tab's origin moved while the card waited; nothing was typed".to_owned())
-        }
+        "origin moved" => Err("the tab's origin changed; nothing was typed".to_owned()),
         "no focused element" => {
             Err("the focused element takes no value; focus the field first".to_owned())
         }
@@ -283,7 +282,150 @@ fn browser_text(parts: &[forge_primitives::browser::BrowserPart]) -> String {
 /// client's wire field names: the token a claim answers is the vault's.
 const VAULT_PURPOSE: &str = "vault";
 
+/// An unlocked vault session over no network, for this crate's test suites.
+#[cfg(test)]
+pub(crate) fn test_unlocked_vault_session() -> Result<Arc<VaultSession>, VaultError> {
+    use forge_tools::vault::VaultConfig;
+    use forge_tools::vault::crypto::{Unlocked, make_symmetric_key};
+    use forge_tools::vault::session::{test_install_unlocked, test_session};
+
+    let config = VaultConfig {
+        url: "http://127.0.0.1:1".to_owned(),
+        email: "vault@example.com".to_owned(),
+        idle_minutes: None,
+    };
+    let session = Arc::new(test_session(&config, None, "test")?);
+    test_install_unlocked(
+        &session,
+        Unlocked {
+            user_key: make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        },
+    );
+    Ok(session)
+}
+
 impl Workspace {
+    /// Drop the cached vault read approvals held for one seat. Clears on
+    /// any seat release - a despawn, a close, a cascade or a failed
+    /// transition - and on a spawn or heal attempt that fails before the
+    /// seat connects, unless a live replacement already owns the slot. A
+    /// fresh-spawn registration clears as the new occupant starts, so a
+    /// task-less `/new` on a crashed seat clears; `/new` and `/resume` on a
+    /// live seat keep them, and a task-less `/resume` keeps them too. A
+    /// connected occupant's crash exit keeps them while a heal is pending;
+    /// a death forge will not heal (healing off, ineligible, attempts used
+    /// up, or the seat's project gone from config) clears them, only while
+    /// the dying task still owns the slot; a stale death from a superseded
+    /// task and a stopped seat's death clear nothing.
+    pub(crate) fn clear_vault_seat_approvals(&self, seat: &SessionSlot) {
+        self.failed_pre_connect_attempts.lock().remove(seat);
+        if let Some(session) = self.session() {
+            session.clear_seat_approvals(seat);
+        }
+    }
+
+    /// Record a failed pre-connect attempt on `seat` only while the dying
+    /// task still owns the slot, with the ownership re-check and the insert
+    /// atomic under the pool lock.
+    ///
+    /// **Ownership and the insert are one step against a registration.** A
+    /// successor registers its teardown signal, consumes a recorded failed
+    /// attempt, clears the seat's approvals and inserts its command sender
+    /// and pool entry under the same pool lock. Holding that lock across
+    /// this re-check and the insert means no successor can register between
+    /// them: either the record lands first and that registration consumes
+    /// it, or the successor is already in place and nothing is recorded. A
+    /// stale insert after the successor cleared would otherwise leave a
+    /// record for a later heal-resume registration to consume, clearing the
+    /// connected occupant's crash-kept approvals.
+    ///
+    /// Ownership is the same pair the task's exits read: the slot's current
+    /// teardown signal is `owner`, or the pooled handle is `handle`. The
+    /// lock order is the pool, then the teardown map (as registration and
+    /// the death clear take it); the failed-attempt set's lock is a leaf.
+    /// Callers record only for a task that never connected - a connected
+    /// occupant's crash keeps its approvals. Answers whether it recorded.
+    pub(crate) fn record_failed_pre_connect_attempt_if_current(
+        &self,
+        seat: &SessionSlot,
+        owner: Option<&tokio::sync::watch::Sender<bool>>,
+        handle: &Arc<AgentHandle>,
+    ) -> bool {
+        let pool = self.pool.lock();
+        let owns_seat = self.is_current_task(seat, owner)
+            || pool.get(seat).is_some_and(|pooled| Arc::ptr_eq(&pooled.handle, handle));
+        if !owns_seat {
+            return false;
+        }
+        self.failed_pre_connect_attempts.lock().insert(seat.clone());
+        true
+    }
+
+    /// Consume `seat`'s recorded failed pre-connect attempt, answering
+    /// whether there was one for this registration to clear.
+    pub(crate) fn take_failed_pre_connect_attempt(&self, seat: &SessionSlot) -> bool {
+        self.failed_pre_connect_attempts.lock().remove(seat)
+    }
+
+    /// Drop `seat`'s cached vault read approvals after a spawn or heal
+    /// attempt failed before the seat connected, unless a live session task
+    /// owns the slot.
+    ///
+    /// **The failure can race a successor.** A concurrent spawn or heal may
+    /// already hold the slot behind a pooled handle with a running task, or
+    /// a routable command sender. Clearing there would take the live
+    /// replacement's approvals, so the clear is fenced on the same liveness
+    /// the spawn fast path reads: an unanswered teardown signal beside a
+    /// pooled entry, or a registered command sender. A predecessor that
+    /// already released the pool entry (a connected occupant's crash exit
+    /// waiting to heal) holds no slot and does not fence the clear.
+    ///
+    /// **The fence and the clear are one step against a spawn.** A spawn
+    /// registers its teardown signal and command sender and inserts its pool
+    /// entry under the pool lock, the entry last; holding that same lock
+    /// across the fence re-check and the clear means no replacement can
+    /// register between them. The lock order is the spawn's - pool, then the
+    /// teardown map and the sender map - and the vault cache's own lock is a
+    /// leaf, so nothing here can invert it.
+    pub(crate) fn clear_vault_seat_approvals_after_failed_attempt(&self, seat: &SessionSlot) {
+        let pool = self.pool.lock();
+        let pooled_with_task = pool.contains_key(seat) && self.pooled_handle_has_task(seat);
+        if self.session_is_live(seat) || pooled_with_task {
+            return;
+        }
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(probe) = self.vault_clear_probe.lock().clone() {
+            probe();
+        }
+        self.clear_vault_seat_approvals(seat);
+    }
+
+    /// Drop `seat`'s cached vault read approvals for a death the supervisor
+    /// will not heal, only while the dying task still owns the slot.
+    ///
+    /// **The dying task's identity is its teardown signal.** A successor
+    /// registration mints a fresh signal into the slot's map under the pool
+    /// lock before it inserts its sender and pooled entry, so holding the
+    /// pool lock while checking the map proves no live successor owns the
+    /// slot: a stale death from a superseded task fails the check and leaves
+    /// the successor's cache alone. A death with no task identity (`None`)
+    /// cannot prove ownership and clears nothing.
+    pub(crate) fn clear_vault_seat_approvals_on_death(
+        &self,
+        seat: &SessionSlot,
+        owner: Option<&tokio::sync::watch::Sender<bool>>,
+    ) {
+        let _pool = self.pool.lock();
+        if !self.is_current_task(seat, owner) {
+            return;
+        }
+        self.clear_vault_seat_approvals(seat);
+    }
+
     /// **An enrolment claim**: `Some` whenever this device's vault purpose
     /// row exists, with the refresh token the session holds now when it holds
     /// one.
@@ -387,28 +529,9 @@ mod tests {
     use super::*;
     use crate::protocol::Command;
     use forge_primitives::vault::{VaultAskAnswer, VaultAskDecision, VaultDraft, VaultTool};
-    use forge_tools::vault::VaultConfig;
-    use forge_tools::vault::crypto::{Unlocked, make_symmetric_key};
-    use forge_tools::vault::session::{test_install_unlocked, test_session};
 
     fn unlocked_session() -> Arc<VaultSession> {
-        let config = VaultConfig {
-            url: "http://127.0.0.1:1".to_owned(),
-            email: "vault@example.com".to_owned(),
-            idle_minutes: None,
-        };
-        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
-        test_install_unlocked(
-            &session,
-            Unlocked {
-                user_key: make_symmetric_key(),
-                private_key: None,
-                org_keys: std::collections::HashMap::new(),
-                failed_orgs: Vec::new(),
-                user_key_fingerprint: String::new(),
-            },
-        );
-        session
+        test_unlocked_vault_session().expect("a session")
     }
 
     /// **The vault lock is a command**, so its dispatch arm is pinned:
@@ -425,6 +548,261 @@ mod tests {
         workspace.dispatch(Command::VaultLock).expect("the lock routes");
         assert!(workspace.vault_state().expect("a vault").locked, "the shared session locked");
         assert!(session.is_locked(), "the session the family reads is the one that locked");
+    }
+
+    /// Any lock clears the whole approval cache: a cached read after the lock
+    /// has to park again for the password.
+    #[test]
+    fn the_lock_command_locks_and_clears_the_shared_vault_cache() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = unlocked_session();
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "reviewer");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&seat), "precondition: the seat is cached");
+        assert!(session.test_has_seat_approvals(&other), "precondition: the other seat is cached");
+
+        workspace.dispatch(Command::VaultLock).expect("the lock routes");
+
+        assert!(session.is_locked(), "the command locks the shared session");
+        assert!(!session.test_has_seat_approvals(&seat), "the lock clears the seat's cache");
+        assert!(!session.test_has_seat_approvals(&other), "and every other seat's too");
+    }
+
+    /// **A routable command sender alone fences the failed-attempt clear.**
+    /// The replacement need not be pooled: a registered sender is a live
+    /// task, and the clear must leave its approvals alone.
+    #[test]
+    fn the_failed_attempt_clear_fences_on_a_routable_command_sender() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = unlocked_session();
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "reviewer");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&seat), "precondition: the seat is cached");
+        let (commands, _command_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(seat.clone(), commands);
+
+        workspace.clear_vault_seat_approvals_after_failed_attempt(&seat);
+
+        assert!(
+            session.test_has_seat_approvals(&seat),
+            "a routable command sender keeps the seat's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&seat, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(session.test_has_seat_approvals(&other), "and another seat is untouched");
+    }
+
+    /// **A pooled handle with an unanswered task teardown alone fences the
+    /// failed-attempt clear.** No command sender is registered here: the
+    /// teardown signal beside the pooled entry is the second fence clause
+    /// on its own.
+    #[test]
+    fn the_failed_attempt_clear_fences_on_a_pooled_task_teardown() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = unlocked_session();
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "reviewer");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&seat), "precondition: the seat is cached");
+        let (handle, _commands) = Workspace::testing_stub_handle();
+        workspace.pool.lock().insert(
+            seat.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("Stargate".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-with-task".to_owned(),
+            },
+        );
+        let _teardown = workspace
+            .mint_session_teardown(&seat)
+            .expect("a pooled task's unanswered teardown signal");
+
+        workspace.clear_vault_seat_approvals_after_failed_attempt(&seat);
+
+        assert!(
+            session.test_has_seat_approvals(&seat),
+            "a pooled handle with an unanswered teardown keeps the seat's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&seat, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(session.test_has_seat_approvals(&other), "and another seat is untouched");
+    }
+
+    /// **The fence re-check and the clear run under the pool lock.** A
+    /// spawn registers its teardown signal, command sender and pool entry
+    /// under that same lock, so holding it across both steps is what stops
+    /// a replacement from registering between them.
+    #[test]
+    fn the_failed_attempt_clear_holds_the_pool_lock_across_fence_and_clear() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = unlocked_session();
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "reviewer");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&seat), "precondition: the seat is cached");
+        let probed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ws = Arc::clone(&workspace);
+        let ran = Arc::clone(&probed);
+        *workspace.vault_clear_probe.lock() = Some(Arc::new(move || {
+            assert!(
+                ws.pool.try_lock().is_none(),
+                "the pool lock must stay held while the fence is re-checked and the clear runs",
+            );
+            ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+
+        workspace.clear_vault_seat_approvals_after_failed_attempt(&seat);
+        *workspace.vault_clear_probe.lock() = None;
+
+        assert!(probed.load(std::sync::atomic::Ordering::SeqCst), "the probe ran inside the clear");
+        assert!(
+            !session.test_has_seat_approvals(&seat),
+            "the unfenced seat's cached approvals clear",
+        );
+        assert!(
+            !session.test_has_item_approval(&seat, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+    }
+
+    /// **The failed-attempt record checks ownership under the pool lock.**
+    /// A task still current by its teardown signal or its pooled handle
+    /// records the attempt; a task owning neither records nothing.
+    #[test]
+    fn the_failed_attempt_record_requires_current_ownership() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        let (handle, _commands) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        workspace.pool.lock().insert(
+            seat.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&handle),
+                account: forge_gateway::AccountKey("Stargate".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "current".to_owned(),
+            },
+        );
+        let owner = workspace.mint_session_teardown(&seat).expect("a task's teardown signal");
+
+        assert!(
+            workspace.record_failed_pre_connect_attempt_if_current(&seat, Some(&owner), &handle),
+            "the current task records its failed attempt by teardown signal",
+        );
+        assert!(workspace.take_failed_pre_connect_attempt(&seat), "the record is readable");
+        assert!(
+            workspace.record_failed_pre_connect_attempt_if_current(&seat, None, &handle),
+            "a task with no signal of its own still records by pooled handle identity",
+        );
+        assert!(workspace.take_failed_pre_connect_attempt(&seat), "the second record is readable");
+
+        let (other_handle, _other_commands) = Workspace::testing_stub_handle();
+        let other_handle = Arc::new(other_handle);
+        assert!(
+            !workspace.record_failed_pre_connect_attempt_if_current(&seat, None, &other_handle),
+            "a task owning neither the signal nor the pooled handle records nothing",
+        );
+        assert!(
+            !workspace.take_failed_pre_connect_attempt(&seat),
+            "and no failed-attempt record was left behind",
+        );
+    }
+
+    /// **A superseded pre-connect task leaves no failed-attempt record for
+    /// a heal resume to consume.** The successor's registration replaces the
+    /// teardown signal and pooled handle and clears at registration; the
+    /// predecessor's late record is refused under the pool lock, so the
+    /// approvals the successor later caches survive the heal-resume
+    /// registration that follows its connected-crash release.
+    #[test]
+    fn a_superseded_task_leaves_no_failed_attempt_to_clear_kept_approvals() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = unlocked_session();
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+
+        let (predecessor_handle, _predecessor_commands) = Workspace::testing_stub_handle();
+        let predecessor_handle = Arc::new(predecessor_handle);
+        workspace.pool.lock().insert(
+            seat.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&predecessor_handle),
+                account: forge_gateway::AccountKey("Stargate".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "failed-attempt-session".to_owned(),
+            },
+        );
+        let predecessor_owner =
+            workspace.mint_session_teardown(&seat).expect("a predecessor teardown signal");
+
+        let (successor_handle, _successor_commands) = Workspace::testing_stub_handle();
+        let successor_handle = Arc::new(successor_handle);
+        let _successor_owner = {
+            let mut pool = workspace.pool.lock();
+            let successor_owner =
+                workspace.mint_session_teardown(&seat).expect("a successor teardown signal");
+            assert!(
+                !workspace.take_failed_pre_connect_attempt(&seat),
+                "precondition: the predecessor recorded nothing before the successor registered",
+            );
+            workspace.clear_vault_seat_approvals(&seat);
+            pool.insert(
+                seat.clone(),
+                crate::workspace::PooledAgent {
+                    handle: Arc::clone(&successor_handle),
+                    account: forge_gateway::AccountKey("Stargate".to_owned()),
+                    permission_mode: None,
+                    registration: None,
+                    session_id: "successor-session".to_owned(),
+                },
+            );
+            successor_owner
+        };
+
+        // The successor connects and caches a read approval again.
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&seat), "precondition: the successor is cached");
+
+        assert!(
+            !workspace.record_failed_pre_connect_attempt_if_current(
+                &seat,
+                Some(&predecessor_owner),
+                &predecessor_handle,
+            ),
+            "the superseded predecessor records no failed attempt",
+        );
+        assert!(
+            !workspace.take_failed_pre_connect_attempt(&seat),
+            "a later heal-resume registration consumes no stale record",
+        );
+        assert!(
+            session.test_has_seat_approvals(&seat),
+            "the successor's kept approvals survive the heal-resume registration",
+        );
+        assert!(
+            session.test_has_item_approval(&seat, "item-1", Some("password")),
+            "including the item entry it cached",
+        );
     }
 
     /// Through `Workspace::dispatch`, the route a view's dock answer takes;
@@ -582,7 +960,7 @@ mod tests {
         let moved =
             "### Result\n\"origin moved\"\n### Ran Playwright code\n(el) => { \"hunter2\" }";
         let refused = fill_sentinel(moved).expect_err("a moved origin refuses");
-        assert_eq!(refused, "the tab's origin moved while the card waited; nothing was typed");
+        assert_eq!(refused, "the tab's origin changed; nothing was typed");
         assert!(!refused.contains("hunter2"), "the refusal never carries the script: {refused}");
 
         let other =
@@ -810,7 +1188,7 @@ mod tests {
             .await
             .expect_err("the origin moved");
 
-        assert_eq!(refused, "the tab's origin moved while the card waited; nothing was typed",);
+        assert_eq!(refused, "the tab's origin changed; nothing was typed",);
     }
 
     /// The production clients are the ones the vault session uses, and they

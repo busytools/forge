@@ -1046,7 +1046,8 @@ on the folded bar.</p>
       card. On the password form <code>Approve</code> waits, drawn unavailable, until the password
       is entered. The draft carries no secret value; the password rides only the unlock. The item's
       name is decrypted after the unlock for the audit JSONL line's <span class="mono">item_name</span>
-      (the line's fields are at, caller, tool, item_id, item_name, field, decision and result - never
+      (the line's fields are at, caller, tool, item_id, item_name, field, decision and result - with
+      query added on a search line and cached recorded as the decision for a cardless run - never
       a summary) and the operation's result where the tool returns an item name (get, update,
       trash, restore, search, folder_list and folder_delete carry names; fill returns
       <span class="mono">{filled, field}</span>, attachment_get
@@ -1086,8 +1087,12 @@ on the folded bar.</p>
       </div></div>
       <p class="note" style="margin:8px 0 0">An already-open session needs no unlock: this is an
       ordinary approve card, named with the item the open session made readable, and an approval
-      runs the call. One card carries the whole field list, and the destination is named before
-      any plaintext is written.</p>
+      runs the call. A fresh get's card carries the whole field list; a partly cached single get
+      cards only the uncached fields, and its summary and field list name only those. The
+      destination is named before any plaintext is written. A repeat of an already-approved read
+      by the same seat while the session stays unlocked draws no card, no
+      <span class="mono">vault_ask_pending</span> frame and no pending bump: it runs live, and
+      its audit decision is <span class="mono">cached</span>.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, a refused unlock <span class="h">386px</span></div>
@@ -1436,7 +1441,10 @@ on the folded bar.</p>
       folder-update row the folder id and new name, and a search row its query, with the
       key-free field, destination, masked diff and fill origin still drawn. The list is
       read-only: one approval covers every row, so there is no per-row tick box. The line under
-      the list states the order and the partial-failure rule before the person approves.</p>
+      the list states the order and the partial-failure rule before the person approves. A
+      batch whose every action is an already-cached read by the same seat while the session
+      stays unlocked draws no card: it runs directly and audits every row
+      <span class="mono">cached</span>.</p>
     </div>
     <div class="col vb-col">
       <div class="lab">held vault batch, reads and writes</div>

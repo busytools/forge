@@ -462,7 +462,7 @@ pub(crate) trait TasksFacade: Send + Sync {
         kind: WaitingKind,
         detail: Option<String>,
         question: Option<String>,
-        on: Option<&TaskId>,
+        on: &[TaskId],
         ask: Option<AskDraft>,
         version: u64,
     ) -> Result<Task, TasksError>;
@@ -745,6 +745,7 @@ impl TasksFacade for ProdTasksFacade {
                 marks: crate::board::Marks::default(),
                 rollup: None,
                 parent_subject: None,
+                blocks: Vec::new(),
                 history: Vec::new(),
                 history_total: 0,
             }),
@@ -995,7 +996,7 @@ impl TasksFacade for ProdTasksFacade {
         kind: WaitingKind,
         detail: Option<String>,
         question: Option<String>,
-        on: Option<&TaskId>,
+        on: &[TaskId],
         ask: Option<AskDraft>,
         version: u64,
     ) -> Result<Task, TasksError> {
@@ -1013,6 +1014,36 @@ impl TasksFacade for ProdTasksFacade {
         if ws.durable_tasks_unavailable() {
             return Err(TasksError::Unavailable);
         }
+        // **A wait that is not a dependency names no blockers**, including
+        // the ask path, which never reaches the engine: refuse it here with
+        // the sentence the tool and engine use, before any kind-specific
+        // refusal so every non-dependency kind hears the same sentence.
+        if kind != WaitingKind::Dependency && !on.is_empty() {
+            return Err(TasksError::Refused(crate::tasks::blockers_need_a_dependency(kind)));
+        }
+        // **The raw-id cap is checked before any id resolves**, after a
+        // cheap dedupe of the stated ids, so an oversized array never
+        // reaches the engine's resolve loop. Prefix collapse can only shrink
+        // the distinct count, so the engine's post-resolve cap is a
+        // defensive invariant that cannot fire after its raw-deduped cap.
+        if kind == WaitingKind::Dependency {
+            let mut seen = std::collections::HashSet::new();
+            let mut distinct = 0usize;
+            for id in on {
+                if seen.insert(id) {
+                    distinct += 1;
+                }
+            }
+            if distinct > crate::tasks::MAX_DEPENDENCY_BLOCKERS {
+                return Err(TasksError::Refused(
+                    MoveError::TooManyBlockers {
+                        count: distinct,
+                        max: crate::tasks::MAX_DEPENDENCY_BLOCKERS,
+                    }
+                    .to_string(),
+                ));
+            }
+        }
         // **An orchestrator wait is a thread's block on its orchestrator.** The
         // orchestrator cannot park a row on itself, and the kind names no row and carries no
         // timer: it is answered, not waited out - except a hand-over wait, which carries no
@@ -1022,12 +1053,6 @@ impl TasksFacade for ProdTasksFacade {
                 return Err(TasksError::Refused(
                     "an orchestrator cannot wait on itself; a thread's block goes to its \
                      orchestrator, and a block on the person is a user wait"
-                        .to_owned(),
-                ));
-            }
-            if on.is_some() {
-                return Err(TasksError::Refused(
-                    "an orchestrator wait names no row: the project has one orchestrator"
                         .to_owned(),
                 ));
             }
@@ -1195,17 +1220,9 @@ impl TasksFacade for ProdTasksFacade {
         };
         match waited {
             Ok(task) => Ok(task),
-            Err(MoveError::NotFound) => {
-                // The row resolves first, so a row that is there means
-                // the blocker is what named nothing.
-                let stated = match ws.resolve_task_id(&cx.project_name, id) {
-                    Ok(_) => on,
-                    Err(_) => Some(id),
-                };
-                Err(match stated {
-                    Some(stated) => missing_task_error(&ws, &cx.project_name, stated),
-                    None => TasksError::Refused(MoveError::NotFound.to_string()),
-                })
+            Err(MoveError::NotFound) => Err(missing_task_error(&ws, &cx.project_name, id)),
+            Err(MoveError::BlockerNotFound(blocker)) => {
+                Err(missing_task_error(&ws, &cx.project_name, &blocker))
             }
             Err(refused) => Err(TasksError::Refused(refused.to_string())),
         }
@@ -1411,7 +1428,7 @@ type WaitCall = (
     TaskId,
     WaitingKind,
     Option<String>,
-    Option<TaskId>,
+    Vec<TaskId>,
     Option<AskDraft>,
     Option<String>,
 );
@@ -1506,7 +1523,7 @@ impl TasksFacade for MockTasksFacade {
         kind: WaitingKind,
         detail: Option<String>,
         question: Option<String>,
-        on: Option<&TaskId>,
+        on: &[TaskId],
         ask: Option<AskDraft>,
         _version: u64,
     ) -> Result<Task, TasksError> {
@@ -1515,7 +1532,7 @@ impl TasksFacade for MockTasksFacade {
             id.clone(),
             kind,
             detail,
-            on.cloned(),
+            on.to_vec(),
             ask,
             question,
         ));
@@ -2056,7 +2073,7 @@ mod prod_facade_tests {
                             WaitingKind::Resource,
                             Some("a runner".to_owned()),
                             None,
-                            None,
+                            &[],
                             None,
                             owned.version,
                         )
@@ -2161,7 +2178,7 @@ mod prod_facade_tests {
                             WaitingKind::User,
                             None,
                             None,
-                            None,
+                            &[],
                             Some(decision_ask("Which way?", &["this", "that"])),
                             owned.version,
                         )
@@ -2251,7 +2268,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("Which way?", &["this", "that"])),
                 row.version,
             )
@@ -2278,7 +2295,7 @@ mod prod_facade_tests {
                 WaitingKind::Orchestrator,
                 None,
                 Some("should I?".to_owned()),
-                None,
+                &[],
                 None,
                 own.version,
             )
@@ -2299,14 +2316,17 @@ mod prod_facade_tests {
                 WaitingKind::Orchestrator,
                 None,
                 Some("should I?".to_owned()),
-                Some(&own.id),
+                std::slice::from_ref(&own.id),
                 None,
                 version,
             )
-            .expect_err("an orchestrator wait names no row");
-        assert!(
-            matches!(&refused, TasksError::Refused(said) if said.contains("an orchestrator wait names no row")),
-            "the refusal says the kind names nothing: {refused:?}",
+            .expect_err("an orchestrator wait names no blockers");
+        assert_eq!(
+            refused,
+            TasksError::Refused(crate::tasks::blockers_need_a_dependency(
+                WaitingKind::Orchestrator
+            )),
+            "the refusal is the one sentence naming the kind: {refused:?}",
         );
 
         let refused = facade
@@ -2316,7 +2336,7 @@ mod prod_facade_tests {
                 WaitingKind::Orchestrator,
                 None,
                 Some("should I?".to_owned()),
-                None,
+                &[],
                 Some(decision_ask("should I?", &["yes"])),
                 version,
             )
@@ -2333,7 +2353,7 @@ mod prod_facade_tests {
                 WaitingKind::Orchestrator,
                 None,
                 Some("ship it?".to_owned()),
-                None,
+                &[],
                 None,
                 version,
             )
@@ -2372,7 +2392,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(ask(Some("2h"), None)),
                 before.version,
             )
@@ -2393,7 +2413,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(ask(None, Some(DefaultIfIgnored::Reask))),
                 before.version,
             )
@@ -2413,7 +2433,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(ask(Some("2h"), Some(DefaultIfIgnored::Reask))),
                 before.version,
             )
@@ -2451,7 +2471,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("   ", &["this", "that"])),
                 row.version,
             )
@@ -2478,7 +2498,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("", &["this", "that"])),
                 row.version,
             )
@@ -2543,7 +2563,7 @@ mod prod_facade_tests {
                 WaitingKind::Orchestrator,
                 None,
                 Some("ship it?".to_owned()),
-                None,
+                &[],
                 None,
                 row.version,
             )
@@ -2570,7 +2590,7 @@ mod prod_facade_tests {
                 WaitingKind::Dependency,
                 None,
                 None,
-                Some(&blocker.id),
+                std::slice::from_ref(&blocker.id),
                 None,
                 orchestrator_wait.version,
             )
@@ -2586,11 +2606,11 @@ mod prod_facade_tests {
         assert_eq!(
             refused,
             TasksError::Refused(
-                "a dependency wait carries no `due` or `default`: the row it names ends it, \
+                "a dependency wait carries no `due` or `default`: the tasks it names end it, \
                  not a timer"
                     .to_owned()
             ),
-            "a dependency wait is ended by its row, not a timer",
+            "a dependency wait is ended by the task or tasks it names, not a timer",
         );
         assert_eq!(stored(&row.id), before, "and the refusal moved nothing");
 
@@ -2601,7 +2621,7 @@ mod prod_facade_tests {
                 WaitingKind::Resource,
                 Some("a runner".to_owned()),
                 None,
-                None,
+                &[],
                 None,
                 dependency.version,
             )
@@ -2671,7 +2691,7 @@ mod prod_facade_tests {
             task.waiting_on = Some(Waiting {
                 kind: None,
                 detail: Some("stored before kinds".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -2720,7 +2740,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("Which way?", &["this", "that"])),
                 resource.version,
             )
@@ -2736,7 +2756,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("Which way?", &["this", "that"])),
                 own.version,
             )
@@ -2912,6 +2932,80 @@ mod prod_facade_tests {
         );
     }
 
+    /// A non-dependency wait carrying `on` is refused before the ask path
+    /// reaches the engine: a user wait with `ask` and `on` hears the one
+    /// sentence naming its kind.
+    #[test]
+    fn a_non_dependency_wait_refuses_on() {
+        let (_ws, facade, orchestrator, thread) = fixture();
+        let row = facade
+            .create_task(&orchestrator, draft("still the ux", None, None))
+            .expect("orchestrator creates");
+        let ask = AskDraft {
+            kind: AskKind::Clarification,
+            question: "Which way?".to_owned(),
+            options: Vec::new(),
+            class: None,
+            due: None,
+            default: None,
+        };
+        let refused = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                std::slice::from_ref(&row.id),
+                Some(ask),
+                row.version,
+            )
+            .expect_err("a user wait names no blockers");
+        assert_eq!(
+            refused,
+            TasksError::Refused(crate::tasks::blockers_need_a_dependency(WaitingKind::User)),
+            "the refusal is the engine's own sentence for the kind",
+        );
+        match &refused {
+            TasksError::Refused(said) => assert_eq!(
+                said,
+                "a user wait names no blockers in `on`: only a dependency wait names rows it \
+                 waits on",
+                "the refusal carries the sentence the tool and engine use",
+            ),
+            other => panic!("the refusal is the caller-facing one: {other:?}"),
+        }
+
+        let thread_row = facade
+            .create_task(&orchestrator, draft("the thread's ask", Some("reviewer"), None))
+            .expect("orchestrator creates the thread's row");
+        let ask = AskDraft {
+            kind: AskKind::Clarification,
+            question: "Which way?".to_owned(),
+            options: Vec::new(),
+            class: None,
+            due: None,
+            default: None,
+        };
+        let refused = facade
+            .wait_task(
+                &thread,
+                &thread_row.id,
+                WaitingKind::User,
+                None,
+                None,
+                std::slice::from_ref(&thread_row.id),
+                Some(ask),
+                thread_row.version,
+            )
+            .expect_err("a thread's user ask carrying on is refused on `on` first");
+        assert_eq!(
+            refused,
+            TasksError::Refused(crate::tasks::blockers_need_a_dependency(WaitingKind::User)),
+            "the `on` refusal is checked before the ask-authority rule: {refused:?}",
+        );
+    }
+
     /// **A timer stated beside a move that ends the wait is refused, not
     /// dropped.** A `tasks__update` carrying `due`/`default` and a status
     /// that takes the row off `waiting` passed the kind gate, wrote the
@@ -2939,7 +3033,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("Which way?", &["this", "that"])),
                 row.version,
             )
@@ -3022,7 +3116,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("Which way?", &["this", "that"])),
                 row.version,
             )
@@ -3117,7 +3211,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("Which way?", &["this", "that"])),
                 second.version,
             )
@@ -3168,7 +3262,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(ask.clone()),
                 row.version,
             )
@@ -3188,7 +3282,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(ask),
                 spent.version,
             )
@@ -3566,7 +3660,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask(&long_question, &["this"])),
                 version,
             )
@@ -3583,7 +3677,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("Which way?", &[long_option.as_str()])),
                 version,
             )
@@ -3599,7 +3693,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("  ", &["this"])),
                 version,
             )
@@ -3614,7 +3708,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("Which way?", &[])),
                 version,
             )
@@ -3735,7 +3829,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(decision_ask("Which way?", &["this", "that"])),
                 row.version,
             )
@@ -3840,7 +3934,7 @@ mod prod_facade_tests {
                 // dependency's `on`, the ask's two fields, and the look
                 // the gate owes only on a row holding no wait.
                 for clause in [
-                    "a dependency names its row in `on`",
+                    "a dependency names its rows in `on`",
                     "an ask on the user carries `ask` and `question`",
                     "A row minted `verify: \"user\"` and holding no wait needs no wait \
                      stated: a move into `waiting` parks it on the user's look, and \
@@ -3901,14 +3995,14 @@ mod prod_facade_tests {
                 WaitingKind::Dependency,
                 Some("the blocker lands first".to_owned()),
                 None,
-                Some(&TaskId::from("blocker")),
+                &[TaskId::from("blocker")],
                 None,
                 owned.version,
             )
             .expect("with the owner set, the row states its wait");
         let wait = waited.waiting_on.as_ref().expect("the row holds the wait it stated");
         assert_eq!(wait.kind, Some(WaitingKind::Dependency), "the stated kind: {waited:?}");
-        assert_eq!(wait.on, Some(TaskId::from("blocker")), "on the blocker it named");
+        assert_eq!(wait.on, vec![TaskId::from("blocker")], "on the blocker it named");
     }
 
     /// The verify=user mint is every write's (#3260 review): a pre-fix
@@ -4156,7 +4250,7 @@ mod prod_facade_tests {
                 WaitingKind::Resource,
                 None,
                 None,
-                None,
+                &[],
                 None,
                 row.version,
             ),
@@ -4403,7 +4497,7 @@ mod prod_facade_tests {
                 WaitingKind::Resource,
                 None,
                 None,
-                None,
+                &[],
                 None,
                 0,
             ),
@@ -4417,7 +4511,7 @@ mod prod_facade_tests {
                 WaitingKind::Dependency,
                 None,
                 None,
-                Some(&TaskId::from("other-1")),
+                &[TaskId::from("other-1")],
                 None,
                 0,
             ),
@@ -4441,7 +4535,7 @@ mod prod_facade_tests {
                 WaitingKind::Resource,
                 None,
                 None,
-                None,
+                &[],
                 None,
                 0,
             ),
@@ -4455,12 +4549,94 @@ mod prod_facade_tests {
                 WaitingKind::Dependency,
                 None,
                 None,
-                Some(&TaskId::from("nope")),
+                &[TaskId::from("nope")],
                 None,
                 0,
             ),
             Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
             "a missing blocker is absent, not another project's",
+        );
+        assert_eq!(
+            facade.wait_task(
+                &orchestrator,
+                &own.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                &[own.id.clone(), TaskId::from("nope")],
+                None,
+                0,
+            ),
+            Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
+            "a missing second blocker is absent too",
+        );
+    }
+
+    /// An oversized raw blocker list is refused at the facade before any id
+    /// is resolved, and sixteen unique ids plus a duplicate stay within the
+    /// cap and land as the deduplicated set.
+    #[test]
+    fn a_wait_refuses_an_oversized_raw_blocker_list() {
+        let (ws, facade, orchestrator, _thread) = fixture();
+        let row = facade
+            .create_task(&orchestrator, draft("a waiting row", Some("orchestrator"), None))
+            .expect("create");
+        let ghosts: Vec<TaskId> = (0..17).map(|n| TaskId::from(format!("ghost-{n:02}"))).collect();
+        assert_eq!(
+            facade.wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                &ghosts,
+                None,
+                row.version,
+            ),
+            Err(
+                TasksError::Refused(MoveError::TooManyBlockers { count: 17, max: 16 }.to_string(),)
+            ),
+            "17 raw ids exceed the cap before any id resolves",
+        );
+        assert_eq!(
+            facade.wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                &ghosts,
+                None,
+                row.version.saturating_add(1),
+            ),
+            Err(
+                TasksError::Refused(MoveError::TooManyBlockers { count: 17, max: 16 }.to_string(),)
+            ),
+            "the raw cap refuses before the engine checks the target's version",
+        );
+
+        let blockers: Vec<TaskId> = (0..16).map(|n| TaskId::from(format!("b-{n:02}"))).collect();
+        for blocker in &blockers {
+            ws.seed_test_task(seeded_task(blocker.as_str(), "a blocker"));
+        }
+        let mut with_duplicate = blockers.clone();
+        with_duplicate.push(TaskId::from("b-00"));
+        let waited = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                &with_duplicate,
+                None,
+                row.version,
+            )
+            .expect("sixteen unique ids plus a duplicate stays within the cap");
+        assert_eq!(
+            waited.waiting_on.as_ref().expect("the wait").on,
+            blockers,
+            "the accepted wait lands as the deduplicated set",
         );
     }
 
@@ -4483,7 +4659,7 @@ mod prod_facade_tests {
         waiting.waiting_on = Some(forge_primitives::tasks::Waiting {
             kind: Some(forge_primitives::tasks::WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -4538,7 +4714,7 @@ mod prod_facade_tests {
                 WaitingKind::Orchestrator,
                 None,
                 Some("ship it?".to_owned()),
-                None,
+                &[],
                 None,
                 version,
             )
@@ -5274,7 +5450,7 @@ mod prod_facade_tests {
                 WaitingKind::Orchestrator,
                 Some(detail.to_owned()),
                 None,
-                None,
+                &[],
                 None,
                 row.version,
             )
