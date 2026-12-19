@@ -2037,6 +2037,11 @@ mod tests {
         blank_subject.waiting_on = Some(user_wait(None));
         ws.seed_test_task(blank_subject);
 
+        let mut subject_only = task("subject-only", TaskStatus::Waiting);
+        subject_only.subject = "the parser".to_owned();
+        subject_only.waiting_on = Some(user_wait(None));
+        ws.seed_test_task(subject_only);
+
         for (id, expected) in [
             ("look-pr", "Approve PR #3475 or say what to change"),
             ("look-url", "Approve board.html or say what to change"),
@@ -2050,6 +2055,7 @@ mod tests {
             ("legacy-detail", "sign this off"),
             ("legacy-row-detail", "row detail"),
             ("blank-subject", "A decision is waiting on you."),
+            ("subject-only", "the parser"),
         ] {
             assert_eq!(words_of(&ws, id), expected, "the words for {id} follow the shared table");
         }
