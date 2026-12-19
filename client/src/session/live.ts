@@ -51,7 +51,7 @@ import {
 import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
-import { applyTake, applyUpdate, IGNORED, isTakeUpdate, REPLACES, variantOf } from './apply';
+import { applyTake, applyUpdate, IGNORED, isTakeUpdate, variantOf } from './apply';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
 
@@ -1994,18 +1994,23 @@ function createSeat(
   function applyFrame(frame: { seq?: unknown; span?: unknown; update: SessionUpdate }): void {
     const [name, payload] = variantOf(frame.update);
 
-    // The three variants that REPLACE the record rather than patching it: a
-    // seat waking up, connecting, or taking a new occupant. What they carry
-    // is not a record - the seat's own session facts, and no transcript (the
-    // wire empties it; a seat's history arrives as a page, never as an update
-    // payload) - so the new occupant's state is owed one whole read.
-    if (name !== null && REPLACES.includes(name)) {
-      // **A live numbered seal restarts the count at 1**, whatever the
-      // occupant id says: the server resets its counter for every
-      // `Connected`/`SessionReplaced`, a same-occupant restart included, so
-      // the epoch and counts move with it. `spawning` names no occupant and
-      // resets nothing. A seq-less seal carries no number to reset from, so
-      // it passes through without touching the run.
+    // The two seals that replace the record rather than patch it: a seat
+    // connecting, or taking a new occupant. What they carry is not a record
+    // - the seat's own session facts, and no transcript (the wire empties
+    // it; a seat's history arrives as a page, never as an update payload) -
+    // so the new occupant's state is owed one whole read, and a numbered
+    // seal restarts the run at 1: the server resets its counter for every
+    // `Connected`/`SessionReplaced`, a same-occupant restart included. A
+    // seq-less seal carries no number to reset from, so it passes through
+    // without touching the run.
+    //
+    // `spawning` is also in `REPLACES` (the record has no field for it) but
+    // is no seal: the workspace numbers it on the seat's stream like every
+    // other update, so it falls through below to take its number, drawing
+    // nothing since no handler folds it. Treating it as a seal left its
+    // number uncounted, and the next frame looked like a jump the page then
+    // asked `seat_range` to fill.
+    if (name === 'connected' || name === 'session_replaced') {
       const occupant = typeof payload['session_id'] === 'string' ? payload['session_id'] : null;
       if (name === 'session_replaced') {
         // The seat's own place settles here as well as in a live Chat's
@@ -2022,7 +2027,7 @@ function createSeat(
         // before the successor's ask goes out.
         if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
       }
-      if ((name === 'connected' || name === 'session_replaced') && typeof frame.seq === 'number') {
+      if (typeof frame.seq === 'number') {
         resetRun(occupant, 1);
         // **Only a watched seat with a record behind it gets a push.** A
         // refused sessionless watch can be answered with silence (its session
@@ -2032,9 +2037,9 @@ function createSeat(
         awaitingPush =
           connection.holds(subject) && seat.held !== null && seat.held.state().kind !== 'refused';
       }
-      // **A replacement frame asks no read.** The server pushes the new
-      // occupant's current full record on the same subscription, and that
-      // push is what lands here.
+      // **A seal asks no read.** The server pushes the new occupant's current
+      // full record on the same subscription, and that push is what lands
+      // here.
       return;
     }
 

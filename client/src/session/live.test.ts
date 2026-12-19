@@ -3149,6 +3149,36 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
+   * **A numbered `spawning` frame occupies its number in the seat's run.**
+   * The workspace numbers every update it emits for a seat, `spawning`
+   * included: a seat whose session is starting delivers `spawning` 1,
+   * `connection_failed` 2, `spawning` 3 and `forge_account_identity` 4
+   * before the `connected` seal at 5 (measured on a reconnect). The record
+   * has no field for `spawning`, so it draws nothing - but the frame still
+   * takes its number, and a store that skips it reads the next frame as a
+   * jump and asks `seat_range` for numbers the server already sent.
+   */
+  it('counts numbered spawning frames in the seat run and asks no range for them', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { seq: 1 }));
+
+    page.land(frameOf({ spawning: { key: ORCHESTRATOR } }, 1));
+    page.land(
+      frameOf({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } }, 2),
+    );
+    page.land(frameOf({ spawning: { key: ORCHESTRATOR } }, 3));
+    page.land(frameOf({ forge_account_identity: { key: ORCHESTRATOR, display_name: 'forge' } }, 4));
+    paint();
+
+    expect(
+      connection.ranges,
+      'numbered spawning frames left holes the page asked the server to refill',
+    ).toEqual([]);
+    page.stop();
+  });
+
+  /**
    * **A pushed record adopts as the server's current record and clears a
    * refusal.** A sessionless seat's watch is refused, stays live, and the
    * server pushes its full record when the session appears.
