@@ -1090,6 +1090,14 @@ describe('the tasks card', () => {
     expect(chip(), 'an absent on names no blocker').toEqual([
       { text: 'on another row', tone: 'warn' },
     ]);
+    expect(
+      forgeCardOf(
+        'mcp__forge__tasks__wait',
+        { id: 't-1', kind: 'dependency', on: ['t-9', 5, null] },
+        result(JSON.stringify({ ...RECORD, status: 'waiting' })),
+      )?.chips,
+      'a non-string entry in the input array is not a blocker',
+    ).toEqual([{ text: 'on t-9', tone: 'warn' }]);
   });
 
   it('names a dependency wait by the resolved blocker set the answer echoes', () => {
