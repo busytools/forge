@@ -725,6 +725,9 @@ describe('the chat column as it draws', () => {
       [...document.querySelectorAll('button')].find(
         (button) => button.textContent?.trim() === 'Retry',
       );
+    expect(drawn(), 'precondition: the refusal sentence drew').toContain(
+      'forge holds no session for that seat',
+    );
     const press = retry();
     expect(press, 'the refused empty conversation offered no retry control').toBeDefined();
     press?.click();
@@ -738,6 +741,9 @@ describe('the chat column as it draws', () => {
       document.querySelector('[role="status"]')?.textContent,
       'the working state is not announced',
     ).toContain('Retrying…');
+    expect(drawn(), 'the prior refusal sentence stood beside the working state').not.toContain(
+      'forge holds no session for that seat',
+    );
 
     // The same refusal comes back: the control returns and reads as a fresh
     // answer rather than the prior refusal standing through the ask.
