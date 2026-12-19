@@ -2083,8 +2083,8 @@ impl Tool for Raise {
          options; for a look, approve or send back) and record the answer on the row with \
          `tasks__answer` or `tasks__approve`. A task is named by its full id or any unique \
          prefix of one. Refused when the row is not waiting on the user, when the wait is \
-         parked or snoozed, when the version you named is stale, or when the caller is not \
-         the orchestrator. Returns the record in waiting."
+         parked or its snooze is still active, when the version you named is stale, or when \
+         the caller is not the orchestrator. Returns the record in waiting."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -4190,7 +4190,7 @@ mod tests {
             "never a report line alone",
             "AskUserQuestion",
             "overdue",
-            "parked or snoozed",
+            "parked or its snooze is still active",
             "(the row's question and its options; for a look, approve or send back)",
         ] {
             assert!(
