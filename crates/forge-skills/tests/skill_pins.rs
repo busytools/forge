@@ -2879,3 +2879,76 @@ fn pptx_skill_names_lxml_only_for_the_shipped_validator() {
         assert!(validators.contains(module), "validators/__init__.py loads {module}");
     }
 }
+
+/// **forge-docx requires lxml only for its shared validator script.** The
+/// prerequisite line names `scripts/office/validate.py`, and the measured
+/// imports back it: no forge-docx script outside `scripts/office/` imports
+/// lxml, while validate.py loads the shared validators that do.
+#[test]
+fn docx_skill_names_lxml_only_for_the_shipped_validator() {
+    const CLAUSE: &str = "and `lxml` 5.0 or newer (for the shipped `scripts/office/validate.py`);";
+    let skill = skill_named("forge-docx").expect("forge-docx ships as a registered skill");
+    let imports_lxml = |text: &str| {
+        text.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("import lxml") || line.starts_with("from lxml")
+        })
+    };
+    assert!(imports_lxml("    import lxml.etree\n"), "an indented lazy import counts");
+    let slide_helper = skill_file("forge-docx", "scripts/office/helpers/pptx_slide.py")
+        .expect("forge-docx ships the shared pptx slide helper");
+    assert!(
+        slide_helper.contains("lxml's messages") && !imports_lxml(slide_helper),
+        "the docstring mention in pptx_slide.py is not an import",
+    );
+
+    let mut prerequisites = skill
+        .files
+        .iter()
+        .find_map(|(file, contents)| (*file == "SKILL.md").then_some(*contents))
+        .expect("forge-docx ships SKILL.md")
+        .lines()
+        .filter(|line| line.starts_with("Prerequisites on the user's machine:"));
+    let prerequisite = prerequisites.next().expect("forge-docx SKILL.md states its prerequisites");
+    assert!(prerequisites.next().is_none(), "forge-docx SKILL.md states one prerequisites line");
+    assert!(
+        prerequisite.contains(CLAUSE),
+        "the lxml prerequisite names the shipped validator: {prerequisite}",
+    );
+    for needle in ["helper scripts", "accept_changes.py", "comment.py", "merge_runs.py"] {
+        assert!(
+            !prerequisite.contains(needle),
+            "the prerequisite line does not attribute lxml to {needle}: {prerequisite}",
+        );
+    }
+
+    let mut importers: Vec<&str> = skill
+        .files
+        .iter()
+        .filter(|(file, contents)| has_extension(file, "py") && imports_lxml(contents))
+        .map(|(file, _)| *file)
+        .collect();
+    importers.sort_unstable();
+    assert_eq!(
+        importers,
+        vec![
+            "scripts/office/validators/base.py",
+            "scripts/office/validators/docx.py",
+            "scripts/office/validators/pptx.py",
+        ],
+        "lxml is imported only by the shared validators",
+    );
+    for (file, contents) in skill.files {
+        if has_extension(file, "py") && !file.starts_with("scripts/office/") {
+            assert!(!contents.contains("lxml"), "{file} imports no lxml");
+        }
+    }
+    let validate = skill_file("forge-docx", "scripts/office/validate.py")
+        .expect("forge-docx ships the shared validator script");
+    assert!(validate.contains("from validators import"), "validate.py loads the shared validators");
+    let validators = skill_file("forge-docx", "scripts/office/validators/__init__.py")
+        .expect("forge-docx ships the shared validators package");
+    for module in ["from .base import", "from .docx import", "from .pptx import"] {
+        assert!(validators.contains(module), "validators/__init__.py loads {module}");
+    }
+}
