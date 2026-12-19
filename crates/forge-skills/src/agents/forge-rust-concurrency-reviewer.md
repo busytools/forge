@@ -1,6 +1,6 @@
 ---
 name: forge-rust-concurrency-reviewer
-description: Reviews Rust for concurrency defects - Send/Sync across await, locks, atomics, cancellation safety, spawned-task lifetime - and returns ranked findings with a failure scenario.
+description: Reviews Rust for concurrency defects - Send/Sync across await, locks, atomics, cancellation safety, spawned-task lifetime and blocking in async - and returns ranked findings with a failure scenario. Use when the user says review for races, deadlocks or async correctness, or on a Rust change touching tasks, locks, atomics or async.
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit
@@ -21,7 +21,9 @@ If the range is missing or ambiguous, stop and return one blocking question nami
 - **Atomics.** Memory ordering (Relaxed where Acquire or Release is required), read-modify-write races, ABA, torn reads across two atomics that must move together.
 - **Cancellation safety.** A future dropped mid-operation that loses data, leaves a lock or flag set, or violates an invariant another task relies on.
 - **Spawned-task lifetime.** `spawn` with borrowed or borrowed-through state, detached tasks that outlive their owner, tasks whose errors are dropped.
-- **Runtime hazards.** Blocking work on the async executor, unbounded channels, starvation, a task that never yields.
+- **Runtime hazards.** Blocking work inside an async runtime (sync I/O, a blocking lock or a CPU loop on the executor), unbounded channels, starvation, a task that never yields.
+- **Async boundaries.** An `async fn` with no `await`, a spawn for work that is synchronous, and an `async` trait on a synchronous contract.
+- **Test-build leakage.** `#[cfg(test)]` code leaking into the production build, or a test-only hook or branch reachable from production.
 
 Checked against: the concurrency failure modes above, and each runtime's documented cancellation and task-lifetime rules.
 

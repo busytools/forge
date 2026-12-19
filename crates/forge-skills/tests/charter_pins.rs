@@ -1034,6 +1034,26 @@ fn the_orchestrator_charter_names_the_router_and_workflows() {
     }
 }
 
+/// The charter names the skills that work the cut: the anchor and merge
+/// lines name `forge-anchor` and `forge-land`.
+#[test]
+fn the_orchestrator_charter_names_the_board_sweep_anchor_and_land_skills() {
+    for skill in ["forge-anchor", "forge-land"] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(skill),
+            "the charter names {skill}: {DEFAULT_ORCHESTRATOR_CHARTER}",
+        );
+    }
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("Anchor the reviewed head with `forge-anchor`"),
+        "the anchor step names forge-anchor",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("Merge with `forge-land`"),
+        "the merge step names forge-land",
+    );
+}
+
 /// The attention rule is the orchestrator's posture toward the user, and
 /// both halves read as the opposite of themselves when softened: the
 /// shapes become "ask when unsure", and the spec half becomes a check-in.

@@ -54,6 +54,14 @@ const WAIT_RESOLVED_WINDOW_SECS: u64 = 600;
 /// rest repeat here until the state clears.
 const CHASE_CADENCE_SECS: u64 = 30 * 60;
 
+/// The skill a board prompt sends its reader to: the sweep that settles the board.
+pub(crate) const BOARD_SKILL_SUFFIX: &str = " Run forge-board-sweep to settle it.";
+
+/// Appends [`BOARD_SKILL_SUFFIX`] to a board prompt's text.
+pub(crate) fn with_board_skill(text: impl AsRef<str>) -> String {
+    format!("{}{BOARD_SKILL_SUFFIX}", text.as_ref())
+}
+
 /// What a delivery attempt found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
@@ -444,8 +452,9 @@ pub(crate) fn crossings(
         {
             let text = if crate::tasks::orchestrator_hand_over_wait(&row.task) {
                 format!(
-                    "task board: \"{}\" has been handed over and waits on the landing - land \
-                     the cut, or say why it has to stay open.",
+                    "task board: \"{}\" has been handed over and waits on the landing - anchor \
+                     it with forge-anchor and land it with forge-land, or say why it has to \
+                     stay open.",
                     row.task.subject,
                 )
             } else {
@@ -620,6 +629,9 @@ pub(crate) fn crossings(
                 text: format!("task board: thread {label} holds no row - feed it or despawn it."),
             });
         }
+    }
+    for crossing in &mut out {
+        crossing.text = with_board_skill(std::mem::take(&mut crossing.text));
     }
     out
 }
@@ -2137,9 +2149,33 @@ mod tests {
             text.contains("has been handed over and waits on the landing"),
             "the rung names the custody: {text}",
         );
-        assert!(text.contains("land the cut, or say why it has to stay open"), "{text}");
+        assert!(
+            text.contains("anchor it with forge-anchor and land it with forge-land"),
+            "the landing names both skills: {text}",
+        );
+        assert!(text.contains("or say why it has to stay open"), "{text}");
+        assert!(text.contains("forge-board-sweep"), "the prompt names the board skill: {text}");
         assert!(!text.contains("on your answer"), "custody is not a question: {text}");
         assert!(!text.contains("no question stated"), "the absence is not quoted back: {text}");
+    }
+
+    /// Every task-board chase prompt names the skill that settles the board.
+    #[test]
+    fn chase_task_board_prompts_name_the_board_skill() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        thread_holding_no_row(&ws, PROJECT, "w-1");
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, 100), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        let text = &seen[0].1;
+        assert!(
+            text.contains("forge-board-sweep"),
+            "the task-board prompt names the board-sweep skill: {text}",
+        );
+        assert!(text.ends_with(BOARD_SKILL_SUFFIX), "and carries the shared suffix: {text}");
     }
 
     /// **An orchestrator wait inside its window is not chased.** The chase owns the
@@ -3495,7 +3531,8 @@ mod tests {
         assert_eq!(seen.len(), 1, "one WaitStall: {seen:?}");
         assert_eq!(
             seen[0].1,
-            "task board: \"subject t-1\" has waited 4h on a resource - unblock it or change its plan.",
+            "task board: \"subject t-1\" has waited 4h on a resource - unblock it or change its \
+             plan. Run forge-board-sweep to settle it.",
             "the WaitStall names the row, its age and the kind it waits on",
         );
     }

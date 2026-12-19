@@ -15,4 +15,4 @@ mod skills;
 
 pub use agents::{ShippedAgent, shipped_agents};
 pub use charter::DEFAULT_ORCHESTRATOR_CHARTER;
-pub use skills::{HANDOFF_SKILL, ShippedSkill, shipped_skills};
+pub use skills::{HANDOFF_SKILL, ShippedSkill, retired_skills, shipped_skills};
