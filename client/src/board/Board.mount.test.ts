@@ -1372,10 +1372,9 @@ describe("the row's own page", () => {
       (el) => el.textContent?.trim() === 'What it waits on',
     );
     expect(detailEl?.textContent, "the row's detail renders as its brief").toBe('the row brief');
-    expect(
-      askEl?.querySelector('.q')?.textContent?.trim(),
-      'the wait detail is the ask',
-    ).toBe('blocked on the parser');
+    expect(askEl?.querySelector('.q')?.textContent?.trim(), 'the wait detail is the ask').toBe(
+      'blocked on the parser',
+    );
     expect(
       askEl?.querySelector('.dr-detail'),
       'the brief is not repeated under the ask',
