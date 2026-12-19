@@ -6073,18 +6073,6 @@ impl Workspace {
         self.session_teardown(slot).is_some()
     }
 
-    /// Whether `handle` is the pooled handle `slot` currently holds. A task
-    /// dropping checks this before answering its teardown, so the failed
-    /// pre-connect attempt it records is still the seat's own even when the
-    /// teardown map no longer names it (a task built without one).
-    pub(crate) fn pooled_handle_matches(
-        &self,
-        slot: &SessionSlot,
-        handle: &Arc<AgentHandle>,
-    ) -> bool {
-        self.pool.lock().get(slot).is_some_and(|pooled| Arc::ptr_eq(&pooled.handle, handle))
-    }
-
     /// Mark the task-less fresh thread start about to dispatch for
     /// `project_key`/`label`, naming the explicit session id it starts
     /// under. `handle_spawn_thread` consumes it so the fresh occupant is not

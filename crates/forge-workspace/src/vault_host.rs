@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use forge_agent::AgentHandle;
 use forge_primitives::{AskSink, PendingInteractionKind, SessionSlot};
 use forge_tools::vault::{
     VaultClient, VaultEmit, VaultError, VaultHost, VaultSession, VaultState, VaultUpdate,
@@ -327,15 +328,41 @@ impl Workspace {
         }
     }
 
-    /// Record a failed pre-connect attempt on `seat`. Every pre-connect exit
-    /// records one before releasing the slot, and Drop records one before
-    /// answering its teardown as the backstop; the insert is idempotent. The
-    /// next registration consumes the record and clears the seat's cached
-    /// approvals under the pool lock, so the clear is independent of whether
-    /// the dying task's clear or the successor's registration gets there
-    /// first.
-    pub(crate) fn record_failed_pre_connect_attempt(&self, seat: &SessionSlot) {
+    /// Record a failed pre-connect attempt on `seat` only while the dying
+    /// task still owns the slot, with the ownership re-check and the insert
+    /// atomic under the pool lock.
+    ///
+    /// **Ownership and the insert are one step against a registration.** A
+    /// successor registers its teardown signal, consumes a recorded failed
+    /// attempt, clears the seat's approvals and inserts its command sender
+    /// and pool entry under the same pool lock. Holding that lock across
+    /// this re-check and the insert means no successor can register between
+    /// them: either the record lands first and that registration consumes
+    /// it, or the successor is already in place and nothing is recorded. A
+    /// stale insert after the successor cleared would otherwise leave a
+    /// record for a later heal-resume registration to consume, clearing the
+    /// connected occupant's crash-kept approvals.
+    ///
+    /// Ownership is the same pair the task's exits read: the slot's current
+    /// teardown signal is `owner`, or the pooled handle is `handle`. The
+    /// lock order is the pool, then the teardown map (as registration and
+    /// the death clear take it); the failed-attempt set's lock is a leaf.
+    /// Callers record only for a task that never connected - a connected
+    /// occupant's crash keeps its approvals. Answers whether it recorded.
+    pub(crate) fn record_failed_pre_connect_attempt_if_current(
+        &self,
+        seat: &SessionSlot,
+        owner: Option<&tokio::sync::watch::Sender<bool>>,
+        handle: &Arc<AgentHandle>,
+    ) -> bool {
+        let pool = self.pool.lock();
+        let owns_seat = self.is_current_task(seat, owner)
+            || pool.get(seat).is_some_and(|pooled| Arc::ptr_eq(&pooled.handle, handle));
+        if !owns_seat {
+            return false;
+        }
         self.failed_pre_connect_attempts.lock().insert(seat.clone());
+        true
     }
 
     /// Consume `seat`'s recorded failed pre-connect attempt, answering
@@ -653,6 +680,129 @@ mod tests {
             "and its item entry with them",
         );
         assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+    }
+
+    /// **The failed-attempt record checks ownership under the pool lock.**
+    /// A task still current by its teardown signal or its pooled handle
+    /// records the attempt; a task owning neither records nothing.
+    #[test]
+    fn the_failed_attempt_record_requires_current_ownership() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        let (handle, _commands) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        workspace.pool.lock().insert(
+            seat.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&handle),
+                account: forge_gateway::AccountKey("Stargate".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "current".to_owned(),
+            },
+        );
+        let owner = workspace.mint_session_teardown(&seat).expect("a task's teardown signal");
+
+        assert!(
+            workspace.record_failed_pre_connect_attempt_if_current(&seat, Some(&owner), &handle),
+            "the current task records its failed attempt by teardown signal",
+        );
+        assert!(workspace.take_failed_pre_connect_attempt(&seat), "the record is readable");
+        assert!(
+            workspace.record_failed_pre_connect_attempt_if_current(&seat, None, &handle),
+            "a task with no signal of its own still records by pooled handle identity",
+        );
+        assert!(workspace.take_failed_pre_connect_attempt(&seat), "the second record is readable");
+
+        let (other_handle, _other_commands) = Workspace::testing_stub_handle();
+        let other_handle = Arc::new(other_handle);
+        assert!(
+            !workspace.record_failed_pre_connect_attempt_if_current(&seat, None, &other_handle),
+            "a task owning neither the signal nor the pooled handle records nothing",
+        );
+        assert!(
+            !workspace.take_failed_pre_connect_attempt(&seat),
+            "and no failed-attempt record was left behind",
+        );
+    }
+
+    /// **A superseded pre-connect task leaves no failed-attempt record for
+    /// a heal resume to consume.** The successor's registration replaces the
+    /// teardown signal and pooled handle and clears at registration; the
+    /// predecessor's late record is refused under the pool lock, so the
+    /// approvals the successor later caches survive the heal-resume
+    /// registration that follows its connected-crash release.
+    #[test]
+    fn a_superseded_task_leaves_no_failed_attempt_to_clear_kept_approvals() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = unlocked_session();
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+
+        let (predecessor_handle, _predecessor_commands) = Workspace::testing_stub_handle();
+        let predecessor_handle = Arc::new(predecessor_handle);
+        workspace.pool.lock().insert(
+            seat.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&predecessor_handle),
+                account: forge_gateway::AccountKey("Stargate".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "failed-attempt-session".to_owned(),
+            },
+        );
+        let predecessor_owner =
+            workspace.mint_session_teardown(&seat).expect("a predecessor teardown signal");
+
+        let (successor_handle, _successor_commands) = Workspace::testing_stub_handle();
+        let successor_handle = Arc::new(successor_handle);
+        let _successor_owner = {
+            let mut pool = workspace.pool.lock();
+            let successor_owner =
+                workspace.mint_session_teardown(&seat).expect("a successor teardown signal");
+            assert!(
+                !workspace.take_failed_pre_connect_attempt(&seat),
+                "precondition: the predecessor recorded nothing before the successor registered",
+            );
+            workspace.clear_vault_seat_approvals(&seat);
+            pool.insert(
+                seat.clone(),
+                crate::workspace::PooledAgent {
+                    handle: Arc::clone(&successor_handle),
+                    account: forge_gateway::AccountKey("Stargate".to_owned()),
+                    permission_mode: None,
+                    registration: None,
+                    session_id: "successor-session".to_owned(),
+                },
+            );
+            successor_owner
+        };
+
+        // The successor connects and caches a read approval again.
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&seat), "precondition: the successor is cached");
+
+        assert!(
+            !workspace.record_failed_pre_connect_attempt_if_current(
+                &seat,
+                Some(&predecessor_owner),
+                &predecessor_handle,
+            ),
+            "the superseded predecessor records no failed attempt",
+        );
+        assert!(
+            !workspace.take_failed_pre_connect_attempt(&seat),
+            "a later heal-resume registration consumes no stale record",
+        );
+        assert!(
+            session.test_has_seat_approvals(&seat),
+            "the successor's kept approvals survive the heal-resume registration",
+        );
+        assert!(
+            session.test_has_item_approval(&seat, "item-1", Some("password")),
+            "including the item entry it cached",
+        );
     }
 
     /// Through `Workspace::dispatch`, the route a view's dock answer takes;

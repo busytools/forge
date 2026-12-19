@@ -64,21 +64,20 @@ pub(crate) struct SessionTask {
 }
 
 impl SessionTask {
-    /// Whether this task still owns its seat: its teardown signal is the
-    /// slot's current one, or its handle is still the pooled one.
-    fn owns_seat(&self, workspace: &crate::Workspace) -> bool {
-        workspace.is_current_task(&self.key, self.teardown_done.as_ref())
-            || workspace.pooled_handle_matches(&self.key, &self.handle)
-    }
-
     /// Release the seat on a pre-connect exit. The failed attempt is recorded
-    /// while this task owns the seat and before the slot is released, so a
-    /// spawn that registers before the fenced clear consumes the record and
-    /// clears at registration. The record is an idempotent set insert shared
+    /// while this task still owns the seat - the ownership re-check and the
+    /// insert atomic under the pool lock - and before the slot is released,
+    /// so a spawn that registers before the fenced clear consumes the record
+    /// and clears at registration, while a successor registered first makes
+    /// the record a no-op. The record is an idempotent set insert shared
     /// with Drop; the clear itself stays fenced on a live successor.
     fn release_pre_connect_exit(&self, workspace: &crate::Workspace) {
-        if !self.connected_once && self.owns_seat(workspace) {
-            workspace.record_failed_pre_connect_attempt(&self.key);
+        if !self.connected_once {
+            workspace.record_failed_pre_connect_attempt_if_current(
+                &self.key,
+                self.teardown_done.as_ref(),
+                &self.handle,
+            );
         }
         let released = workspace.release_session_if_current(&self.key, &self.handle);
         #[cfg(any(test, feature = "testing"))]
@@ -3952,12 +3951,19 @@ impl Drop for SessionTask {
         // reaps this pooled entry and registers a successor cannot miss it:
         // registration consumes the record and clears the seat's cached
         // approvals under the pool lock, whatever order the two tasks run.
-        // A connected occupant's crash keeps its approvals.
+        // The ownership re-check and the insert are atomic under that same
+        // pool lock, so a successor that registered first makes this a
+        // no-op rather than leaving a stale record behind for a later heal
+        // resume to clear the occupant's kept approvals. A connected
+        // occupant's crash keeps its approvals.
         if !self.connected_once
             && let Some(workspace) = workspace.as_ref()
-            && (seat_is_current || workspace.pooled_handle_matches(&self.key, &self.handle))
         {
-            workspace.record_failed_pre_connect_attempt(&self.key);
+            workspace.record_failed_pre_connect_attempt_if_current(
+                &self.key,
+                self.teardown_done.as_ref(),
+                &self.handle,
+            );
         }
         // The teardown signal fires here rather than at `run`'s tail so
         // every exit resolves it - a waiter (the despawn's worktree
