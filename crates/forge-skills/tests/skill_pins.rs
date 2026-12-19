@@ -2302,6 +2302,18 @@ fn add_slide_parses_presentation_by_namespace() {
         "_pres_prefix, rel_prefix = _presentation_prefixes(pres_xml)",
         r#"re.findall(rf'\b{re.escape(rel_id_attr)}="rId(\d+)"', pres_xml)"#,
         r#"rf'<{re.escape(sld_id_tag)}\b[^>]*{re.escape(rel_id_attr)}="{re.escape(rid)}"[^>]*>'"#,
+        "if not has_slot:",
+        "or _self_closing_tag(xml, sld_id_lst_tag)",
+        "or _closing_tag(xml, sld_master_id_lst_tag)",
+        r#"probe = f'<{sld_id_tag} id="0" {rel_id_attr}="precheck"/>'"#,
+        "or probe_index is None",
+        r#"return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")"#,
+        r#"opening = xml[self_closing.start() : self_closing.end() - 2].rstrip() + ">""#,
+        r#"target_local = "sldIdLst" if _sld_id_lst(parsed_root) is not None else "presentation""#,
+        r#"RELATIONSHIP_ID_ATTR = f"{{{RELATIONSHIP_NS}}}id""#,
+        r#"if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))"#,
+        r#"if open_tag.group(0).endswith("/>"):"#,
+        "return end + close.end() if close else None",
     ] {
         assert!(add_slide.contains(needle), "forge-pptx/scripts/add_slide.py drops '{needle}'");
     }
@@ -2333,6 +2345,7 @@ fn add_slide_parses_presentation_by_namespace() {
         ("_closing_tag(xml, sld_id_lst_tag)", 4),
         ("_self_closing_tag(xml, sld_id_lst_tag)", 2),
         ("_closing_tag(xml, sld_master_id_lst_tag)", 2),
+        ("RELATIONSHIP_ID_ATTR", 5),
     ] {
         assert_eq!(
             add_slide.matches(needle).count(),
