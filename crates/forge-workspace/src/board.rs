@@ -386,11 +386,19 @@ fn look_artifact_label(task: &Task) -> Option<String> {
     Some(link.label.clone().unwrap_or_else(|| short_target(link.target.as_str())))
 }
 
+/// Mirrors the ECMAScript `\s` set and `String.prototype.trim` that the
+/// client's `followable` uses: Rust's `char::is_whitespace` differs at
+/// exactly U+0085 (Rust whitespace, not ECMAScript) and U+FEFF (ECMAScript,
+/// not Rust).
+fn client_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
+}
+
 /// Mirrors `followable` in `client/src/home/view.ts`: trimmed, no
 /// whitespace, an http(s) scheme with a non-empty host.
 fn followable(target: &str) -> bool {
-    let trimmed = target.trim();
-    if trimmed.chars().any(char::is_whitespace) {
+    let trimmed = target.trim_matches(client_space);
+    if trimmed.chars().any(client_space) {
         return false;
     }
     let rest = trimmed
@@ -1942,9 +1950,9 @@ mod tests {
     }
 
     /// **The ask words match the client's shared fixture table.** The client
-    /// (`waitAsk` in `client/src/board/view.ts`) asserts the identical eight
-    /// rows; the look sentence and word order cannot drift between the home
-    /// mark and the board strip.
+    /// (`waitAsk` in `client/src/board/view.ts`) asserts the identical rows;
+    /// the look sentence and word order cannot drift between the home mark
+    /// and the board strip.
     #[test]
     fn attention_words_agree_with_the_client_fixture_table() {
         let dir = tempdir().expect("tempdir");
@@ -1972,6 +1980,20 @@ mod tests {
             "board mock",
             vec![link(LinkKind::Path, Some("mock"), "file:///tmp/mock.html")],
         ));
+        let mut look_feff = look_task(
+            "look-feff-target",
+            "board mock",
+            vec![link(LinkKind::Path, None, "https://example.test/a\u{feff}.md")],
+        );
+        look_feff.detail = Some("ledger".to_owned());
+        ws.seed_test_task(look_feff);
+        let mut look_nel = look_task(
+            "look-nel-target",
+            "board mock",
+            vec![link(LinkKind::Path, None, "https://example.test/a\u{0085}.md")],
+        );
+        look_nel.detail = Some("ledger".to_owned());
+        ws.seed_test_task(look_nel);
         let mut look_no_links = look_task("look-no-links", "vault cache", Vec::new());
         look_no_links.detail = Some("the whole ledger".to_owned());
         ws.seed_test_task(look_no_links);
@@ -2009,6 +2031,8 @@ mod tests {
             ("look-pr", "Approve PR #3475 or say what to change"),
             ("look-url", "Approve board.html or say what to change"),
             ("look-unfollowable", "Approve board mock or say what to change"),
+            ("look-feff-target", "Approve board mock or say what to change"),
+            ("look-nel-target", "Approve a\u{0085}.md or say what to change"),
             ("look-no-links", "Approve vault cache or say what to change"),
             ("ask-question", "Open them?"),
             ("legacy-detail", "sign this off"),
