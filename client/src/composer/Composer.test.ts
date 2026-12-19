@@ -5989,18 +5989,25 @@ describe('the strip lane', () => {
     open({});
 
     const row = document.querySelector('.live-row');
-    const measure = document.querySelector('.live-measure');
     const surf = document.querySelector('.surf');
     expect(row, 'the live row did not draw').not.toBeNull();
-    expect(measure, 'the live row measuring wrapper did not draw').not.toBeNull();
     expect(surf, 'the surface did not draw').not.toBeNull();
-    if (row === null || measure === null || surf === null) return;
-    expect(measure.contains(row), 'the live row sits inside its measuring wrapper').toBe(true);
+    if (row === null || surf === null) return;
+    expect(surf.firstElementChild, 'the live row is the surface first child').toBe(row);
     expect(
-      measure.nextElementSibling?.classList.contains('slot'),
-      'the live row is not above the body slot',
+      row.nextElementSibling?.classList.contains('slot'),
+      'the live row is directly above the body slot',
     ).toBe(true);
     expect(row.textContent, 'the row the pin published').toContain('700');
+  });
+
+  it('keeps its popovers floating and reads no composer reserve', () => {
+    for (const selector of ['.surf > .ac', '.pop']) {
+      const rule = sheetRule(selector);
+      expect(rule, `${selector} is out of flow`).toContain('position: absolute');
+      expect(rule, `${selector} hangs above the card`).toContain('bottom: calc(100% +');
+    }
+    expect(sheet, 'the sheet reads a composer reserve again').not.toMatch(/--composer-(rest|live)/);
   });
 
   it('stands on a seat with no conversation state to speak of', () => {
@@ -6298,6 +6305,18 @@ describe('the one body slot', () => {
     expect(sheetRule('.surf > .ac'), 'the popover is back in the flow').toContain(
       'position: absolute',
     );
+    // **The body slot is the card body's layout scroller**, and neither
+    // popover sits inside it, so neither can be clipped by the scroller of
+    // an over-tall card: the list is a child of `.surf` beside `.slot`, and
+    // the dictation panel a child of `.comp` beside `.surf` (the field
+    // textarea and the popovers' own lists scroll independently).
+    expect(sheetRule('.slot'), 'the card body slot stopped scrolling').toContain(
+      'overflow-y: auto',
+    );
+    expect(
+      sheetRule('.session-page .composer'),
+      'the composer is a scroll container again',
+    ).not.toContain('overflow-y: auto');
   });
 });
 
@@ -13008,6 +13027,16 @@ describe('the dictation panel', () => {
     for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
     flushSync();
   }
+
+  it('draws the dictation panel beside the body slot, outside the scroller', () => {
+    opened();
+    expect(document.querySelector('.pop'), 'the panel drew').not.toBeNull();
+    expect(document.querySelector('.slot .pop'), 'the panel sits inside the body slot').toBeNull();
+    expect(
+      document.querySelector('.comp > .pop'),
+      'the panel is the comp own child',
+    ).not.toBeNull();
+  });
 
   /** The panel, opened by holding the mic - a press is the trigger now. */
   function opened(over: Partial<ComposerProps> = {}, on?: Wire) {

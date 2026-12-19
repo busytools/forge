@@ -6,40 +6,55 @@ card, or the reason it cannot take input. The queued prompts that pile above it 
 queue](./queue.md)'s page. The drawing it is held against is
 [web-composer.html](./web-composer.html), beside this page.
 
-**The surface is anchored at the column's foot and grows upward over the
-conversation.** On the session page the composer is an absolutely positioned
-overlay inside the chat column, anchored to the foot of the column's
-`<main class="chat">` element, so the composer's height never resizes the
-conversation's viewport: the conversation reserves only the resting row -
-the live row and the field line, with the surface's border and foot
-padding - as bottom padding, and every transient state (an ask's dock, a
-take's card, a notice, pasted images, the queue pile) overlays the column
-above it. The composer's
-wrapper leaves the scrollbar's 8px gutter clear with its right padding, so
-the overlay never covers or intercepts the column's scrollbar. The composer
-is its own stacking context above the conversation column's, so the
-composer's own chrome (a dock ask card, a take's card, a notice, pasted
-images, an open menu) covers the follow circle and the queue pile; the queue
-pile sits inside the conversation column, and while a pile or ending line is
-drawn the 44px follow circle lifts above the pile's extent - the pile's own
-height plus the 8px gap above the composer's live box plus the 14px
-clearance. Once the box height is measured the lift is clamped inside the
-conversation box: when the pile's top reaches the top 72px of the box the
-circle sits 14px under the box top, or 14px above the foot for a box under
-72px tall. While the lift is unclamped the circle keeps its 14px clearance
-above the pile and the pile never covers it; once clamped, a pile whose top
-reaches the pinned circle's band - including any pile deeper than the
-column - can cover it. The composer stays above both. The queue pile
-hangs above the composer's whole live box - every
-transient lane included, with the resting height as fallback - with its
-right edge stopping at the scrollbar's gutter. A seat opened straight into a dock ask or a
-blocker keeps its own last resting height when it has one, else the last
-resting height any seat measured this run - the fallback of the composer
-resting-height store shared across seats - and reserves nothing on a cold
-start, until its own field row mounts; the dock already covers the foot, and the reserve lands when the
-field row does. So composer chrome
-moves no conversation row: at the bottom the column follows the foot, and
-scrolled up it stays on its row.
+**The surface is the chat column's in-flow foot.** On the session page the
+composer is the last flex child of the column's `<main class="chat">`
+element, below the conversation box (`.conv-body`, the box below the header
+that holds the scrolling conversation and the queue pile), so the
+conversation's viewport shrinks as the composer grows and restores as it
+shrinks, so the conversation box ends at the composer top; with a pile drawn
+the scroller ends at the pile top, otherwise at the composer top, and no chat
+content draws under the composer. Its 8px right padding
+matches the pile's 8px right margin and the scroller's 8px scrollbar gutter,
+so the card and the pile share one right edge at the scrollbar strip's inner
+edge; with a layout scrollbar (one that takes space rather than overlaying
+the content) the conversation's content edge sits another 8px inside (the
+scroller's own 8px right padding). When the composer alone is taller than
+the room below the header - a very tall card or a short viewport - it
+shrinks into the room left after the conversation box's minimum height
+(`min(180px, 50dvh)`) and its body slot (the card's `.slot` below the live
+row) scrolls internally, keeping its bottom on screen, with its controls
+reachable by scrolling the body slot,
+while the queue pile and the conversation's last rows stay alive. Layout owns
+the composer's height: no script-measured composer height is reserved or
+published, and the pile's height is measured only to lift the follow circle;
+a seat opened straight onto a dock ask or a blocked line is right from the
+first frame. The composer is its own stacking context (z-index 7), so its
+floating popovers - the autocomplete menu (`.ac`) and the dictation panel
+(`.pop`) - paint above the conversation and the queue pile; in flow the
+composer sits below the pile and cannot overlap it. Open popovers move
+nothing. The queue
+pile is the conversation box's own
+in-flow foot, below the scroller and above the composer: it takes its own
+height and shrinks the conversation viewport by that height plus its 8px
+bottom margin, capped at half the conversation box, its pile body
+(`.qbody`) scrolling the card list and any ending lines under the pinned
+`queued N` header (the queue page draws that). While
+a pile or ending line is drawn the 44px follow circle lifts above the
+pile's extent - the pile's height plus the 8px bottom margin plus the 14px
+clearance - clamped 14px inside the room's top edge: the room is the clear
+space below any status line standing above the conversation (a refusal,
+catching-up or unread-update line), the conversation box less its 2px top inset and any such
+line above the scroller: the scroller plus the pile and its 8px bottom margin.
+When the pile's top reaches
+the top 72px of that room (the 44px circle plus two 14px gaps) the
+circle sits 14px under its top edge, or 14px above the foot for a room under
+72px tall. A laid-out box leaving a room under 63px (the 44px circle, its 14px
+foot gap and the 5px badge overhang), including a room collapsed to zero or
+negative by status lines, hides the circle; a box reporting no layout (height
+0, as in a test harness) leaves it drawn. The pile
+paints over the circle (z-index 7 over 6), so a short clamped room
+lets the pile cover it. So composer chrome moves the conversation's viewport: at the bottom the
+column follows the foot, and scrolled up it stays on its row.
 
 The draft is the reader's own state and this client holds it, per seat: a draft follows the
 seat, comes back when the reader does, and never walks into the seat being moved to. Nothing the
@@ -280,12 +295,17 @@ tool row carries the refusal with the words that say what ran - nothing, when no
 write was applied, or that a success reply could not be read and a retry must check first.
 
 **A held vault batch is one card for an ordered list of actions.** A `vault__batch` call parks
-one card whose head reads `vault · vault__batch` and carries the action count, with the count
-line - `N vault actions, applied in order`, or `1 vault action, applied in order` for one
-action - as its headline; the head's chevron folds the whole card to one bar like every other
-ask. The body is a bordered, read-only list of numbered rows in the agent's order, each row
-carrying the tool's wire name, the core's one-line summary and the same detail lines a single
-card draws - item and id on an open-session card (a locked card's row shows the id in place
+one card whose head carries the needs-you tag, the title `Vault batch`, the action count and
+the fold chevron, with the count line - `N vault actions, applied in order`, or `1 vault
+action, applied in order` for one action - as its headline; the head's chevron folds the
+whole card to one bar like every other ask. The body is a bordered, read-only list of
+numbered rows in the agent's order, each row carrying a human verb chip for the action's
+tool (`search`, `read`, `update`, `trash`, `upload`, `save file`, `new folder`,
+`rename folder`, `delete folder`, `list folders`, `create`, `fill`, `restore`; the
+destructive chips `trash` and `delete folder` draw in the failure tone; a tool not in the
+list draws its name with the `vault__` prefix dropped and underscores read as spaces, and an
+empty tool name draws no chip), the core's one-line summary and the same detail lines a
+single card draws - item and id on an open-session card (a locked card's row shows the id in place
 of the decrypted name for an existing item or folder, its summary naming the id; create and
 folder-create rows draw the caller-supplied name, folder-update the folder id and new name,
 and a search row its query, with field, destination, masked diff and fill origin still
@@ -393,9 +413,9 @@ character-cell prefix and the matched span highlighted:
 | `:name` | emoji, by shortcode | the bundle's own set |
 | `/resume ` and `/resume <partial>` | the sessions this seat can jump back to, newest first: the id, and the transcript's own title beside it | the record's `resume_sessions` read |
 
-**The popover is over the conversation, not a lane of the bar.** It was `position: static` in
-the box, and an open menu took the band from 121px to 557px; it now hangs above the card and the
-bar's height does not move with it.
+**The popover is a floating overlay, not a lane of the bar.** It was `position: static` in
+the box, and an open menu took the band from 121px to 557px; it now hangs above the card, so
+neither the bar's height nor the conversation's viewport moves with it.
 
 **The `/resume` list is the set that command can actually resume.** The
 argument has to be a whole word, so a second word opens nothing rather than
@@ -421,7 +441,7 @@ default. A click turns it on and the seat's listener count comes back; a
 second click turns it off. The control draws its state as a shape, not a
 colour: a struck-through speaker when off, a plain speaker when on, and a
 mark beside it while a reply is sounding.
-While more than one client is listening, the switch draws the room's count
+While more than one client is listening, the switch draws the listening room's count
 beside the icon and its title names it; the count is the seat's own answer,
 seeded from the seat read on a late attach.
 
@@ -561,7 +581,7 @@ refusal is logged at debug.
 | A command in flight | `Running <name>` for the slash command the turn is still working on, the sweep |
 | Waking | `Waking up agent...` while the orchestrator's seat comes up, the sweep |
 | Not running | `not running` and the seat's own reason: a thread's seat has no spawn coming, and says so |
-| Reading | `Reading the conversation...` while the seat's first page is still out, with the sweep, no field |
+| Reading | `Reading the conversation...` while the seat's first page is still out or an empty tail window's older history is still to be read (a below-floor read from the transcript; [the session page](./session.md) defines the tail window, its floor and the read), with the sweep, no field; it ends when rows land, the read is refused, or the floor ends - an empty below-floor read (no rows) answers no cursor or repeats the cursor it was asked with. A repeated-cursor page that carries rows does not end the floor |
 | A take that does not come up | the body stays, with the line above it: the microphone did not come up, or the device layer's own named failure |
 | A take that failed | the field comes back with the notice above it, no recording band and no stop control: the take produced no words, so the reader is told to re-speak rather than discover it |
 | A take that landed with a gap | the words land with the notice above the field, `this is what fitted · part of the take is missing`: the take hit its cap, a segment ran out of decode budget or stopped on a repetition loop, or a segment failed after words landed, so the reader knows part of what they said did not land rather than that they stopped speaking |
@@ -576,12 +596,20 @@ about a turn the reader caused.
 
 **The read wait is one of them.** A seat whose first page is still out says
 `Reading the conversation...` and holds the body like every other narrative
-state: there is nothing to type into until the page lands, so the line takes
-the box rather than sitting above a live field - a row above the field grew
-the composer and shrank it again before the chat appeared. A take in flight or
-a parked ask takes the body ahead of it, because both are the reader's own
-surface; while the read wait holds the box the push-to-talk key begins
-nothing, since the field is not on screen to receive the words. A row the column already
+state: there is nothing to type into until the page lands or the read is
+refused, so the line takes the box rather than sitting above a live field - a
+row above the field grew the composer and shrank it again before the chat
+appeared. It holds the same way while an empty tail window's older history is
+still being read from the transcript through its floor cursor (a below-floor
+read; [the session page](./session.md) defines the tail window, its floor and
+the read). The column walks the window's cursor, and the line ends when rows
+land, the read is refused, or the floor ends - an empty below-floor read (no
+rows) answers no cursor or repeats the cursor it was asked with. A
+repeated-cursor page that carries rows does not end the floor. A take in flight
+or a parked ask takes the body ahead of it, because
+both are the reader's own surface; while the read wait holds the box the
+push-to-talk key begins nothing, since the field is not on screen to receive
+the words. A row the column already
 holds - a send carried across a reload, or one the takeover bar sent - still
 draws above as the reader's own, so those words are never lost. A command the
 core answers itself draws no row: its answer is the feedback.
@@ -611,9 +639,11 @@ record, so the body does not come alive under it.
 ## The two widths
 
 The card is drawn and checked on the session page's column, at 1600 and at
-430. At 1600 the idle band measures 83px, or 46px on a seat with nothing to
-report, and that resting band is the height the conversation reserves when the
-composer is at rest; an open menu does not move it. At 430 it measures 121px: every control
+430. At 1600 the idle composer card measures 83px, or 46px on a seat with
+nothing to report; its height comes out of the conversation's room, so the
+conversation viewport takes what is left below the header. An open menu
+floats above the card and moves neither the card nor the conversation
+viewport. At 430 it measures 121px: every control
 a finger reaches takes a 44px target under a coarse pointer, keyed on the
 pointer rather than the width - the phone has no push-to-talk key, so the mic
 is the only way into dictation there - and the key hints stand down because a

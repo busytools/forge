@@ -75,10 +75,21 @@ export function drawnRows(unit: Unit): number {
   return unit.kind === 'leaves' ? Math.max(1, unit.rows.length) : 1;
 }
 
-/** How many rows a stretch of units draws. */
+/**
+ * How many rows a stretch of units draws.
+ *
+ * **Counted once per units array.** `turnFold` answers an unchanged turn with
+ * the same array it returned before, and the column asks `chatRows` about
+ * every turn on every publish - without this the drawn-row count of the whole
+ * held page would be re-walked per arriving frame.
+ */
+const rowCounts = new WeakMap<readonly Unit[], number>();
 function rowsIn(units: readonly Unit[]): number {
+  const known = rowCounts.get(units);
+  if (known !== undefined) return known;
   let total = 0;
   for (const unit of units) total += drawnRows(unit);
+  rowCounts.set(units, total);
   return total;
 }
 
@@ -235,9 +246,11 @@ export function rowOfKey<T extends { key: string }>(
  * The list's items for a page of turns.
  *
  * `unitsOf` folds a turn and answers its units, or answers `null` for a turn
- * the caller has not folded - which is the common case: a small turn is drawn
- * by its own component, and folding every turn of a page up front would charge
- * the open for turns the reader never scrolls to.
+ * the caller keeps whole without folding - a held row must keep its item and
+ * its measured reserve, and the caller's own rendering decides what a turn
+ * with no units draws there. **A units array with no rows at all is a turn
+ * that draws nothing, and gets no item**: an item nothing draws still seats
+ * `.turn`'s 24px floor, the blank band between turns.
  */
 export function chatRows<T extends { key: string }>(
   turns: readonly T[],
@@ -248,6 +261,7 @@ export function chatRows<T extends { key: string }>(
   const out: ChatRow<T>[] = [];
   for (const turn of turns) {
     const units = unitsOf(turn);
+    if (units !== null && units.length === 0) continue;
     if (units === null || rowsIn(units) <= splitAt) {
       out.push({ key: turn.key, turn, part: null });
       continue;

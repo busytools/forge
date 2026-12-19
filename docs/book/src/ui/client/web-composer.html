@@ -63,15 +63,17 @@
   /* ---------- the card ---------- */
   /* One bar: a live row of what this seat is doing, and one body slot holding
      exactly one of the field, an ask, a take's card or a blocked line. On the
-     session page the composer is an absolutely positioned overlay over the
-     column's foot, so only the card takes the pointer. */
+     session page the composer is the column's in-flow foot, the last flex
+     child of `main.chat` below the conversation box, so the conversation box
+     ends at its top (with a pile drawn the scroller ends at the pile top) and
+     its body slot scrolls an over-tall card. */
   .comp { position: relative; display: flex; flex-direction: column; gap: 2px;
-    pointer-events: auto; }
+    flex: 0 1 auto; min-height: 0; }
   .surf { position: relative; container-type: inline-size;
     border: 1.5px solid var(--ctl); border-radius: 16px;
     background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));
     backdrop-filter: blur(10px); box-shadow: 0 14px 38px rgba(0,0,0,.42);
-    display: flex; flex-direction: column;
+    display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
     transition: border-color .3s ease; }
   .surf.rec { border-color: color-mix(in srgb, var(--accent) 35%, var(--hot)); }
   .surf.tr { border-color: var(--blue); }
@@ -93,7 +95,7 @@
   /* Never wraps: the chips past the measured width collapse behind +N, and
      the row clips rather than scrolling sideways. */
   .live-row { position: relative; display: flex; align-items: center; gap: 2px;
-    flex-wrap: nowrap; padding: 5px 10px 5px 8px;
+    flex: none; flex-wrap: nowrap; padding: 5px 10px 5px 8px;
     border-bottom: 1px solid var(--line); overflow: hidden;
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
   .live-fig { display: inline-flex; align-items: center; gap: 6px; flex: none;
@@ -138,7 +140,8 @@
   .live-panel .lp-row { display: flex; align-items: center; padding: 3px 6px; }
 
   /* ---------- the body slot ---------- */
-  .slot { display: flex; flex-direction: column; }
+  .slot { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
+    overflow-y: auto; }
   .line { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 14px; }
   .line .txt { flex: 1; min-width: 0; font-size: var(--fs-prose); line-height: 1.5;
     white-space: pre-wrap; word-break: break-word; }
@@ -158,7 +161,7 @@
   .voice.on { color: var(--accent); }
   .voice .dot { position: absolute; top: 0; right: 0; width: 6px; height: 6px;
     border-radius: 50%; background: var(--accent); }
-  /* The room, when more than this client is listening: the count beside
+  /* The listening room, when more than this client is listening: the count beside
      the icon, so a second listener is visible rather than only announced. */
   .voice .room { position: absolute; left: -3px; bottom: -3px;
     font-family: var(--mono); font-size: 9px; line-height: 1; color: var(--accent); }
@@ -244,11 +247,12 @@
     margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The verb on the head that carries the destination line is fixed. */
   .dock .d-head .q.dest-verb { flex: 0 0 auto; }
+  .dock .d-head .bt { color: var(--text); font-weight: 500; }
   /* A batch head wraps cleanly: the count never ellipsizes, and the tag and
-     tool name take the next line instead. */
-  .dock .d-head.wrap { flex-wrap: wrap; }
-  .dock .d-head.wrap .q { flex: none; }
-  .dock .d-head.wrap .headend .q { margin-left: 0; }
+     title take the next line instead. */
+  .dock .d-head.batch-head { flex-wrap: wrap; }
+  .dock .d-head.batch-head .q { flex: none; }
+  .dock .d-head.batch-head .headend .q { margin-left: 0; }
   .dock .d-q { font-size: 16px; font-weight: 500; color: var(--text); }
   .dock .headend { margin-left: auto; display: flex; align-items: center; gap: 5px; }
   .dock .segs { display: flex; align-items: center; gap: 5px; }
@@ -335,14 +339,25 @@
     max-height: 252px; }
   .dock .vb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .dock .wv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .dock .vb-item { display: flex; gap: 10px; padding: 8px 11px;
+  .dock .vb-item { display: flex; gap: 10px; padding: 7px 11px;
     border-top: 1px solid var(--line); }
   .dock .vb-item:first-child { border-top: 0; }
   .dock .vb-n { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
     flex: none; width: 14px; padding-top: 2px; }
   .dock .vb-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  .dock .vb-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-  .dock .vb-tool { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
+  .dock .vb-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  /* The batch row's chip: the tool's human word in the dock's pill shape,
+     its own rule because its --s2 ground and tight padding differ from the
+     tag pill's. */
+  .dock .vb-verb { flex: none; font-family: var(--mono); font-size: var(--fs-label);
+    line-height: 1.5; color: var(--muted); background: var(--s2);
+    border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px;
+    white-space: nowrap; }
+  /* The destructive chips carry the failure tone: the label says what it is
+     and the tint says to read it twice. */
+  .dock .vb-verb.bad { color: var(--bad);
+    border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+    background: color-mix(in srgb, var(--bad) 8%, var(--s1)); }
   .dock .vb-sum { font-size: var(--fs-base); font-weight: 500; color: var(--text);
     overflow-wrap: anywhere; }
   .dock .vb-desc { color: var(--dim); font-size: var(--fs-data);
@@ -461,7 +476,7 @@
   .prose p + p { margin-top: 20px; }
   .ask-body.covered { display: none; }
 
-  /* ---------- autocomplete: a popover over the conversation ---------- */
+  /* ---------- autocomplete: a floating popover above the card ---------- */
   .ac { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 8px); z-index: 5;
     border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
     background: linear-gradient(180deg, var(--s2), var(--s1));
@@ -498,32 +513,38 @@
     color: transparent; animation: shimmer 1.4s cubic-bezier(.37, 0, .63, 1) infinite; }
 
   /* ---------- the queued pile above the bar ---------- */
-  /* The pile hangs above the composer's live box: positioned absolutely
-     against the column's bottom, lifted by the composer's live height (every
-     transient lane included, resting height as fallback) plus the 8px gap
-     above the box, so opening or closing it never resizes the conversation
-     list. Its right edge stops at the scrollbar gutter so the column's
-     scrollbar stays clear. The ending-only line (a cancelled or refused
-     prompt's) rides the same overlay rule in the app. Inside the
-     conversation column's stacking context it sits above the follow
-     circle's resting position (z-index 6) and below the composer's own
-     stacking context; while a pile or ending line is drawn the 44px follow
-     circle lifts above the pile's extent - the pile's own height plus the
-     8px gap above the composer's live box plus the circle's 14px
-     clearance. Once the box height is measured the lift is clamped inside
-     the conversation box: when the pile's top reaches the top 72px of the
-     box the circle sits 14px under the box top, or 14px above the foot
-     for a box under 72px tall. While the lift is unclamped the circle
-     keeps its 14px clearance above the pile and the pile never covers it;
-     once clamped, a pile whose top reaches the pinned circle's band -
-     including any pile deeper than the column - can cover it. */
-  .queue-pile { position: absolute; left: 0; right: 8px;
-    bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px); z-index: 7;
-    margin-top: 0; margin-bottom: 0;
-    display: flex; flex-direction: column; gap: 4px; }
-  /* Drawing room only: the specimen leaves empty column above the card for
-     the overlaid pile to draw into, as the session page's conversation does. */
-  .pilecol .comp { --composer-rest: 82px; --composer-live: 82px; margin-top: 84px; }
+  /* The pile sits in flow above the card as it does at the conversation
+     box's foot on the session page: it takes its own height, shrinking the
+     conversation viewport by that height plus its 8px bottom margin, matches
+     the scroller's 8px scrollbar gutter with its 8px right margin, lining the
+     pile up with the composer card's right edge, and is capped at half the
+     conversation box with its pile body scrolling the card list and any
+     ending lines under the pinned header. In this
+     specimen the card is the whole foot,
+     so the pile draws in column flow above it. In the stacking context the
+     conversation box sits in (the box creates none of its own), the pile's
+     z-index 7 paints over the follow circle's base position (z-index 6), and
+     the app's `.session-page .composer` rule - the composer's own z-index-7
+     stacking context, later in tree order - paints above both; while a pile
+     or ending line is drawn the 44px follow circle lifts above the pile's
+     extent - the pile's own height plus its 8px bottom margin plus the
+     circle's 14px clearance - clamped 14px inside the room's top edge (the
+     room is the space below any status line standing above the conversation,
+     a refusal, catching-up or unread-update line: the scroller plus the pile
+     and its 8px margin): when the pile's top
+     reaches the top 72px of that room (the 44px circle
+     plus two 14px gaps) the circle sits 14px under its top edge, or 14px
+     above the foot for a room under 72px tall; a laid-out box leaving a room
+     under 63px (the 44px circle, its 14px foot gap and the 5px badge overhang)
+     hides the circle, including a room collapsed to zero or negative by status
+     lines, while a box reporting no layout leaves it. Once a short room clamps
+     it, the pile can cover the circle since the pile paints over it. */
+  .queue-pile { position: relative; flex: 0 1 auto; min-height: 0;
+    max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
+    gap: 4px; z-index: 7; margin: 0 8px 8px 0; }
+  /* Drawing only: no flex gap between the specimen's pile and card, so the
+     pile's 8px bottom margin is the whole gap above the composer. */
+  .pilecol .comp { gap: 0; }
   .qrow { display: flex; align-items: center; gap: 9px; padding: 5px 12px;
     border: 1px solid var(--line); border-radius: 10px; background: var(--s1);
     font-size: var(--fs-data); color: var(--muted); }
@@ -600,10 +621,14 @@
 <p class="lede">The composer's band is one bar. A live row at its top carries the running
 turn's figures and the seat's segments; one body slot below holds exactly one of the field, an
 ask, a take's card or the reason it cannot take input. The autocomplete leaves the bar for a
-popover, and every ask folds to a single line. On a session page the band is anchored at the
-column's foot and grows upward over the conversation; the conversation reserves only the resting
-row, so a dock, a take, a notice, a menu or the queue pile draws over the column rather than
-resizing it. Each state below is drawn at 1258px with its measured height.</p>
+floating popover, and every ask folds to a single line. On a session page the band is the
+chat column's in-flow foot, the last flex child of <span class="mono">main.chat</span>, so the
+conversation box ends at its top (with a pile drawn, the scroller ends at the pile top): a dock, a take, a notice or a pasted image grows the band
+and shrinks the conversation viewport, never drawing over chat content, while an open menu
+floats above the card and moves nothing. The queue pile is in flow below the scroller and above
+the composer, shrinking the conversation viewport by its height plus its 8px bottom margin,
+capped at half the conversation box, its pile body scrolling the card list and any ending lines under the pinned header. Each state below is
+drawn at 1258px with its measured height.</p>
 
 <h2>The bar</h2>
 <p class="note"><b>The body is one slot, not a stack.</b> What is drawn there is one thing at a
@@ -625,7 +650,7 @@ not fit collapse behind <span class="mono">+N</span>, which lists them.</p>
       <p class="note" style="margin:8px 0 0">Nothing to report, so the live row does not draw
       and the field is the whole bar. The voice switch beside the mic draws when
       <span class="mono">[tts] enabled</span> is set; a click turns the agent's voice on, a second
-      click turns it off. The count beside the icon is the room: two other clients are listening
+      click turns it off. The count beside the icon is the listening room: two other clients are listening
       while this one's switch is off, and the title names it.</p>
     </div>
     <div class="col">
@@ -643,7 +668,7 @@ not fit collapse behind <span class="mono">+N</span>, which lists them.</p>
         </div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">off (a struck speaker), on (a plain one), a reply
-      sounding (the mark), and the room when a second client listens. The notice row is for a
+      sounding (the mark), and the listening room when a second client listens. The notice row is for a
       command's own refusal; <b>a refused send draws no line here</b> - its words and reason stay
       on the pile's card (see <span class="mono">web-queue.html</span>).</p>
     </div>
@@ -1367,14 +1392,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">3 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">3 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password, notes on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1382,13 +1407,13 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">notes, password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+              <div class="vb-top"><span class="vb-verb bad">trash</span>
                 <span class="vb-sum">move 'old forum' to the trash</span></div>
               <div class="vb-desc">item: old forum</div>
               <div class="vb-desc mono">id: cipher-forum</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">3</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__folder_create</span>
+              <div class="vb-top"><span class="vb-verb">new folder</span>
                 <span class="vb-sum">create folder 'Finance'</span></div>
               <div class="vb-desc">item: Finance</div>
             </div></div>
@@ -1403,7 +1428,7 @@ on the folded bar.</p>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">A held vault batch is one card listing every action
-      in the agent's order, each row carrying the tool's wire name, the core's one-line
+      in the agent's order, each row carrying a human verb chip for the action's tool, the core's one-line
       summary and the same detail lines a single vault card draws - an open-session row shows
       the item name and id, while a locked row naming an existing item or folder draws the id in
       place of the decrypted name, its summary naming the id, and gains the decrypted name only
@@ -1424,14 +1449,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password, totp for 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1439,7 +1464,7 @@ on the folded bar.</p>
               <div class="vb-desc mono">writes to: /tmp/forge-vault-1/a-2</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__attachment_put</span>
+              <div class="vb-top"><span class="vb-verb">upload</span>
                 <span class="vb-sum">replace 'recovery.txt' on 'bank' with 'codes.txt'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1489,21 +1514,21 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'cipher-bank'</span></div>
               <div class="vb-desc mono">id: cipher-bank</div>
               <div class="vb-desc">the change, with every secret value masked</div>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password for item cipher-notes</span></div>
               <div class="vb-desc mono">id: cipher-notes</div>
               <div class="vb-desc">field: password</div>
@@ -1602,14 +1627,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">8 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">8 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1617,7 +1642,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'email'</span></div>
               <div class="vb-desc">item: email</div>
               <div class="vb-desc mono">id: cipher-email</div>
@@ -1625,7 +1650,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 2 (email) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">3</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'git host'</span></div>
               <div class="vb-desc">item: git host</div>
               <div class="vb-desc mono">id: cipher-git</div>
@@ -1633,13 +1658,13 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 3 (git host) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">4</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+              <div class="vb-top"><span class="vb-verb bad">trash</span>
                 <span class="vb-sum">move 'old forum' to the trash</span></div>
               <div class="vb-desc">item: old forum</div>
               <div class="vb-desc mono">id: cipher-forum</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">5</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'shared vault'</span></div>
               <div class="vb-desc">item: shared vault</div>
               <div class="vb-desc mono">id: cipher-shared</div>
@@ -1647,7 +1672,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 5 (shared vault) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">6</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'router'</span></div>
               <div class="vb-desc">item: router</div>
               <div class="vb-desc mono">id: cipher-router</div>
@@ -1655,7 +1680,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 6 (router) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">7</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'nas'</span></div>
               <div class="vb-desc">item: nas</div>
               <div class="vb-desc mono">id: cipher-nas</div>
@@ -1663,7 +1688,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 7 (nas) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">8</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__folder_create</span>
+              <div class="vb-top"><span class="vb-verb">new folder</span>
                 <span class="vb-sum">create folder 'Finance'</span></div>
               <div class="vb-desc">item: Finance</div>
             </div></div>
@@ -1694,14 +1719,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password, totp for 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1709,7 +1734,7 @@ on the folded bar.</p>
               <div class="vb-desc mono">writes to: /tmp/forge-vault-1/a-2</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__attachment_put</span>
+              <div class="vb-top"><span class="vb-verb">upload</span>
                 <span class="vb-sum">replace 'recovery.txt' on 'bank' with 'codes.txt'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1746,21 +1771,21 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">the master password was refused; type it again to retry</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'cipher-bank'</span></div>
               <div class="vb-desc mono">id: cipher-bank</div>
               <div class="vb-desc">the change, with every secret value masked</div>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password for item cipher-notes</span></div>
               <div class="vb-desc mono">id: cipher-notes</div>
               <div class="vb-desc">field: password</div>
@@ -1832,14 +1857,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password, notes on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1847,7 +1872,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">notes, password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+              <div class="vb-top"><span class="vb-verb bad">trash</span>
                 <span class="vb-sum">move 'old forum' to the trash</span></div>
               <div class="vb-desc">item: old forum</div>
               <div class="vb-desc mono">id: cipher-forum</div>
@@ -1880,21 +1905,21 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'cipher-bank'</span></div>
               <div class="vb-desc mono">id: cipher-bank</div>
               <div class="vb-desc">the change, with every secret value masked</div>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password for item cipher-notes</span></div>
               <div class="vb-desc mono">id: cipher-notes</div>
               <div class="vb-desc">field: password</div>
@@ -1941,14 +1966,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">1 action</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">1 vault action, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1981,8 +2006,8 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">0 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">batch of unreadable actions</div>
@@ -2252,9 +2277,9 @@ on the folded bar.</p>
 </div>
 
 <h2>Menus leave the bar</h2>
-<p class="note"><b>The autocomplete is a popover over the conversation.</b> It was a lane of the
-box, and it took the band from 121px to 557px while it was open. The bar's height does not move
-with a list.</p>
+<p class="note"><b>The autocomplete is a floating popover above the card.</b> It was a lane of the
+box, and it took the band from 121px to 557px while it was open. Neither the bar's height nor
+the conversation's viewport moves with a list.</p>
 <div class="stage">
   <div class="row">
     <div class="col">
@@ -2574,9 +2599,14 @@ stands above it; the order the states are read in is the one a reader has to be 
       <div class="comp"><div class="surf">
         <div class="slot"><div class="blocked" role="status"><span class="b1"><span class="shimmer">Reading the conversation...</span></span></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">The seat's first page is still out. It holds the
-      body like every other narrative state: nothing can be typed until the page lands, so
-      the line takes the box rather than sitting above a live field.</p>
+      <p class="note" style="margin:8px 0 0">The seat's first page is still out, or an empty
+      tail window's older history is still being read from the transcript through its floor
+      cursor (a below-floor read; the session page defines the tail window, its floor and
+      the read). It holds the body like every other narrative state, so the line takes the
+      box rather than sitting above a live field; it ends when rows land, the read is
+      refused, or the floor ends - an empty below-floor read (no rows) answers no
+      cursor or repeats the cursor it was asked with. A repeated-cursor page that
+      carries rows does not end the floor.</p>
     </div>
     <div class="col">
       <div class="lab">a command in flight <span class="h">53px</span></div>
@@ -2613,7 +2643,7 @@ stands above it; the order the states are read in is the one a reader has to be 
       </div></div>
     </div>
     <div class="col pilecol">
-      <div class="lab">a prompt queued, and a cron's <span class="h">82px + overlay pile</span></div>
+      <div class="lab">a prompt queued, and a cron's <span class="h">82px + in-flow pile</span></div>
       <div class="comp">
         <div class="queue-pile">
           <div class="qrow"><span class="src cron">cron</span><span>nightly sweep: re-run the bench suite</span><span class="pos">2nd</span></div>
@@ -2632,18 +2662,35 @@ stands above it; the order the states are read in is the one a reader has to be 
         </div>
       </div>
       <p class="note" style="margin:8px 0 0">The pile (and the ending-only line a
-      cancelled or refused prompt draws) overlays the conversation above the
-      composer's live box, clear of the scrollbar gutter; neither adds height
-      to the column. While a pile or ending line is drawn the 44px follow circle
-      lifts above its extent - the pile's own height plus the 8px gap above the
-      composer's live box plus the 14px clearance. Once the box height is
-      measured the lift is clamped inside the conversation box: when the pile's
-      top reaches the top 72px of the box the circle sits 14px under the box
-      top, or 14px above the foot for a box under 72px tall. While the lift is
-      unclamped the circle keeps its 14px clearance above the pile and the pile
-      never covers it; once clamped, a pile whose top reaches the pinned
-      circle's band - including any pile deeper than the column - can cover
-      it; the composer stays above both.</p>
+      cancelled or refused prompt draws) sits in flow below the scroller and
+      above the composer, taking its own height: the conversation viewport
+      shrinks by the pile's height plus its 8px bottom margin and restores
+      when the pile leaves, and its 8px right margin clears the scroller's 8px
+      scrollbar gutter and lines the pile up with the composer card's right edge.
+      A pile deeper than half the conversation box is capped there: the
+      <span class="mono">queued N</span> header stays pinned above the pile
+      body, which scrolls the card list and any ending lines as one region;
+      the walk parks the body so the face card (the walked row, or the newest
+      while the walk is in the box) sits above any ending lines; a new ending
+      line parks the body at its foot to show it (a reader who scrolled the body
+      up keeps their place; a line taller than the body leaves its top above the
+      viewport, and its retry control too once the overflow passes the control's
+      height; the `.qends` focus stop reaches the clipped control). While a
+      pile or ending line is drawn the 44px follow circle lifts above its
+      extent - the pile's own height plus the 8px bottom margin plus the 14px
+      clearance - clamped inside the room below any status line above the
+      conversation, using that room's measured height (the conversation box
+      less its 2px top inset and any status line above the scroller: the
+      scroller plus the pile and its 8px margin; with no box mounted, the
+      scroller plus the pile and its 8px margin is the fallback): when the pile's top reaches
+      the top 72px of that room the circle sits 14px under its top edge, or
+      14px above the foot for a room under 72px tall; a laid-out box leaving a
+      room under 63px (the 44px circle, its 14px foot gap and the 5px badge
+      overhang) hides
+      the circle, including a room collapsed to zero or negative by status
+      lines, while a box reporting no layout leaves it. Once a short room
+      clamps it, the pile can cover the circle since the pile paints over it
+      (z-index 7 over 6); the composer paints over both.</p>
     </div>
     <div class="col">
       <div class="lab">a send that never left <span class="h">120px</span></div>
@@ -2842,14 +2889,14 @@ the key hints stand down; the row clips rather than wrapping.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">3 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">3 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password, notes on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -2857,13 +2904,13 @@ the key hints stand down; the row clips rather than wrapping.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">notes, password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+              <div class="vb-top"><span class="vb-verb bad">trash</span>
                 <span class="vb-sum">move 'old forum' to the trash</span></div>
               <div class="vb-desc">item: old forum</div>
               <div class="vb-desc mono">id: cipher-forum</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">3</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__folder_create</span>
+              <div class="vb-top"><span class="vb-verb">new folder</span>
                 <span class="vb-sum">create folder 'Finance'</span></div>
               <div class="vb-desc">item: Finance</div>
             </div></div>
@@ -2877,7 +2924,7 @@ the key hints stand down; the row clips rather than wrapping.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div></div></div>
-      <p class="note" style="margin:8px 0 0">At phone width the tool name and summary stack
+      <p class="note" style="margin:8px 0 0">At phone width the verb chip and summary stack
       inside each row, the list keeps its capped scroll, the verbs keep 44px targets under
       <span class="mono">pointer: coarse</span>, and the key hints row draws as on every other
       card. The same markup draws on desktop, Android and web because it is one Svelte

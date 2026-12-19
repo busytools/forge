@@ -26,7 +26,8 @@ vi.mock('./conversation', async (importOriginal) => {
   return frozenConversation(await importOriginal<typeof import('./conversation')>());
 });
 
-const { clear, firstGrowth, last, list, records, setMeasured } = await import('./testing/records');
+const { clear, firstGrowth, gate, last, list, records, setMeasured } =
+  await import('./testing/records');
 const { default: Chat } = await import('./Chat.svelte');
 const { default: SeatSwitch } = await import('./testing/seat-switch.svelte');
 const { scrollAsk } = await import('../session/scroll-ask');
@@ -36,10 +37,45 @@ installResizeObserver();
 
 const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
-/** One turn as a page carries it. */
+/**
+ * One turn as a page carries it: one row of the reader's own words.
+ *
+ * The placeholder carries words because a turn that folds to no rows is no
+ * list item at all - the column's zero-row guard - and these cases lay the
+ * column out over turns that are rows.
+ */
 const turn = (key: string): unknown => ({
   key,
-  messages: [{ type: 'user', uuid: `u-${key}`, message: { role: 'user', content: [] } }],
+  messages: [
+    {
+      type: 'user',
+      uuid: `u-${key}`,
+      message: { role: 'user', content: [{ type: 'text', text: `${key} said` }] },
+    },
+  ],
+});
+
+/**
+ * A turn the server's fold opened at a background sub-agent's own
+ * `task_notification`: every frame is the agent's or a silent tick, so the
+ * client folds it to zero rows and the column gives it no list item.
+ */
+const zeroRowTurn = (key: string): unknown => ({
+  key,
+  messages: [
+    {
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 't-in',
+      tool_use_id: 'call-inner',
+      status: 'completed',
+      output_file: '',
+      summary: 'done',
+      uuid: `n-${key}`,
+      session_id: 's',
+      parent_tool_use_id: 'call-dispatch',
+    },
+  ],
 });
 
 /**
@@ -1394,6 +1430,75 @@ describe('the history above a column that fits', () => {
       asksFor(server, other).map((ask) => ask.before),
       'the second seat filled on its own cursor, with no return read',
     ).toEqual(['2']);
+  });
+
+  it('asks above a fitting page holding a turn that draws nothing', async () => {
+    const server = stub();
+    draw(server);
+    setMeasured(300, 320);
+    // One turn that draws a row and one sub-agent-only turn. The zero-row
+    // turn has no item and never reports a height; the fill must not wait
+    // for a measurement that can never come.
+    server.page([turn('t1'), zeroRowTurn('t-child')], '2');
+    await settleFrames();
+    resized(100);
+    resized(100);
+    await settleFrames();
+
+    expect(
+      document.querySelector('[data-t="t-child"]'),
+      'precondition: the zero-row turn has no item',
+    ).toBeNull();
+    const asks = server.asks.filter((ask) => ask.kind === 'more');
+    expect(asks.at(-1)?.before, 'the fitting column asked above').toBe('2');
+  });
+
+  it('asks above a fitting page whose only turns draw nothing', async () => {
+    // The incident's newest-page shape under an older server: every held turn
+    // is a sub-agent-only turn, so the column has no item at all and still a
+    // cursor above it. The fill asks from its own state, with no list element
+    // to measure.
+    const server = stub();
+    draw(server);
+    setMeasured(0, 320);
+    server.page([zeroRowTurn('t-child'), zeroRowTurn('t-child-2')], '2');
+    await settleFrames();
+    await settleFrames();
+
+    expect(document.querySelector('[data-t]'), 'precondition: no item draws').toBeNull();
+    const loading = document.querySelector('.older-loading');
+    expect(loading?.textContent, 'the pending older page says so').toContain(
+      'Loading older messages',
+    );
+    expect(loading?.getAttribute('role'), 'and announces itself').toBe('status');
+    const asks = server.asks.filter((ask) => ask.kind === 'more');
+    expect(asks.at(-1)?.before, 'the all-zero-row column asked above').toBe('2');
+
+    // The page above lands: its row draws and the pending line goes.
+    server.page([turn('t1')], null);
+    await settleFrames();
+    expect(
+      document.querySelector('.older-loading'),
+      'the loading line goes with the ask',
+    ).toBeNull();
+    expect(document.querySelector('[data-t="t1"]'), 'and the older page draws').not.toBeNull();
+  });
+
+  it('shows the hold line, not a remounted list, when the only turn draws no rows', async () => {
+    const server = stub();
+    draw(server);
+    setMeasured(900, 320);
+    server.page([zeroRowTurn('t-child')], null);
+    await frame();
+    await frame();
+    await tick();
+
+    expect(
+      document.querySelector('[data-t]'),
+      'precondition: the only turn draws no item',
+    ).toBeNull();
+    expect(document.body.textContent, 'the hold line says so').toContain('Nothing to show here');
+    expect(gate.mounts, 'no list mounted for an all-zero conversation').toBe(0);
   });
 });
 

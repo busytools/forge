@@ -1,8 +1,11 @@
 # The queue pile
 
-The prompts waiting in the CLI's queue, drawn as a pile above the box on
-[a session page](./session.md). It is the drawing
-[web-queue.html](./web-queue.html) beside this page, every variant of it.
+The prompts waiting in the CLI's queue, drawn as a pile in flow above the
+composer field on [a session page](./session.md); the box it sits in at the
+conversation's foot is the conversation box (`.conv-body`, the box below the
+header that holds the scrolling conversation and the queue pile). It is the
+drawing [web-queue.html](./web-queue.html) beside this page, every variant of
+it.
 
 **The pile is the core's, not the page's.** The seat's read carries it and
 the stream keeps it current, so two clients agree about what is waiting;
@@ -42,23 +45,53 @@ the walk is in the box - and only the face draws its words. The step is
 wide on purpose (the maintainer, 2026-10-04): at six pixels the edges read as one
 smudge, and every queued prompt keeps a strip of its own.
 
-**The arithmetic has no cap.** A pile deeper than the room draws deeper
-than the room, on purpose: a cap would hide waiting prompts, which is the
-opposite of what the pile is for. The pile overlays the bottom of the
-conversation column above the composer's whole live box - every transient
-lane included, with the resting height as fallback - and its right edge
-stops at the scrollbar's 8px gutter so the column's scrollbar stays clear;
-it never resizes the list, and the conversation sits under it. Its head and
-its ending line each sit on their own content-hugging opaque pill ground,
-so the conversation rows behind the overlay never show through their words,
-and the follow circle lifts above the pile's extent while a pile or ending
-line is drawn. Once the conversation box height is measured the lift is
-clamped inside the box: when the pile's top reaches the top 72px of the
-box the circle sits 14px under the box top, or 14px above the foot for a
-box under 72px tall. While the lift is unclamped the circle keeps its 14px
-clearance above the pile and the pile never covers it; once clamped, a
-pile whose top reaches the pinned circle's band - including any pile
-deeper than the column - can cover it.
+**The pile box is capped at half the conversation box; the stack inside keeps
+its full height (every arc, `FACE_HEIGHT + face * STEP`, where `FACE_HEIGHT`
+is the 64px face card, `STEP` the 16px step and `face` the face row's index)
+and the pile body scrolls it inside the cap.** The pile sits in
+flow at the foot of the conversation box, below the scroller and above the
+composer, so it takes its own height: the conversation viewport shrinks by
+the pile's height plus its 8px bottom margin when it appears and restores
+when it leaves. Its 8px right margin clears the scroller's 8px scrollbar
+gutter and lines the pile up with the composer card's right edge.
+A pile deeper than half the conversation box
+is capped there, so the conversation keeps the rest - the other half less the
+pile's 8px bottom margin - and a composer that fits stays fully on screen (an
+over-tall one shrinks into the room left after the conversation box's minimum
+height `min(180px, 50dvh)`, keeping its bottom on screen with its body slot -
+the card's `.slot` below the live row - scrollable). The pile is
+a flex column with the `queued N` header pinned above its body (`.qbody`),
+and the body is the one scroller: the card list (`.qlist`) and any ending
+lines (`.qends`: the refused sends and the queue-ended line) scroll together
+under the cap, so neither can shrink the other to a sliver. The keyboard walk
+parks the body so the face card - the walked row, or the newest while the
+walk is in the box - sits at the card stack's foot above any ending lines (at
+the body's bottom when the stack overflows it), so it
+stays visible when the body can hold it; a new ending line parks the body at
+its foot to show it (a reader who scrolled the body up keeps their place),
+and every waiting prompt, ending line and retry control
+stays reachable; nothing is hidden by the cap. The ending-only pile has no
+card list or header and holds its `.qends` lines alone in its body. The
+`.qends` group is a keyboard focus stop, so a clipped ending line or retry
+can be scrolled into view from the keyboard. Its head and its ending line
+each sit on their own content-hugging opaque pill ground, and the
+follow circle lifts above the pile's extent while a pile or ending line is
+drawn - the pile's own height plus the 8px bottom margin plus the 14px
+clearance - and is clamped inside the room below any status line standing
+above the conversation (a refusal, catching-up or unread-update line), using that room's
+measured height (the conversation
+box less its 2px top inset and any status line above the scroller: the
+scroller plus the pile and its 8px margin; with no box mounted, the scroller
+plus the pile and its 8px margin is the fallback): when the pile's top reaches
+the top 72px of that room the circle sits 14px under its top edge, or 14px
+above the foot for a room under 72px tall. A laid-out box leaving a room
+under 63px (the 44px circle, its 14px foot gap and the 5px badge overhang),
+including one collapsed to zero or negative by status lines, hides the circle;
+a box reporting no layout (height 0, as in a test harness) leaves it drawn.
+While the lift is unclamped the
+circle keeps its 14px clearance above the pile and the pile never covers
+it; the clamp is a guard for a short conversation box, and in that case the
+pile can cover the circle, since the pile paints over it (z-index 7 over 6).
 
 **The source chip names where a prompt came from**, in its own colour:
 you, `cron`, `gotify`, `slack`, `board` for the task board's chase, and
@@ -95,8 +128,10 @@ is remembered while it is on the pile, and the row it becomes lands from
 there, so the eye follows one thing that moved. A row that arrived with no
 card to move from rises into place; a row the reader scrolled to arrives
 still. A state chip crosses in place over a reserved width, so `sending`
-becoming `no word yet` never walks the chips beside it, and the chat's
-scroll position is not touched when a card leaves.
+becoming `no word yet` never walks the chips beside it, and a card leaving
+the in-flow pile gives its height back to the conversation viewport - a
+following reader re-lands at the new foot and a parked reader keeps their
+row.
 
 **Reduced motion keeps the position change and drops the animation**, the
 same preference the scroll glide reads: the row appears where it belongs

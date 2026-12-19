@@ -489,9 +489,12 @@ export interface ConversationProps {
    */
   queue?: Snippet;
   /**
-   * The column's report of its own `loaded` flag, which the band draws the
-   * read wait from. The column owns the turns and their first page, so it is
-   * the only thing that knows when the page landed.
+   * The column's report of whether its read wait is over: false while the
+   * first page has not loaded, or while a zero-turn window above a floor has
+   * its below-floor read still owed and not refused; true once rows land, the
+   * floor ends empty, or the read is refused. The column owns the turns, so
+   * it is the only thing that knows when the wait ended, and the band draws
+   * the read wait from it.
    */
   onloaded?: (loaded: boolean) => void;
 }
