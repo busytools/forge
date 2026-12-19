@@ -119,7 +119,7 @@ it('keeps the leaving home on its last wire until the deferred removal commits',
     target: document.body,
     props: { initial: reading(wireNamed('alpha')), connection: connectionStub() },
   }) as unknown as HomeRouterHandle;
-  app = column;
+  app = column as unknown as Record<string, unknown>;
   flushSync();
   expect(fleetNames(), 'the first read drew its project').toEqual(['alpha']);
 
