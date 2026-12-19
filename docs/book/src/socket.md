@@ -183,8 +183,14 @@ and for a legacy dependency wait stored with no blocker; a pre-cut
 non-dependency record may still carry an id in `on`, which `blocks` and the
 board ignore; sorted and deduplicated at write), and a board row gains
 `blocks`, the ids of the live rows waiting on it directly, sorted and empty
-when none. From v60: the `extensions` subject, the six plugin and marketplace
-commands and the five `Plugins*` updates are gone; nothing else changes shape.
+when none. From v60: the wire surface the client's removed Extensions page
+used is gone - the `extensions` subject, the six plugin and marketplace
+commands (`plugin_install`, `plugin_update`, `plugin_update_all`,
+`plugin_check_updates`, `marketplace_add`, `marketplace_repair`) and the five
+`Plugins*` updates (`plugins_inventory_refresh_failed`,
+`plugins_cli_action_succeeded`, `plugins_cli_action_failed`,
+`plugins_update_run_progress`, `plugins_update_run_finished`); nothing else
+changes shape.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
