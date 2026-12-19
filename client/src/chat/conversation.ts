@@ -1628,10 +1628,11 @@ function textIn(update: SessionUpdate, variant: string, field: string): string |
 
 /**
  * What an empty page's retry doubles from. The empty-page pacing is the only
- * timer the conversation keeps: a refused conversation is re-asked only by a
- * reader action - the reader's next scroll or pull (when an older cursor
- * remains), the zero-turn retry control, reopening the seat, or a reconnect -
- * never by a timer.
+ * timer the conversation keeps: a refused conversation is re-asked only by
+ * the reader's next scroll or pull (while an older cursor remains, or while a
+ * newest-page trim cut (`pageCut`) stands - its re-fetch asks the newest page
+ * with no cursor), the zero-turn retry control, a faulted replacement push,
+ * reopening the seat, or a reconnect - never by a timer.
  */
 const EMPTY_RETRY_MS = 2_000;
 
