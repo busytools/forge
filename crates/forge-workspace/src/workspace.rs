@@ -5959,7 +5959,7 @@ impl Workspace {
     /// its commands. The teardown signal is the task's own record of itself:
     /// unanswered while it runs, answered as it drops. A pooled handle with
     /// no such task is one no spawn may hand back (#2683).
-    fn pooled_handle_has_task(&self, slot: &SessionSlot) -> bool {
+    pub(crate) fn pooled_handle_has_task(&self, slot: &SessionSlot) -> bool {
         self.session_teardown(slot).is_some()
     }
 
@@ -21740,8 +21740,8 @@ provider = "anthropic"
     /// `/new` and `/resume` swap a seat's occupant through the replacement
     /// path and keep the seat's cached vault approvals. Cached read
     /// approvals clear on any seat release - despawn, close, cascade, a
-    /// failed transition, or a spawn/heal attempt that fails with
-    /// `ConnectionFailed` before the seat connects. A connected occupant's
+    /// failed transition, or a spawn/heal attempt that fails before the seat
+    /// connects (with or without a session task). A connected occupant's
     /// crash exit keeps them while it heals, and a heal attempt that fails
     /// before connecting clears them.
     #[test]

@@ -310,14 +310,35 @@ pub(crate) fn test_unlocked_vault_session() -> Result<Arc<VaultSession>, VaultEr
 impl Workspace {
     /// Drop the cached vault read approvals held for one seat; called on any
     /// seat release - despawn, close, cascade, a failed transition, or a
-    /// spawn/heal attempt that fails with `ConnectionFailed` before the seat
-    /// connects. `/new` and `/resume` keep them. A connected occupant's crash
-    /// exit keeps them while it heals, and a heal attempt that fails before
-    /// connecting clears them.
+    /// spawn/heal attempt that fails before the seat connects (with or
+    /// without a session task). `/new` and `/resume` keep them. A connected
+    /// occupant's crash exit keeps them while it heals, and a heal attempt
+    /// that fails before connecting clears them.
     pub(crate) fn clear_vault_seat_approvals(&self, seat: &SessionSlot) {
         if let Some(session) = self.session() {
             session.clear_seat_approvals(seat);
         }
+    }
+
+    /// Drop `seat`'s cached vault read approvals after a spawn or heal
+    /// attempt failed before the seat connected, unless a live session task
+    /// owns the slot.
+    ///
+    /// **The failure can race a successor.** A concurrent spawn or heal may
+    /// already hold the slot behind a pooled handle with a running task, or
+    /// a routable command sender. Clearing there would take the live
+    /// replacement's approvals, so the clear is fenced on the same liveness
+    /// the spawn fast path reads: an unanswered teardown signal beside a
+    /// pooled entry, or a registered command sender. A predecessor that
+    /// already released the pool entry (a connected occupant's crash exit
+    /// waiting to heal) holds no slot and does not fence the clear.
+    pub(crate) fn clear_vault_seat_approvals_after_failed_attempt(&self, seat: &SessionSlot) {
+        if self.session_is_live(seat)
+            || (self.session_is_pooled(seat) && self.pooled_handle_has_task(seat))
+        {
+            return;
+        }
+        self.clear_vault_seat_approvals(seat);
     }
 
     /// **An enrolment claim**: `Some` whenever this device's vault purpose
