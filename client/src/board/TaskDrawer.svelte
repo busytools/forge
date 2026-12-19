@@ -344,10 +344,13 @@
         {#if waitOnUser(task)}Waiting on you{:else}What it waits on{/if}
       </h3>
       <div class="dr-ask">
-        <!-- The ASK leads: an orchestrator wait's question, a look's approve
-             sentence, the request's question, the wait's own detail, the row's
-             detail, else the state's own sentence. A seeded or legacy wait
-             with no detail keeps that sentence. -->
+        <!-- The ASK leads, in waitAskWords's order: an orchestrator wait's
+             question; for a wait on the user, a look's approve sentence and
+             the request's question; the wait's own detail; the row's detail;
+             for a wait on the user, the trimmed subject; else the state's own
+             sentence. An ask that only repeats the header subject is dropped
+             to that sentence, and a seeded or legacy wait with no detail
+             keeps it. -->
         <div class="q">
           {askWords !== '' ? askWords : waitSentence(task)}
         </div>

@@ -689,11 +689,12 @@ export function boardView(
           entry.task.waiting_on?.verification === true ? null : (entry.task.request?.kind ?? null),
         options: entry.task.request?.options ?? [],
         teachingClass: entry.task.request?.class ?? null,
-        // The ask leads with an orchestrator wait's question, a look's
-        // approve sentence, an ask's request question, else the wait's own
-        // detail, else the row's - else the state's sentence. A blank detail
-        // is no detail: a send-back that once appended nothing must not turn
-        // into an empty ask.
+        // The ask leads with an orchestrator wait's question; for a wait on
+        // the user, a look's approve sentence and the request's question;
+        // else the wait's own detail, else the row's detail, else the
+        // trimmed subject for a wait on the user - else the state's
+        // sentence. A blank detail is no detail: a send-back that once
+        // appended nothing must not turn into an empty ask.
         ask: waitAsk(entry.task),
         // The artifact is a reference the row already carries, presented once:
         // the door is its only showing, so the links line keeps the others.
