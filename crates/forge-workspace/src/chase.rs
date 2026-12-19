@@ -5199,6 +5199,75 @@ mod tests {
         );
     }
 
+    /// The `since` floor passes for `Some(since)`: a subject-less firing at
+    /// or after the wait's start counts for its cadence, so no re-chase
+    /// lands inside the cadence window and the chase fires at it; a firing
+    /// exactly at `since` counts the same way.
+    #[test]
+    fn a_since_floor_passes_a_subject_none_firing_at_or_after_the_wait_start() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        ws.seed_test_task(task("t-blocker", TaskStatus::InProgress));
+        let seed_waiter = |id: &str, since: u64| {
+            let mut waiter = task(id, TaskStatus::Waiting);
+            waiter.waiting_on = Some(Waiting {
+                kind: Some(WaitingKind::Dependency),
+                detail: None,
+                on: vec![TaskId::from("t-blocker")],
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: Some(epoch(since)),
+            });
+            waiter.updated_at = epoch(since);
+            ws.seed_test_task(waiter);
+        };
+        let dependency_crossings = |id: &str, firing_at: u64, now: u64| {
+            let rows = ws.board_rows(PROJECT, epoch(now), 30);
+            let fired = vec![chase(ChaseRung::WaitStall, id, None, firing_at)];
+            crossings(&orchestrator, &rows, &[], &[], &fired, epoch(now))
+                .into_iter()
+                .filter(|crossing| {
+                    crossing.rung == ChaseRung::WaitStall
+                        && crossing.task_id == Some(TaskId::from(id))
+                        && crossing.subject.as_deref() == Some("t-blocker")
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // A firing after the wait's start: no nudge inside the cadence, one
+        // at the cadence.
+        let since = WINDOW - 60;
+        seed_waiter("t-w-after", since);
+        assert!(
+            dependency_crossings("t-w-after", WINDOW, WINDOW + CHASE_CADENCE_SECS - 1).is_empty(),
+            "a firing at or after since holds the cadence",
+        );
+        assert_eq!(
+            dependency_crossings("t-w-after", WINDOW, WINDOW + CHASE_CADENCE_SECS).len(),
+            1,
+            "and the blocker is chased once the cadence elapses",
+        );
+
+        // A firing exactly at the wait's start counts the same way.
+        seed_waiter("t-w-at", WINDOW);
+        assert!(
+            dependency_crossings("t-w-at", WINDOW, WINDOW + CHASE_CADENCE_SECS - 1).is_empty(),
+            "a firing exactly at since holds the cadence",
+        );
+        assert_eq!(
+            dependency_crossings("t-w-at", WINDOW, WINDOW + CHASE_CADENCE_SECS).len(),
+            1,
+            "and the chase fires at the cadence from it",
+        );
+    }
+
     /// A mixed blocker set chases only the blocker an agent can end: the
     /// branch whose chain ends on the user is skipped while the open
     /// blocker's owner still hears its nudge.
