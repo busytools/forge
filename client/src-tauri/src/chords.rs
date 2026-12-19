@@ -62,8 +62,33 @@ pub(crate) fn installed() -> bool {
 }
 
 /// Record whether the local key monitor was installed.
-fn record_installed(installed: bool) {
+pub(crate) fn record_installed(installed: bool) {
     CHORDS_INSTALLED.store(installed, Ordering::Relaxed);
+}
+
+/// The outcome of installing the local key monitor, as the page's
+/// `client_browser_chords` read reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallOutcome {
+    /// AppKit accepted the local key monitor.
+    Installed,
+    /// The main webview window was not known during setup, so nothing was
+    /// installed.
+    NoMainWindow,
+    /// AppKit refused the local key monitor.
+    Refused,
+}
+
+impl InstallOutcome {
+    /// Whether the monitor is installed for the page to claim.
+    fn installed(self) -> bool {
+        matches!(self, Self::Installed)
+    }
+}
+
+/// Record an install outcome as the page's `client_browser_chords` flag.
+fn record_outcome(outcome: InstallOutcome) {
+    record_installed(outcome.installed());
 }
 
 /// Clear the page-keyboard flag when its window, its web content process or
@@ -198,7 +223,7 @@ struct ChordEvent {
 /// Install the page's keyboard-state listener and the local key monitor.
 pub(crate) fn install(app: &tauri::AppHandle) {
     let Some(main_window) = main_window_number(app) else {
-        record_installed(false);
+        record_outcome(InstallOutcome::NoMainWindow);
         tauri_plugin_log::log::warn!(
             "the browser chord monitor was not installed because the main webview window is \
              unknown (event_name client_browser_chord_monitor_no_main_window)"
@@ -264,9 +289,9 @@ pub(crate) fn install(app: &tauri::AppHandle) {
         // **The monitor lives as long as the app**, so its token is kept
         // rather than dropped: releasing the token removes the monitor.
         std::mem::forget(monitor);
-        record_installed(true);
+        record_outcome(InstallOutcome::Installed);
     } else {
-        record_installed(false);
+        record_outcome(InstallOutcome::Refused);
         tauri_plugin_log::log::warn!(
             "the browser chord monitor was refused (event_name client_browser_chord_monitor_refused)"
         );
@@ -308,8 +333,8 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::{
-        CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, PAGE_KEYBOARD, claims, installed,
-        lossy_text, parse_keyboard, record_installed, reset_keyboard, route,
+        CHORD_EVENT, Chord, ChordEvent, InstallOutcome, KEYBOARD_EVENT, PAGE_KEYBOARD, claims,
+        lossy_text, parse_keyboard, reset_keyboard, route,
     };
 
     /// **Only EXACTLY Command is the takeover's**, and only the eight chords
@@ -414,15 +439,16 @@ mod tests {
     }
 
     /// **The installed flag reports the monitor's installation, not an
-    /// intention**: a monitor that was refused or never installed reads
-    /// `false`, and only an accepted monitor reads `true`.
+    /// intention**: only an accepted monitor reads installed, and a setup
+    /// with no main window or a refused monitor reports not installed.
     #[test]
     fn the_installed_flag_reports_the_monitors_outcome() {
-        record_installed(false);
-        assert!(!installed(), "a refused or absent monitor is not installed");
-        record_installed(true);
-        assert!(installed(), "an accepted monitor is installed");
-        record_installed(false);
+        assert!(InstallOutcome::Installed.installed(), "an accepted monitor is installed");
+        assert!(
+            !InstallOutcome::NoMainWindow.installed(),
+            "a setup with no main window is not installed"
+        );
+        assert!(!InstallOutcome::Refused.installed(), "a refused monitor is not installed");
     }
 
     /// **An invalid UTF-8 string never panics the monitor**: the pasteboard

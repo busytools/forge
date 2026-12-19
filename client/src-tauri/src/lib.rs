@@ -1162,6 +1162,34 @@ mod tests {
         );
     }
 
+    /// **The `client_browser_chords` command answers the monitor's installed
+    /// flag**: a refused or absent monitor reads `false` and an accepted one
+    /// reads `true`, so the page never advertises host chords the shell's DOM
+    /// still expects.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn client_browser_chords_answers_the_installed_flag() {
+        use super::client_browser_chords;
+
+        crate::chords::record_installed(false);
+        assert_eq!(
+            client_browser_chords(),
+            crate::chords::installed(),
+            "the command answers the flag the shell records when no monitor is installed"
+        );
+        assert!(!client_browser_chords(), "a refused or absent monitor is not installed");
+
+        crate::chords::record_installed(true);
+        assert_eq!(
+            client_browser_chords(),
+            crate::chords::installed(),
+            "the command answers the flag the shell records when the monitor is installed"
+        );
+        assert!(client_browser_chords(), "an accepted monitor is installed");
+
+        crate::chords::record_installed(false);
+    }
+
     /// **A blur is the moment the rule must look again**, and no frame
     /// carries it. A gain of focus asks the same review; an event that says
     /// nothing about attention leaves the rule alone.
