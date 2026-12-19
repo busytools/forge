@@ -496,12 +496,16 @@ describe('a cold start from a notification', () => {
     const deferred = new Promise<number>((resolve) => {
       settle = resolve;
     });
+    let unlistens = 0;
     const invoke = vi.fn((command: string, _args?: unknown) =>
       command === 'client_notifications_epoch' ? deferred : Promise.resolve(null),
     );
     vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     vi.doMock('@tauri-apps/api/event', () => ({
-      listen: () => Promise.resolve(() => undefined),
+      listen: () =>
+        Promise.resolve(() => {
+          unlistens += 1;
+        }),
       emit: () => Promise.resolve(),
     }));
     const fresh = await import('./platform');
@@ -520,12 +524,54 @@ describe('a cold start from a notification', () => {
       listening: false,
       epoch: 7,
     });
+    expect(unlistens, 'an early stop releases the registered listener').toBe(1);
+    vi.doUnmock('@tauri-apps/api/event');
+  });
+
+  /// **A listener the person stopped is never announced ready when its
+  /// deferred epoch resolves**: the ready acknowledgement follows the epoch,
+  /// and a stop that lands in between marks the listener closed so the late
+  /// epoch cannot arm a disarmed page.
+  it('does not announce a stopped listener as ready when its epoch resolves after the stop', async () => {
+    vi.resetModules();
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    let settle: (epoch: number) => void = () => undefined;
+    const deferred = new Promise<number>((resolve) => {
+      settle = resolve;
+    });
+    let unlistens = 0;
+    const invoke = vi.fn((command: string, _args?: unknown) =>
+      command === 'client_notifications_epoch' ? deferred : Promise.resolve(null),
+    );
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: () =>
+        Promise.resolve(() => {
+          unlistens += 1;
+        }),
+      emit: () => Promise.resolve(),
+    }));
+    const fresh = await import('./platform');
+    const stop = fresh.platform().onNotificationRoute(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
     expect(
-      teardowns.some(
-        ([, args]) => (args as { listening?: boolean } | undefined)?.listening === true,
-      ),
-      'a stopped listener is never announced ready',
+      invoke.mock.calls.some(([command]) => command === 'client_notifications_ready'),
+      'the listener waits on the deferred epoch',
     ).toBe(false);
+    stop();
+    settle(7);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    const readies = invoke.mock.calls.filter(
+      ([command]) => command === 'client_notifications_ready',
+    );
+    expect(readies, 'a stopped listener announces its teardown alone').toEqual([
+      ['client_notifications_ready', { listening: false, epoch: 7 }],
+    ]);
+    expect(unlistens, 'the stop releases the registered listener').toBe(1);
     vi.doUnmock('@tauri-apps/api/event');
   });
 
