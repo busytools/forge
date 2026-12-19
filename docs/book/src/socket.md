@@ -70,9 +70,13 @@ the stream stands and the occupant's session id beside it is the epoch those
 numbers belong to (the session snapshot table below names the `header`
 fields). The client's `RECORD_BACKED` set is the update variants whose effect
 a fresh whole-record rebuild carries, which is why a missed-range replay skips
-them and a frame naming one needs no replay while the record is stale; an
-update outside that set is momentary - its effect lives only in that frame, so
-one that is not delivered or replayed is lost.
+them and a frame naming one needs no replay while the record is stale. Outside
+that set sit the record-ignored variants (`RECORD_IGNORED`), no-ops on the
+record whose effect other listeners hear from the connection fanout or read
+from a patch, and `voice_audio`, drained by its own reader; the record fold
+skips both unconditionally. An update outside `RECORD_BACKED` that is neither
+record-ignored nor `voice_audio` is momentary - its effect lives only in that
+frame, so one that is not delivered or replayed is lost.
 
 **A seat's reconnect fresh answer fills the stretch it skipped once.** When
 an ask-bearing `snapshot` answer lands for a seat the client already holds,
@@ -1338,10 +1342,12 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   mark, seeds the subject's patch base at its `version`, and is adopted as
   the server's current full record for the live subscription; an `ask`-bearing
   answer still matches its ask by id. **A replacement push is ordered after
-  its trigger seal and before later numbered frames for that seat**: the
-  numbered `connected` or `session_replaced` frame crosses first, the pushed
-  record follows once it encodes, and later numbered frames for the seat wait
-  behind it. **Every numbered `connected` or `session_replaced` seal delivered
+  the seal it answers and before later non-seal numbered frames for that
+  seat**: the numbered `connected` or `session_replaced` frame crosses first,
+  the pushed record follows once it encodes, and later non-seal numbered
+  frames for the seat wait behind it. A later `connected` or
+  `session_replaced` seal aborts the encode, and the one restarted push
+  follows it. **Every numbered `connected` or `session_replaced` seal delivered
   to a page on a watched seat is followed by a pushed record**: the connection
   tracks, per seat, the latest seal epoch it has handled, and a seal at that
   epoch delivers and owes a push
@@ -1535,8 +1541,10 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   seat it was read for, the resolved absolute path the viewer addresses by,
   the kind the read detected (`markdown`, `pdf`, `text`, or `{"other":
 "<extension>"}` kept as itself), the bytes base64 - the ceiling keeps a
-  document well inside the client socket's 256 MiB inflate limit - whether the DOCUMENT is
-  reviewable, which is its own fact: markdown and text are, a PDF and an
+  document inside the client socket's 256 MiB inflate limit (at the 190 MiB
+  ceiling the base64 text is about 253.3 MiB; the 10 MiB default is well
+  inside) - whether the DOCUMENT is reviewable, which is its own fact:
+  markdown and text are, a PDF and an
   unrecognised kind are not, so the viewer's door does not depend on how the
   page was reached - the document's own hash as DECIMAL DIGITS (the same convention an
   anchor's `content_hash` crosses under), and the document's scope read:
