@@ -2587,7 +2587,7 @@ mod prod_facade_tests {
                  not a timer"
                     .to_owned()
             ),
-            "a dependency wait is ended by its row, not a timer",
+            "a dependency wait is ended by the task or tasks it names, not a timer",
         );
         assert_eq!(stored(&row.id), before, "and the refusal moved nothing");
 

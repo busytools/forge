@@ -431,10 +431,10 @@ pub(crate) fn orchestrator_question(wait: &Waiting) -> String {
 }
 
 /// Whether `task`'s wait chain ends at a wait on the user. A dependency
-/// wait is followed through `waiting.on` to the row it names, however
-/// deep, and the chain ends on the user when one of its rows is a wait on
-/// the user - parked or not, because a deferral is still the user's to
-/// answer. A row that is not waiting ends the chain without one, and so
+/// wait is followed through every blocker in `waiting.on`, however deep,
+/// and the chain ends on the user when one of its rows is a wait on the
+/// user - parked or not, because a deferral is still the user's to
+/// answer. A row that is not waiting ends that branch without one, and so
 /// does a cycle, a missing row, or a wait of another kind.
 ///
 /// The drive's blocked-on-orchestrator claim and the chase's dependency rung both
@@ -491,7 +491,7 @@ fn chain_ends_on<'a>(
     false
 }
 
-/// The words a refusal names a wait by: its kind, and the row or rows it
+/// The words a refusal names a wait by: its kind, and the task or tasks it
 /// waits on when the wait names any.
 fn wait_words(wait: Option<&Waiting>) -> String {
     let Some(wait) = wait else { return "a wait".to_owned() };
@@ -7425,7 +7425,7 @@ mod tests {
         assert_eq!(removed.len(), 1, "the row went");
     }
 
-    /// A dependency wait is on the task it names, not on the user: a row's
+    /// A dependency wait is on the task or tasks it names, not on the user: a row's
     /// `verify: user` gates that row's own completion, so neither it nor
     /// its epic's gate makes the waiting child a user ask the delete must
     /// refuse (#2415, #2423).
