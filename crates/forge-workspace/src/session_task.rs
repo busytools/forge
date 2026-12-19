@@ -3917,9 +3917,22 @@ impl Drop for SessionTask {
         // one: a superseded task must not expire the bucket a live successor
         // is about to drain, and the window is no guard for that once a first
         // connect has closed it.
-        let seat_is_current = self.workspace.upgrade().is_some_and(|workspace| {
+        let workspace = self.workspace.upgrade();
+        let seat_is_current = workspace.as_ref().is_some_and(|workspace| {
             workspace.is_current_task(&self.key, self.teardown_done.as_ref())
         });
+        // **A pre-connect failure travels with the seat.** Record it before
+        // the teardown answer so a spawn that reaps this pooled entry and
+        // registers a successor cannot miss it: registration consumes the
+        // record and clears the seat's cached approvals under the pool lock,
+        // whatever order the two tasks run. Only the failed task's own Drop
+        // records one; a connected occupant's crash keeps its approvals.
+        if !self.connected_once
+            && let Some(workspace) = workspace.as_ref()
+            && (seat_is_current || workspace.pooled_handle_matches(&self.key, &self.handle))
+        {
+            workspace.record_failed_pre_connect_attempt(&self.key);
+        }
         // The teardown signal fires here rather than at `run`'s tail so
         // every exit resolves it - a waiter (the despawn's worktree
         // removal) must not hang on a task that ended some other way.
@@ -4008,6 +4021,10 @@ impl Drop for SessionTask {
                 claim.release(&workspace);
             }
             self.settle_lost_queued(queued);
+            #[cfg(any(test, feature = "testing"))]
+            if let Some(probe) = workspace.session_drop_probe.lock().clone() {
+                probe();
+            }
             // **Every exit releases the pool, not only `run`'s tail.** A
             // task that ends by panic, a dropped runtime or an early return
             // never reaches that tail, and its pooled handle outlived it:

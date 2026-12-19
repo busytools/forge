@@ -315,9 +315,25 @@ impl Workspace {
     /// occupant's crash exit keeps them while it heals, and a heal attempt
     /// that fails before connecting clears them.
     pub(crate) fn clear_vault_seat_approvals(&self, seat: &SessionSlot) {
+        self.failed_pre_connect_attempts.lock().remove(seat);
         if let Some(session) = self.session() {
             session.clear_seat_approvals(seat);
         }
+    }
+
+    /// Record a failed pre-connect attempt on `seat`, before the dying task
+    /// answers its teardown. The next registration consumes the record and
+    /// clears the seat's cached approvals under the pool lock, so the clear
+    /// is independent of whether the dying task's Drop or the successor's
+    /// registration gets there first.
+    pub(crate) fn record_failed_pre_connect_attempt(&self, seat: &SessionSlot) {
+        self.failed_pre_connect_attempts.lock().insert(seat.clone());
+    }
+
+    /// Consume `seat`'s recorded failed pre-connect attempt, answering
+    /// whether there was one for this registration to clear.
+    pub(crate) fn take_failed_pre_connect_attempt(&self, seat: &SessionSlot) -> bool {
+        self.failed_pre_connect_attempts.lock().remove(seat)
     }
 
     /// Drop `seat`'s cached vault read approvals after a spawn or heal

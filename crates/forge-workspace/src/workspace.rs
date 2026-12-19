@@ -943,6 +943,12 @@ pub struct Workspace {
     /// for the slot comes up again, so it reports an unrecovered failure
     /// rather than a history.
     spawn_failures: Mutex<HashMap<SessionSlot, String>>,
+    /// The seats whose last pre-connect attempt failed and has not yet been
+    /// consumed by the next registration or a clear. Written by the dying
+    /// task's Drop before it answers its teardown, so a racing spawn that
+    /// reaps the stale pooled entry clears the failed attempt's cached
+    /// approvals at registration regardless of which task gets there first.
+    pub(crate) failed_pre_connect_attempts: Mutex<HashSet<SessionSlot>>,
     /// The occupant that died on a slot, keyed by slot, held until a
     /// reader has been shown the seat again or a new turn commits there.
     /// [`Self::spawn_failures`] says an attempt failed; this says the seat
@@ -994,6 +1000,12 @@ pub struct Workspace {
     /// the rebuilding spawn races it.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) spawn_rebuild_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run inside [`crate::session_task::SessionTask`]'s Drop
+    /// after its pre-connect failure is recorded and its teardown answered,
+    /// and before its own release and clear, so a test can register a
+    /// successor in that window.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) session_drop_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The runtime's progress stamp, which the boot's watchdog samples from
     /// an OS thread outside the runtime. Created with the workspace so the
     /// clock a reported elapsed is measured on starts at construction.
@@ -2955,6 +2967,7 @@ impl Workspace {
             worktree_claims: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             despawn_cleanups: Mutex::new(HashSet::new()),
             spawn_failures: Mutex::new(HashMap::new()),
+            failed_pre_connect_attempts: Mutex::new(HashSet::new()),
             deaths: Mutex::new(HashMap::new()),
             heal_progress: Mutex::new(HashMap::new()),
             healing: std::sync::OnceLock::new(),
@@ -2970,6 +2983,8 @@ impl Workspace {
             spawn_lookup_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             spawn_rebuild_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            session_drop_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
@@ -4451,14 +4466,19 @@ impl Workspace {
                 }
                 .into());
             };
-            // **A fresh occupant starts with an empty approval cache.**
-            // The clear sits inside the pool lock at registration, before
-            // the new sender and pool entry are visible: a dying occupant
-            // that still owned the slot when the spawn was admitted cannot
-            // fence it off, and no concurrent spawn can register between
-            // the clear and the successor's entry. A resume spawn keeps the
+            // **A fresh occupant starts with an empty approval cache, and
+            // so does a seat whose last pre-connect attempt failed.** The
+            // clear sits inside the pool lock at registration, before the
+            // new sender and pool entry are visible: a dying occupant that
+            // still owned the slot when the spawn was admitted cannot fence
+            // it off, and no concurrent spawn can register between the clear
+            // and the successor's entry. The failed-attempt record is
+            // consumed here for a resume spawn too, because the dying task
+            // may not reach its own fenced clear until after this successor
+            // is live. A resume spawn with no failed predecessor keeps the
             // seat's approvals.
-            if fresh_occupant {
+            let failed_pre_connect = self.take_failed_pre_connect_attempt(&session_slot);
+            if fresh_occupant || failed_pre_connect {
                 self.clear_vault_seat_approvals(&session_slot);
             }
             let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Command>();
@@ -6036,6 +6056,18 @@ impl Workspace {
     /// no such task is one no spawn may hand back (#2683).
     pub(crate) fn pooled_handle_has_task(&self, slot: &SessionSlot) -> bool {
         self.session_teardown(slot).is_some()
+    }
+
+    /// Whether `handle` is the pooled handle `slot` currently holds. A task
+    /// dropping checks this before answering its teardown, so the failed
+    /// pre-connect attempt it records is still the seat's own even when the
+    /// teardown map no longer names it (a task built without one).
+    pub(crate) fn pooled_handle_matches(
+        &self,
+        slot: &SessionSlot,
+        handle: &Arc<AgentHandle>,
+    ) -> bool {
+        self.pool.lock().get(slot).is_some_and(|pooled| Arc::ptr_eq(&pooled.handle, handle))
     }
 
     /// When the transcript of the session at `slot` was last written,
