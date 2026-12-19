@@ -3271,7 +3271,7 @@ impl ProdVaultFacade {
                 .await;
                 approved.write_done(result)
             }
-            PreparedState::Fill { item_id, field, target, revision: _, cipher, .. } => {
+            PreparedState::Fill { item_id, field, target, tab, revision: _, cipher, .. } => {
                 let mut approved = approved;
                 if let Err(error) = approved.cached_guard() {
                     return approved.fail(error);
@@ -3317,19 +3317,18 @@ impl ProdVaultFacade {
                         uris_phrase(&origins)
                     )));
                 }
+                if current != tab {
+                    return approved.fail(VaultToolError::Message(
+                        "the tab's origin moved while the card waited; nothing was typed"
+                            .to_owned(),
+                    ));
+                }
                 if let Err(error) = approved.cached_guard() {
                     return approved.fail(error);
                 }
                 if let Err(error) = approved.ensure_unlocked() {
                     return approved.fail(error);
                 }
-                // The seeded key carries the origin the run actually matched.
-                approved.cache_keys = vec![CacheKey::Fill {
-                    seat: approved.caller.clone(),
-                    item_id: item_id.clone(),
-                    field: field.clone(),
-                    origin: current.clone(),
-                }];
                 let value = match fill_value(&approved.keys, &cipher, &field) {
                     Ok(value) => value,
                     Err(error) => return approved.fail(error),
@@ -22680,6 +22679,28 @@ mod tests {
         })
     }
 
+    /// A login cipher whose URI list carries both fixture origins, so a card
+    /// shown on one origin can meet a tab that moved to the other.
+    fn encrypted_two_uri_login(keys: &Unlocked, id: &str, revision: &str) -> Value {
+        let base = serde_json::json!({});
+        let bank = keys.encrypt_item_str(&base, "https://bank.example/login").expect("uri one");
+        let other = keys.encrypt_item_str(&base, "https://other.example/login").expect("uri two");
+        serde_json::json!({
+            "id": id,
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "revisionDate": revision,
+            "login": {
+                "uri": bank.clone(),
+                "uris": [
+                    { "uri": bank, "match": null },
+                    { "uri": other, "match": null }
+                ],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        })
+    }
+
     fn sync_json(profile_key: Option<&str>, folders: Vec<Value>, ciphers: Vec<Value>) -> String {
         let mut value = serde_json::Map::new();
         value.insert("folders".to_owned(), Value::Array(folders));
@@ -23423,6 +23444,91 @@ mod tests {
         assert_eq!(workspace.fills.lock().len(), 1, "the refused fill typed nothing");
         assert!(rx.try_recv().is_err(), "no card parked for a foreign origin");
         assert_eq!(paths.lock().len(), 4, "{:?}", paths.lock());
+    }
+
+    #[tokio::test]
+    async fn a_card_shown_on_one_origin_refuses_a_tab_that_moved_before_approval() {
+        let keys = fixture_unlocked();
+        let cipher_text = encrypted_two_uri_login(&keys, "item-1", "rev-1").to_string();
+        let steps = (0..2)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        assert!(
+            draft.summary.contains("https://bank.example"),
+            "the card names the origin it was drawn on: {}",
+            draft.summary,
+        );
+        *workspace.origin.lock() = "https://other.example".to_owned();
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("finishes").expect_err("the moved tab is refused");
+        assert_eq!(
+            error.to_string(),
+            "the tab's origin moved while the card waited; nothing was typed",
+        );
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert!(!session.test_has_seat_approvals(&caller), "the refused fill is not cached");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        let result = lines[0]["result"].as_str().expect("a result");
+        assert!(result.contains("origin moved"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn a_cached_fill_refuses_a_tab_that_moved_after_prepare() {
+        let keys = fixture_unlocked();
+        let cipher_text = encrypted_two_uri_login(&keys, "item-1", "rev-1").to_string();
+        let steps = (0..3)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("finishes").expect("the first fill runs");
+        assert_eq!(workspace.fills.lock().len(), 1);
+        assert_no_card_frames(&mut rx);
+
+        // Skip the cached repeat's prepare origin read and pause in the run's
+        // origin read, where the tab navigates to the item's other origin.
+        let (seen_rx, release_tx) = workspace.pause_origin_after(1).await;
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        seen_rx.await.expect("the cached fill reached its run origin read");
+        *workspace.origin.lock() = "https://other.example".to_owned();
+        release_tx.send(()).expect("the origin read is released");
+        let error = call.await.expect("finishes").expect_err("the moved tab is refused");
+        assert_eq!(
+            error.to_string(),
+            "the tab's origin moved while the card waited; nothing was typed",
+        );
+        assert_eq!(workspace.fills.lock().len(), 1, "the cached fill typed nothing");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "cached");
+        let result = lines[1]["result"].as_str().expect("a result");
+        assert!(result.contains("origin moved"), "{result}");
     }
 
     #[tokio::test]
