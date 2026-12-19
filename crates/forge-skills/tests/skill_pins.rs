@@ -2151,11 +2151,11 @@ fn document_validators_disable_external_entities_and_require_lxml_5() {
 /// **The office scripts keep the hardening their review rounds pinned.**
 /// accept_changes checks the error prefix and swaps staged output atomically;
 /// recalc reports a LibreOffice prepare failure instead of a zeroed success;
-/// the shared shim bounds its timeout and keeps each fd's state in one packed
-/// atomic word (lock-free, so it stays async-signal-safe and fork-safe) with
-/// an EINTR-safe read; clean.py matches the presentation namespace rather
-/// than the raw slide-id tag and refuses a presentation whose slide list it
-/// cannot read.
+/// the shared shim bounds its timeout and keeps each fd's state in one atomic
+/// word with a generation stamp (lock-free, so it stays async-signal-safe and
+/// fork-safe) with an EINTR-safe read; clean.py matches the presentation
+/// namespace rather than the raw slide-id tag and refuses a presentation
+/// whose slide list it cannot read.
 #[test]
 fn office_scripts_keep_their_reviewed_hardening() {
     let accept_changes = skill_file("forge-docx", "scripts/accept_changes.py")
@@ -2193,14 +2193,16 @@ fn office_scripts_keep_their_reviewed_hardening() {
     for needle in [
         "timeout=60",
         "gcc is required to build the LibreOffice AF_UNIX shim",
-        "static uint32_t slot[1024]",
+        "static uint32_t life[1024]",
+        "__atomic_add_fetch(&slot_gen, 1, __ATOMIC_RELAXED)",
         "__atomic_compare_exchange_n",
-        "SLOT_LISTENER",
+        "SLOT_WAKE",
+        "SLOT_GEN_SHIFT",
         "while (real_read(r, &buf, 1) < 0 && errno == EINTR)",
     ] {
         assert!(soffice.contains(needle), "forge-docx/scripts/office/soffice.py drops '{needle}'");
     }
-    for needle in ["static int listener_fd", "state_lock", "lock_state"] {
+    for needle in ["static int listener_fd", "state_lock", "lock_state", "wp[0] > 2046"] {
         assert!(
             !soffice.contains(needle),
             "forge-docx/scripts/office/soffice.py restores '{needle}'"

@@ -236,18 +236,22 @@ static int (*real_close)(int);
 static int (*real_read)(int, void *, size_t);
 
 /* Per-FD bookkeeping (FDs >= 1024 are passed through unshimmed).  Each fd's
- * state is one packed atomic word so every transition is a single lock-free
+ * state is one atomic word so every transition is a single lock-free 32-bit
  * atomic operation, keeping the shim async-signal-safe and fork-safe.  Bits:
- * 0 shimmed, 1 listener, 2..12 wake_r + 1 (0 = none; max read fd 2046).
- * socket() writes wake_w and peer_of before the release store of slot; only
- * the single close() that claims the slot through its acquire exchange reads
- * them, so the slot store publishes both. */
+ * 0 shimmed, 1 listener, 2 wake pipe allocated and unclaimed, 3..31 a
+ * generation stamp.  wake_r, wake_w and peer_of are full-int slots that
+ * socket() writes before the release store of life; close()'s acquire
+ * exchange publishes them to its reads, and the generation stamp makes a
+ * stale CAS on a recycled fd fail. */
 #define SLOT_SHIMMED      1u
 #define SLOT_LISTENER     2u
-#define SLOT_WAKE_R_SHIFT 2
-#define SLOT_WAKE_R_MASK  0x7FFu
+#define SLOT_WAKE         4u
+#define SLOT_GEN_SHIFT    3
+#define SLOT_GEN_MASK     0x1FFFFFFFu
 
-static uint32_t slot[1024];
+static uint32_t life[1024];
+static uint32_t slot_gen;
+static int wake_r[1024];            /* accept() reads and closes this */
 static int wake_w[1024];            /* close()  writes to this      */
 static int peer_of[1024];
 
@@ -272,17 +276,16 @@ int socket(int domain, int type, int protocol) {
             if (sv[0] >= 0 && sv[0] < 1024) {
                 int wp[2];
                 int has_wake_pipe = pipe(wp) == 0;
-                if (has_wake_pipe && wp[0] > 2046) {
-                    real_close(wp[0]);
-                    real_close(wp[1]);
-                    has_wake_pipe = 0;
-                }
-                peer_of[sv[0]] = sv[1];
-                wake_w[sv[0]] = has_wake_pipe ? wp[1] : -1;
-                uint32_t word = SLOT_SHIMMED;
-                if (has_wake_pipe)
-                    word |= ((uint32_t)(wp[0] + 1) << SLOT_WAKE_R_SHIFT);
-                __atomic_store_n(&slot[sv[0]], word, __ATOMIC_RELEASE);
+                __atomic_store_n(&peer_of[sv[0]], sv[1], __ATOMIC_RELAXED);
+                __atomic_store_n(&wake_r[sv[0]],
+                                 has_wake_pipe ? wp[0] : -1, __ATOMIC_RELAXED);
+                __atomic_store_n(&wake_w[sv[0]],
+                                 has_wake_pipe ? wp[1] : -1, __ATOMIC_RELAXED);
+                uint32_t gen = __atomic_add_fetch(&slot_gen, 1, __ATOMIC_RELAXED);
+                uint32_t word =
+                    SLOT_SHIMMED | ((gen & SLOT_GEN_MASK) << SLOT_GEN_SHIFT);
+                if (has_wake_pipe) word |= SLOT_WAKE;
+                __atomic_store_n(&life[sv[0]], word, __ATOMIC_RELEASE);
             }
             return sv[0];
         }
@@ -296,10 +299,10 @@ int socket(int domain, int type, int protocol) {
 int listen(int sockfd, int backlog) {
     if (sockfd >= 0 && sockfd < 1024) {
         for (;;) {
-            uint32_t cur = __atomic_load_n(&slot[sockfd], __ATOMIC_ACQUIRE);
+            uint32_t cur = __atomic_load_n(&life[sockfd], __ATOMIC_ACQUIRE);
             if (!(cur & SLOT_SHIMMED)) break;
             if (cur & SLOT_LISTENER) return 0;
-            if (__atomic_compare_exchange_n(&slot[sockfd], &cur,
+            if (__atomic_compare_exchange_n(&life[sockfd], &cur,
                                             cur | SLOT_LISTENER, 0,
                                             __ATOMIC_ACQ_REL,
                                             __ATOMIC_ACQUIRE))
@@ -313,12 +316,21 @@ int listen(int sockfd, int backlog) {
 int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
     if (sockfd >= 0 && sockfd < 1024) {
         for (;;) {
-            uint32_t cur = __atomic_load_n(&slot[sockfd], __ATOMIC_ACQUIRE);
+            uint32_t cur = __atomic_load_n(&life[sockfd], __ATOMIC_ACQUIRE);
             if (!(cur & SLOT_SHIMMED)) break;
-            int r = (int)((cur >> SLOT_WAKE_R_SHIFT) & SLOT_WAKE_R_MASK) - 1;
-            uint32_t cleared =
-                cur & ~(SLOT_WAKE_R_MASK << SLOT_WAKE_R_SHIFT);
-            if (__atomic_compare_exchange_n(&slot[sockfd], &cur, cleared, 0,
+            if (!(cur & SLOT_WAKE)) {
+                errno = ECONNABORTED;
+                return -1;
+            }
+            /* Reading wake_r before the CAS is safe: the CAS succeeds only
+             * when the whole word including the generation is unchanged since
+             * the load, and socket() writes wake_r before publishing life
+             * while only close() (which exchanges life to 0 first) allows the
+             * fd to be recycled, so no writer can overwrite wake_r between a
+             * load that the CAS confirms and a later recycle. */
+            int r = __atomic_load_n(&wake_r[sockfd], __ATOMIC_RELAXED);
+            if (__atomic_compare_exchange_n(&life[sockfd], &cur,
+                                            cur & ~SLOT_WAKE, 0,
                                             __ATOMIC_ACQ_REL,
                                             __ATOMIC_ACQUIRE)) {
                 /* Block until close() writes to the wake pipe, taking ownership
@@ -340,12 +352,13 @@ int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
 /* ---- close ----------------------------------------------------------- */
 int close(int fd) {
     if (fd >= 0 && fd < 1024) {
-        uint32_t prev = __atomic_exchange_n(&slot[fd], 0, __ATOMIC_ACQ_REL);
+        uint32_t prev = __atomic_exchange_n(&life[fd], 0, __ATOMIC_ACQ_REL);
         if (prev & SLOT_SHIMMED) {
             int was_listener = (prev & SLOT_LISTENER) != 0;
-            int wr = (int)((prev >> SLOT_WAKE_R_SHIFT) & SLOT_WAKE_R_MASK) - 1;
-            int ww = wake_w[fd];
-            int peer = peer_of[fd];
+            int ww = __atomic_load_n(&wake_w[fd], __ATOMIC_RELAXED);
+            int wr = (prev & SLOT_WAKE)
+                ? __atomic_load_n(&wake_r[fd], __ATOMIC_RELAXED) : -1;
+            int peer = __atomic_load_n(&peer_of[fd], __ATOMIC_RELAXED);
             if (ww >= 0) {                      /* unblock accept() */
                 char c = 0;
                 write(ww, &c, 1);
