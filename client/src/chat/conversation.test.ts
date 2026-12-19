@@ -11120,6 +11120,37 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('sets the record boundary from a pushed occupant-change record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    server.send(pushedOf(recordOf('occ2', [turn('t9', 'the new occupant page')], 'c1', false, 8)));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ2',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below pushed occupant') } },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above pushed occupant') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a repair below the pushed occupant record was folded').not.toContain(
+      'below pushed occupant',
+    );
+    expect(words(chat), 'a repair above the pushed occupant record was skipped').toContain(
+      'above pushed occupant',
+    );
+    stop();
+  });
+
   it('clears the record boundary on a numbered connected seal', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
