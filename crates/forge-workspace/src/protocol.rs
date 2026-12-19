@@ -3449,6 +3449,41 @@ mod session_update_variants {
             )),
             "the book's SessionUpdate count is not the enum's: {update_total} total, {update_struct} struct, {update_unit} unit",
         );
+
+        // The unit variants the page names are compared as sets: a stale
+        // plugin command or update name left beside the right count fails
+        // here.
+        let mut command_units = unit_variant_names(source, "pub enum Command {");
+        command_units.sort();
+        let mut listed_command_units: Vec<String> = flat
+            .split_once("unit variants, ")
+            .and_then(|(_, rest)| rest.split_once(", cross as the name alone"))
+            .map(|(list, _)| list.split('`').skip(1).step_by(2).map(str::to_owned).collect())
+            .expect("the book names the Command unit variants");
+        listed_command_units.sort();
+        assert_eq!(
+            listed_command_units, command_units,
+            "the book's Command unit variants are not the enum's",
+        );
+
+        let mut update_units = unit_variant_names(source, "pub enum SessionUpdate {");
+        update_units.sort();
+        let mut listed_update_units: Vec<String> = flat
+            .split_once("cross as the name alone - ")
+            .and_then(|(_, rest)| rest.split_once(". ").map(|(list, _)| list))
+            .map(|list| {
+                list.split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .map(|span| span.trim_matches('"').to_owned())
+                    .collect()
+            })
+            .expect("the book names the SessionUpdate unit variants");
+        listed_update_units.sort();
+        assert_eq!(
+            listed_update_units, update_units,
+            "the book's SessionUpdate unit variants are not the enum's",
+        );
     }
 
     /// A small count as the book spells it.
@@ -3501,6 +3536,31 @@ mod session_update_variants {
             }
         }
         (total, structs, units)
+    }
+
+    /// The wire names of an enum's unit variants, in declaration order.
+    fn unit_variant_names(source: &str, header: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut inside = false;
+        for line in source.lines() {
+            if !inside {
+                inside = line.starts_with(header);
+                continue;
+            }
+            if line == "}" {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("#[") {
+                continue;
+            }
+            let variant: String =
+                trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if variant.starts_with(|c: char| c.is_ascii_uppercase()) && !trimmed.contains('{') {
+                names.push(snake_case(&variant));
+            }
+        }
+        names
     }
 
     /// serde's own rule for this enum's `rename_all`, for a variant with no
