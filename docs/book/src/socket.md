@@ -296,14 +296,16 @@ clear the entries they could affect just before their server send. The cache
 clears on any vault lock, a `[vault]` reload that rebuilds the session, and a
 process restart. A despawn, a close, a cascade and a failed transition that
 releases the slot always clear that seat's entries. A spawn or heal attempt
-that fails before the seat connects also clears them, unless a live session
-task already owns the slot; a spawn refused before admission leaves them alone.
-A fresh spawn (a new occupant rather than a resume) admitted under the same
-label after a crash clears the seat's entries when the new occupant registers,
-before it is visible, so even a crashed occupant that still owns the slot
+that fails before the seat connects also clears them, unless a live
+replacement already owns the slot (a new session already spawned for that
+seat and not yet released); a spawn refused before it starts leaves them
+alone. A fresh spawn (a new occupant rather than a resume) for the same label
+after a crash clears the seat's entries as it starts, before the new occupant
+can be seen on the seat, so even a crashed occupant that still owns the slot
 cannot pass its approvals on. `/new` and `/resume` keep a seat's approvals, as
 do a connected occupant's crash exit while a heal is pending and the heal's
-resume spawn. A death the supervisor will not heal clears them, so a
+resume spawn. A death forge will not heal (healing off, ineligible, attempts
+used up, or the seat's project no longer configured) clears them, so a
 replacement occupant never inherits them. A fill's
 origin check refuses a mismatch: an unlocked session refuses an origin that
 differs from the item's URI before any card exists, while a locked session

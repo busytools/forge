@@ -895,18 +895,20 @@ command, idle timeout, failed refresh or key rotation - when a `[vault]`
 reload rebuilds the session, and when forge restarts. A despawn, a close, a
 cascade and a failed transition that releases the slot always clear that
 seat's entries. A spawn or heal attempt that fails before the seat connects
-also clears them, unless a live session task already owns the slot; a spawn
-refused before admission leaves them alone. A cascade
+also clears them, unless a live replacement already owns the slot (a new
+session already spawned for that seat and not yet released); a spawn refused
+before it starts leaves them alone. A cascade
 close - closing a project's orchestrator - clears the orchestrator seat's
 approvals and the approvals of every thread-row seat in that project, live or
 stranded (a thread row with no live session). A fresh spawn (a new occupant
-rather than a resume) admitted under the same label after a crash clears the
-seat's entries when the new occupant registers, before it is visible, so even
+rather than a resume) for the same label after a crash clears the seat's
+entries as it starts, before the new occupant can be seen on the seat, so even
 a crashed occupant that still owns the slot cannot pass its approvals on.
 `/new` and `/resume` keep them,
 as do a connected occupant's crash exit while a heal is pending and the
-heal's resume spawn. A death the supervisor will not heal clears them, so a
-replacement occupant never inherits them. A cached read whose approval becomes
+heal's resume spawn. A death forge will not heal (healing off, ineligible,
+attempts used up, or the seat's project no longer configured) clears them, so
+a replacement occupant never inherits them. A cached read whose approval becomes
 invalid while
 it is running - the vault locks, the seat is cleared, or a write clears the
 item or search - aborts without typing, writing or returning decrypted
