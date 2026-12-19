@@ -1293,7 +1293,8 @@ impl Workspace {
                 self.verify_completion_evidence(project_name, &mut next, &by)?;
             }
             // A move off `waiting` drops the wait the row was holding.
-            if prior == TaskStatus::Waiting && next.status != TaskStatus::Waiting {
+            let wait_cleared = prior == TaskStatus::Waiting && next.status != TaskStatus::Waiting;
+            if wait_cleared {
                 next.waiting_on = None;
             }
             // **A move INTO `waiting` re-arms the wait the row holds.** A
@@ -1469,10 +1470,10 @@ impl Workspace {
             } else {
                 WaitResolution::default()
             };
-            Ok(Some((next, prior, removed, resolution, held_wait)))
+            Ok(Some((next, prior, removed, resolution, held_wait, wait_cleared)))
         })?;
 
-        let Some((task, prior, removed, resolution, held_wait)) = outcome else {
+        let Some((task, prior, removed, resolution, held_wait, wait_cleared)) = outcome else {
             return Ok(None);
         };
         if !removed.is_empty()
@@ -1514,6 +1515,16 @@ impl Workspace {
                 ended.push((held.id.clone(), on));
             }
             self.forget_wait_stalls(project_name, &resolution.removed_pairs, &ended);
+        } else if wait_cleared {
+            // A move off waiting for a non-terminal status cleared the wait
+            // the row held: its WaitStall entries go with the wait, as they
+            // do for an ended row.
+            let on = held_wait.map(|wait| wait.on).unwrap_or_default();
+            self.forget_wait_stalls(
+                project_name,
+                &resolution.removed_pairs,
+                &[(task.id.clone(), on)],
+            );
         }
         self.announce_tasks_changed(project_name);
         Ok(Some(task))
@@ -2947,6 +2958,15 @@ impl Workspace {
             // making a legacy wait look new.
             let since = same.map_or(at, |wait| wait.since.unwrap_or(tasks[index].created_at));
             let parked = same.is_some_and(|wait| wait.parked);
+            // A wait that is not the same wait is replaced: its prior
+            // WaitStall entries are forgotten after the lock, with the
+            // legacy subject-less one, so a restated wait cannot inherit a
+            // stale cadence.
+            let prior_on: Option<Vec<TaskId>> = if same.is_none() {
+                tasks[index].waiting_on.as_ref().map(|wait| wait.on.clone())
+            } else {
+                None
+            };
             tasks[index].waiting_on = Some(Waiting {
                 kind: Some(kind),
                 detail,
@@ -2988,9 +3008,9 @@ impl Workspace {
             tasks[index].version = tasks[index].version.saturating_add(1);
             tasks[index].updated_at = at;
             self.persist_task(&tasks[index]);
-            Ok((tasks[index].clone(), prior))
+            Ok((tasks[index].clone(), prior, prior_on))
         })?;
-        let (task, prior) = outcome;
+        let (task, prior, prior_on) = outcome;
         if prior != task.status {
             self.record_transition(
                 project_name,
@@ -2999,6 +3019,9 @@ impl Workspace {
                 task.status,
                 By::Seat(slot.clone()),
             );
+        }
+        if let Some(prior_on) = prior_on {
+            self.forget_wait_stalls(project_name, &[], &[(task.id.clone(), prior_on)]);
         }
         self.announce_tasks_changed(project_name);
         Ok(task)
@@ -10092,6 +10115,130 @@ mod tests {
         assert!(
             !held.contains(&(Some(TaskId::from("t-del")), None)),
             "the deleted row's legacy subject-less entry is forgotten: {held:?}",
+        );
+    }
+
+    /// Restating a wait onto a changed set or words forgets the old wait's
+    /// `WaitStall` entries, while an identical restate keeps them.
+    #[test]
+    fn a_restated_wait_forgets_the_wait_stalls_it_dropped() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-forget-restate");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        wait_task_on_set(&ws, "t-1", &seat, &["b-1"]).expect("the owner may wait");
+        seed_wait_stall(&ws, "proj", "t-1", Some("b-1"));
+        seed_wait_stall(&ws, "proj", "t-1", None);
+        seed_wait_stall(&ws, "proj", "t-1", Some("b-keep"));
+        let held_entries = |ws: &Workspace| {
+            wait_stall_chases(ws, "proj")
+                .into_iter()
+                .filter(|chase| chase.rung == ChaseRung::WaitStall)
+                .map(|chase| (chase.task_id.clone(), chase.subject.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        wait_task_on_set(&ws, "t-1", &seat, &["b-1"]).expect("identical restate");
+        let held = held_entries(&ws);
+        assert!(
+            held.contains(&(Some(TaskId::from("t-1")), Some("b-1".to_owned()))),
+            "an identical restate keeps the blocker's wait-stall entry: {held:?}",
+        );
+        assert!(
+            held.contains(&(Some(TaskId::from("t-1")), None)),
+            "and the legacy subject-less entry: {held:?}",
+        );
+
+        ws.wait_task_at_version(
+            "proj",
+            &TaskId::from("t-1"),
+            &seat,
+            WaitingKind::Dependency,
+            Some("different words".to_owned()),
+            None,
+            &[TaskId::from("b-1")],
+            None,
+        )
+        .expect("a wait with changed words is a new wait");
+        let held = held_entries(&ws);
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), Some("b-1".to_owned()))),
+            "a replaced wait forgets the old blocker's entry: {held:?}",
+        );
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), None)),
+            "and the legacy subject-less entry: {held:?}",
+        );
+        assert!(
+            held.contains(&(Some(TaskId::from("t-1")), Some("b-keep".to_owned()))),
+            "a subject naming no blocker of the dropped wait is left alone: {held:?}",
+        );
+
+        seed_wait_stall(&ws, "proj", "t-1", Some("b-1"));
+        wait_task_on_set(&ws, "t-1", &seat, &["b-2"]).expect("restate onto b-2");
+        let held = held_entries(&ws);
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), Some("b-1".to_owned()))),
+            "a changed blocker set forgets the dropped blocker's entry: {held:?}",
+        );
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), None)),
+            "and the legacy subject-less entry again: {held:?}",
+        );
+    }
+
+    /// A non-terminal move off `waiting` clears the wait, so its
+    /// `WaitStall` entries go with it just as a terminal end's do.
+    #[test]
+    fn a_non_terminal_move_off_waiting_forgets_its_wait_stalls() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-forget-move");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        wait_task_on_set(&ws, "t-1", &seat, &["b-1"]).expect("the owner may wait");
+        seed_wait_stall(&ws, "proj", "t-1", Some("b-1"));
+        seed_wait_stall(&ws, "proj", "t-1", None);
+        seed_wait_stall(&ws, "proj", "t-1", Some("b-keep"));
+        let held_entries = |ws: &Workspace| {
+            wait_stall_chases(ws, "proj")
+                .into_iter()
+                .filter(|chase| chase.rung == ChaseRung::WaitStall)
+                .map(|chase| (chase.task_id.clone(), chase.subject.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+            task.status = TaskStatus::Pending;
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        assert_eq!(
+            ws.tasks_for_project("proj")
+                .into_iter()
+                .find(|task| task.id == TaskId::from("t-1"))
+                .and_then(|task| task.waiting_on),
+            None,
+            "the move off waiting cleared the wait",
+        );
+        let held = held_entries(&ws);
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), Some("b-1".to_owned()))),
+            "the cleared wait's blocker entry is forgotten: {held:?}",
+        );
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), None)),
+            "and its legacy subject-less entry: {held:?}",
+        );
+        assert!(
+            held.contains(&(Some(TaskId::from("t-1")), Some("b-keep".to_owned()))),
+            "a subject naming no blocker of the dropped wait is left alone: {held:?}",
         );
     }
 
