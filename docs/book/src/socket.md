@@ -286,9 +286,11 @@ adds no pending entry and does not move it), runs live against Vaultwarden,
 and audits `cached`. Identity is per key: search by normalized query,
 effective limit and `detail`; folder list one per seat; get metadata and each
 field separately; fill by item, field and matched tab origin;
-attachment_get by item, attachment and drawn destination (the caller's
-spelling drawn beside the resolved path, so `out.bin` and `./out.bin` are
-distinct keys). Writes are never cached and
+attachment_get by item, attachment and destination (the caller's spelling
+together with the resolved destination path the card draws, which shows the
+resolved path with ` (given as <spelling>)` when the spelling differs: two
+spellings of the same path are distinct keys, and a changed resolved path
+re-approves). Writes are never cached and
 clear the entries they could affect just before their server send. The cache
 clears on any vault lock, a `[vault]` reload that rebuilds the session, a
 process restart, and the seat's despawn or close; `/new` and `/resume` keep a

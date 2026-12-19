@@ -198,9 +198,11 @@ the result with no dock card, ask frame or pending bump (the seat's `pending_seq
 `pending_request_seq` counter rises for every parked ask; a cached read adds no pending entry
 and does not move it). Identity is per key: search by normalized query, effective limit and
 `detail`; folder list one per seat; get metadata and each field separately; fill by item,
-field and matched tab origin; attachment_get by item, attachment and drawn destination (the
-caller's spelling drawn beside the resolved path, so `out.bin` and `./out.bin` are distinct
-keys). Approving a `vault__get` with `fields` records the metadata approval as well as each
+field and matched tab origin; attachment_get by item, attachment and destination (the
+caller's spelling together with the resolved destination path the card draws, which shows
+the resolved path with ` (given as <spelling>)` when the spelling differs: two spellings of
+the same path are distinct keys, and a changed resolved path re-approves). Approving a
+`vault__get` with `fields` records the metadata approval as well as each
 requested field, so a metadata-only read afterwards is cardless. A partly cached single
 `vault__get` cards only the uncached fields, and its summary and field list name only those,
 while the result and the audit `field` still carry every requested field; a `vault__get` row

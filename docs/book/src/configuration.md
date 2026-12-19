@@ -857,10 +857,12 @@ across six key kinds: `vault__search` per normalized query (trimmed and
 lowercased), effective limit (default 20, clamped 1 to 100) and `detail` flag;
 `vault__folder_list` one key per seat; `vault__get` metadata and each revealed
 field as separate keys; `vault__fill` per item, field and matched tab origin;
-and `vault__attachment_get` per item, attachment and drawn destination. The
+and `vault__attachment_get` per item, attachment and destination. The
 `detail` flag is part of the search key. The attachment destination key is the
-drawn destination string (the caller's spelling drawn beside the resolved
-path), so `out.bin` and `./out.bin` are distinct keys. Approving a `vault__get`
+caller's spelling together with the resolved destination path the card draws
+(the card shows the resolved path, with ` (given as <spelling>)` appended when
+the spelling differs: two spellings of the same path are distinct keys, and a
+changed resolved path re-approves). Approving a `vault__get`
 with `fields` records the metadata approval beside each requested field, so a
 metadata-only read of that item afterwards is cardless. Writes are never
 cached and always park a card.
