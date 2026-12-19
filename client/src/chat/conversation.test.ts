@@ -576,6 +576,21 @@ const dispatched = (): unknown => ({
   },
 });
 
+/**
+ * A turn whose frames all belong to a sub-agent, plus a silent lifecycle
+ * tick: the fold draws no rows for it, but a page still carries the turn.
+ */
+const zeroRowTurn = (): unknown[] => [
+  dispatched(),
+  {
+    type: 'system',
+    subtype: 'thinking_tokens',
+    uuid: 'th-zero',
+    estimated_tokens_delta: 12,
+    session_id: 's',
+  },
+];
+
 /** A compaction boundary, which the CLI persists to the transcript too. */
 const boundary = (): unknown => ({
   type: 'system',
@@ -14002,6 +14017,24 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     chat.showing();
     expect(chat.older(), 'the stopped floor asks nothing more').toBe(false);
     expect(server.more(), 'and no second ask went out').toHaveLength(1);
+    stop();
+  });
+
+  it('leaves the floor when the below-floor read answers zero-row turns with a next cursor', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([], '1'));
+    expect(server.more(), 'precondition: the empty tail walks the floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    expect(fold(zeroRowTurn()), 'precondition: the turn folds to zero rows').toEqual([]);
+
+    server.send(page([{ key: 't-child', messages: zeroRowTurn() }], '2'));
+    const held = get(chat.value);
+    expect(held.turns.length, 'the zero-row page landed a turn').toBeGreaterThan(0);
+    expect(held.cursor, 'and carries the next handle').toBe('2');
+    expect(floorWaiting(held), 'a page of zero-row turns is not a floor wait').toBe(false);
     stop();
   });
 

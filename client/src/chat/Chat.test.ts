@@ -882,6 +882,101 @@ describe('the chat column as it draws', () => {
     expect(drawnMark, 'the empty state is the mark').toHaveBeenCalledWith('empty', undefined);
   });
 
+  it('keeps the floor read wait when a repeated-cursor page carries only the held prompt row', async () => {
+    // A repeated-cursor page whose only row is held back by the queue leaves
+    // the window floor-waiting with askedFor on the cursor and the read
+    // settled. With every other guard cleared, only the floor-waiting branch
+    // keeps the open unmarked and the column off the empty copy.
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    const queued = 'u-prompt';
+    server.send({
+      kind: 'update',
+      update: {
+        prompt_queued: { key: ORCHESTRATOR, uuid: queued, source: 'you', text: 'queued' },
+      },
+    });
+    await painted();
+
+    server.answer(
+      [
+        {
+          key: null,
+          messages: [
+            {
+              type: 'user',
+              uuid: queued,
+              message: { role: 'user', content: [{ type: 'text', text: 'queued' }] },
+            },
+          ],
+        },
+      ],
+      '1',
+    );
+    await painted();
+
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    if (held === undefined) throw new Error('the column opened no conversation');
+    let value: Conversation | undefined;
+    const stopReading = held.chat.value.subscribe((next) => {
+      value = next;
+    });
+    stopReading();
+    if (value === undefined) throw new Error('the conversation published no record');
+    expect(value.turns, 'precondition: the held-back row leaves no turns').toEqual([]);
+    expect(value.cursor, 'precondition: the repeated cursor keeps the floor').toBe('1');
+    expect(value.askedFor, 'precondition: the repeated cursor is marked asked').toBe('1');
+    expect(held.chat.readOwed(), 'precondition: the repeated-cursor read is settled').toBe(false);
+
+    expect(drawnMark, 'the floor wait is not the empty answer').not.toHaveBeenCalled();
+    expect(reports.at(-1), 'the band keeps its read wait').toBe(false);
+    expect(drawn(), 'the empty copy is not drawn').not.toContain('Nothing said yet');
+  });
+
+  it('leaves the floor read wait when the below-floor page lands turns that draw no rows', async () => {
+    // A below-floor page whose turns all belong to a sub-agent leaves the
+    // window floor-waiting no longer: the turns landed, the cursor moved on,
+    // and the column draws the zero-row hold line instead of staying in the
+    // band's read wait.
+    const server = stub();
+    const reports: boolean[] = [];
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    await painted();
+
+    expect(drawn(), 'the zero-row below-floor page draws the hold line').toContain(
+      'Nothing to show here',
+    );
+    expect(drawn(), 'not the empty-seat copy').not.toContain('Nothing said yet');
+    expect(reports.at(-1), 'the column leaves the read wait').toBe(true);
+    expect(
+      document.querySelector('.conv .hold'),
+      'the hold line stands in the column',
+    ).not.toBeNull();
+  });
+
   it('draws the refusal when the below-floor read is refused', () => {
     const server = stub();
     const reports: boolean[] = [];
