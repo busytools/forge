@@ -1,11 +1,11 @@
 ---
 name: forge-dataviz
-description: "Use this skill before writing any chart, graph, dashboard or data visualization - including a quick one - and whenever the user says chart, dashboard or data viz, or a UI cut contains data: it chooses the chart form for the data, the palette from the design system, accessibility and export, so visualizations read as one system. Not for a generic page layout (forge-ui-build), not for the design direction (forge-design-direction)."
+description: "Use this skill before writing any chart, graph, dashboard or data visualization - including a quick one - and whenever the user says chart, dashboard or data viz, or a UI cut contains data: it chooses the chart form for the data, the palette from the design system, accessibility and export, so visualizations read as one system. Not for a generic page layout (forge-ui-build), not for the design direction (forge-design-direction), not for general motion craft (forge-animate)."
 ---
 
 # forge-dataviz
 
-Not for a generic page layout (forge-ui-build), not for the design direction (forge-design-direction).
+Not for a generic page layout (forge-ui-build), not for the design direction (forge-design-direction), not for general motion craft (forge-animate).
 
 Board: the chart cut's evidence on the row.
 
@@ -29,6 +29,6 @@ writes: the checks.
 
 ## Step 4
 
-Add the hover layer: a crosshair on lines, a per-mark tooltip on bars, one readout listing every series. Put filters in one row above the charts and hold the previous render while a refetch runs. Record the export and its destination.
+Add the hover layer: a crosshair on lines, a per-mark tooltip on bars, one readout listing every series. For chart motion, use forge-animate. Put filters in one row above the charts and hold the previous render while a refetch runs. Record the export and its destination.
 
 writes: the export note.

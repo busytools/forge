@@ -324,7 +324,8 @@ impl Claims {
                     }
                     BlockedOnOrchestrator::HandOver { waiting } => {
                         format!(
-                            "\"{waiting}\" handed over to you, held for the cut's merge or close"
+                            "\"{waiting}\" handed over to you - anchor it with forge-anchor and \
+                             land it with forge-land, held for the cut's merge or close"
                         )
                     }
                 })
@@ -467,7 +468,8 @@ impl Claims {
              park a user wait, or raise a blocked row as a user ask with `tasks__wait` \
              `kind: user` - and say why for any that stays. Every unparked, unsnoozed \
              waiting row is answered, advanced, re-surfaced or raised as a user ask, never \
-             merely annotated; a hand-over wait is held only to its cut's merge or close.",
+             merely annotated; a hand-over wait is held only to its cut's merge or close. Run \
+             forge-board-sweep to work the board.",
             facts.join("; ")
         )
     }
@@ -741,27 +743,29 @@ impl Workspace {
                     ReachOutKind::OrchestratorAnswer => format!(
                         "task board: \"{}\" waits on your orchestrator's answer. Message \
                          your orchestrator with `agents__send_message` about it now - a \
-                         waiting state is never a resting state - rather than sitting idle.",
+                         waiting state is never a resting state - rather than sitting idle. \
+                         Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::UserAsk => format!(
                         "task board: \"{}\" waits on the user. Message your orchestrator \
                          with `agents__send_message` so it re-surfaces the ask to the user \
                          - a waiting state is never a resting state - rather than sitting \
-                         idle.",
+                         idle. Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::UserLook => format!(
                         "task board: \"{}\" waits on the user's look. Message your \
                          orchestrator with `agents__send_message` so it re-surfaces the look \
                          to the user - a waiting state is never a resting state - rather than \
-                         sitting idle.",
+                         sitting idle. Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::StalePark => format!(
                         "task board: \"{}\" waits on a stale park. Message your orchestrator \
                          with `agents__send_message` so it clears the stale park - a waiting \
-                         state is never a resting state - rather than sitting idle.",
+                         state is never a resting state - rather than sitting idle. Run \
+                         forge-board-sweep to work the board.",
                         row.subject,
                     ),
                 }
@@ -776,7 +780,8 @@ impl Workspace {
                 format!(
                     "task board: {} rows of yours are waiting ({}{more}). Message your \
                      orchestrator with `agents__send_message` about them now - a waiting \
-                     state is never a resting state - rather than sitting idle.",
+                     state is never a resting state - rather than sitting idle. Run \
+                     forge-board-sweep to work the board.",
                     rows.len(),
                     shown.join(", "),
                 )
@@ -905,7 +910,7 @@ impl Workspace {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its deadline; the default is \
                              escalate, so it stays waiting for the user. Raise it again or withdraw \
-                             it with the reason.",
+                             it with the reason. Run forge-board-sweep to work the board.",
                             task.subject,
                         );
                         // **Only a delivered default is spent.** An orchestrator with
@@ -919,7 +924,8 @@ impl Workspace {
                     DefaultIfIgnored::Reask => {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its deadline; the default is \
-                             reask, so ask the user again.",
+                             reask, so ask the user again. Run forge-board-sweep to work the \
+                             board.",
                             task.subject,
                         );
                         if deliver.to_seat(&orchestrator, &text).accepted() {
@@ -968,7 +974,8 @@ impl Workspace {
             {
                 let text = format!(
                     "task board: \"{}\" was acknowledged {} ago and is still unanswered; \
-                     answer it, withdraw it with a reason, or leave it and say why.",
+                     answer it, withdraw it with a reason, or leave it and say why. Run \
+                     forge-board-sweep to work the board.",
                     task.subject,
                     fmt_secs(age_secs(acknowledged, now)),
                 );
@@ -1462,6 +1469,167 @@ mod tests {
             .collect()
     }
 
+    /// The drive's prompts name the skills that work the board and the cut: the
+    /// stopped-orchestrator nudge sends it to `forge-board-sweep`, and the
+    /// hand-over custody fact names `forge-anchor` and `forge-land`.
+    #[test]
+    fn drive_prompts_name_the_board_anchor_and_land_skills() {
+        let nudge =
+            Claims { ready: vec!["subject t-1".to_owned()], ..Claims::default() }.nudge(PROJECT);
+        assert!(
+            nudge.contains("Run forge-board-sweep to work the board."),
+            "the nudge names the board-sweep skill: {nudge}",
+        );
+
+        let custody = Claims {
+            blocked_on_orchestrator: vec![BlockedOnOrchestrator::HandOver {
+                waiting: "subject t-hand-over".to_owned(),
+            }],
+            ..Claims::default()
+        }
+        .nudge(PROJECT);
+        assert!(
+            custody.contains(
+                "\"subject t-hand-over\" handed over to you - anchor it with forge-anchor and \
+                 land it with forge-land, held for the cut's merge or close"
+            ),
+            "the custody fact names forge-anchor and forge-land: {custody}",
+        );
+    }
+
+    /// Every thread reach-out nudge names the board-sweep skill: each
+    /// reach-out kind and the plural form for a thread holding several
+    /// waiting rows.
+    #[test]
+    fn thread_reach_out_prompts_name_the_board_sweep_skill() {
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let user_wait = |verification: bool| Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        };
+        let user_ask = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
+            row.waiting_on = Some(user_wait(false));
+            row
+        };
+        let user_look = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
+            row.verify = Some(forge_primitives::tasks::Verify::User);
+            row.waiting_on = Some(user_wait(true));
+            row
+        };
+        let stale_park = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
+            row.waiting_on = Some(user_wait(true));
+            row
+        };
+        let cases: Vec<(&str, &str, Vec<Task>)> = vec![
+            (
+                "orchestrator answer",
+                "waits on your orchestrator's answer",
+                vec![answer_wait("t-1", thread.clone())],
+            ),
+            ("user ask", "waits on the user.", vec![user_ask("t-1")]),
+            ("user look", "waits on the user's look", vec![user_look("t-1")]),
+            ("stale park", "waits on a stale park", vec![stale_park("t-1")]),
+            (
+                "several waits",
+                "2 rows of yours are waiting",
+                vec![answer_wait("t-1", thread.clone()), answer_wait("t-2", thread.clone())],
+            ),
+        ];
+
+        for (name, marker, rows) in cases {
+            let dir = tempdir().expect("tempdir");
+            let ws = fixture(dir.path());
+            let _rx = live_orchestrator(&ws);
+            orchestrator_in_turn(&ws);
+            live_thread(&ws, "w-1");
+            let _trx = ws.install_testing_stub(&thread);
+            for row in rows {
+                ws.seed_test_task(row);
+            }
+            let deliver = Recording::default();
+
+            assert_eq!(pass(&ws, &deliver, 1_000), 1, "{name}: {:?}", deliver.seen.lock());
+            let seen = deliver.seen.lock();
+            assert_eq!(seen[0].0, thread, "{name}: the nudge reaches the thread");
+            assert!(seen[0].1.contains(marker), "{name}: {marker:?} missing: {}", seen[0].1);
+            assert!(
+                seen[0].1.contains("Run forge-board-sweep to work the board."),
+                "{name}: the prompt names the board-sweep skill: {}",
+                seen[0].1,
+            );
+        }
+    }
+
+    /// Every ask-lifecycle nudge names the board-sweep skill: the escalate
+    /// and reask deadline defaults and the forgotten-acknowledgement nudge.
+    #[test]
+    fn ask_lifecycle_prompts_name_the_board_sweep_skill() {
+        let cases: Vec<(&str, &str, Task, u64)> = vec![
+            (
+                "escalate",
+                "default is escalate",
+                ask(
+                    "t-1",
+                    forge_primitives::tasks::AskKind::Decision,
+                    Some(deadline(500, DefaultIfIgnored::Escalate)),
+                    None,
+                    None,
+                ),
+                1_000,
+            ),
+            (
+                "reask",
+                "default is reask",
+                ask(
+                    "t-1",
+                    forge_primitives::tasks::AskKind::Clarification,
+                    Some(deadline(500, DefaultIfIgnored::Reask)),
+                    None,
+                    None,
+                ),
+                1_000,
+            ),
+            (
+                "forgotten acknowledgement",
+                "was acknowledged",
+                ask("t-1", forge_primitives::tasks::AskKind::Decision, None, Some(epoch(0)), None),
+                4 * 3_600 + 1,
+            ),
+        ];
+
+        for (name, marker, row, now) in cases {
+            let dir = tempdir().expect("tempdir");
+            let ws = fixture(dir.path());
+            let _rx = live_orchestrator(&ws);
+            orchestrator_in_turn(&ws);
+            ws.seed_test_task(row);
+            let deliver = Recording::default();
+
+            assert_eq!(pass(&ws, &deliver, now), 1, "{name}: {:?}", deliver.seen.lock());
+            let seen = deliver.seen.lock();
+            assert_eq!(seen[0].0, orchestrator(), "{name}: the nudge reaches the orchestrator");
+            assert!(seen[0].1.contains(marker), "{name}: {marker:?} missing: {}", seen[0].1);
+            assert!(
+                seen[0].1.contains("Run forge-board-sweep to work the board."),
+                "{name}: the prompt names the board-sweep skill: {}",
+                seen[0].1,
+            );
+        }
+    }
+
     /// A stopped orchestrator holding a row in progress is the first cause: the
     /// nudge names the row and asks it to continue, hand off, or say why.
     #[test]
@@ -1769,7 +1937,8 @@ mod tests {
         let text = &deliver.seen.lock()[0].1;
         assert!(
             text.contains(
-                "\"subject t-hand-over\" handed over to you, held for the cut's merge or close"
+                "\"subject t-hand-over\" handed over to you - anchor it with forge-anchor and \
+                 land it with forge-land, held for the cut's merge or close"
             ),
             "{text}",
         );

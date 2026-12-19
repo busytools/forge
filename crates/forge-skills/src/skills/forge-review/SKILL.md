@@ -19,19 +19,19 @@ writes: the reviewed range on the row.
 
 Select the axes by paths and risk with the axis table below; invoke forge-review-loop and forge-dispatching-parallel-agents; score the findings with forge-evaluation-framework and judge per family.
 
-- Rust crate: the family's selected axes; `forge-rust-review` only when no family agent applies.
+- Rust crate: the family's selected axes; `forge-rust-soundness-reviewer`, `forge-rust-concurrency-reviewer` and `forge-rust-api-reviewer`. For a Rust crate the family's selected axes dispatch (all three when no narrower axis fits).
 - Go package: the Go family agents; `forge-api-review` for an exported API with no family agent.
-- TypeScript or Svelte: the TS logic and UI agents; `forge-ux-review`, `forge-accessibility` and `forge-touch-and-mobile` for UI, `forge-design-review` for rendered states.
-- Shell or Nix: forge-shell-reviewer; `forge-shell-review` fallback.
-- Makefile or justfile: forge-makefile-reviewer; `forge-makefile-review` fallback.
-- Tests: forge-test-reviewer; `forge-test-review`, `forge-testing-quality-standards`, `forge-mutation-testing` on a test-strength pass.
+- TypeScript or Svelte: the TS logic and UI agents; `forge-ux-review`, `forge-accessibility` and `forge-touch-and-mobile` for UI; the `forge-design-reviewer` agent for rendered states; `forge-review-animations`, `forge-interrupt-ui` and `forge-animation-performance` for motion findings.
+- Shell or Nix: forge-shell-reviewer.
+- Makefile or justfile: forge-makefile-reviewer.
+- Tests: forge-test-reviewer; `forge-mutation-testing` on a test-strength pass.
 - Error or control-flow change: none specific; `forge-error-patterns`.
 - Manifest or lockfile: none specific; `forge-supply-chain-advisory`.
 - Security surface: forge-security-reviewer; `forge-harden` for the remediation pass.
 - Architecture or boundary move: forge-system-designer for a design; `forge-architecture-review` for the change-level read.
-- Performance-sensitive diff: forge-performance-reviewer; `forge-performance-review` fallback.
-- Numeric or algorithmic change: forge-math-reviewer; `forge-math-review` fallback.
-- Financial, medical or high-reliability code: forge-safety-critical-reviewer; `forge-safety-critical-patterns` fallback.
+- Performance-sensitive diff: forge-performance-reviewer.
+- Numeric or algorithmic change: forge-math-reviewer.
+- Financial, medical or high-reliability code: forge-safety-critical-reviewer.
 - High risk tier from `forge-risk-classification`: add security, data, SRE and supply-chain; `forge-supply-chain-advisory`.
 - Foreign project with no matching family: none; `forge-unified-review`.
 - Any family's adjudication: forge-review-judge; `forge-evaluation-framework` rubric.

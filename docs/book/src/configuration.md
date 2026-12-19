@@ -14,15 +14,17 @@ Everything a subsystem reads per use takes the new value, and the table
 below says what waits for a restart.
 
 Two directories in the config directory belong to forge: the skills and
-the agent definitions it ships. Ninety-five skills land at
-`<config_dir>/skills/<name>/SKILL.md`; every shipped skill is named
-`forge-*`, and `forge-wizard` carries the bash library its stages ride
-beside it at `template.sh`. The 30 agent definitions land as
-`<config_dir>/agents/forge-*.md`. Forge installs
+the agent definitions it ships. One hundred skills land at
+`<config_dir>/skills/<name>/SKILL.md` (the 97 shipped skills plus
+`forge-handoff`, `forge-wizard` and `forge-review-loop`); every shipped
+skill is named `forge-*`, and `forge-wizard` carries the bash library
+its stages ride beside it at `template.sh`. The 30 agent definitions
+land as `<config_dir>/agents/forge-*.md`. Forge installs
 all of it at boot, compares every file byte for byte, and rewrites only
 what differs, so an unchanged copy is left untouched. Only a temporary
-file the installer itself left behind, or a name the skill or agent
-retires, is ever removed; anything else you put in those directories is
+file the installer itself left behind, a name the skill or agent
+retires, or a skill directory forge has retired from the shipped set is
+ever removed; anything else you put in those directories is
 left alone. They are forge's own; `forge.toml` stays yours.
 
 ## Where it lives

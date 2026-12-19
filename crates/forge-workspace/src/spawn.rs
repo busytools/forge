@@ -11685,7 +11685,7 @@ mod orchestrator_charter_tests {
     /// advice sits above that section, so the scan leaves it alone.
     #[test]
     fn the_charter_carries_the_board_sweep() {
-        const SWEEP: &str = "**Sweep the board at the start of every session, when the drive nudges you, and on demand.** The drive speaks when you have stopped with work on the board - a row you hold in progress, ready and unowned work, a row blocked on your answer or on one of yours, every row waiting on the user, a dependency or a resource, a live thread holding nothing, an idle thread whose row has not moved, or an in-flight row no live owner is moving - carrying those facts and one ask: continue, hand off, or say why for each, because every unparked, unsnoozed waiting row is answered, advanced, re-surfaced or raised as a user ask, never merely annotated; a hand-over wait is held only to its cut's merge or close. First `cron__list` and delete any sweep cron an older version of this charter had you create (`cron__delete`) - it keeps firing its sweep prompt into this session until it is removed. Never create a standing sweep cron. End every sweep with the next three orchestrator-owned backlog rows, each with one line on why it comes next; they are proposals, not dispatches, and only you start a thread on one.";
+        const SWEEP: &str = "**Sweep the board at the start of every session, when the drive nudges you, and on demand.** Run forge-board-sweep for the sweep. The drive speaks when you have stopped with work on the board - a row you hold in progress, ready and unowned work, a row blocked on your answer or on one of yours, every row waiting on the user, a dependency or a resource, a live thread holding nothing, an idle thread whose row has not moved, or an in-flight row no live owner is moving - carrying those facts and one ask: continue, hand off, or say why for each, because every unparked, unsnoozed waiting row is answered, advanced, re-surfaced or raised as a user ask, never merely annotated; a hand-over wait is held only to its cut's merge or close. First `cron__list` and delete any sweep cron an older version of this charter had you create (`cron__delete`) - it keeps firing its sweep prompt into this session until it is removed. Never create a standing sweep cron. End every sweep with the next three orchestrator-owned backlog rows, each with one line on why it comes next; they are proposals, not dispatches, and only you start a thread on one.";
         const CLEANUP: &str = "First `cron__list` and delete any sweep cron an older version of \
              this charter had you create (`cron__delete`)";
         const REASON: &str =
@@ -11721,6 +11721,7 @@ mod orchestrator_charter_tests {
         for (clause, why) in [
             (CLEANUP, "the old standing entry is removed, not only forbidden"),
             (REASON, "the reason the cleanup is owed"),
+            ("Run forge-board-sweep for the sweep.", "the sweep names its skill"),
             (
                 "when you have stopped with work on the board - a row you hold in progress, \
                  ready and unowned work, a row blocked on your answer or on one of yours, \
