@@ -904,6 +904,33 @@ describe("one project's board", () => {
         'Approve this row or say what to change',
       ],
       [
+        'look-https-upper',
+        look('look-https-upper', 'board mock', null, [
+          {
+            kind: 'path',
+            label: null,
+            target: 'HTTPS://example.test/mocks/case.html',
+          },
+        ]),
+        'Approve case.html or say what to change',
+      ],
+      [
+        'look-first-wins',
+        look('look-first-wins', 'board mock', null, [
+          {
+            kind: 'pr',
+            label: 'first',
+            target: 'https://a.test/one.html',
+          },
+          {
+            kind: 'path',
+            label: 'second',
+            target: 'https://b.test/two.html',
+          },
+        ]),
+        'Approve first or say what to change',
+      ],
+      [
         'look-no-links',
         look('look-no-links', 'vault cache', 'the whole ledger', []),
         'Approve vault cache or say what to change',
