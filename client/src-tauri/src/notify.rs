@@ -522,7 +522,8 @@ pub fn init(app: &AppHandle) {
 /// Mint a fresh notification epoch for one subscription; its ready, teardown
 /// and acknowledgements carry it, so a newer subscription supersedes an older
 /// listener's ready, teardown and acknowledgement and a stale page's epoch is
-/// rejected.
+/// rejected. Minting supersedes the previous listener atomically: it disarms
+/// the listener and requeues its in-flight routes.
 #[tauri::command]
 pub fn client_notifications_epoch() -> u64 {
     #[cfg(target_os = "macos")]

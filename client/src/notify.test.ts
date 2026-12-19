@@ -486,6 +486,49 @@ describe('a cold start from a notification', () => {
     vi.doUnmock('@tauri-apps/api/event');
   });
 
+  /// **A stop that lands before the epoch resolves still tears down once it
+  /// does**: the shell matches epochs, so a deferred teardown announces the
+  /// resolved epoch instead of dropping the stop.
+  it('sends the teardown once a deferred epoch resolves after an early stop', async () => {
+    vi.resetModules();
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    let settle: (epoch: number) => void = () => undefined;
+    const deferred = new Promise<number>((resolve) => {
+      settle = resolve;
+    });
+    const invoke = vi.fn((command: string, _args?: unknown) =>
+      command === 'client_notifications_epoch' ? deferred : Promise.resolve(null),
+    );
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: () => Promise.resolve(() => undefined),
+      emit: () => Promise.resolve(),
+    }));
+    const fresh = await import('./platform');
+    const stop = fresh.platform().onNotificationRoute(() => undefined);
+    stop();
+    settle(7);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    const teardowns = invoke.mock.calls.filter(
+      ([command]) => command === 'client_notifications_ready',
+    );
+    expect(teardowns.length, 'the deferred epoch sends one teardown').toBe(1);
+    expect(teardowns[0]?.[1], 'and names the resolved epoch').toEqual({
+      listening: false,
+      epoch: 7,
+    });
+    expect(
+      teardowns.some(
+        ([, args]) => (args as { listening?: boolean } | undefined)?.listening === true,
+      ),
+      'a stopped listener is never announced ready',
+    ).toBe(false);
+    vi.doUnmock('@tauri-apps/api/event');
+  });
+
   /// **A listener that failed to register is never announced ready**: a
   /// queued click must wait for the next page instead of draining into one
   /// with no listener.

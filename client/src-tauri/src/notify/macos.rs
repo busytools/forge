@@ -62,8 +62,9 @@ const LIVE_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 struct Routing {
     ready: bool,
     /// Minted on every subscription read and bumped on a content-process
-    /// crash; a ready, teardown or acknowledgement from an older listener is
-    /// ignored.
+    /// crash; minting supersedes the previous listener atomically, disarming
+    /// it and requeueing its in-flight routes, so a ready, teardown or
+    /// acknowledgement from an older listener is ignored.
     epoch: u64,
     queue: VecDeque<i32>,
     /// Ids drained to the page and not yet acknowledged by it.
@@ -84,9 +85,12 @@ impl Routing {
 
     /// Mint a fresh epoch for a new listener subscription; every read is a
     /// new epoch so a newer subscription supersedes an older listener's
-    /// ready, teardown and acknowledgement.
+    /// ready, teardown and acknowledgement. Minting supersedes the previous
+    /// listener atomically: it disarms it and requeues its in-flight routes
+    /// in order, whether or not the old listener's teardown has arrived.
     fn mint_epoch(&mut self) -> u64 {
         self.epoch = self.epoch.wrapping_add(1);
+        self.gone();
         self.epoch
     }
 
@@ -94,8 +98,9 @@ impl Routing {
     /// route worker should be woken for a queued click. A stale epoch from an
     /// older listener is ignored; a teardown at the current epoch stops
     /// delivery and requeues in-flight routes without bumping the epoch (the
-    /// next subscription's read mints its own, and a same-epoch stale ack is
-    /// harmless because `gone` moved the id out of `inflight`).
+    /// next subscription's read mints its own and supersedes the listener
+    /// atomically, and a same-epoch stale ack is harmless because `gone`
+    /// moved the id out of `inflight`).
     fn set_listening(&mut self, listening: bool, epoch: u64) -> bool {
         if epoch != self.epoch {
             return false;
@@ -330,7 +335,9 @@ fn activated(center: &NSUserNotificationCenter, notification: &NSUserNotificatio
 
 /// Mint a fresh epoch for one subscription: each subscription reads its own,
 /// so a newer subscription supersedes an older listener's ready, teardown and
-/// acknowledgement, and a stale page's epoch is rejected.
+/// acknowledgement, and a stale page's epoch is rejected. Minting supersedes
+/// the previous listener atomically: it disarms the listener and requeues its
+/// in-flight routes.
 pub(crate) fn epoch() -> u64 {
     STATE.lock().unwrap_or_else(PoisonError::into_inner).mint_epoch()
 }
@@ -697,11 +704,41 @@ mod tests {
         assert_eq!(routing.drain_ready(), vec![4], "the requeued route is delivered again");
     }
 
+    /// **Minting a new epoch atomically supersedes the armed listener**:
+    /// disarms it and moves its in-flight routes back to the head of the
+    /// queue, so the old listener's late teardown changes nothing and the new
+    /// listener drains them; minting an idle routing is harmless.
+    #[test]
+    fn a_new_subscription_disarms_the_armed_listener_and_requeues_its_inflight_clicks() {
+        let mut routing = Routing::new();
+        routing.activate(8);
+        let first = routing.mint_epoch();
+        assert!(routing.set_listening(true, first));
+        assert_eq!(routing.drain_ready(), vec![8], "the first listener drains the click");
+        let second = routing.mint_epoch();
+        assert_eq!(second, first + 1, "the resubscription mints the next epoch");
+        assert!(!routing.ready, "the new subscription disarmed the old listener");
+        assert!(!routing.is_inflight(8), "its in-flight route returned to the queue");
+        assert_eq!(routing.queue.front(), Some(&8), "at the head, awaiting the new listener");
+        assert!(!routing.set_listening(false, first), "the stale teardown is ignored");
+        assert!(!routing.ready, "and the listener stays disarmed");
+        assert_eq!(routing.queue.front(), Some(&8), "while the route stays queued");
+        assert!(routing.set_listening(true, second), "the new listener wakes for it");
+        assert_eq!(routing.drain_ready(), vec![8], "and drains the requeued click");
+
+        let mut idle = Routing::new();
+        idle.activate(3);
+        idle.mint_epoch();
+        assert!(!idle.ready, "minting an idle routing leaves it disarmed");
+        assert!(idle.drain_ready().is_empty(), "and nothing drains");
+        assert_eq!(idle.queue.front(), Some(&3), "while the queued click waits");
+    }
+
     /// **A resubscription mints its own epoch without a teardown bumping
-    /// it**, so a teardown that lands after the new subscription's read
-    /// cannot strand its ready; the superseded listener's late
-    /// acknowledgement is ignored and the new epoch's consumes the target
-    /// once.
+    /// it**, so neither a teardown before the second read nor a late teardown
+    /// from listener 1 after listener 2 is armed can strand its ready; the
+    /// superseded listener's teardown and acknowledgement are ignored and the
+    /// new epoch's consumes the target once.
     #[test]
     fn a_resubscription_mints_a_fresh_epoch_and_the_old_epoch_ack_is_ignored() {
         *STATE.lock().expect("the routing state") = Routing::new();
@@ -726,6 +763,16 @@ mod tests {
         {
             let mut held = STATE.lock().expect("the routing state");
             assert_eq!(held.drain_ready(), vec![8], "listener 2 drains the same id");
+        }
+        {
+            let mut held = STATE.lock().expect("the routing state");
+            assert!(!held.set_listening(false, first), "listener 1's late teardown is stale");
+        }
+        assert!(listening_for_test(), "listener 2 stays armed after the late teardown");
+        {
+            let held = STATE.lock().expect("the routing state");
+            assert!(held.is_inflight(8), "listener 2's route stays in flight");
+            assert!(held.queue.is_empty(), "and the late teardown requeues nothing");
         }
         let mut taken = 0_u8;
         assert!(
