@@ -1672,7 +1672,7 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the re-raise duty and the condition direct ask on the standing goal",
         ),
         (
-            "or re-raise a genuine decision for the user with `tasks__raise` (and when its \
+            "or re-raise a user wait (an ask or a look) with `tasks__raise` (and when its \
              deadline default has run or an acknowledgement was forgotten, put it to the \
              user directly with `AskUserQuestion` and record the answer on the row)",
             "the sweep's decision door re-raises through the row",

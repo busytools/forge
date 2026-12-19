@@ -13527,7 +13527,7 @@ mod orchestrator_charter_tests {
             ),
             ("park a wait the user deferred (`parked: true`)", "the park door"),
             (
-                "or re-raise a genuine decision for the user with `tasks__raise` (and when its \
+                "or re-raise a user wait (an ask or a look) with `tasks__raise` (and when its \
                  deadline default has run or an acknowledgement was forgotten, put it to the \
                  user directly with `AskUserQuestion` and record the answer on the row)",
                 "the decision door",
