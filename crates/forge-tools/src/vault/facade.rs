@@ -28626,6 +28626,7 @@ mod tests {
             fills_before_r2,
             "nothing is typed for R2 before the fresh card is approved",
         );
+        assert_eq!(fresh.tool, VaultTool::Fill);
         approve(&workspace, &caller, fresh.id);
         r2.await.expect("R2 finishes").expect("the fresh approval runs");
         let fills = workspace.fills.lock();
