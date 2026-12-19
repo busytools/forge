@@ -892,11 +892,14 @@ and folder lists. The whole cache is cleared when the vault locks - by
 command, idle timeout, failed refresh or key rotation - when a `[vault]`
 reload rebuilds the session, and when forge restarts. Any session release
 clears that seat's entries (despawn, close, cascade, a failed transition that
-releases the slot, or a failed spawn before the seat connects). A cascade
+releases the slot, or a spawn or heal attempt that fails with
+`ConnectionFailed` before the seat connects). A cascade
 close - closing a project's orchestrator - clears the orchestrator seat's
 approvals and the approvals of every thread-row seat in that project, live or
-stranded (a thread row with no live session). A crash-and-heal or
-`/new`/`/resume` keeps them until lock or despawn. A cached read whose approval becomes invalid while
+stranded (a thread row with no live session). `/new` and `/resume` keep them,
+and a connected occupant's crash exit keeps them while it heals; a heal attempt
+that fails before connecting clears them. A cached read whose approval becomes
+invalid while
 it is running - the vault locks, the seat is cleared, or a write clears the
 item or search - aborts without typing, writing or returning decrypted
 content, audited `cached` with a `failed:` result.

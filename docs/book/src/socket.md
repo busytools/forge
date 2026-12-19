@@ -295,11 +295,13 @@ re-approves). Writes are never cached and
 clear the entries they could affect just before their server send. The cache
 clears on any vault lock, a `[vault]` reload that rebuilds the session, a
 process restart, and any session release (a despawn, a close, a cascade, a
-failed transition that releases the slot, or a failed spawn before the seat
-connects); a crash-and-heal or `/new`/`/resume`
-keeps a seat's approvals until lock or despawn. A fill's origin check refuses
-a mismatch: an unlocked session refuses an origin that differs from the
-item's URI before any card exists, while a locked session defers the check
+failed transition that releases the slot, or a spawn or heal attempt that
+fails with `ConnectionFailed` before the seat connects). `/new` and `/resume`
+keep a seat's approvals, and a connected occupant's crash exit keeps them while
+it heals; a heal attempt that fails before connecting clears them. A fill's
+origin check refuses a mismatch: an unlocked session refuses an origin that
+differs from the item's URI before any card exists, while a locked session
+defers the check
 until unlock and runs it before typing (the approved card was already spent,
 and a mismatch types nothing, leaves the session unlocked and draws no retry
 card); an item with no URI is refused with `the item has no URI, so
