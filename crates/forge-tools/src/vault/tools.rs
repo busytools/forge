@@ -52,7 +52,7 @@ impl VaultTools {
                  read collections. Passwords, notes, TOTP seeds, card numbers and CVVs are \
                  never returned by a search: the seed is never returned; `detail` parses it \
                  only for the non-secret otpauth parameters. Pass `detail: true` to add the \
-                 vault__get metadata object (type, folder_id, collection_ids, favorite, \
+                 vault__get metadata keys (type, folder_id, collection_ids, favorite, \
                  revision_date, deleted_date, attachments, card_brand, totp, factor, \
                  custom_fields; never a secret value) to each hit; default false returns the \
                  seven-key rows above. A repeat search with the same normalized query \
@@ -402,7 +402,7 @@ impl VaultTools {
                 "properties": {
                     "query": { "type": "string", "description": "Text to match against item name, username or URI." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum rows to return; defaults to 20." },
-                    "detail": { "type": "boolean", "description": "When true, each hit also carries the vault__get metadata object (type, folder_id, collection_ids, favorite, revision_date, deleted_date, attachments, card_brand, totp, factor, custom_fields; never a secret value). Default false keeps the seven-key rows." }
+                    "detail": { "type": "boolean", "description": "When true, each hit also carries the vault__get metadata keys (type, folder_id, collection_ids, favorite, revision_date, deleted_date, attachments, card_brand, totp, factor, custom_fields; never a secret value). Default false keeps the seven-key rows." }
                 },
                 "required": ["query"],
                 "additionalProperties": false,
@@ -2152,6 +2152,11 @@ mod tests {
             "{search}",
         );
         assert!(search.contains("Pass `detail: true`"), "{search}");
+        assert!(
+            search.contains("to add the vault__get metadata keys (type, folder_id"),
+            "{search}",
+        );
+        assert!(!search.contains("metadata object"), "{search}");
         assert!(search.contains("never a secret value"), "{search}");
         assert!(
             search.contains(
@@ -2264,6 +2269,14 @@ mod tests {
             .expect("the search spec is advertised");
         assert_eq!(search.schema["properties"]["detail"]["type"], json!("boolean"));
         assert!(search.schema["properties"].get("detail").is_some());
+        let detail_description = search.schema["properties"]["detail"]["description"]
+            .as_str()
+            .expect("the detail property carries its description");
+        assert!(
+            detail_description.contains("carries the vault__get metadata keys"),
+            "{detail_description}",
+        );
+        assert!(!detail_description.contains("metadata object"), "{detail_description}");
         for sentence in [
             "Returns metadata only: {items: [",
             "the seed is never returned",
