@@ -164,6 +164,26 @@ describe('the web file picker', () => {
     await expect(second.answer).resolves.toEqual([]);
     expect(second.overlay.isConnected).toBe(false);
 
+    // A key the prompt claims must not reach the page behind it: a document
+    // bubble listener behind the prompt never hears the Escape.
+    const behind = vi.fn();
+    document.addEventListener('keydown', behind);
+    try {
+      const isolated = opened();
+      const dialog = document.activeElement;
+      if (!(dialog instanceof HTMLElement)) throw new Error('the dialog took no focus');
+      dialog.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      await expect(isolated.answer).resolves.toEqual([]);
+      expect(
+        behind,
+        'the modal Escape leaked to a listener behind the prompt',
+      ).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', behind);
+    }
+
     // The file input's own cancel event (a dismissed native picker) answers
     // empty too.
     const third = opened();

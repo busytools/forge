@@ -1783,6 +1783,11 @@
     },
   });
 
+  /** Whether a modal dialog owns the keyboard right now. */
+  function modalOpen(): boolean {
+    return document.querySelector('[aria-modal="true"]') !== null;
+  }
+
   /**
    * The Escape a live take consumes and the panel's own: registered on the
    * window rather than on the field, so it arrives wherever the focus is -
@@ -1796,6 +1801,9 @@
     if (!dictation && !running) return;
     const onDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return;
+      // **An open modal owns Escape**: the dialog closes and a live take or
+      // panel behind it stays, the rule the takeover bar already keeps.
+      if (modalOpen()) return;
       // A live take consumes Esc: the surfaces under it never see the key, so
       // one press is one command and the list a field would close stays where
       // it is. A take still OPENING counts, for the same reason a reader
@@ -1832,6 +1840,9 @@
     const onTurn = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.repeat || event.isComposing) return;
       if (event.key !== 'Escape') return;
+      // **An open modal owns Escape**: the running turn is not stopped behind a
+      // dialog that is taking the key.
+      if (modalOpen()) return;
       if (composer.take !== null || dictate.opening || dictate.panel) return;
       if (ask !== null || list !== null) return;
       if (!running) return;
