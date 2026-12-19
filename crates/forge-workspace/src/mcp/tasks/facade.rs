@@ -4597,6 +4597,22 @@ mod prod_facade_tests {
             ),
             "17 raw ids exceed the cap before any id resolves",
         );
+        assert_eq!(
+            facade.wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                &ghosts,
+                None,
+                row.version.saturating_add(1),
+            ),
+            Err(
+                TasksError::Refused(MoveError::TooManyBlockers { count: 17, max: 16 }.to_string(),)
+            ),
+            "the raw cap refuses before the engine checks the target's version",
+        );
 
         let blockers: Vec<TaskId> = (0..16).map(|n| TaskId::from(format!("b-{n:02}"))).collect();
         for blocker in &blockers {
