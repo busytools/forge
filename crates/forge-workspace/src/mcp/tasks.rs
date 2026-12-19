@@ -2074,8 +2074,8 @@ impl Tool for Raise {
     fn description(&self) -> &'static str {
         "Orchestrator-only. Re-raise a row waiting on the user - an ask or a look - so it \
          comes back in front of them. Stamps a fresh raise time on the wait: the person's \
-         board notification fires again and the row comes back to the front of their \
-         board, while the wait keeps its own start and age. The re-surface duty at every \
+         board notification fires again, while the wait keeps its own start and age. The \
+         re-surface duty at every \
          sweep - at session start, on a drive nudge, and on demand - is this verb on each \
          unparked, unsnoozed user wait, never a report line alone. When a user wait is \
          overdue (its deadline default ran, or an acknowledgement was forgotten), put the \
