@@ -250,6 +250,19 @@ describe('the drawer doors', () => {
     expect(rule, 'the clipped owner has no ellipsis').toContain('text-overflow: ellipsis');
     expect(rule, 'the owner does not yield its width to the label').toMatch(/flex:\s*0 1 auto/);
   });
+
+  /**
+   * **The owner clears AA on the hover ground too.** The door steps from
+   * `--s2` to `--s3` on hover, where `--dim` measures 4.15:1; the owner lifts
+   * to `--muted` (5.53:1) while the rest state keeps the drawing's `--dim`.
+   */
+  it('lifts a door owner to the muted tone on hover', () => {
+    const rules = rulesFor('.dr-kid:hover .who');
+    expect(rules.length, '.dr-kid:hover .who draws no rule').toBeGreaterThan(0);
+    expect(rules.join(' '), 'the hover owner stays on the dim tone').toMatch(
+      /color:\s*var\(--muted\)/,
+    );
+  });
 });
 
 describe('the typefaces', () => {
