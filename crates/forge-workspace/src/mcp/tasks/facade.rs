@@ -745,6 +745,7 @@ impl TasksFacade for ProdTasksFacade {
                 marks: crate::board::Marks::default(),
                 rollup: None,
                 parent_subject: None,
+                blocks: Vec::new(),
                 history: Vec::new(),
                 history_total: 0,
             }),

@@ -983,6 +983,10 @@ fn board_row_to_json(row: &crate::board::BoardRow) -> serde_json::Value {
     if let Some(parent_subject) = &row.parent_subject {
         map.insert("parent_subject".to_owned(), serde_json::json!(parent_subject));
     }
+    map.insert(
+        "blocks".to_owned(),
+        serde_json::json!(row.blocks.iter().map(TaskId::as_str).collect::<Vec<_>>()),
+    );
     serde_json::Value::Object(map)
 }
 
@@ -1018,6 +1022,12 @@ fn board_row_compact(row: &crate::board::BoardRow) -> serde_json::Value {
     }
     if let Some(evidence) = &task.evidence {
         map.insert("evidence".to_owned(), serde_json::json!(evidence_state(evidence)));
+    }
+    if !row.blocks.is_empty() {
+        map.insert(
+            "blocks".to_owned(),
+            serde_json::json!(row.blocks.iter().map(TaskId::as_str).collect::<Vec<_>>()),
+        );
     }
     serde_json::Value::Object(map)
 }
@@ -4288,6 +4298,7 @@ mod tests {
             },
             rollup: None,
             parent_subject: None,
+            blocks: Vec::new(),
             history: Vec::new(),
             history_total: 0,
         }
@@ -4715,6 +4726,52 @@ mod tests {
             json["evidence"]["orchestrator_verified"],
             serde_json::Value::Null,
             "a blank stored quote reads as no quote",
+        );
+    }
+
+    /// `tasks__get` and `detail: true` always carry `blocks` as an array; a
+    /// compact list row carries it only when the row blocks something.
+    #[tokio::test]
+    async fn a_get_echoes_blocks_and_a_compact_list_omits_an_empty_one() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let mut blocking = board_row(sample_task());
+        blocking.blocks = vec![TaskId::from("t-2"), TaskId::from("t-3")];
+        let idle = board_row(Task { id: TaskId::from("t-2"), ..sample_task() });
+        facade.rows.lock().extend([blocking, idle]);
+
+        let out = Get { facade: facade.clone(), slot: orchestrator_slot() }
+            .call(input(serde_json::json!({ "id": "t-1" })))
+            .await;
+        assert!(!out.is_error, "get succeeds: {out:?}");
+        let json: serde_json::Value = serde_json::from_str(text_of(&out)).expect("the row is json");
+        assert_eq!(
+            json["blocks"],
+            serde_json::json!(["t-2", "t-3"]),
+            "tasks__get echoes the ids of the rows waiting on it",
+        );
+
+        let out =
+            List { facade: facade.clone(), slot: orchestrator_slot() }.call(input(serde_json::json!({}))).await;
+        let json = listed_json(&out);
+        assert_eq!(
+            json[0]["blocks"],
+            serde_json::json!(["t-2", "t-3"]),
+            "a compact row that blocks rows carries the ids",
+        );
+        assert!(
+            json[1].get("blocks").is_none(),
+            "a compact row that blocks nobody omits the key: {}",
+            json[1],
+        );
+
+        let out = List { facade, slot: orchestrator_slot() }
+            .call(input(serde_json::json!({ "detail": true })))
+            .await;
+        let json = listed_json(&out);
+        assert_eq!(
+            json[1]["blocks"],
+            serde_json::json!([]),
+            "detail: true carries blocks always, empty included",
         );
     }
 

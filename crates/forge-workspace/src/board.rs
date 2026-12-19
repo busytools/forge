@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::time::SystemTime;
 
-use forge_primitives::tasks::{LinkKind, Task, TaskId, TaskKind, TaskStatus, TaskTransition};
+use forge_primitives::tasks::{
+    LinkKind, Task, TaskId, TaskKind, TaskStatus, TaskTransition, WaitingKind,
+};
 
 use crate::SessionSlot;
 use crate::workspace::Workspace;
@@ -97,6 +99,11 @@ pub struct BoardRow {
     pub rollup: Option<(usize, usize)>,
     /// A child's parent subject.
     pub parent_subject: Option<String>,
+    /// The ids of the live rows waiting on this row, directly (a waiting
+    /// dependency row whose blocker set contains this id), sorted. Derived
+    /// on read; closed and archived rows carry none.
+    #[serde(default)]
+    pub blocks: Vec<TaskId>,
     /// The row's own transitions, in time order - the newest
     /// [`HISTORY_CAP`] of them, which is what the detail drawer draws when
     /// it opens. The tail beyond the cap is stated by `history_total` rather
@@ -309,6 +316,7 @@ pub fn detail_row(
         owner_live,
         rollup: None,
         parent_subject: None,
+        blocks: Vec::new(),
         history: capped_history(&mine),
         history_total: mine.len(),
         task,
@@ -378,6 +386,26 @@ impl Workspace {
                 children_by_parent.entry(parent).or_default().push(task);
             }
         }
+        let mut blocks_by_blocker: HashMap<&TaskId, Vec<TaskId>> = HashMap::new();
+        for task in &tasks {
+            if task.status != TaskStatus::Waiting {
+                continue;
+            }
+            let Some(wait) = task.waiting_on.as_ref() else { continue };
+            if wait.kind != Some(WaitingKind::Dependency) {
+                continue;
+            }
+            for blocker in &wait.on {
+                if *blocker == task.id {
+                    continue;
+                }
+                blocks_by_blocker.entry(blocker).or_default().push(task.id.clone());
+            }
+        }
+        for waiters in blocks_by_blocker.values_mut() {
+            waiters.sort();
+            waiters.dedup();
+        }
         // Liveness is read once per owner, not once per row: the lookup
         // resolves the project and the thread registry, so asking per row
         // made a sweep O(rows x projects) under the same locks.
@@ -443,6 +471,11 @@ impl Workspace {
                         .parent
                         .as_ref()
                         .and_then(|id| subjects_by_id.get(id).map(|subject| (*subject).to_owned())),
+                    blocks: if task.status.is_terminal() {
+                        Vec::new()
+                    } else {
+                        blocks_by_blocker.get(&task.id).cloned().unwrap_or_default()
+                    },
                     history: capped_history(mine),
                     history_total: mine.len(),
                 }
@@ -1991,5 +2024,113 @@ provider = "anthropic"
         // The clearing control is `a_stalled_queue_is_a_miss_on_the_fleet`: a
         // board that WAS read still names the same thread, so this guard means
         // "unknown", not "never a miss".
+    }
+
+    fn dependency_wait(on: &[&str], parked: bool) -> Waiting {
+        Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            question: None,
+            on: on.iter().map(|id| TaskId::from(*id)).collect(),
+            verification: false,
+            parked,
+            replan: false,
+            since: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+        }
+    }
+
+    #[test]
+    fn board_rows_derives_direct_blockers_only() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        ws.seed_test_task(task("b-1", TaskStatus::Pending));
+        ws.seed_test_task(task("b-2", TaskStatus::Pending));
+        let mut w2 = task("w-2", TaskStatus::Waiting);
+        w2.waiting_on = Some(dependency_wait(&["b-1"], true));
+        ws.seed_test_task(w2);
+        let mut w1 = task("w-1", TaskStatus::Waiting);
+        w1.waiting_on = Some(dependency_wait(&["b-1"], false));
+        ws.seed_test_task(w1);
+        let mut mid = task("mid", TaskStatus::Waiting);
+        mid.waiting_on = Some(dependency_wait(&["b-1", "b-2"], false));
+        ws.seed_test_task(mid);
+        let mut downstream = task("downstream", TaskStatus::Waiting);
+        downstream.waiting_on = Some(dependency_wait(&["mid"], false));
+        ws.seed_test_task(downstream);
+
+        let rows = ws.board_rows(PROJECT, epoch(10), WINDOW);
+        assert_eq!(
+            row(&rows, "b-1").blocks,
+            vec![TaskId::from("mid"), TaskId::from("w-1"), TaskId::from("w-2")],
+            "direct waiters, sorted, parked included",
+        );
+        assert_eq!(
+            row(&rows, "b-2").blocks,
+            vec![TaskId::from("mid")],
+            "one blocker of a set blocks the waiter as directly as the other",
+        );
+        assert_eq!(
+            row(&rows, "mid").blocks,
+            vec![TaskId::from("downstream")],
+            "the waiter's own waiters are its blocks",
+        );
+        assert!(
+            row(&rows, "downstream").blocks.is_empty(),
+            "a row nobody waits on blocks nobody",
+        );
+        assert!(
+            !row(&rows, "b-1").blocks.contains(&TaskId::from("downstream")),
+            "no transitive expansion: downstream waits on mid, not on b-1",
+        );
+    }
+
+    #[test]
+    fn detail_row_carries_empty_blocks() {
+        let mut held = task("t-1", TaskStatus::Waiting);
+        held.waiting_on = Some(dependency_wait(&["t-2"], false));
+        let row = detail_row(held, &[], epoch(10), true);
+        assert!(row.blocks.is_empty(), "a detail row derives no blocks");
+        let json = serde_json::to_value(&row).expect("serialize");
+        assert_eq!(json["blocks"], serde_json::json!([]), "and serializes an empty array");
+    }
+
+    #[test]
+    fn a_waiter_is_not_its_own_blocker() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let mut self_waiter = task("t-self", TaskStatus::Waiting);
+        self_waiter.waiting_on = Some(dependency_wait(&["t-self"], false));
+        ws.seed_test_task(self_waiter);
+        let mut other = task("t-other", TaskStatus::Waiting);
+        other.waiting_on = Some(dependency_wait(&["t-self"], false));
+        ws.seed_test_task(other);
+
+        let rows = ws.board_rows(PROJECT, epoch(10), WINDOW);
+        assert_eq!(
+            row(&rows, "t-self").blocks,
+            vec![TaskId::from("t-other")],
+            "the row is nobody's own blocker",
+        );
+    }
+
+    #[test]
+    fn a_terminal_row_carries_no_blocks_even_on_a_legacy_edge() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        ws.seed_test_task(task("done", TaskStatus::Completed));
+        let mut waiter = task("w-legacy", TaskStatus::Waiting);
+        waiter.waiting_on = Some(dependency_wait(&["done"], false));
+        ws.seed_test_task(waiter);
+
+        let rows = ws.board_rows(PROJECT, epoch(10), WINDOW);
+        assert!(
+            row(&rows, "done").blocks.is_empty(),
+            "a closed row carries no blocks even when a legacy edge points at it",
+        );
+        assert_eq!(row(&rows, "w-legacy").blocks, Vec::new(), "and the waiter blocks nobody");
     }
 }
