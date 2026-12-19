@@ -2482,29 +2482,159 @@ fn add_slide_parses_presentation_by_namespace() {
     assert!(!add_slide.contains("lxml"), "forge-pptx/scripts/add_slide.py adds an lxml dependency");
 }
 
+/// **`thumbnail.py` reads presentation.xml by namespace instead of
+/// matching literal `p:` and `r:` lookups.** A deck binding
+/// presentationml as the default namespace, or under another prefix, is
+/// valid; the script parses through `defusedxml.ElementTree` with
+/// Clark-notation names and builds no prefix resolver.
 #[test]
-fn add_slide_script_compiles_under_python3() {
+fn thumbnail_parses_presentation_by_namespace() {
+    let thumbnail =
+        skill_file("forge-pptx", "scripts/thumbnail.py").expect("forge-pptx ships thumbnail.py");
+    for needle in [
+        r#"PRESENTATION_NS = "http://schemas.openxmlformats.org/presentationml/2006/main""#,
+        r#"RELATIONSHIP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships""#,
+        "PRESENTATION_NS",
+        "RELATIONSHIP_NS",
+        "RELATIONSHIP_ID_ATTR",
+        r#"RELATIONSHIP_ID_ATTR = f"{{{RELATIONSHIP_NS}}}id""#,
+        "from defusedxml import ElementTree",
+        "from defusedxml.common import DefusedXmlException",
+        "def _parse_presentation(xml: str):",
+        "return ElementTree.fromstring(xml)",
+        "def _sld_id_lst(root):",
+        r#"return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")"#,
+        "def _listed_slide_rids(root) -> list[str] | None:",
+        "if sld_id_lst is None:\n        return None",
+        r#"sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId")"#,
+        "if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))",
+        "listed = _listed_slide_rids(_parse_presentation(pres_content))",
+        "def _slide_parts_on_disk(present: set[str]) -> list[str]:",
+        r#"posixpath.dirname(name) == "ppt/slides""#,
+        r#"posixpath.basename(name).startswith("slide")"#,
+        r#"and name.endswith(".xml")"#,
+        "if posixpath.dirname(name) == \"ppt/slides\"\n        and posixpath.basename(name).startswith(\"slide\")\n        and name.endswith(\".xml\")",
+        "on_disk = _slide_parts_on_disk(present)",
+        "for rid in listed or []:",
+    ] {
+        assert!(thumbnail.contains(needle), "forge-pptx/scripts/thumbnail.py drops '{needle}'");
+    }
+    for raw in ["p:sldId", "r:id", "pres_dom", "_presentation_prefixes", "_qualify", "lxml"] {
+        assert!(
+            !thumbnail.contains(raw),
+            "forge-pptx/scripts/thumbnail.py matches the raw literal '{raw}'"
+        );
+    }
+}
+
+/// **`thumbnail.py` refuses a slide list it cannot read or match.** A
+/// deck with slides on disk must not thumbnail as empty: a malformed
+/// presentation.xml, a list-less or empty sldIdLst, or a listed slide
+/// set matching no on-disk slide raises RefusedToThumbnail with the same
+/// class of message as clean.py and add_slide.py.
+#[test]
+fn thumbnail_refuses_slide_lists_it_cannot_match() {
+    let thumbnail =
+        skill_file("forge-pptx", "scripts/thumbnail.py").expect("forge-pptx ships thumbnail.py");
+    for needle in [
+        "class RefusedToThumbnail(Exception):",
+        "except (ElementTree.ParseError, DefusedXmlException, ValueError) as e:",
+        r#"f"presentation.xml is unreadable ({e}); refusing to build thumbnails - ""#,
+        r#""this is a parse failure, not an empty deck""#,
+        "if on_disk and not listed:",
+        r#""presentation.xml has no readable sldIdLst, so the ""#,
+        r#"f"{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing ""#,
+        r#""to build thumbnails - this is a parse failure, not an empty deck.""#,
+        "if on_disk and listed and not slides:",
+        r#"f"sldIdLst lists {len(listed)} slide(s) and none of the ""#,
+        r#"f"{len(on_disk)} slide(s) on disk match any of them. Refusing to ""#,
+        r#""build thumbnails - this is a parse failure, not an empty deck.""#,
+    ] {
+        assert!(thumbnail.contains(needle), "forge-pptx/scripts/thumbnail.py drops '{needle}'");
+    }
+    assert_eq!(
+        thumbnail.matches("raise RefusedToThumbnail(").count(),
+        3,
+        "malformed, list-less, and zero-match slides each refuse through RefusedToThumbnail"
+    );
+    let parse_root = thumbnail
+        .find("listed = _listed_slide_rids(_parse_presentation(pres_content))")
+        .expect("thumbnail parses presentation.xml through its namespace helpers");
+    let guard = thumbnail
+        .find("if on_disk and not listed:")
+        .expect("thumbnail refuses a missing readable slide list when slides exist");
+    let rels_read = thumbnail
+        .find("rels_content = zf.read(\"ppt/_rels/presentation.xml.rels\")")
+        .expect("thumbnail reads the presentation relationship part");
+    let slide_loop = thumbnail
+        .find("for rid in listed or []:")
+        .expect("thumbnail resolves listed slides from the relationship map");
+    let zero_match = thumbnail
+        .find("if on_disk and listed and not slides:")
+        .expect("thumbnail refuses a listed slide set matching no on-disk slide");
+    assert!(parse_root < guard, "thumbnail parses the slide list before refusing it");
+    assert!(
+        parse_root < rels_read,
+        "thumbnail parses presentation.xml before reading the relationship part"
+    );
+    assert!(
+        guard < rels_read,
+        "thumbnail runs the list-less guard before reading the relationship part"
+    );
+    assert!(
+        guard < slide_loop,
+        "thumbnail refuses a missing readable slide list before resolving slides"
+    );
+    assert!(
+        slide_loop < zero_match,
+        "thumbnail resolves listed slides before refusing an empty match"
+    );
+}
+
+#[test]
+fn thumbnail_script_compiles_under_python3() {
+    let thumbnail =
+        skill_file("forge-pptx", "scripts/thumbnail.py").expect("forge-pptx ships thumbnail.py");
+    if let Err(reason) = python3_compiles("thumbnail.py", thumbnail) {
+        panic!("{reason}");
+    }
+}
+
+/// Compile a shipped Python script with the host `python3` (syntax only).
+fn python3_compiles(script_name: &str, source: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let add_slide =
-        skill_file("forge-pptx", "scripts/add_slide.py").expect("forge-pptx ships add_slide.py");
     let mut child = Command::new("python3")
-        .args(["-c", "import sys; compile(sys.stdin.read(), 'add_slide.py', 'exec')"])
+        .args(["-c", "import sys; compile(sys.stdin.read(), sys.argv[1], 'exec')", script_name])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("python3 is available to syntax-check shipped scripts");
+        .map_err(|e| format!("python3 is available to syntax-check shipped scripts: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(add_slide.as_bytes()).expect("add_slide.py feeds python3");
+        stdin
+            .write_all(source.as_bytes())
+            .map_err(|e| format!("{script_name} feeds python3: {e}"))?;
     }
-    let output = child.wait_with_output().expect("python3 exits");
-    assert!(
-        output.status.success(),
-        "forge-pptx/scripts/add_slide.py does not compile: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = child.wait_with_output().map_err(|e| format!("python3 exits: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "forge-pptx/scripts/{script_name} does not compile: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+#[test]
+fn add_slide_script_compiles_under_python3() {
+    let add_slide =
+        skill_file("forge-pptx", "scripts/add_slide.py").expect("forge-pptx ships add_slide.py");
+    if let Err(reason) = python3_compiles("add_slide.py", add_slide) {
+        panic!("{reason}");
+    }
 }
 
 /// **The D3 cross-links name the motion, UI-quality and research neighbours

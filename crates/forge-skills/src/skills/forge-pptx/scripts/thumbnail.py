@@ -25,6 +25,7 @@ from pathlib import Path
 
 import defusedxml.minidom
 from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 from office.helpers import SLIDE_REL_TYPE, opc_target
 from office.soffice import run_soffice
 from PIL import Image, ImageDraw, ImageFont
@@ -39,6 +40,9 @@ GRID_PADDING = 20
 BORDER_WIDTH = 2
 FONT_SIZE_RATIO = 0.10
 LABEL_PADDING_RATIO = 0.4
+PRESENTATION_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+RELATIONSHIP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+RELATIONSHIP_ID_ATTR = f"{{{RELATIONSHIP_NS}}}id"
 
 
 def main():
@@ -106,8 +110,58 @@ def _is_hidden(zf: zipfile.ZipFile, part: str) -> bool:
     return False
 
 
+class RefusedToThumbnail(Exception):
+    """presentation.xml or its slide list cannot be read well enough to thumbnail."""
+
+
+def _parse_presentation(xml: str):
+    try:
+        return ElementTree.fromstring(xml)
+    except (ElementTree.ParseError, DefusedXmlException, ValueError) as e:
+        raise RefusedToThumbnail(
+            f"presentation.xml is unreadable ({e}); refusing to build thumbnails - "
+            "this is a parse failure, not an empty deck"
+        ) from e
+
+
+def _sld_id_lst(root):
+    return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")
+
+
+def _listed_slide_rids(root) -> list[str] | None:
+    sld_id_lst = _sld_id_lst(root)
+    if sld_id_lst is None:
+        return None
+    return [
+        rid
+        for sld_id in sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId")
+        if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))
+    ]
+
+
+def _slide_parts_on_disk(present: set[str]) -> list[str]:
+    return sorted(
+        name
+        for name in present
+        if posixpath.dirname(name) == "ppt/slides"
+        and posixpath.basename(name).startswith("slide")
+        and name.endswith(".xml")
+    )
+
+
 def get_slide_info(pptx_path: Path) -> list[dict]:
     with zipfile.ZipFile(pptx_path, "r") as zf:
+        present = set(zf.namelist())
+        on_disk = _slide_parts_on_disk(present)
+        pres_content = zf.read("ppt/presentation.xml").decode("utf-8")
+        listed = _listed_slide_rids(_parse_presentation(pres_content))
+        if on_disk and not listed:
+            raise RefusedToThumbnail(
+                "presentation.xml has no readable sldIdLst, so the "
+                f"{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing "
+                "to build thumbnails - this is a parse failure, not an empty deck."
+            )
+
         rels_content = zf.read("ppt/_rels/presentation.xml.rels").decode("utf-8")
         rels_dom = defusedxml.minidom.parseString(rels_content)
 
@@ -123,18 +177,20 @@ def get_slide_info(pptx_path: Path) -> list[dict]:
             if part is not None:
                 rid_to_part[rel.getAttribute("Id")] = part
 
-        pres_content = zf.read("ppt/presentation.xml").decode("utf-8")
-        pres_dom = defusedxml.minidom.parseString(pres_content)
-
-        present = set(zf.namelist())
-
         slides = []
-        for sld_id in pres_dom.getElementsByTagName("p:sldId"):
-            part = rid_to_part.get(sld_id.getAttribute("r:id"))
+        for rid in listed or []:
+            part = rid_to_part.get(rid)
             if part is not None and part in present:
                 slides.append(
                     {"name": posixpath.basename(part), "hidden": _is_hidden(zf, part)}
                 )
+
+        if on_disk and listed and not slides:
+            raise RefusedToThumbnail(
+                f"sldIdLst lists {len(listed)} slide(s) and none of the "
+                f"{len(on_disk)} slide(s) on disk match any of them. Refusing to "
+                "build thumbnails - this is a parse failure, not an empty deck."
+            )
 
         return slides
 
