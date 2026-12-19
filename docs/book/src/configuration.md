@@ -1110,23 +1110,27 @@ key, and the chase has no switch: the sweep runs every 30 seconds,
 always. What it asks, and on what clock, is a constant in the code:
 
 - **The no-movement window is 4 hours.** A row with no update for that
-  long draws the `no movement` mark; a ready row with no owner, and a
-  dependency or resource wait, ask the orchestrator every 30 minutes once they
-  pass it. The estimate is what arms the chase for a row that has one;
+  long draws the `no movement` mark; a ready row with no owner and a
+  resource wait ask the orchestrator every 30 minutes once they pass it,
+  and a dependency wait is chased per blocker as below. The estimate is
+  what arms the chase for a row that has one;
   this is the fallback for rows that have none. **A wait parked by design
   carries neither mark and draws no stall ask**; un-parking restores both
   from its age again. **A dependency wait's `on` is a blocker set**: a row
   waits until the last blocker in it ends or is removed - ending or
   deleting one blocker of several shrinks the set and keeps the wait, and
-  the last one releases the row. **A dependency wait whose chain through
-  any blocker ends on a wait on the user asks nobody for that blocker,
-  however many links deep**: the blocker is a question only the person can
-  answer, so neither the dependency ask nor the drive names the dependency
-  row for it; the user wait it ends on is the drive's to name on its own
-  account, unless the orchestrator parked it. The chase asks each
-  chaseable blocker's owner - one rung per open blocker whose own chain
-  ends on neither the user nor the orchestrator - so each blocker of a
-  multi-blocker wait is chased on its own 30-minute clock.
+  the last one releases the row: the wait is cleared and the row returns
+  to pending (not the pick's `release` action). **A dependency wait whose
+  chain through any blocker ends on a wait on the user asks nobody for
+  that blocker, however many links deep**: the blocker is a question only
+  the person can answer, so neither the dependency ask nor the drive names
+  the dependency row for it; the user wait it ends on is the drive's to
+  name on its own account, unless the orchestrator parked it. The chase
+  asks each chaseable blocker's owner - one message per non-terminal
+  blocker whose own chain ends on neither the user nor the orchestrator,
+  falling back to the orchestrator when the blocker has no live owner - so
+  each blocker of a multi-blocker wait is chased on its own 30-minute
+  clock.
 - **An orchestrator wait asks the orchestrator directly, or hands the cut over.** A row waiting on the project
   orchestrator's own answer carries the question; a questionless one is the hand-over
   shape, custody of the cut held to its merge or close, chased to land the cut, or say
