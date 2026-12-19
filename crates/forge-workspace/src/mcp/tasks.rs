@@ -10,7 +10,8 @@
 //! `tasks__delete` / `tasks__claim` / `tasks__wait`) are ANY-CALLER,
 //! scoped to the caller's own project - a thread creating its own
 //! subtasks is the normal case, and any session may move any task in its
-//! project; `tasks__approve` is the orchestrator's own door and is not offered to
+//! project; `tasks__approve`, `tasks__answer`, `tasks__raise` and
+//! `tasks__policy` are the orchestrator's own doors and are not offered to
 //! a thread. Task-list mutations are direct `Workspace` methods (state
 //! writes), not Command-bus dispatches.
 //!
@@ -53,13 +54,14 @@ pub(crate) fn add_tools(
     let wait = Wait { facade: facade.clone(), slot: slot.clone() };
     let builder =
         builder.tool(create).tool(update).tool(list).tool(get).tool(delete).tool(claim).tool(wait);
-    // `tasks__approve` and `tasks__answer` are the orchestrator's doors: only the
-    // orchestrator stands behind the user's recorded look or decision, so a thread
-    // is not offered either verb.
+    // `tasks__approve`, `tasks__answer` and `tasks__raise` are the orchestrator's doors:
+    // only the orchestrator stands behind the user's recorded look or decision, or re-raises
+    // a user wait, so a thread is not offered any of the three verbs.
     if orchestrator {
         builder
             .tool(Approve { facade: facade.clone(), slot: slot.clone() })
             .tool(Answer { facade: facade.clone(), slot: slot.clone() })
+            .tool(Raise { facade: facade.clone(), slot: slot.clone() })
             .tool(Policy { facade, slot })
     } else {
         builder
@@ -934,13 +936,21 @@ fn waiting_json(
     // like one still ahead. The other wait markers - its start (`since`),
     // the chase's own marker (`replan`) and the person's seen stamp
     // (`acknowledged_at`) - stay off the echo: the board draws their effect
-    // as marks, and none is a field a caller writes. The person's `snoozed`
-    // is the one echoed, below: an orchestrator reading the row can tell a
-    // quiet ask from an active one.
+    // as marks, and none is a field a caller writes. The re-raise stamp
+    // (`raised_at`), written through `tasks__raise`, is echoed below, and so
+    // is the person's `snoozed`: an orchestrator reading the row can tell a
+    // re-raised, quiet ask from one never raised or active.
     if let Some(expired_at) = wait.expired_at
         && let Some(object) = waiting.as_object_mut()
     {
         object.insert("expired_at".to_owned(), serde_json::json!(fmt_rfc3339(expired_at)));
+    }
+    // A re-raise reads back on the echo so the orchestrator can see when a
+    // wait was last put in front of the person.
+    if let Some(raised_at) = wait.raised_at
+        && let Some(object) = waiting.as_object_mut()
+    {
+        object.insert("raised_at".to_owned(), serde_json::json!(fmt_rfc3339(raised_at)));
     }
     // **The person's snooze reads its live state.** The echo carries the
     // live state and RFC3339 instants, mirroring the wait's other times:
@@ -1479,7 +1489,12 @@ impl Tool for Wait {
          hand-over wait; `detail` is the why (refused beside a orchestrator wait's `question`, \
          which is the whole ask; a hand-over wait carries it). A \
          teaching's class is what stops the trouble recurring: an ask \
-         whose class a policy note already settles is refused with the note quoted. A `due` \
+         whose class a policy note already settles is refused with the note quoted. An ask whose \
+         answer is a manual step only the person can perform (running a release, restarting \
+         forge) is raised the same way: a `clarification` whose question states the step and \
+         whose answer marks it done, or a `decision` with its options - every ask on the person \
+         is a board row waiting on the user the moment it arises, never only chat or handoff \
+         prose. A `due` \
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
          deadline whose NAMED default runs when it passes; the two arrive together, there is no \
          approve default, and every other wait refuses the pair. A user wait that the \
@@ -1487,7 +1502,11 @@ impl Tool for Wait {
          has not snoozed (`snooze`, their own deferral until it passes) carries its \
          recommendation in one word in `detail` when one exists, and the orchestrator \
          re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
-         demand - until it is answered, withdrawn, parked or snoozed. A look, \
+         demand - with `tasks__raise` on the row until it is answered, withdrawn, parked or \
+         snoozed; when it is overdue (its deadline default ran, or an acknowledgement was \
+         forgotten) the orchestrator puts the question to the user directly with \
+         `AskUserQuestion` and records the answer on the row (`tasks__answer` or \
+         `tasks__approve`). A look, \
          the `verify: user` gate's wait, carries no recommendation. Acknowledge and snooze are the \
          person's own acts on the board, never tools. A look is not this door's: it is the \
          verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
@@ -1499,7 +1518,10 @@ impl Tool for Wait {
          directly, and an ask that is not immediate is raised here - a row waiting on the \
          person is blocked on them, not annotated. A direct ask parks the whole session: \
          crons, peer messages and thread reports queue behind it, so use a direct ask only \
-         when the answer changes what this turn does and nothing else can run; when a \
+         when the answer changes what this turn does and nothing else can run, or when the \
+         wait is overdue (its deadline default ran, or an acknowledgement was forgotten), \
+         where the direct ask is owed and the answer goes on the row with `tasks__answer` or \
+         `tasks__approve`; when a \
          recommendation exists and other work can proceed, raise the decision here, proceed on \
          the recommendation, and report both. Route a decision to the person when they asked for a hold, when something \
          is still genuinely ambiguous after the decision model, peer opinions and the team's \
@@ -2031,6 +2053,81 @@ impl Tool for Answer {
     }
 }
 
+struct Raise {
+    facade: Arc<dyn TasksFacade>,
+    slot: SessionSlot,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RaiseArgs {
+    id: String,
+    version: u64,
+}
+
+#[async_trait::async_trait]
+impl Tool for Raise {
+    fn name(&self) -> &'static str {
+        "tasks__raise"
+    }
+
+    fn description(&self) -> &'static str {
+        "Orchestrator-only. Re-raise a row waiting on the user - an ask or a look - so it \
+         comes back in front of them. Stamps a fresh raise time on the wait: the person's \
+         board notification fires again and the row comes back to the front of their \
+         board, while the wait keeps its own start and age. The re-surface duty at every \
+         sweep - at session start, on a drive nudge, and on demand - is this verb on each \
+         unparked, unsnoozed user wait, never a report line alone. When a user wait is \
+         overdue (its deadline default ran, or an acknowledgement was forgotten), put the \
+         question to the user directly with `AskUserQuestion` (the row's question and its \
+         options; for a look, approve or send back) and record the answer on the row with \
+         `tasks__answer` or `tasks__approve`. A task is named by its full id or any unique \
+         prefix of one. Refused when the row is not waiting on the user, when the wait is \
+         parked or snoozed, when the version you named is stale, or when the caller is not \
+         the orchestrator. Returns the record in waiting."
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "description": "The row waiting on the user, or any unique prefix of its id.",
+                },
+                "version": {
+                    "type": "integer",
+                    "description": "The row's version as you read it. A raise that would land \
+                                    on a row another writer has since changed is refused with \
+                                    the current version.",
+                },
+            },
+            "required": ["id", "version"],
+            "additionalProperties": false,
+        })
+    }
+
+    async fn call(&self, input: ToolInput) -> ToolOutput {
+        if self.slot.label() != crate::ORCHESTRATOR_LABEL {
+            return tool_error(
+                "only the project orchestrator re-raises a user wait; this session is a thread"
+                    .to_owned(),
+            );
+        }
+        let args: RaiseArgs = match serde_json::from_value(input.value) {
+            Ok(args) => args,
+            Err(err) => return tool_error(format!("invalid arguments: {err}")),
+        };
+        match self.facade.raise_task(&self.slot, &TaskId::from(args.id.as_str()), args.version) {
+            Ok(task) => match serde_json::to_string_pretty(&task_to_json(&task)) {
+                Ok(json) => ToolOutput::text(json),
+                Err(err) => tool_error(format!("response serialization failed: {err}")),
+            },
+            Err(err) => tool_error(format_tasks_error(&err)),
+        }
+    }
+}
+
 struct Policy {
     facade: Arc<dyn TasksFacade>,
     slot: SessionSlot,
@@ -2238,6 +2335,46 @@ mod tests {
             .await;
         assert!(out.is_error, "an empty approval is nothing to stand behind");
         assert!(facade.attested.lock().is_empty(), "invalid input never reaches the facade");
+    }
+
+    /// The raise verb threads the row id and the version it read to the
+    /// facade, echoes the row the facade returned with its raised stamp,
+    /// and refuses a thread's slot before the facade.
+    #[tokio::test]
+    async fn raise_threads_id_and_version_and_echoes_the_row() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let out = Raise { facade: facade.clone(), slot: orchestrator_slot() }
+            .call(input(serde_json::json!({ "id": "t-1", "version": 4 })))
+            .await;
+        assert!(!out.is_error, "the raise succeeds: {out:?}");
+        {
+            let calls = facade.raised.lock();
+            assert_eq!(calls.len(), 1, "one raise reached the facade");
+            assert_eq!(calls[0].1, TaskId::from("t-1"), "the stated id reaches the facade");
+            assert_eq!(calls[0].2, 4, "the version read reaches the facade");
+        }
+        let json: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the result is the raised record");
+        assert_eq!(json["status"], "waiting", "the row comes back in waiting: {json}");
+        assert_eq!(
+            json["waiting"]["raised_at"], "1970-01-01T00:00:00Z",
+            "the mock's raise stamp echoes as RFC3339: {json}",
+        );
+
+        let thread_facade = Arc::new(MockTasksFacade::default());
+        let refused = Raise {
+            facade: thread_facade.clone(),
+            slot: SessionSlot::thread("TestOrg", "myproj", "w-1"),
+        }
+        .call(input(serde_json::json!({ "id": "t-1", "version": 0 })))
+        .await;
+        assert!(refused.is_error, "a thread is refused the raise door");
+        assert!(
+            text_of(&refused).contains("only the project orchestrator"),
+            "the refusal names the orchestrator's door: {:?}",
+            text_of(&refused),
+        );
+        assert!(thread_facade.raised.lock().is_empty(), "and the facade is never reached");
     }
 
     /// The orchestrator door is shipped text (#2423/B): a caller learns it is
@@ -3019,6 +3156,16 @@ mod tests {
                     .await,
             ),
             (
+                "tasks__raise",
+                Raise { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({
+                        "id": "t-1",
+                        "version": 0,
+                        "pr": "p",
+                    })))
+                    .await,
+            ),
+            (
                 "tasks__policy",
                 Policy { facade, slot }.call(input(serde_json::json!({ "pr": "p" }))).await,
             ),
@@ -3433,7 +3580,7 @@ mod tests {
     /// catalogue from passing as clean.
     #[tokio::test]
     async fn every_advertised_task_schema_property_parses_into_its_args_struct() {
-        for (orchestrator, floor) in [(true, 10), (false, 7)] {
+        for (orchestrator, floor) in [(true, 11), (false, 7)] {
             let server = add_tools(
                 McpServerBuilder::new("forge", "test"),
                 MockTasksFacade::new().into_arc(),
@@ -3972,8 +4119,17 @@ mod tests {
             "crons, peer messages and thread reports queue behind it",
             "use a direct ask only when the answer changes what this turn does and nothing else \
              can run",
+            ", or when the wait is overdue (its deadline default ran, or an acknowledgement was \
+             forgotten), where the direct ask is owed and the answer goes on the row with \
+             `tasks__answer` or `tasks__approve`",
             "when a recommendation exists and other work can proceed, raise the decision here, \
              proceed on the recommendation, and report both",
+            "An ask whose answer is a manual step only the person can perform (running a \
+             release, restarting forge) is raised the same way",
+            "a `clarification` whose question states the step and whose answer marks it done, \
+             or a `decision` with its options",
+            "every ask on the person is a board row waiting on the user the moment it arises, \
+             never only chat or handoff prose",
         ] {
             assert!(
                 wait.description().contains(clause),
@@ -3994,8 +4150,11 @@ mod tests {
              deferral) and the person has not snoozed (`snooze`, their own deferral until it \
              passes)",
             "carries its recommendation in one word in `detail` when one exists",
-            "until it is answered, withdrawn, parked or snoozed",
+            "with `tasks__raise` on the row until it is answered, withdrawn, parked or snoozed",
             "re-surfaces it at each board sweep",
+            "when it is overdue (its deadline default ran, or an acknowledgement was forgotten) \
+             the orchestrator puts the question to the user directly with `AskUserQuestion` and \
+             records the answer on the row (`tasks__answer` or `tasks__approve`)",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
             "put it in waiting here and take up ready work",
@@ -4009,6 +4168,69 @@ mod tests {
                 wait.description(),
             );
         }
+    }
+
+    /// The re-raise duty is shipped text on both doors: the new verb names
+    /// itself and the direct ask on an overdue wait, and the wait verb says
+    /// every ask is a board row re-raised with `tasks__raise`, asked
+    /// directly when overdue, and never a report line alone.
+    #[tokio::test]
+    async fn the_raise_description_and_wait_description_name_the_re_raise_duty() {
+        let facade = MockTasksFacade::new().into_arc();
+        let slot = orchestrator_slot();
+        let raise = Raise { facade: facade.clone(), slot: slot.clone() };
+        let wait = Wait { facade, slot };
+        let raise_text = raise.description();
+        let wait_text = wait.description();
+        assert!(
+            format!("{raise_text} {wait_text}").to_lowercase().contains("re-raise"),
+            "the doors name the re-raise duty: {raise_text} {wait_text}",
+        );
+        for clause in [
+            "never a report line alone",
+            "AskUserQuestion",
+            "overdue",
+            "parked or snoozed",
+            "(the row's question and its options; for a look, approve or send back)",
+        ] {
+            assert!(
+                raise_text.contains(clause),
+                "tasks__raise does not name the re-raise duty ({clause}): {raise_text}",
+            );
+        }
+        for clause in [
+            "tasks__raise",
+            "AskUserQuestion",
+            "overdue",
+            "An ask whose answer is a manual step only the person can perform (running a \
+             release, restarting forge) is raised the same way: a `clarification` whose \
+             question states the step and whose answer marks it done, or a `decision` with \
+             its options - every ask on the person is a board row waiting on the user the \
+             moment it arises, never only chat or handoff prose",
+            "re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
+             demand - with `tasks__raise` on the row until it is answered, withdrawn, parked \
+             or snoozed",
+            "when it is overdue (its deadline default ran, or an acknowledgement was forgotten) \
+             the orchestrator puts the question to the user directly with `AskUserQuestion` \
+             and records the answer on the row (`tasks__answer` or `tasks__approve`)",
+        ] {
+            assert!(
+                wait_text.contains(clause),
+                "tasks__wait does not state the re-raise duty ({clause}): {wait_text}",
+            );
+        }
+        let refused = Raise {
+            facade: MockTasksFacade::new().into_arc(),
+            slot: SessionSlot::thread("TestOrg", "myproj", "w-1"),
+        }
+        .call(input(serde_json::json!({ "id": "t-1", "version": 0 })))
+        .await;
+        assert!(refused.is_error, "a thread is refused the raise door");
+        assert!(
+            text_of(&refused).contains("only the project orchestrator"),
+            "the refusal names the orchestrator's door: {:?}",
+            text_of(&refused),
+        );
     }
 
     /// A standing row has no deliverable to change state on, so its
@@ -5327,6 +5549,46 @@ mod tests {
         );
     }
 
+    /// **A re-raise reads back on the echo.** The wait carries `raised_at` as
+    /// an RFC3339 instant when set, and no key at all when never raised.
+    #[test]
+    fn the_wait_echo_carries_the_raised_stamp_when_set() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let updated_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_699_999_500);
+        let stamped =
+            waiting_json(&Waiting { raised_at: Some(now), ..user_wait() }, false, updated_at, now);
+        assert_eq!(
+            stamped["raised_at"], "2023-11-14T22:13:20Z",
+            "the raise stamp rides the echo as an RFC3339 instant: {stamped}",
+        );
+        let unstamped =
+            waiting_json(&Waiting { raised_at: None, ..user_wait() }, false, updated_at, now);
+        assert!(
+            unstamped.get("raised_at").is_none(),
+            "a wait never raised carries no raised_at key: {unstamped}",
+        );
+
+        // The row echo carries it under `waiting`, and omits it when unraised.
+        let echoed = task_to_json(&Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting { raised_at: Some(now), ..user_wait() }),
+            ..sample_task()
+        });
+        assert_eq!(
+            echoed["waiting"]["raised_at"], "2023-11-14T22:13:20Z",
+            "the row echo carries the raise stamp under waiting: {echoed}",
+        );
+        let once = task_to_json(&Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting { raised_at: None, ..user_wait() }),
+            ..sample_task()
+        });
+        assert!(
+            once["waiting"].get("raised_at").is_none(),
+            "a never-raised wait omits raised_at on the row echo: {once}",
+        );
+    }
+
     /// **`task_to_json` hands the snooze check the row's stamp and the
     /// read's clock, in that order.** The echo's `active` is the comparison
     /// between them: swapped, a lapsed deferral on an old row reads as live.
@@ -6120,6 +6382,17 @@ mod tests {
         assert!(facade.answered.lock().is_empty(), "and the facade is never reached");
     }
 
+    #[tokio::test]
+    async fn a_thread_is_not_offered_the_raise_door() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let thread = SessionSlot::thread("TestOrg", "myproj", "w-1");
+        let out = Raise { facade: facade.clone(), slot: thread }
+            .call(input(serde_json::json!({ "id": "t-1", "version": 0 })))
+            .await;
+        assert!(out.is_error, "a thread is not offered the orchestrator's re-raise door");
+        assert!(facade.raised.lock().is_empty(), "and the facade is never reached");
+    }
+
     /// A versioned update threads the version the caller read down to the
     /// core's own check.
     #[tokio::test]
@@ -6288,6 +6561,7 @@ mod tests {
         let delete = Delete { facade: facade.clone(), slot: slot.clone() };
         let claim = Claim { facade: facade.clone(), slot: slot.clone() };
         let wait = Wait { facade: facade.clone(), slot: slot.clone() };
+        let raise = Raise { facade: facade.clone(), slot: slot.clone() };
         let policy = Policy { facade, slot };
         assert_eq!(create.name(), "tasks__create");
         assert_eq!(update.name(), "tasks__update");
@@ -6296,6 +6570,7 @@ mod tests {
         assert_eq!(claim.name(), "tasks__claim");
         assert_eq!(policy.name(), "tasks__policy");
         assert_eq!(wait.name(), "tasks__wait");
+        assert_eq!(raise.name(), "tasks__raise");
     }
 
     #[tokio::test]
