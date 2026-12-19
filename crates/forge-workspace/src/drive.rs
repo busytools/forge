@@ -1569,7 +1569,7 @@ mod tests {
         let user_wait = |verification: bool| Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification,
             parked: false,
             replan: false,

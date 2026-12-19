@@ -14491,7 +14491,7 @@ path = "{}"
             kind: Some(WaitingKind::User),
             detail: None,
             question: None,
-            on: None,
+            on: Vec::new(),
             verification,
             parked: false,
             replan: false,
