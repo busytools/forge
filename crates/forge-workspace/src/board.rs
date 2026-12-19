@@ -2150,4 +2150,27 @@ provider = "anthropic"
             row(&rows, "b-1").blocks,
         );
     }
+
+    /// A legacy stored `on` set naming one blocker twice lists the waiter
+    /// once in `blocks`, and a terminal row still carrying a legacy
+    /// `waiting_on` is not a live waiter and is excluded.
+    #[test]
+    fn blocks_dedupes_a_legacy_repeated_blocker_and_skips_a_terminal_waiter() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        ws.seed_test_task(task("b-1", TaskStatus::Pending));
+        let mut dup = task("w-dup", TaskStatus::Waiting);
+        dup.waiting_on = Some(dependency_wait(&["b-1", "b-1"], false));
+        ws.seed_test_task(dup);
+        let mut done = task("w-done", TaskStatus::Completed);
+        done.waiting_on = Some(dependency_wait(&["b-1"], false));
+        ws.seed_test_task(done);
+
+        let rows = ws.board_rows(PROJECT, epoch(10), WINDOW);
+        assert_eq!(
+            row(&rows, "b-1").blocks,
+            vec![TaskId::from("w-dup")],
+            "the repeated blocker lists the waiter once and skips the terminal waiter",
+        );
+    }
 }
