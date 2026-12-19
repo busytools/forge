@@ -28254,6 +28254,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cached_attachment_get_invalidated_mid_body_writes_nothing() {
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let plain = b"streamed attachment contents, longer than one chunk".to_vec();
+        let (wrapped, encrypted_name, blob) =
+            keys.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "revisionDate": "rev-1",
+            "login": {},
+            "attachments": [
+                { "id": "att-1", "fileName": encrypted_name.clone(), "size": blob.len() },
+            ],
+        });
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        // The last ciphertext block stays with the server so the invalidation
+        // lands after the temp has plaintext and before the stream ends.
+        let half = blob.len() - 16;
+        let address = serve_recorded_steps_with_held_download(
+            vec![
+                step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+                step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+                step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta.clone())),
+                step("/dl", Reply::Bytes(blob.clone())),
+                step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+                step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
+            ],
+            blob,
+            half,
+            seen_tx,
+            release_rx,
+        )
+        .await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let canonical = std::fs::canonicalize(dir.path()).expect("the canonical cwd");
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let first = call.await.expect("finishes").expect("the first download runs");
+        let path = first["path"].as_str().expect("a path").to_owned();
+        assert_eq!(std::fs::read(&path).expect("the file"), plain);
+        std::fs::remove_file(&path).expect("the test removes the first download");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        seen_rx.await.expect("the cached download reached mid-body");
+        wait_for_temp_bytes(&canonical).await;
+        session.clear_seat_approvals(&caller);
+        assert!(!session.is_locked(), "the clear leaves the session unlocked");
+        release_tx.send(()).expect("the rest of the body is released");
+        let error = call.await.expect("finishes").expect_err("the invalidated download fails");
+        match &error {
+            VaultToolError::Message(message) => assert_eq!(message, CACHED_INVALID),
+            other => {
+                panic!("an invalidated cached attachment returns CACHED_INVALID: {other:?}")
+            }
+        }
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "the destination is not written after invalidation",
+        );
+        assert!(
+            forge_temp_files(&canonical).is_empty(),
+            "the post-body guard's refusal unlinks the temp",
+        );
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "cached");
+        let result = lines[1]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:") && result.contains("no longer valid"), "{result}");
+    }
+
+    #[tokio::test]
     async fn a_carded_attachment_get_that_locks_mid_body_writes_nothing() {
         let keys = fixture_unlocked();
         let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
