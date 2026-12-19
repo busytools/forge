@@ -3630,11 +3630,12 @@ impl ProdVaultFacade {
                     })??;
                     let PrivateTemp { path: temp_path, file, dir, name: temp_name, final_name } =
                         temp;
+                    // **Every path out of here unlinks the temp**: an error, a failed
+                    // rename, or a future the caller dropped mid-download. Armed
+                    // before the guards below so a failed check cannot strand it.
+                    let guard = TempAttachment::new(temp_path);
                     approved.cached_guard()?;
                     approved.ensure_unlocked()?;
-                    // **Every path out of here unlinks the temp**: an error, a failed
-                    // rename, or a future the caller dropped mid-download.
-                    let guard = TempAttachment::new(temp_path);
                     let file = tokio::fs::File::from_std(file);
                     let (size, sha256) = write_attachment_stream(stream, file, &key_bytes).await?;
                     approved.cached_guard()?;
