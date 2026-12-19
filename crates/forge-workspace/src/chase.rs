@@ -5455,7 +5455,7 @@ mod tests {
         assert!(logged.iter().any(|chase| {
             chase.task_id == Some(TaskId::from("t-res")) && chase.subject.is_none()
         }));
-        let seen = deliver.seen.lock().clone();
-        assert_eq!(seen.len(), 2, "both standing crossings are sent: {seen:?}");
+        let sent = deliver.seen.lock().clone();
+        assert_eq!(sent.len(), 2, "both standing crossings are sent: {sent:?}");
     }
 }
