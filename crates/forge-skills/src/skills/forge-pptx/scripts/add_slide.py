@@ -311,6 +311,16 @@ def _sld_id_close_end(xml: str, sld_id_tag: str, end: int) -> int | None:
     return end + close.end() if close else None
 
 
+def _closing_tag(xml: str, tag: str) -> re.Match | None:
+    searchable = _mask_xml_comments(xml)
+    return re.search(rf"</{re.escape(tag)}\s*>", searchable)
+
+
+def _self_closing_tag(xml: str, tag: str) -> re.Match | None:
+    searchable = _mask_xml_comments(xml)
+    return re.search(rf"<{re.escape(tag)}\b[^>]*/>", searchable)
+
+
 def _sld_id_entry_end(xml: str, sld_id_tag: str, rel_id_attr: str, rid: str) -> int | None:
     open_tag = _sld_id_open_tag(xml, sld_id_tag, rel_id_attr, rid)
     if not open_tag:
@@ -330,8 +340,6 @@ def _insert_sld_id_entry(
     sld_id_tag: str,
     rel_id_attr: str,
 ) -> str:
-    searchable = _mask_xml_comments(xml)
-
     if after_rid:
         end = _sld_id_entry_end(xml, sld_id_tag, rel_id_attr, after_rid)
         if end is None:
@@ -340,18 +348,26 @@ def _insert_sld_id_entry(
             _die(f"unclosed <p:sldId> for {after_rid} in presentation.xml")
         return xml[:end] + entry + xml[end:]
 
-    close = searchable.find(f"</{sld_id_lst_tag}>")
-    if close != -1:
-        return xml[:close] + entry + xml[close:]
-    self_closing = re.search(rf"<{re.escape(sld_id_lst_tag)}\s*/>", searchable)
+    close = _closing_tag(xml, sld_id_lst_tag)
+    if close:
+        return xml[: close.start()] + entry + xml[close.start() :]
+    self_closing = _self_closing_tag(xml, sld_id_lst_tag)
     if self_closing:
-        replacement = f"<{sld_id_lst_tag}>{entry}</{sld_id_lst_tag}>"
-        return xml[: self_closing.start()] + replacement + xml[self_closing.end() :]
-    closing = f"</{sld_master_id_lst_tag}>"
-    master_close = searchable.find(closing)
-    if master_close != -1:
-        inserted = f"{closing}<{sld_id_lst_tag}>{entry}</{sld_id_lst_tag}>"
-        return xml[:master_close] + inserted + xml[master_close + len(closing) :]
+        opening = xml[self_closing.start() : self_closing.end() - 2].rstrip() + ">"
+        return (
+            xml[: self_closing.start()]
+            + opening
+            + entry
+            + f"</{sld_id_lst_tag}>"
+            + xml[self_closing.end() :]
+        )
+    master_close = _closing_tag(xml, sld_master_id_lst_tag)
+    if master_close:
+        return (
+            xml[: master_close.end()]
+            + f"<{sld_id_lst_tag}>{entry}</{sld_id_lst_tag}>"
+            + xml[master_close.end() :]
+        )
     _die("presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)")
 
 
@@ -374,11 +390,10 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
     pres_prefix, rel_prefix = _presentation_prefixes(xml)
     sld_id_lst_tag = _qualify(pres_prefix, "sldIdLst")
     sld_master_id_lst_tag = _qualify(pres_prefix, "sldMasterIdLst")
-    searchable = _mask_xml_comments(xml)
-    has_slot = (
-        f"</{sld_id_lst_tag}>" in searchable
-        or re.search(rf"<{re.escape(sld_id_lst_tag)}\s*/>", searchable)
-        or f"</{sld_master_id_lst_tag}>" in searchable
+    has_slot = bool(
+        _closing_tag(xml, sld_id_lst_tag)
+        or _self_closing_tag(xml, sld_id_lst_tag)
+        or _closing_tag(xml, sld_master_id_lst_tag)
     )
     if not has_slot:
         _die("presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)")
@@ -418,10 +433,30 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
             rel_id_attr,
         )
     )
-    updated_lst = _sld_id_lst(updated)
-    if updated_lst is None or not any(
-        sld_id.get(RELATIONSHIP_ID_ATTR) == "precheck"
-        for sld_id in updated_lst.findall(f"{{{PRESENTATION_NS}}}sldId")
+    original_lst = _sld_id_lst(root)
+    original_entries = (
+        original_lst.findall(f"{{{PRESENTATION_NS}}}sldId") if original_lst is not None else []
+    )
+    updated_lists = updated.findall(f"{{{PRESENTATION_NS}}}sldIdLst")
+    updated_entries = (
+        updated_lists[0].findall(f"{{{PRESENTATION_NS}}}sldId")
+        if len(updated_lists) == 1
+        else []
+    )
+    original_ids = [
+        (entry.get("id"), entry.get(RELATIONSHIP_ID_ATTR)) for entry in original_entries
+    ]
+    updated_ids = [
+        (entry.get("id"), entry.get(RELATIONSHIP_ID_ATTR)) for entry in updated_entries
+    ]
+    probe_index = next(
+        (i for i, pair in enumerate(updated_ids) if pair[1] == "precheck"), None
+    )
+    if (
+        len(updated_lists) != 1
+        or probe_index is None
+        or updated_ids[:probe_index] + updated_ids[probe_index + 1 :] != original_ids
+        or len(updated_ids) != len(original_ids) + 1
     ):
         _die("presentation.xml cannot register a new slide in its slide list")
     return after_rid

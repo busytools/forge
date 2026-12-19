@@ -2303,7 +2303,7 @@ fn add_slide_parses_presentation_by_namespace() {
         ("sld_id_tag = _qualify(pres_prefix, \"sldId\")", 2),
         ("rel_id_attr = _qualify(rel_prefix, \"id\")", 3),
         ("pres_prefix, rel_prefix = _presentation_prefixes(xml)", 2),
-        ("findall(f\"{{{PRESENTATION_NS}}}sldId\")", 4),
+        ("findall(f\"{{{PRESENTATION_NS}}}sldId\")", 5),
         ("tag = _qualify(prefix, local)", 1),
         ("attr = _qualify(prefix, \"id\")", 1),
         ("return presentation_prefix, relationship_prefix", 1),
