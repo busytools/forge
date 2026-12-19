@@ -1509,6 +1509,8 @@ mod tests {
         let item_scope = CacheScope::Item("item-1".to_owned());
         let item = metadata_key(&first, "item-1");
         let item_fact_value = item_fact("rev-1");
+        let search = search_key(&first, "bank");
+        let search_fact = ValidationFact::SyncFingerprint(11);
         let pre_write_epoch = cache.scope_epoch(&item_scope);
         cache.remember(item.clone(), item_fact_value.clone(), generation);
         assert!(cache.contains_key_for_test(&item), "the pre-write seed lands");
@@ -1546,6 +1548,40 @@ mod tests {
             !cache.all_valid_in_scope(keys, &item_fact_value, generation, in_flight_epoch),
             "all_valid_in_scope refuses while the item write is in flight",
         );
+        // An item write also fences every search scope: a matching search
+        // entry is refused by every validator while the item write is in
+        // flight.
+        let in_flight_search = cache.scope_epoch(&CacheScope::Search);
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            in_flight_search,
+        );
+        assert!(
+            !cache.contains_key_for_test(&search),
+            "remember_for_seat refuses a search while an item write is in flight",
+        );
+        cache
+            .inner
+            .lock()
+            .entries
+            .insert(search.clone(), Entry { fact: search_fact.clone(), generation });
+        let search_keys = std::slice::from_ref(&search);
+        assert!(
+            !cache.contains_all(search_keys, &search_fact, generation, in_flight_search),
+            "contains_all refuses a search while an item write is in flight",
+        );
+        assert!(
+            !cache.all_valid_in_scope(search_keys, &search_fact, generation, in_flight_search),
+            "all_valid_in_scope refuses a search while an item write is in flight",
+        );
+        assert!(
+            !cache.lookup_in_scope(&search, generation, &search_fact, in_flight_search),
+            "lookup_in_scope refuses a search while an item write is in flight",
+        );
 
         cache.end_item_write("item-1");
         let settled_epoch = cache.scope_epoch(&item_scope);
@@ -1578,6 +1614,28 @@ mod tests {
         assert!(cache.contains_key_for_test(&item), "a seed at the settled epoch lands");
         assert!(cache.contains_all(keys, &item_fact_value, generation, settled_epoch));
         assert!(cache.all_valid_in_scope(keys, &item_fact_value, generation, settled_epoch));
+        let settled_search = cache.scope_epoch(&CacheScope::Search);
+        assert_eq!(
+            settled_search,
+            in_flight_search + 1,
+            "settling advances the search scope once more",
+        );
+        assert!(!cache.contains_key_for_test(&search), "settling clears searches again");
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            settled_search,
+        );
+        assert!(
+            cache.contains_key_for_test(&search),
+            "a search seed at the settled search epoch lands",
+        );
+        assert!(cache.contains_all(search_keys, &search_fact, generation, settled_search));
+        assert!(cache.all_valid_in_scope(search_keys, &search_fact, generation, settled_search));
+        assert!(cache.lookup_in_scope(&search, generation, &search_fact, settled_search));
     }
 
     #[test]
