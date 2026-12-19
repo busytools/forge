@@ -36,6 +36,7 @@ import {
   listTabs,
   onConnection,
   onFailed,
+  onNav,
   onTabs,
   onView,
   reattachesOnReconnect,
@@ -102,16 +103,17 @@ interface Pushes {
   failed: (payload: unknown) => void;
   view: (state: Record<string, unknown>) => void;
   tabs: (list: BrowserTabList) => void;
+  nav: (flags: Record<string, unknown>) => void;
 }
 
 /**
  * Install the surface's listeners over the mocked link, handing back the
- * pushes the server's failures, its `browser_view` and its tab list arrive
- * on. A suite is installed once per link, so the previous one is released
- * first.
+ * pushes the server's failures, its `browser_view`, its tab list and its
+ * `browser_nav_state` arrive on. A suite is installed once per link, so the
+ * previous one is released first.
  */
 async function pushes(): Promise<Pushes> {
-  const seen: Pushes = { failed: () => {}, view: () => {}, tabs: () => {} };
+  const seen: Pushes = { failed: () => {}, view: () => {}, tabs: () => {}, nav: () => {} };
   vi.mocked(onFailed).mockImplementation((fn) => {
     seen.failed = fn;
     return Promise.resolve(() => {});
@@ -122,6 +124,10 @@ async function pushes(): Promise<Pushes> {
   });
   vi.mocked(onTabs).mockImplementation((fn) => {
     seen.tabs = fn;
+    return Promise.resolve(() => {});
+  });
+  vi.mocked(onNav).mockImplementation((fn) => {
+    seen.nav = fn;
     return Promise.resolve(() => {});
   });
   uninstallBrowser();
@@ -248,6 +254,38 @@ describe('the browser surface', () => {
     expect(await selectTab(3)).toBeNull();
     expect(show).toHaveBeenLastCalledWith('hunt', seat, 3);
     expect(surface.tab).toBe(3);
+  });
+
+  /// **The arrows are the server's reading of the page's history**, pushed on
+  /// every committed navigation: a pushed pair lands in `surface.nav`, and a
+  /// fresh open or a close puts both arrows back to disabled until the next
+  /// answer.
+  it('applies the pushed history flags, and resets them on open and close', async () => {
+    const push = await pushes();
+    push.nav({ can_back: true, can_forward: false });
+    expect(surface.nav, 'the pushed pair is the bar state').toEqual({
+      can_back: true,
+      can_forward: false,
+    });
+
+    surface.nav = { can_back: true, can_forward: true };
+    show.mockResolvedValue({ profile: 'hunt', tab: 2 });
+    expect(await openSurface('hunt', null, 2)).toBeNull();
+    expect(surface.nav, 'a fresh open starts disabled until the shell answers').toEqual({
+      can_back: false,
+      can_forward: false,
+    });
+
+    push.nav({ can_back: true, can_forward: true });
+    expect(surface.nav, 'the pushed pair lands again').toEqual({
+      can_back: true,
+      can_forward: true,
+    });
+    await closeSurface();
+    expect(surface.nav, 'a closed surface has nowhere to go').toEqual({
+      can_back: false,
+      can_forward: false,
+    });
   });
 
   /// **The keyboard's state is the server's push, never a guess.** The phone
