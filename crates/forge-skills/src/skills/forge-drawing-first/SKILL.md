@@ -17,7 +17,7 @@ writes: the page note.
 
 ## Step 2
 
-Sketch the change in the page's markup, its prose and its drawing, with every state and both widths.
+Sketch the change in the page's markup, its prose and its drawing, with every state and both widths. For exploring several genuinely different directions before one is drawn, use forge-prototype; to measure how real products solve it first, use forge-ui-research.
 
 writes: the updated page.
 

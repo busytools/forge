@@ -1,17 +1,17 @@
 ---
 name: forge-document-conversion
-description: "Converts a document or URL to markdown before a procedure reads it - detect the format, try an MCP conversion tool when the session provides one, fall back to the native reader the format supports, and tell the person when neither covers it. Invoke this skill whenever a document, PDF, slide deck or page must be read by a spec, skill or review, or the user says convert this document; do not read the source another way first. Not for summarizing the content (the calling procedure), not for opening a page the browser tools can render (the browser family)."
+description: "Converts a document or URL to markdown before a procedure reads it - detect the format, try an MCP conversion tool when the session provides one, fall back to the native reader the format supports, and tell the person when neither covers it. Invoke this skill whenever a document, PDF, slide deck or page must be read by a spec, skill or review, or the user says convert this document; do not read the source another way first. Not for summarizing the content (the calling procedure), not for opening a page the browser tools can render (the browser family), not for creating or editing Office or PDF files (forge-docx, forge-pdf, forge-pptx, forge-xlsx)."
 ---
 
 # forge-document-conversion
 
-Not for summarizing the content (the calling procedure), not for opening a page the browser tools can render (the browser family).
+Not for summarizing the content (the calling procedure), not for opening a page the browser tools can render (the browser family), not for creating or editing Office or PDF files (forge-docx, forge-pdf, forge-pptx, forge-xlsx).
 
 Board: none.
 
 ## Step 1
 
-Detect the format from the extension or the context, confirm the source exists, resolve a local path to absolute, pass a remote URL as-is, and name the tier that can handle it.
+Detect the format from the extension or the context, confirm the source exists, resolve a local path to absolute, pass a remote URL as-is, and name the tier that can handle it. To create or edit an Office or PDF file rather than read it as markdown, use forge-docx, forge-pdf, forge-pptx or forge-xlsx.
 
 writes: the format and tier plan.
 

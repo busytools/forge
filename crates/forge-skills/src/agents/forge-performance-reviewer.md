@@ -1,6 +1,6 @@
 ---
 name: forge-performance-reviewer
-description: Reviews a change for performance defects - loop nests, repeated scans, hot-path allocation and per-iteration I/O - and returns each finding with its complexity class and the input size where it bites.
+description: Reviews a change for performance defects - loop nests, repeated scans, hot-path allocation, string concatenation across iterations, repeated recursion, per-iteration I/O, recomputed derived data and uncapped collections - and returns each finding with its complexity class, the input size where it bites and the expected improvement. Use when a diff grows a hot path or the user asks why it is slow. Not for live profiling, not for the general quality axis (forge-code-refinement).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit
@@ -16,13 +16,14 @@ If the input sizes or a representative caller are unknown, state the size you as
 
 ## What to check
 
-- **Loop nests and repeated scans.** A scan of the same collection inside a loop over it, a membership test or index lookup in a loop, a sort inside a loop, work that a set, a map or one sorted merge removes.
-- **Hot-path allocation.** A buffer, string or collection allocated per item or per iteration where one allocation outside the loop suffices; a clone of a large structure that a borrow would do.
+- **Loop nests and repeated scans.** A scan of the same collection inside a loop over it, a membership test or index lookup in a loop against a list, a sort or compile inside a loop, recursion with repeated work a memo or an iterative pass removes, a list materialized just to feed a reducer that could consume items as they arrive, work that a set, a map or one sorted merge removes.
+- **Hot-path allocation.** A buffer, string or collection allocated per item or per iteration where one allocation outside the loop suffices; a string built by concatenation or repeated append across iterations instead of joined once; a clone or copy of a large structure that a borrow or a single buffer would do.
 - **Per-iteration I/O.** A file open, network call, syscall or log write inside a loop over items; a batch that one call could carry.
 - **Space.** A structure that grows as a multiple of the input where a streaming form would do; an unbounded cache or accumulator.
-- **Hidden per-item cost.** A cost that reads constant but walks a list, re-parses a value or re-resolves a name on every item.
+- **Hidden per-item cost.** A cost that reads constant but walks a list, re-parses a value or re-resolves a name on every item; derived data recomputed on a hot path whose inputs rarely change.
+- **External scale.** A collection filled from an external source (API response, file, query) that is never capped; serial blocking calls over an unbounded set where batching or concurrency is available.
 
-For each candidate, state the time and space complexity of the code as written and of the likelier alternative, and name the input size at which the difference is felt.
+Before a candidate becomes a finding, sample it against its callers: a hotspot whose caller short-circuits, passes a bounded size, or runs once outside the hot path is not a finding. For each survivor, state the time and space complexity of the code as written and of the likelier fix, the input size at which the difference is felt, and the expected improvement.
 
 Checked against: the complexity class of the construct and the caller's stated sizes.
 
@@ -37,7 +38,7 @@ Return exactly these sections:
 | # | Severity | Location | Defect | Failure scenario | Evidence | Fix direction |
 |---|---|---|---|---|---|---|
 
-Severity: Critical (the construct makes the stated input size unusable), Important (a superlinear construct that bites at a realistic size), Minor (a constant-factor or allocation cost worth naming). Every row names the complexity as written, the complexity of the fix, and the input size where the difference matters. **A finding with no triggering input size is dropped**: "slow" is not a finding. Cap at 15 findings and end with "Not reached: ..." when the cap cuts the review.
+Severity: Critical (the construct makes the stated input size unusable), Important (a superlinear construct that bites at a realistic size), Minor (a constant-factor or allocation cost worth naming). Every row names the complexity as written, the complexity of the fix, the input size where the difference matters and the expected improvement. **A finding with no triggering input size is dropped**: "slow" is not a finding. Cap at 15 findings and end with "Not reached: ..." when the cap cuts the review.
 
 ## Seen, not mine
 

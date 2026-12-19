@@ -1,11 +1,11 @@
 ---
 name: forge-accessibility
-description: "Audits and remediates to WCAG 2.2 AA - axe, keyboard order, screen-reader names, contrast, zoom and focus - and names the automated check's limits. Use when the user says accessibility, WCAG or a11y audit, or when the design axis runs. Not for the touch-target rules alone (forge-touch-and-mobile), not for the visual review (forge-design-review)."
+description: "Audits and remediates to WCAG 2.2 AA - axe, keyboard order, screen-reader names, contrast, zoom and focus - and names the automated check's limits. Use when the user says accessibility, WCAG or a11y audit, or when the design axis runs. Not for the touch-target rules alone (forge-touch-and-mobile), not for the visual review (forge-design-reviewer)."
 ---
 
 # forge-accessibility
 
-Not for the touch-target rules alone (forge-touch-and-mobile), not for the visual review (forge-design-review).
+Not for the touch-target rules alone (forge-touch-and-mobile), not for the visual review (forge-design-reviewer).
 
 Board: the accessibility result in the ledger.
 
