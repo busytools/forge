@@ -2004,6 +2004,19 @@ mod tests {
         let mut look_blank = look_task("look-blank-subject", "", Vec::new());
         look_blank.detail = Some("ledger".to_owned());
         ws.seed_test_task(look_blank);
+        ws.seed_test_task(look_task(
+            "look-https-upper",
+            "board mock",
+            vec![link(LinkKind::Path, None, "HTTPS://example.test/mocks/case.html")],
+        ));
+        ws.seed_test_task(look_task(
+            "look-first-wins",
+            "board mock",
+            vec![
+                link(LinkKind::Pr, Some("first"), "https://a.test/one.html"),
+                link(LinkKind::Path, Some("second"), "https://b.test/two.html"),
+            ],
+        ));
         let mut look_no_links = look_task("look-no-links", "vault cache", Vec::new());
         look_no_links.detail = Some("the whole ledger".to_owned());
         ws.seed_test_task(look_no_links);
@@ -2050,6 +2063,8 @@ mod tests {
             ("look-nel-target", "Approve a\u{0085}.md or say what to change"),
             ("look-padded-subject", "Approve board mock or say what to change"),
             ("look-blank-subject", "Approve this row or say what to change"),
+            ("look-https-upper", "Approve case.html or say what to change"),
+            ("look-first-wins", "Approve first or say what to change"),
             ("look-no-links", "Approve vault cache or say what to change"),
             ("ask-question", "Open them?"),
             ("legacy-detail", "sign this off"),

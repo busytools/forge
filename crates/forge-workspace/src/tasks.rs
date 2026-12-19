@@ -5769,6 +5769,94 @@ mod tests {
         );
     }
 
+    /// **An activity snooze holds until the row moves.** While the row's last
+    /// touch is at or before the snooze's own `since`, the raise is refused;
+    /// once the row is touched after `since`, the snooze has ended and the
+    /// raise lands.
+    #[test]
+    fn raise_refuses_an_active_activity_snooze_and_allows_a_touched_row() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-raise-activity-snooze");
+        let now = raise_now();
+        let since = now - std::time::Duration::from_secs(30);
+        let snoozed_at = |id: &str, updated_at: SystemTime| {
+            let mut row =
+                user_waiting(id, "sign this off", now - std::time::Duration::from_secs(60));
+            row.updated_at = updated_at;
+            if let Some(wait) = row.waiting_on.as_mut() {
+                wait.snoozed = Some(forge_primitives::tasks::Snooze {
+                    until: forge_primitives::tasks::SnoozeUntil::Activity,
+                    since,
+                });
+            }
+            row
+        };
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(snoozed_at("t-at-since", since));
+        ws.push_task(snoozed_at("t-after-since", since + std::time::Duration::from_secs(1)));
+
+        assert_eq!(
+            ws.raise_user_wait("proj", &TaskId::from("t-at-since"), &orchestrator, now),
+            Err(MoveError::RaiseSnoozedWait),
+            "a row untouched since the snooze keeps the wait quiet",
+        );
+        let raised = ws
+            .raise_user_wait("proj", &TaskId::from("t-after-since"), &orchestrator, now)
+            .expect("no refusal")
+            .expect("the row is there");
+        assert_eq!(
+            raised.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            Some(now),
+            "a row touched after the snooze ends it and the raise lands",
+        );
+    }
+
+    /// **The timed snooze boundary matches `snooze_active`**: `now < until`
+    /// holds the wait quiet, and at `now == until` the deferral has passed.
+    #[test]
+    fn raise_snooze_at_boundary_matches_snooze_active() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-raise-at-boundary");
+        let now = raise_now();
+        let until = now + std::time::Duration::from_secs(60);
+        let mut row = user_waiting("t-1", "sign this off", now);
+        if let Some(wait) = row.waiting_on.as_mut() {
+            wait.snoozed = Some(forge_primitives::tasks::Snooze {
+                until: forge_primitives::tasks::SnoozeUntil::At(until),
+                since: now,
+            });
+        }
+        let wait = row.waiting_on.clone().expect("the seeded wait");
+        assert!(
+            snooze_active(&wait, now, until - std::time::Duration::from_secs(1)),
+            "one tick before `until` the snooze still holds",
+        );
+        assert!(!snooze_active(&wait, now, until), "at `until` the snooze has passed");
+        ws.push_task(row);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        assert_eq!(
+            ws.raise_user_wait(
+                "proj",
+                &TaskId::from("t-1"),
+                &orchestrator,
+                until - std::time::Duration::from_secs(1),
+            ),
+            Err(MoveError::RaiseSnoozedWait),
+            "the raise refuses one tick before `until`, as snooze_active holds",
+        );
+        let raised = ws
+            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, until)
+            .expect("no refusal")
+            .expect("the row is there");
+        assert_eq!(
+            raised.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            Some(until),
+            "the raise lands at `until`, where snooze_active lets go",
+        );
+    }
+
     #[test]
     fn raise_refuses_a_wrong_version() {
         let dir = tempdir().expect("tempdir");
