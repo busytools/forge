@@ -3196,11 +3196,19 @@ impl Workspace {
             })
             .collect();
         if let Err(error) = crate::store::task_chases::forget_many(db, &forgets) {
+            let sample: Vec<String> = keys
+                .iter()
+                .take(4)
+                .map(|(waiter, subject)| {
+                    format!("{}:{}", waiter.as_str(), subject.as_deref().unwrap_or("-"))
+                })
+                .collect();
             tracing::error!(
                 target: "forge_workspace::tasks",
                 event_name = "chase_wait_stall_forget_failed",
                 %project_name,
                 count = forgets.len(),
+                sample = %sample.join(", "),
                 %error,
                 "forgetting wait-stall chases failed; a restated wait may wait out its old \
                  cadence",
