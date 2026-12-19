@@ -232,4 +232,27 @@ describe('a board row with a dependency set and a blocks list', () => {
     expect(malformed.task.waiting_on?.on).toEqual([]);
     expect(malformed.blocks).toEqual([]);
   });
+
+  it('dedupes repeated ids in a wait set and a blocks list, preserving the first order', () => {
+    const repeated = row({
+      task: {
+        id: 't-1',
+        project_name: 'proj',
+        subject: 'a repeated row',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        waiting_on: {
+          kind: 'dependency',
+          detail: null,
+          on: ['t-9', 't-9', 't-10', 't-9'],
+          verification: false,
+        },
+      },
+      blocks: ['w-1', 'w-2', 'w-1', 'w-2'],
+    });
+    expect(repeated.task.waiting_on?.on).toEqual(['t-9', 't-10']);
+    expect(repeated.blocks).toEqual(['w-1', 'w-2']);
+  });
 });

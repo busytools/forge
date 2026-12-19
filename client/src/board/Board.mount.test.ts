@@ -12,6 +12,7 @@ import {
   type BoardWire,
 } from '../wire/board';
 import {
+  rowFrom,
   type BoardRow,
   type HomeWire,
   type Marks,
@@ -2241,6 +2242,81 @@ describe("the row's own page", () => {
       'the history-less hybrid shadowed the whole copy',
     ).toContain('moved to waiting by you');
     expect(document.querySelector('.dr')?.textContent).not.toContain('no moves recorded');
+  });
+
+  /**
+   * **Repeated ids narrow out at the boundary.** A malformed or future
+   * payload with the same id twice would otherwise reach the drawer's keyed
+   * lists and throw on the duplicate key.
+   */
+  it('dedupes repeated blocker and block ids before the drawer draws them', () => {
+    const raw = {
+      task: {
+        id: 'w1',
+        project_name: 'proj',
+        subject: 'a duplicated wait',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        waiting_on: {
+          kind: 'dependency',
+          detail: null,
+          on: ['b1', 'b1', 'b2'],
+          verification: false,
+        },
+      },
+      worked_secs: 0,
+      updated_secs_ago: 0,
+      owner_live: true,
+      marks: marks(),
+      rollup: null,
+      parent_subject: null,
+      blocks: ['w2', 'w2'],
+      history: [],
+      history_total: 0,
+    };
+    const deduped = rowFrom(raw);
+    expect(deduped.task.waiting_on?.on).toEqual(['b1', 'b2']);
+    expect(deduped.blocks).toEqual(['w2']);
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress')),
+        row(
+          task('b2', 'the store split', 'pending', {
+            owner: { org: 'TestOrg', project: 'proj', label: 'fleet' },
+          }),
+        ),
+        row(
+          task('w2', 'publish the board snapshot', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['w1'],
+              verification: false,
+            },
+          }),
+        ),
+        deduped,
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    expect(drawer, 'the drawer threw on the duplicate ids').not.toBeNull();
+    expect(drawer?.querySelectorAll('.dr-asks .dr-kid')).toHaveLength(2);
+    expect(
+      [...(drawer?.querySelectorAll('.dr-asks .dr-kid .l') ?? [])].map((l) => l.textContent),
+    ).toEqual(['In progress \u{b7} the board read', 'Backlog \u{b7} the store split']);
+    expect(drawer?.querySelector('.dr-ask .from')?.textContent).toBe(
+      'both must end before this row is released',
+    );
+    expect(drawer?.querySelectorAll('.dr-kids .dr-kid')).toHaveLength(1);
+    expect(
+      drawer?.querySelector('.dr-kids .dr-kid .l')?.textContent,
+      'the waiter door is drawn once',
+    ).toBe('Waiting \u{b7} publish the board snapshot');
   });
 
   it('opens on Space as it does on Enter', () => {

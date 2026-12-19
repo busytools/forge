@@ -780,9 +780,14 @@ export function rowFrom(entry: unknown): BoardRow {
   return stable(entry, () => rowBuilt(entry));
 }
 
-/** An id list from the wire: the strings of an array, anything else as none. */
+/**
+ * An id list from the wire: the strings of an array, anything else as none.
+ * Repeated ids collapse to their first occurrence, so a keyed list keyed by
+ * id never sees a duplicate.
+ */
 function idList(raw: unknown): string[] {
-  return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : [];
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((id): id is string => typeof id === 'string'))];
 }
 
 /** One raw row as the board draws it, with no reuse of its own. */
