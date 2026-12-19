@@ -857,10 +857,10 @@ rises for every parked ask; a cached read adds no pending entry and does not
 move it); its audit line records the decision `cached`. Five read tools cache,
 across six key kinds: `vault__search` per normalized query (trimmed and
 lowercased), effective limit (default 20, clamped 1 to 100) and `detail` flag;
-`vault__folder_list` one key per seat; `vault__get` metadata and each revealed
-field as separate keys; `vault__fill` per item, field and matched tab origin;
-and `vault__attachment_get` per item, attachment and destination. The
-`detail` flag is part of the search key. The attachment destination key is the
+`vault__folder_list` one key per seat; `vault__get` metadata; `vault__get`
+each revealed field as its own key; `vault__fill` per item, field and matched
+tab origin; and `vault__attachment_get` per item, attachment and destination.
+The attachment destination key is the
 caller's spelling together with the resolved destination path the card draws
 (the card shows the resolved path, with ` (given as <spelling>)` appended when
 the spelling differs: two spellings of the same path are distinct keys, and a
