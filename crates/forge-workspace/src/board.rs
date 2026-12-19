@@ -190,8 +190,9 @@ pub enum Miss {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct AttentionItem {
-    /// The task's id: the wait's identity, so a raise is a new id or a new
-    /// `at` rather than a second item for the same ask.
+    /// The task's id: the wait's identity beside `raised_at` (else `at`), so
+    /// a re-raise stamps the same item again rather than adding a second
+    /// one for the same ask.
     pub task: String,
     /// The seat that raised it, by its session label.
     pub owner: String,
@@ -202,6 +203,10 @@ pub struct AttentionItem {
     /// When the wait began, stamped as it is raised; a stored row without
     /// one falls back to its creation.
     pub at: SystemTime,
+    /// When the orchestrator last re-raised the wait to the person; absent
+    /// until re-raised. The wait's own age still runs from `at`.
+    #[serde(default)]
+    pub raised_at: Option<SystemTime>,
 }
 
 /// One project as the fleet page draws it.
@@ -330,19 +335,28 @@ fn retro_ran(task: &Task) -> bool {
 
 /// The ask's own words, as the mark and its popover word it.
 ///
-/// A detail-less wait - and a verification park, which often carries none -
-/// would otherwise draw a blank line and notify with an empty body; the row's
-/// own detail, the look a park is owed, and the subject are each a truer
-/// answer than nothing.
+/// A look leads with the sentence the board's card carries, never the row's
+/// detail (a gate on a finished cut carries a ledger where the ask is); an
+/// ask leads with its request's question; a legacy wait with no request keeps
+/// its detail, then the row's, then the subject, then the board's sentence.
 fn attention_words(task: &Task) -> String {
-    let said = task.waiting_on.as_ref().and_then(|wait| wait.detail.as_deref());
+    let wait = task.waiting_on.as_ref();
+    if wait.is_some_and(|wait| wait.verification) {
+        return look_ask(task);
+    }
+    if let Some(question) = task
+        .request
+        .as_ref()
+        .map(|request| request.question.trim())
+        .filter(|question| !question.is_empty())
+    {
+        return question.to_owned();
+    }
+    let said = wait.and_then(|wait| wait.detail.as_deref());
     for words in [said, task.detail.as_deref()] {
         if let Some(words) = words.map(str::trim).filter(|words| !words.is_empty()) {
             return words.to_owned();
         }
-    }
-    if task.waiting_on.as_ref().is_some_and(|wait| wait.verification) {
-        return "the look is owed".to_owned();
     }
     let subject = task.subject.trim();
     if subject.is_empty() {
@@ -352,6 +366,53 @@ fn attention_words(task: &Task) -> String {
     } else {
         subject.to_owned()
     }
+}
+
+/// The sentence a look leads with on every person-facing surface, the same
+/// one the board's window card composes: approve the row's artifact, or say
+/// what to change. The artifact is the first followable PR or path link.
+fn look_ask(task: &Task) -> String {
+    let looked = look_artifact_label(task).unwrap_or_else(|| task.subject.trim().to_owned());
+    format!("Approve {looked} or say what to change")
+}
+
+/// The first link the client's `artifactOf` would take as the artifact: kind
+/// `pr` or `path`, target trimmed with no whitespace and an http(s) URL with
+/// a non-empty host; its label, else its target's last path segment.
+fn look_artifact_label(task: &Task) -> Option<String> {
+    let link = task.links.iter().find(|link| {
+        matches!(link.kind, LinkKind::Pr | LinkKind::Path) && followable(&link.target)
+    })?;
+    Some(link.label.clone().unwrap_or_else(|| short_target(link.target.as_str())))
+}
+
+/// Mirrors `followable` in `client/src/home/view.ts`: trimmed, no
+/// whitespace, an http(s) scheme with a non-empty host.
+fn followable(target: &str) -> bool {
+    let trimmed = target.trim();
+    if trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let rest = trimmed
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .map(|_| &trimmed[8..])
+        .or_else(|| {
+            trimmed
+                .get(..7)
+                .filter(|scheme| scheme.eq_ignore_ascii_case("http://"))
+                .map(|_| &trimmed[7..])
+        });
+    let Some(rest) = rest else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty()
+}
+
+/// Mirrors `shortTarget` in `client/src/board/view.ts`: the target with
+/// trailing slashes stripped, then its last path segment.
+fn short_target(target: &str) -> String {
+    let trimmed = target.trim_end_matches('/');
+    trimmed.rsplit('/').next().map_or_else(|| trimmed.to_owned(), str::to_owned)
 }
 
 impl Workspace {
@@ -526,6 +587,7 @@ impl Workspace {
                             .as_ref()
                             .and_then(|wait| wait.since)
                             .unwrap_or(t.created_at),
+                        raised_at: t.waiting_on.as_ref().and_then(|wait| wait.raised_at),
                     })
                     .collect();
                 // **A failed boot names no task-derived miss.** Both kinds
@@ -683,8 +745,8 @@ mod tests {
     use super::*;
     use crate::SessionSlot;
     use forge_primitives::tasks::{
-        By, Estimate, Evidence, LinkKind, Task, TaskId, TaskKind, TaskLink, TaskStatus,
-        TaskTransition, Verify, Waiting, WaitingKind,
+        AskKind, By, Estimate, Evidence, LinkKind, Request, Task, TaskId, TaskKind, TaskLink,
+        TaskStatus, TaskTransition, Verify, Waiting, WaitingKind,
     };
     use tempfile::tempdir;
 
@@ -746,6 +808,75 @@ mod tests {
             project_name: project.to_owned(),
             ..task(id, TaskStatus::Pending)
         }
+    }
+
+    fn link(kind: LinkKind, label: Option<&str>, target: &str) -> TaskLink {
+        TaskLink {
+            kind,
+            label: label.map(str::to_owned),
+            target: target.to_owned(),
+            state: None,
+            last_check: None,
+            added_at: epoch(0),
+        }
+    }
+
+    fn look_wait() -> Waiting {
+        Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+            raised_at: None,
+        }
+    }
+
+    fn user_wait(detail: Option<&str>) -> Waiting {
+        Waiting {
+            kind: Some(WaitingKind::User),
+            detail: detail.map(str::to_owned),
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+            raised_at: None,
+        }
+    }
+
+    fn look_task(id: &str, subject: &str, links: Vec<TaskLink>) -> Task {
+        Task {
+            subject: subject.to_owned(),
+            verify: Some(Verify::User),
+            links,
+            waiting_on: Some(look_wait()),
+            ..task(id, TaskStatus::Waiting)
+        }
+    }
+
+    fn words_of(ws: &Workspace, id: &str) -> String {
+        ws.fleet_rows()
+            .into_iter()
+            .find(|r| r.project == PROJECT)
+            .expect("the project's row")
+            .attention
+            .into_iter()
+            .find(|item| item.task == id)
+            .expect("the attention item")
+            .words
     }
 
     fn transition(id: &str, from: TaskStatus, to: TaskStatus, at: u64) -> TaskTransition {
@@ -1496,10 +1627,69 @@ mod tests {
         assert_eq!(row.attention[0].at, epoch(1_700_000_000), "the row's creation, not its edit");
     }
 
+    /// **A re-raise rides the attention item beside the wait's start.** The
+    /// wait began once and may be raised again many times: `at` stays the
+    /// start (`wait.since`), `raised_at` carries the orchestrator's last
+    /// raise, and both are absent as `None` until raised.
+    #[test]
+    fn a_wait_carries_its_raised_stamp_beside_its_start() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+
+        let mut raised = task("t-raised", TaskStatus::Waiting);
+        raised.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("sign this off".to_owned()),
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(1_700_000_000)),
+            raised_at: Some(epoch(1_700_000_700)),
+        });
+        ws.seed_test_task(raised);
+
+        let mut fresh = task("t-fresh", TaskStatus::Waiting);
+        fresh.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("never raised".to_owned()),
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(1_700_000_000)),
+            raised_at: None,
+        });
+        ws.seed_test_task(fresh);
+
+        let row =
+            ws.fleet_rows().into_iter().find(|r| r.project == PROJECT).expect("the project's row");
+        let item =
+            |id: &str| row.attention.iter().find(|item| item.task == id).expect("the item").clone();
+        let trimmed = item("t-raised");
+        assert_eq!(trimmed.at, epoch(1_700_000_000), "the wait's start stays `at`");
+        assert_eq!(
+            trimmed.raised_at,
+            Some(epoch(1_700_000_700)),
+            "the last raise rides beside it as `raised_at`",
+        );
+        assert_eq!(item("t-fresh").raised_at, None, "a wait never raised carries no stamp");
+    }
+
     /// **A wait with no words still says something.** A verification park and
     /// a detail-less decision wait would otherwise draw a blank line and
-    /// notify with an empty body; the row's detail, the look a park is owed
-    /// and the subject are each a truer answer than nothing.
+    /// notify with an empty body; the row's detail, the look's approve
+    /// sentence and the subject are each a truer answer than nothing.
     #[test]
     fn a_wait_without_words_falls_back_to_the_row() {
         let dir = tempdir().expect("tempdir");
@@ -1588,13 +1778,245 @@ mod tests {
             row.attention.iter().find(|item| item.task == task).expect("the item").words.clone()
         };
         assert_eq!(words("t-blank"), "the plan is in the row", "a blank detail takes the row's");
-        assert_eq!(words("t-look"), "the look is owed", "a verification park says what it wants");
+        assert_eq!(
+            words("t-look"),
+            "Approve subject t-look or say what to change",
+            "a verification park leads with the look's approve sentence",
+        );
         assert_eq!(
             words("t-nameless"),
             "A decision is waiting on you.",
             "a blank subject still words the ask"
         );
         assert_eq!(words("t-bare"), "subject t-bare", "nothing anywhere takes the subject");
+    }
+
+    /// The look's ask names the first followable PR or path link's label:
+    /// the artifact the reader can reach in one press, never the row detail
+    /// (a gate on a finished cut carries a ledger there).
+    #[test]
+    fn a_look_words_name_the_first_followable_link_label() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let mut look = look_task(
+            "t-look",
+            "task board waits",
+            vec![
+                link(LinkKind::Issue, Some("issue #7"), "https://example.test/issues/7"),
+                link(
+                    LinkKind::Pr,
+                    Some("PR #3475"),
+                    "https://github.com/busytools/forge/pull/3475",
+                ),
+            ],
+        );
+        look.detail = Some("the whole ledger".to_owned());
+        ws.seed_test_task(look);
+        let words = words_of(&ws, "t-look");
+        assert_eq!(words, "Approve PR #3475 or say what to change");
+        assert!(!words.contains("ledger"), "the look never words with the row detail");
+    }
+
+    #[test]
+    fn a_look_words_use_the_targets_last_segment_when_unlabelled() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        ws.seed_test_task(look_task(
+            "t-url",
+            "board mock",
+            vec![link(LinkKind::Path, None, "https://example.test/mocks/board.html")],
+        ));
+        ws.seed_test_task(look_task(
+            "t-trailing",
+            "board mock",
+            vec![link(LinkKind::Path, None, "https://example.test/mocks/board.html/")],
+        ));
+        assert_eq!(
+            words_of(&ws, "t-url"),
+            "Approve board.html or say what to change",
+            "an unlabelled path link words with its last segment",
+        );
+        assert_eq!(
+            words_of(&ws, "t-trailing"),
+            "Approve board.html or say what to change",
+            "trailing slashes are stripped before the last segment is taken",
+        );
+    }
+
+    #[test]
+    fn a_look_words_skip_unfollowable_links_and_fall_back_to_the_subject() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        ws.seed_test_task(look_task(
+            "t-file",
+            "board mock",
+            vec![link(LinkKind::Path, Some("mock"), "file:///tmp/mock.html")],
+        ));
+        ws.seed_test_task(look_task(
+            "t-empty-host",
+            "board mock",
+            vec![link(LinkKind::Path, Some("bare"), "https://")],
+        ));
+        ws.seed_test_task(look_task(
+            "t-spaced",
+            "board mock",
+            vec![link(LinkKind::Path, Some("spaced"), "https://example.test/a b.html")],
+        ));
+        for id in ["t-file", "t-empty-host", "t-spaced"] {
+            assert_eq!(
+                words_of(&ws, id),
+                "Approve board mock or say what to change",
+                "{id} is not followable, so the look words with the subject",
+            );
+        }
+    }
+
+    #[test]
+    fn a_look_never_words_with_the_row_detail() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let mut look = look_task("t-look", "vault cache", Vec::new());
+        look.detail = Some("the whole ledger".to_owned());
+        ws.seed_test_task(look);
+        let words = words_of(&ws, "t-look");
+        assert_eq!(words, "Approve vault cache or say what to change");
+        assert!(!words.contains("ledger"), "the row detail is never the look's ask");
+    }
+
+    #[test]
+    fn an_ask_words_the_request_question_before_any_detail() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let mut ask = task("t-ask", TaskStatus::Waiting);
+        ask.detail = Some("row detail".to_owned());
+        ask.waiting_on = Some(user_wait(Some("why it needs you")));
+        ask.request = Some(Request {
+            kind: AskKind::Decision,
+            question: "Open them?".to_owned(),
+            options: vec!["Open them".to_owned(), "Not now".to_owned()],
+            class: None,
+            answer: None,
+        });
+        ws.seed_test_task(ask);
+        assert_eq!(
+            words_of(&ws, "t-ask"),
+            "Open them?",
+            "an ask leads with its request's question, not the wait's why or the row detail",
+        );
+    }
+
+    #[test]
+    fn a_wait_with_no_request_keeps_detail_then_subject() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+
+        let mut legacy = task("t-legacy", TaskStatus::Waiting);
+        legacy.waiting_on = Some(user_wait(Some("sign this off")));
+        ws.seed_test_task(legacy);
+
+        let mut row_detail = task("t-row-detail", TaskStatus::Waiting);
+        row_detail.waiting_on = Some(user_wait(None));
+        row_detail.detail = Some("row detail".to_owned());
+        ws.seed_test_task(row_detail);
+
+        let mut blank = task("t-blank", TaskStatus::Waiting);
+        blank.subject = String::new();
+        blank.waiting_on = Some(user_wait(None));
+        ws.seed_test_task(blank);
+
+        assert_eq!(
+            words_of(&ws, "t-legacy"),
+            "sign this off",
+            "a legacy wait keeps its own detail first",
+        );
+        assert_eq!(
+            words_of(&ws, "t-row-detail"),
+            "row detail",
+            "a wait with no detail takes the row's",
+        );
+        assert_eq!(
+            words_of(&ws, "t-blank"),
+            "A decision is waiting on you.",
+            "and a blank subject still words the ask",
+        );
+    }
+
+    /// **The ask words match the client's shared fixture table.** The client
+    /// (`waitAsk` in `client/src/board/view.ts`) asserts the identical eight
+    /// rows; the look sentence and word order cannot drift between the home
+    /// mark and the board strip.
+    #[test]
+    fn attention_words_agree_with_the_client_fixture_table() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+
+        let mut look_pr = look_task(
+            "look-pr",
+            "task board waits",
+            vec![link(
+                LinkKind::Pr,
+                Some("PR #3475"),
+                "https://github.com/busytools/forge/pull/3475",
+            )],
+        );
+        look_pr.detail = Some("the whole ledger".to_owned());
+        ws.seed_test_task(look_pr);
+
+        ws.seed_test_task(look_task(
+            "look-url",
+            "board mock",
+            vec![link(LinkKind::Path, None, "https://example.test/mocks/board.html")],
+        ));
+        ws.seed_test_task(look_task(
+            "look-unfollowable",
+            "board mock",
+            vec![link(LinkKind::Path, Some("mock"), "file:///tmp/mock.html")],
+        ));
+        let mut look_no_links = look_task("look-no-links", "vault cache", Vec::new());
+        look_no_links.detail = Some("the whole ledger".to_owned());
+        ws.seed_test_task(look_no_links);
+
+        let mut ask_question = task("ask-question", TaskStatus::Waiting);
+        ask_question.subject = "the row subject".to_owned();
+        ask_question.detail = Some("row detail".to_owned());
+        ask_question.waiting_on = Some(user_wait(Some("why it needs you")));
+        ask_question.request = Some(Request {
+            kind: AskKind::Decision,
+            question: "Open them?".to_owned(),
+            options: vec!["Open them".to_owned(), "Not now".to_owned()],
+            class: None,
+            answer: None,
+        });
+        ws.seed_test_task(ask_question);
+
+        let mut legacy_detail = task("legacy-detail", TaskStatus::Waiting);
+        legacy_detail.subject = "the row subject".to_owned();
+        legacy_detail.waiting_on = Some(user_wait(Some("sign this off")));
+        ws.seed_test_task(legacy_detail);
+
+        let mut legacy_row_detail = task("legacy-row-detail", TaskStatus::Waiting);
+        legacy_row_detail.subject = "the row subject".to_owned();
+        legacy_row_detail.detail = Some("row detail".to_owned());
+        legacy_row_detail.waiting_on = Some(user_wait(None));
+        ws.seed_test_task(legacy_row_detail);
+
+        let mut blank_subject = task("blank-subject", TaskStatus::Waiting);
+        blank_subject.subject = String::new();
+        blank_subject.waiting_on = Some(user_wait(None));
+        ws.seed_test_task(blank_subject);
+
+        for (id, expected) in [
+            ("look-pr", "Approve PR #3475 or say what to change"),
+            ("look-url", "Approve board.html or say what to change"),
+            ("look-unfollowable", "Approve board mock or say what to change"),
+            ("look-no-links", "Approve vault cache or say what to change"),
+            ("ask-question", "Open them?"),
+            ("legacy-detail", "sign this off"),
+            ("legacy-row-detail", "row detail"),
+            ("blank-subject", "A decision is waiting on you."),
+        ] {
+            assert_eq!(words_of(&ws, id), expected, "the words for {id} follow the shared table");
+        }
     }
 
     #[test]
