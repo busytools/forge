@@ -235,6 +235,23 @@ describe('the type scale', () => {
   });
 });
 
+/**
+ * **A door's owner yields to its label on a narrow width.** The door is a
+ * flex line; without a shrink basis and a minimum of zero the nowrap owner
+ * keeps its min-content width and overflows the drawer.
+ */
+describe('the drawer doors', () => {
+  it('lets a door owner shrink and ellipsize beside its label', () => {
+    const rules = rulesFor('.dr-kid .who');
+    expect(rules.length, '.dr-kid .who draws no rule').toBeGreaterThan(0);
+    const rule = rules.join(' ');
+    expect(rule, 'the owner has no minimum of zero to shrink below').toContain('min-width: 0');
+    expect(rule, 'the owner cannot clip').toContain('overflow: hidden');
+    expect(rule, 'the clipped owner has no ellipsis').toContain('text-overflow: ellipsis');
+    expect(rule, 'the owner does not yield its width to the label').toMatch(/flex:\s*0 1 auto/);
+  });
+});
+
 describe('the typefaces', () => {
   /** By value: two distinct objects satisfy any "not equal" shape. */
   it('draws each name as its own stack', () => {
