@@ -450,15 +450,11 @@ fn assert_presentation_slide_relationship(
     label: &str,
 ) -> TestResult<()> {
     let rels = fs::read_to_string(deck.join("ppt/_rels/presentation.xml.rels"))?;
-    for needle in [
-        format!("Id=\"{rid}\""),
-        "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\""
-            .to_owned(),
-        format!("Target=\"{target}\""),
-    ] {
-        if !rels.contains(&needle) {
-            return Err(format!("{label} presentation rels missing {needle}: {rels}").into());
-        }
+    let needle = format!(
+        "Id=\"{rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"{target}\""
+    );
+    if !rels.contains(&needle) {
+        return Err(format!("{label} presentation rels missing {needle}: {rels}").into());
     }
     Ok(())
 }
