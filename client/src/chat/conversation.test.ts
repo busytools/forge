@@ -11226,6 +11226,38 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('keeps the record boundary when a stale occupant answer arrives', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    server.send(recordOf('occ2', [turn('t2', 'the new occupant page')], 'c1', false, 5));
+    server.send(recordOf('occ', [turn('t-stale', 'the stale answer')], 'c1', false, 20));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ2',
+      ask: 0,
+      frames: [
+        {
+          seq: 2,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below the held boundary') } },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above the stale boundary') } },
+        },
+      ],
+    });
+    expect(words(chat), 'the stale answer skipped a row below the held boundary').not.toContain(
+      'below the held boundary',
+    );
+    expect(words(chat), 'the stale answer raised the record boundary').toContain(
+      'above the stale boundary',
+    );
+    stop();
+  });
+
   it('sets the record boundary from a pushed occupant-change record', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
