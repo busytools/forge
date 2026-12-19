@@ -166,8 +166,10 @@ impl VaultSession {
     /// keep them. A connected occupant's crash exit keeps them while a heal is
     /// pending and clears them when forge will not heal the death (healing
     /// off, a seat that cannot be healed, attempts used up, or the seat's
-    /// project no longer configured); a fresh same-label spawn after a crash
-    /// clears them.
+    /// project no longer configured), only while the dying task still owns
+    /// the slot; a stale death from a superseded task and a stopped seat's
+    /// death clear nothing. A fresh same-label spawn after a crash clears
+    /// them.
     pub fn clear_seat_approvals(&self, seat: &SessionSlot) {
         self.approval_cache.clear_seat(seat);
     }
