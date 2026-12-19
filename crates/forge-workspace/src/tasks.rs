@@ -1211,6 +1211,9 @@ impl Workspace {
             {
                 return Err(MoveError::VersionMismatch { expected, current: tasks[index].version });
             }
+            // The wait the row held before the move ran: a terminal move drops
+            // it, and the chase-log forget still needs the blockers it named.
+            let held_wait = tasks[index].waiting_on.clone();
             let mut next = tasks[index].clone();
             let prior = next.status;
             f(&mut next)?;
@@ -1448,10 +1451,12 @@ impl Workspace {
             } else {
                 WaitResolution::default()
             };
-            Ok(Some((next, prior, removed, resolution)))
+            Ok(Some((next, prior, removed, resolution, held_wait)))
         })?;
 
-        let Some((task, prior, removed, resolution)) = outcome else { return Ok(None) };
+        let Some((task, prior, removed, resolution, held_wait)) = outcome else {
+            return Ok(None);
+        };
         if !removed.is_empty()
             && let Some(db) = self.db.lock().as_ref()
             && let Err(error) = crate::store::task_archive::append(db, &removed)
@@ -1479,6 +1484,18 @@ impl Workspace {
                 TaskStatus::Pending,
                 By::System,
             );
+        }
+        if task.status.is_terminal() {
+            let mut ended: Vec<(TaskId, Vec<TaskId>)> =
+                vec![(task.id.clone(), held_wait.map(|wait| wait.on).unwrap_or_default())];
+            for held in &removed {
+                if held.id == task.id {
+                    continue;
+                }
+                let on = held.waiting_on.as_ref().map(|wait| wait.on.clone()).unwrap_or_default();
+                ended.push((held.id.clone(), on));
+            }
+            self.forget_wait_stalls(project_name, &resolution.removed_pairs, &ended);
         }
         self.announce_tasks_changed(project_name);
         Ok(Some(task))
@@ -1967,9 +1984,11 @@ impl Workspace {
                 self.persist_task(task);
             }
             let resolution = self.resolve_waiters_in(tasks, project_name, &[blocker], now);
-            Some((tasks[index].clone(), prior, resolution))
+            let wait_on =
+                tasks[index].waiting_on.as_ref().map(|wait| wait.on.clone()).unwrap_or_default();
+            Some((tasks[index].clone(), prior, resolution, wait_on))
         })?;
-        let (task, prior, resolution) = outcome;
+        let (task, prior, resolution, wait_on) = outcome;
         self.record_transition(project_name, &task.id, Some(prior), task.status, By::System);
         // A deadline's cancel is a terminal move like any other: the row's
         // estimate asks ended with it, so a reopen asks again.
@@ -1983,6 +2002,11 @@ impl Workspace {
                 By::System,
             );
         }
+        self.forget_wait_stalls(
+            project_name,
+            &resolution.removed_pairs,
+            &[(task.id.clone(), wait_on)],
+        );
         self.announce_tasks_changed(project_name);
         Some(task)
     }
@@ -3020,10 +3044,55 @@ impl Workspace {
                 By::System,
             );
         }
+        self.forget_wait_stalls(project_name, &resolution.removed_pairs, &[]);
         if resolution.changed {
             self.announce_tasks_changed(project_name);
         }
         resolution.released
+    }
+
+    /// Forget the `WaitStall` chase rows a wait no longer owns: one for each
+    /// (waiter, blocker) pair removed from a waiting set, and for every row
+    /// that ended or was deleted the blockers its own wait named plus its
+    /// legacy subject-less entry. Without this the per-blocker keying leaves
+    /// one durable row per pair ever chased.
+    fn forget_wait_stalls(
+        &self,
+        project_name: &str,
+        removed_pairs: &[(TaskId, TaskId)],
+        ended: &[(TaskId, Vec<TaskId>)],
+    ) {
+        let guard = self.db.lock();
+        let Some(db) = guard.as_ref() else { return };
+        let forget_entry = |waiter: &TaskId, subject: Option<&str>| {
+            if let Err(error) = crate::store::task_chases::forget(
+                db,
+                project_name,
+                ChaseRung::WaitStall,
+                Some(waiter),
+                subject,
+            ) {
+                tracing::error!(
+                    target: "forge_workspace::tasks",
+                    event_name = "chase_wait_stall_forget_failed",
+                    %project_name,
+                    task_id = %waiter.as_str(),
+                    subject = subject.unwrap_or("-"),
+                    %error,
+                    "forgetting a wait-stall chase failed; a restated wait may wait out its \
+                     old cadence",
+                );
+            }
+        };
+        for (waiter, blocker) in removed_pairs {
+            forget_entry(waiter, Some(blocker.as_str()));
+        }
+        for (waiter, blockers) in ended {
+            for blocker in blockers {
+                forget_entry(waiter, Some(blocker.as_str()));
+            }
+            forget_entry(waiter, None);
+        }
     }
 
     /// Whether a seat has something behind it right now: a registered
@@ -3225,6 +3294,16 @@ impl Workspace {
                     By::System,
                 );
             }
+            let ended: Vec<(TaskId, Vec<TaskId>)> = removed
+                .iter()
+                .map(|task| {
+                    (
+                        task.id.clone(),
+                        task.waiting_on.as_ref().map(|wait| wait.on.clone()).unwrap_or_default(),
+                    )
+                })
+                .collect();
+            self.forget_wait_stalls(project_name, &resolution.removed_pairs, &ended);
             self.announce_tasks_changed(project_name);
         }
         Ok(removed)
@@ -3573,6 +3652,27 @@ mod tests {
         let db = ws.db.lock();
         crate::store::task_archive::list_for_project(db.as_ref().expect("db installed"), project)
             .expect("archive")
+    }
+
+    fn wait_stall_chases(ws: &Workspace, project: &str) -> Vec<forge_primitives::tasks::TaskChase> {
+        let db = ws.db.lock();
+        crate::store::task_chases::list_for_project(db.as_ref().expect("db installed"), project)
+            .expect("chases")
+    }
+
+    fn seed_wait_stall(ws: &Workspace, project: &str, id: &str, subject: Option<&str>) {
+        let db = ws.db.lock();
+        crate::store::task_chases::append(
+            db.as_ref().expect("db installed"),
+            &[forge_primitives::tasks::TaskChase {
+                task_id: Some(TaskId::from(id)),
+                subject: subject.map(str::to_owned),
+                project_name: project.to_owned(),
+                rung: ChaseRung::WaitStall,
+                at: std::time::SystemTime::UNIX_EPOCH,
+            }],
+        )
+        .expect("seed a wait-stall chase");
     }
 
     /// The one `TasksChanged` on a test's update stream, as its key and the
@@ -9735,6 +9835,135 @@ mod tests {
             "a legacy non-dependency wait with `on` releases on its blocker's end",
         );
         assert_eq!(waiter.waiting_on, None, "and its wait clears");
+    }
+
+    /// A blocker leaving a waiting set takes its per-blocker `WaitStall`
+    /// chase row with it: a shrink forgets the blocker that left and keeps
+    /// the rest, and the final release forgets the last one.
+    #[test]
+    fn a_shrink_and_release_forget_the_removed_blockers_wait_stall() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-forget-shrink");
+        install_db(&ws, dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(sample_task("epic", "proj"));
+        ws.push_task(sample_task_with_parent("b-1", Some("epic"), "proj"));
+        ws.push_task(sample_task_with_parent("b-2", Some("epic"), "proj"));
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting_on_blockers(&["b-1", "b-2"])),
+            ..sample_task("t-1", "proj")
+        });
+        seed_wait_stall(&ws, "proj", "t-1", Some("b-1"));
+        seed_wait_stall(&ws, "proj", "t-1", Some("b-2"));
+        seed_wait_stall(&ws, "proj", "t-other", Some("b-9"));
+        let held_entries = |ws: &Workspace| {
+            wait_stall_chases(ws, "proj")
+                .into_iter()
+                .filter(|chase| chase.rung == ChaseRung::WaitStall)
+                .map(|chase| (chase.task_id.clone(), chase.subject.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        ws.update_task("proj", &TaskId::from("b-1"), By::Seat(orchestrator.clone()), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+        let held = held_entries(&ws);
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), Some("b-1".to_owned()))),
+            "the shrunk-out blocker's wait-stall entry is forgotten: {held:?}",
+        );
+        assert!(
+            held.contains(&(Some(TaskId::from("t-1")), Some("b-2".to_owned()))),
+            "the remaining blocker's entry stays: {held:?}",
+        );
+        assert!(
+            held.contains(&(Some(TaskId::from("t-other")), Some("b-9".to_owned()))),
+            "another row's entries are untouched: {held:?}",
+        );
+
+        ws.update_task("proj", &TaskId::from("b-2"), By::Seat(orchestrator), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+        let held = held_entries(&ws);
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), Some("b-2".to_owned()))),
+            "the released blocker's wait-stall entry is forgotten too: {held:?}",
+        );
+    }
+
+    /// A row that ends or is deleted forgets its own `WaitStall` entries -
+    /// the blockers its wait named and its legacy subject-less entry - and
+    /// leaves every other row's and every other subject's entries alone.
+    #[test]
+    fn an_ended_or_deleted_row_forgets_its_own_wait_stall_entries() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-forget-end");
+        install_db(&ws, dir.path());
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting_on_blockers(&["b-1"])),
+            ..sample_task("t-end", "proj")
+        });
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting_on_blockers(&["b-2"])),
+            ..sample_task("t-del", "proj")
+        });
+        seed_wait_stall(&ws, "proj", "t-end", Some("b-1"));
+        seed_wait_stall(&ws, "proj", "t-end", None);
+        seed_wait_stall(&ws, "proj", "t-end", Some("b-keep"));
+        seed_wait_stall(&ws, "proj", "t-del", Some("b-2"));
+        seed_wait_stall(&ws, "proj", "t-del", None);
+        let held_entries = |ws: &Workspace| {
+            wait_stall_chases(ws, "proj")
+                .into_iter()
+                .filter(|chase| chase.rung == ChaseRung::WaitStall)
+                .map(|chase| (chase.task_id.clone(), chase.subject.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        ws.update_task("proj", &TaskId::from("t-end"), By::System, |task| {
+            task.status = TaskStatus::Canceled;
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        let held = held_entries(&ws);
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-end")), Some("b-1".to_owned()))),
+            "the ended row's blocker entry is forgotten: {held:?}",
+        );
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-end")), None)),
+            "the ended row's legacy subject-less entry is forgotten: {held:?}",
+        );
+        assert!(
+            held.contains(&(Some(TaskId::from("t-end")), Some("b-keep".to_owned()))),
+            "a subject naming no blocker of the row's own wait is not the forget's: {held:?}",
+        );
+        assert!(
+            held.contains(&(Some(TaskId::from("t-del")), Some("b-2".to_owned()))),
+            "another row's entries stay: {held:?}",
+        );
+
+        ws.remove_task_tree("proj", &TaskId::from("t-del")).expect("deleted");
+        let held = held_entries(&ws);
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-del")), Some("b-2".to_owned()))),
+            "the deleted row's blocker entry is forgotten: {held:?}",
+        );
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-del")), None)),
+            "the deleted row's legacy subject-less entry is forgotten: {held:?}",
+        );
     }
 
     #[test]
