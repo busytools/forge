@@ -21835,6 +21835,52 @@ provider = "anthropic"
             session.test_has_seat_approvals(&other),
             "another seat's cached approvals are untouched too",
         );
+
+        // The real command path for both commands also leaves the seat's
+        // cached approvals intact.
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "proj", "command-seat");
+        session.test_seed_item_approval(&slot, "item-3", Some("password"), "rev-3");
+        let (handle, mut agent_rx) = Workspace::testing_stub_handle();
+        workspace.pool.lock().insert(
+            slot.clone(),
+            PooledAgent {
+                handle: Arc::new(handle),
+                account: AccountKey("Openrouter".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "old-command-session".to_owned(),
+            },
+        );
+        workspace
+            .dispatch(Command::NewSession {
+                key: slot.clone(),
+                cwd: "/tmp".to_owned(),
+                launch_settings: SessionLaunchSettings::default(),
+                session_id: None,
+                handoff_build: false,
+            })
+            .expect("dispatch new");
+        assert!(
+            session.test_has_item_approval(&slot, "item-3", Some("password")),
+            "a dispatched /new keeps the seat's cached approvals",
+        );
+        workspace
+            .dispatch(Command::ResumeSession {
+                key: slot.clone(),
+                session_id: "old-command-session".to_owned(),
+                cwd: "/tmp".to_owned(),
+                launch_settings: SessionLaunchSettings::default(),
+            })
+            .expect("dispatch resume");
+        assert!(
+            session.test_has_item_approval(&slot, "item-3", Some("password")),
+            "a dispatched /resume keeps the seat's cached approvals",
+        );
+        let _ = agent_rx.try_recv();
+        let _ = agent_rx.try_recv();
     }
 
     /// `/new` and `/resume` re-spawn on the already-pooled handle, where
