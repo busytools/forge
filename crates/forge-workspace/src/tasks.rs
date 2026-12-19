@@ -6233,7 +6233,7 @@ mod tests {
             .expect("the row is there");
         let wait = reopened.waiting_on.as_ref().expect("the fresh look park");
         assert!(wait.verification, "reopened on the look: {:?}", reopened.waiting_on);
-        assert_eq!(wait.raised_at, None, "the reopened look is a fresh park with no raise stamp",);
+        assert_eq!(wait.raised_at, None, "the reopened look is a fresh park with no raise stamp");
     }
 
     #[test]
