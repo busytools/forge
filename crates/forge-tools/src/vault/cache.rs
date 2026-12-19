@@ -400,6 +400,14 @@ impl ApprovalCache {
         self.remember_for_seat(key, fact, generation, seat_epoch, clear_epoch, scope_epoch);
     }
 
+    /// Insert an approval as the current state stands, under the cache's one
+    /// lock: a test seed with no torn epoch snapshot.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn remember_now(&self, key: CacheKey, fact: ValidationFact, generation: u64) {
+        let mut state = self.inner.lock();
+        state.entries.insert(key, Entry { fact, generation });
+    }
+
     /// Remove every entry and advance the store-wide clear epoch so a call
     /// prepared before the clear cannot seed afterwards for any seat, recorded
     /// or not. The seat epochs are dropped rather than bumped: the clear epoch
@@ -1530,7 +1538,11 @@ mod tests {
 
         cache.end_item_write("item-1");
         let settled_epoch = cache.scope_epoch(&item_scope);
-        assert_eq!(settled_epoch, in_flight_epoch + 1, "settling advances the item scope once more");
+        assert_eq!(
+            settled_epoch,
+            in_flight_epoch + 1,
+            "settling advances the item scope once more"
+        );
         assert!(!cache.contains_key_for_test(&item), "settling clears the scope again");
         cache.remember_for_seat(
             item.clone(),
@@ -1689,7 +1701,12 @@ mod tests {
             "contains_all refuses a search while a folder write is in flight",
         );
         assert!(
-            !cache.all_valid_in_scope(search_keys, &search_fact, generation, in_flight_folder_search),
+            !cache.all_valid_in_scope(
+                search_keys,
+                &search_fact,
+                generation,
+                in_flight_folder_search
+            ),
             "all_valid_in_scope refuses a search while a folder write is in flight",
         );
         cache.end_folder_write();

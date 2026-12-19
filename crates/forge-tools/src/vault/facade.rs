@@ -4774,10 +4774,8 @@ impl Approved {
         if self.decision != Decision::Approve || cached_fields.is_empty() {
             return Ok(());
         }
-        let mut keys = vec![CacheKey::Metadata {
-            seat: self.caller.clone(),
-            item_id: item_id.to_owned(),
-        }];
+        let mut keys =
+            vec![CacheKey::Metadata { seat: self.caller.clone(), item_id: item_id.to_owned() }];
         for field in cached_fields {
             keys.push(CacheKey::Field {
                 seat: self.caller.clone(),
@@ -26213,7 +26211,8 @@ mod tests {
         use crate::vault::crypto::sha256_hex;
 
         let keys = fixture_unlocked();
-        let rev1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish");
+        let rev1 =
+            encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish");
         let sync = sync_json(Some("unlocked-key"), Vec::new(), vec![rev1.clone()]);
         let (put_seen_tx, put_seen_rx) = tokio::sync::oneshot::channel();
         let (put_release_tx, put_release_rx) = tokio::sync::oneshot::channel();
@@ -26225,9 +26224,10 @@ mod tests {
         let f = Arc::clone(&facade);
         let c = caller.clone();
         let patch = PatchInput { username: Some("u".to_owned()), ..Default::default() };
-        let update = tokio::spawn(async move {
-            f.update(&c, "item-1", &patch, &WriteFiles::default()).await
-        });
+        let update =
+            tokio::spawn(
+                async move { f.update(&c, "item-1", &patch, &WriteFiles::default()).await },
+            );
         let draft = parked_draft(&mut rx).await;
         assert_eq!(draft.tool, VaultTool::Update);
         approve(&workspace, &caller, draft.id);
@@ -26237,9 +26237,8 @@ mod tests {
         // rev-1; its seed must be refused while the write is unsettled.
         let f = Arc::clone(&facade);
         let c = caller.clone();
-        let first = tokio::spawn(async move {
-            f.get(&c, "item-1", &["password".to_owned()]).await
-        });
+        let first =
+            tokio::spawn(async move { f.get(&c, "item-1", &["password".to_owned()]).await });
         let first_draft = parked_draft(&mut rx).await;
         assert_eq!(first_draft.tool, VaultTool::Get);
         approve(&workspace, &caller, first_draft.id);
@@ -27400,8 +27399,7 @@ mod tests {
         let generation = session.approval_generation();
         let seat_epoch = session.approvals().seat_epoch(&caller);
         let clear_epoch = session.approvals().clear_epoch();
-        let scope_epoch =
-            session.approvals().scope_epoch(&CacheScope::Item("item-1".to_owned()));
+        let scope_epoch = session.approvals().scope_epoch(&CacheScope::Item("item-1".to_owned()));
         let rev1 = ValidationFact::Item(ItemRevision {
             revision_date: Some("rev-1".to_owned()),
             deleted: false,
