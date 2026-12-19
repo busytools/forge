@@ -1807,6 +1807,138 @@ describe("the row's own page", () => {
     ).toEqual([]);
   });
 
+  /**
+   * **A door jumps from whichever face opened the drawer.** The board opens
+   * on the window, which draws no lane cards, so `jumpTo` must switch to the
+   * full board before it looks for the target.
+   */
+  it('jumps from a window-opened row page to the full board and its card', async () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      value: (): void => {},
+      configurable: true,
+      writable: true,
+    });
+    try {
+      app = mount(Board, {
+        target: document.body,
+        props: {
+          wire: homeWire,
+          board: {
+            wire: wireWith([
+              row(task('b1', 'the board read', 'in_progress')),
+              row(
+                task('w1', 'wire the multi-blocker wait', 'waiting', {
+                  waiting_on: {
+                    kind: 'dependency',
+                    detail: null,
+                    on: ['b1'],
+                    verification: false,
+                  },
+                }),
+              ),
+            ]).board,
+            refused: null,
+          },
+          org: 'TestOrg',
+          project: 'proj',
+          onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+        },
+      });
+      flushSync();
+      // The default face is the window: no lane card is on the page yet.
+      expect(document.querySelector('.b-card'), 'the default face drew lanes').toBeNull();
+      const blocked = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+        (button) => button.getAttribute('title') === 'wire the multi-blocker wait',
+      );
+      if (blocked === undefined) throw new Error('the blocked line is not drawn in the window');
+      blocked.focus();
+      blocked.click();
+      flushSync();
+      const door = document.querySelector<HTMLElement>('.dr .dr-asks .dr-kid');
+      if (door === null) throw new Error('the row page drew no blocker door');
+      door.click();
+      flushSync();
+      await vi.waitFor(() => {
+        const target = document.querySelector<HTMLElement>('.b-card[data-id="b1"]');
+        expect(target, 'the board face did not draw the target card').not.toBeNull();
+        expect(document.activeElement, 'the door did not land on the target card').toBe(target);
+      });
+      const target = document.querySelector<HTMLElement>('.b-card[data-id="b1"]');
+      expect(target?.classList.contains('b-flash'), 'the target did not flash').toBe(true);
+      expect(
+        document.querySelector('.w-tab[aria-selected="true"]')?.textContent?.trim(),
+        'the board did not switch to its full face',
+      ).toBe('full board');
+      await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+    } finally {
+      if (original !== undefined) {
+        Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      }
+    }
+  });
+
+  /**
+   * **A jump that cannot land hands the keyboard back.** A child row that
+   * ended is still listed under Its tasks as a door, but the lanes draw no
+   * card for it: after the face switches, focus must not drop to the body.
+   */
+  it('keeps focus out of the body when a window-opened door has no target card', async () => {
+    app = mount(Board, {
+      target: document.body,
+      props: {
+        wire: homeWire,
+        board: {
+          wire: wireWith([
+            row(task('b1', 'the board read', 'in_progress')),
+            row(
+              task('p1', 'a parent row', 'waiting', {
+                waiting_on: {
+                  kind: 'dependency',
+                  detail: null,
+                  on: ['b1'],
+                  verification: false,
+                },
+              }),
+            ),
+            row(task('c1', 'a child that ended', 'completed', { parent: 'p1' })),
+          ]).board,
+          refused: null,
+        },
+        org: 'TestOrg',
+        project: 'proj',
+        onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+      },
+    });
+    flushSync();
+    const blocked = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+      (button) => button.getAttribute('title') === 'a parent row',
+    );
+    if (blocked === undefined) throw new Error('the parent line is not drawn in the window');
+    blocked.focus();
+    blocked.click();
+    flushSync();
+    const childDoor = [...document.querySelectorAll<HTMLElement>('.dr .dr-kids .dr-kid')].find(
+      (door) => door.textContent?.includes('a child that ended'),
+    );
+    if (childDoor === undefined) throw new Error('the child door is not drawn');
+    childDoor.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.dr'), 'the press did not close the row page').toBeNull();
+      expect(
+        document.activeElement,
+        'a failed jump dropped the keyboard on the page body',
+      ).not.toBe(document.body);
+    });
+    expect(
+      document.querySelector('.w-tab[aria-selected="true"]')?.textContent?.trim(),
+      'the board did not switch to its full face',
+    ).toBe('full board');
+  });
+
   it('opens on Space as it does on Enter', () => {
     summon(wireWith([row(task('s1', 'spacey', 'pending'))]));
     const card = document.querySelector<HTMLElement>('.b-card[data-id="s1"]');

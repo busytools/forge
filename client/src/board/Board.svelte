@@ -773,16 +773,35 @@
    * fold is holding back opens the fold first - a door onto a folded row
    * must not die on a missing element.
    */
-  async function jumpTo(id: string): Promise<void> {
+  async function jumpTo(id: string, fallback: HTMLElement | null = null): Promise<void> {
+    // **A door pressed in the window face reaches the board's cards.** The
+    // window draws no lane card, so the face switches first and the jump
+    // runs against the board's own markup.
+    if (mode !== 'board') {
+      mode = 'board';
+      await tick();
+    }
     let el = boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
     if (el === undefined || el === null) {
       const lane = foldedLaneOf(id);
-      if (lane === null) return;
-      openFolds[lane] = true;
-      await tick();
-      el = boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
+      if (lane !== null) {
+        openFolds[lane] = true;
+        await tick();
+        el = boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
+      }
     }
-    if (el === undefined || el === null) return;
+    if (el === undefined || el === null) {
+      // A door whose target cannot be landed on hands the keyboard back
+      // rather than leaving it on the page body: to the door's opener where
+      // it is still drawn, else to the face's own tab.
+      if (fallback !== null) {
+        const back = fallback.isConnected
+          ? fallback
+          : boardEl?.querySelector<HTMLElement>('.w-tab[aria-selected="true"]');
+        back?.focus();
+      }
+      return;
+    }
     el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
     el.focus();
     el.classList.add('b-flash');
@@ -1379,9 +1398,10 @@
       blockers={cardOf(openedRow.task.id)?.blockers ?? []}
       blocks={cardOf(openedRow.task.id)?.blocks ?? []}
       onjump={(id: string) => {
+        const from = opener;
         jumping = true;
         closeDrawer();
-        void jumpTo(id);
+        void jumpTo(id, from);
       }}
     />
   {/if}
