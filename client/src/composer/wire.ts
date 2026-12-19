@@ -292,7 +292,7 @@ export interface VaultDraft {
  * facts a single [`VaultDraft`] carries, without its own id or unlock stamp.
  */
 export interface VaultBatchItem {
-  /** The MCP tool the action names, drawn as its wire spelling. */
+  /** The MCP tool the action names, which the card draws with its human verb. */
   tool: string;
   /** The one-line summary the core wrote for the row. */
   summary: string;

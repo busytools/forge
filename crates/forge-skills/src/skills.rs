@@ -100,10 +100,6 @@ pub(crate) const FORGE_FINISHING_A_DEVELOPMENT_BRANCH: &str =
 pub(crate) const FORGE_SESSION_DIAGNOSIS: &str =
     include_str!("skills/forge-session-diagnosis/SKILL.md");
 
-/// Author or edit a shipped skill under the shipped-asset rule.
-pub(crate) const FORGE_SKILL_AUTHORING: &str =
-    include_str!("skills/forge-skill-authoring/SKILL.md");
-
 /// API surface design and consistency.
 pub(crate) const FORGE_API_REVIEW: &str = include_str!("skills/forge-api-review/SKILL.md");
 
@@ -123,30 +119,6 @@ pub(crate) const FORGE_CODE_REFINEMENT: &str =
 
 /// NIST/CWE hardening with concrete remediations.
 pub(crate) const FORGE_HARDEN: &str = include_str!("skills/forge-harden/SKILL.md");
-
-/// Makefile correctness and portability.
-pub(crate) const FORGE_MAKEFILE_REVIEW: &str =
-    include_str!("skills/forge-makefile-review/SKILL.md");
-
-/// Numerical and algorithmic correctness.
-pub(crate) const FORGE_MATH_REVIEW: &str = include_str!("skills/forge-math-review/SKILL.md");
-
-/// Time and space complexity hotspots.
-pub(crate) const FORGE_PERFORMANCE_REVIEW: &str =
-    include_str!("skills/forge-performance-review/SKILL.md");
-
-/// Unsafe, ownership and Cargo risk in one pass.
-pub(crate) const FORGE_RUST_REVIEW: &str = include_str!("skills/forge-rust-review/SKILL.md");
-
-/// NASA Power of 10 for verifiable high-reliability code.
-pub(crate) const FORGE_SAFETY_CRITICAL_PATTERNS: &str =
-    include_str!("skills/forge-safety-critical-patterns/SKILL.md");
-
-/// Shell correctness, quoting and portability.
-pub(crate) const FORGE_SHELL_REVIEW: &str = include_str!("skills/forge-shell-review/SKILL.md");
-
-/// Coverage and test quality.
-pub(crate) const FORGE_TEST_REVIEW: &str = include_str!("skills/forge-test-review/SKILL.md");
 
 /// Three-tier codebase audit: history, targeted scans, full review.
 pub(crate) const FORGE_TIERED_AUDIT: &str = include_str!("skills/forge-tiered-audit/SKILL.md");
@@ -181,34 +153,8 @@ pub(crate) const FORGE_DECISION_JOURNAL: &str =
 pub(crate) const FORGE_MARKDOWN_FORMATTING: &str =
     include_str!("skills/forge-markdown-formatting/SKILL.md");
 
-/// Split a long skill into a hub and reference files.
-pub(crate) const FORGE_PROGRESSIVE_LOADING: &str =
-    include_str!("skills/forge-progressive-loading/SKILL.md");
-
 /// Error construction, wrapping and propagation patterns.
 pub(crate) const FORGE_ERROR_PATTERNS: &str = include_str!("skills/forge-error-patterns/SKILL.md");
-
-/// The test-quality bar: what a test must prove and must not fake.
-pub(crate) const FORGE_TESTING_QUALITY_STANDARDS: &str =
-    include_str!("skills/forge-testing-quality-standards/SKILL.md");
-
-/// Score one skill's quality: trigger surface, token cost, body shape.
-pub(crate) const FORGE_SKILLS_EVAL: &str = include_str!("skills/forge-skills-eval/SKILL.md");
-
-/// Test a skill in a fresh subagent without priming bias.
-pub(crate) const FORGE_SUBAGENT_TESTING: &str =
-    include_str!("skills/forge-subagent-testing/SKILL.md");
-
-/// Audit skill references and dangling targets across the portfolio.
-pub(crate) const FORGE_SKILL_GRAPH_AUDIT: &str =
-    include_str!("skills/forge-skill-graph-audit/SKILL.md");
-
-/// Pick and cite the framework a skill derives from.
-pub(crate) const FORGE_METHODOLOGY_CURATOR: &str =
-    include_str!("skills/forge-methodology-curator/SKILL.md");
-
-/// Split a skill past the bound into modules loaded on demand.
-pub(crate) const FORGE_MODULAR_SKILLS: &str = include_str!("skills/forge-modular-skills/SKILL.md");
 
 /// Set the visual direction: tokens, typography, layout, motion, restraint.
 pub(crate) const FORGE_DESIGN_DIRECTION: &str =
@@ -233,19 +179,12 @@ pub(crate) const FORGE_TOUCH_AND_MOBILE: &str =
 /// Draw the book page and the HTML mock before the code.
 pub(crate) const FORGE_DRAWING_FIRST: &str = include_str!("skills/forge-drawing-first/SKILL.md");
 
-/// Review the states, viewports, contrast, target size and labels with proof.
-pub(crate) const FORGE_DESIGN_REVIEW: &str = include_str!("skills/forge-design-review/SKILL.md");
-
 /// Chart choice, palette, accessibility and export.
 pub(crate) const FORGE_DATAVIZ: &str = include_str!("skills/forge-dataviz/SKILL.md");
 
 /// Campaign setup and survivor analysis at the reviewed SHA.
 pub(crate) const FORGE_MUTATION_TESTING: &str =
     include_str!("skills/forge-mutation-testing/SKILL.md");
-
-/// The monthly portfolio review: usage, trigger benchmark, ledger.
-pub(crate) const FORGE_SKILL_PORTFOLIO_REVIEW: &str =
-    include_str!("skills/forge-skill-portfolio-review/SKILL.md");
 
 /// Auth patterns for API keys, OAuth and tokens, with the credential verified.
 pub(crate) const FORGE_AUTHENTICATION_PATTERNS: &str =
@@ -294,10 +233,6 @@ pub(crate) const FORGE_UTILITY: &str = include_str!("skills/forge-utility/SKILL.
 pub(crate) const FORGE_ESCALATION_GOVERNANCE: &str =
     include_str!("skills/forge-escalation-governance/SKILL.md");
 
-/// Find recurring friction and graduate it to a proposed rule.
-pub(crate) const FORGE_FRICTION_DETECTOR: &str =
-    include_str!("skills/forge-friction-detector/SKILL.md");
-
 /// Author a harness hook safely; behaviour belongs in shipped text.
 pub(crate) const FORGE_HOOK_AUTHORING: &str = include_str!("skills/forge-hook-authoring/SKILL.md");
 
@@ -307,10 +242,6 @@ pub(crate) const FORGE_HOOK_SCOPE_GUIDE: &str =
 
 /// Score an existing hook against the security and reliability rubric.
 pub(crate) const FORGE_HOOKS_EVAL: &str = include_str!("skills/forge-hooks-eval/SKILL.md");
-
-/// Review whether the improvement process itself worked.
-pub(crate) const FORGE_METACOGNITIVE_SELF_MOD: &str =
-    include_str!("skills/forge-metacognitive-self-mod/SKILL.md");
 
 /// Tiered plugin quality review with dependency-aware scope.
 pub(crate) const FORGE_PLUGIN_REVIEW: &str = include_str!("skills/forge-plugin-review/SKILL.md");
@@ -327,6 +258,274 @@ pub(crate) const FORGE_SLIDES: &str = include_str!("skills/forge-slides/SKILL.md
 /// Multi-format banners with art-direction options.
 pub(crate) const FORGE_BANNER: &str = include_str!("skills/forge-banner/SKILL.md");
 
+const FORGE_ANIMATE_RECIPES_MD: &str = include_str!("skills/forge-animate/RECIPES.md");
+
+/// forge-animate/SKILL.md
+pub(crate) const FORGE_ANIMATE: &str = include_str!("skills/forge-animate/SKILL.md");
+
+const FORGE_ANIMATE_EXPO_RECIPES_MD: &str = include_str!("skills/forge-animate-expo/RECIPES.md");
+
+/// forge-animate-expo/SKILL.md
+pub(crate) const FORGE_ANIMATE_EXPO: &str = include_str!("skills/forge-animate-expo/SKILL.md");
+
+const FORGE_CHOREOGRAPH_RECIPES_MD: &str = include_str!("skills/forge-choreograph/RECIPES.md");
+
+/// forge-choreograph/SKILL.md
+pub(crate) const FORGE_CHOREOGRAPH: &str = include_str!("skills/forge-choreograph/SKILL.md");
+
+/// forge-gestures/SKILL.md
+pub(crate) const FORGE_GESTURES: &str = include_str!("skills/forge-gestures/SKILL.md");
+
+/// forge-interrupt-ui/SKILL.md
+pub(crate) const FORGE_INTERRUPT_UI: &str = include_str!("skills/forge-interrupt-ui/SKILL.md");
+
+/// forge-animation-performance/SKILL.md
+pub(crate) const FORGE_ANIMATION_PERFORMANCE: &str =
+    include_str!("skills/forge-animation-performance/SKILL.md");
+
+/// forge-apple-design/SKILL.md
+pub(crate) const FORGE_APPLE_DESIGN: &str = include_str!("skills/forge-apple-design/SKILL.md");
+
+/// forge-design-eng/SKILL.md
+pub(crate) const FORGE_DESIGN_ENG: &str = include_str!("skills/forge-design-eng/SKILL.md");
+
+const FORGE_DESIGN_ENG_TECHNIQUES_MD: &str = include_str!("skills/forge-design-eng/techniques.md");
+
+/// forge-mobile-native/SKILL.md
+pub(crate) const FORGE_MOBILE_NATIVE: &str = include_str!("skills/forge-mobile-native/SKILL.md");
+
+const FORGE_BREAK_UI_CATALOG_MD: &str = include_str!("skills/forge-break-ui/CATALOG.md");
+
+/// forge-break-ui/SKILL.md
+pub(crate) const FORGE_BREAK_UI: &str = include_str!("skills/forge-break-ui/SKILL.md");
+
+const FORGE_FIX_LAYOUT_SHIFT_CATALOG_MD: &str =
+    include_str!("skills/forge-fix-layout-shift/CATALOG.md");
+
+/// forge-fix-layout-shift/SKILL.md
+pub(crate) const FORGE_FIX_LAYOUT_SHIFT: &str =
+    include_str!("skills/forge-fix-layout-shift/SKILL.md");
+
+const FORGE_IMPROVE_ANIMATIONS_AUDIT_MD: &str =
+    include_str!("skills/forge-improve-animations/AUDIT.md");
+
+const FORGE_IMPROVE_ANIMATIONS_PLAN_TEMPLATE_MD: &str =
+    include_str!("skills/forge-improve-animations/PLAN-TEMPLATE.md");
+
+/// forge-improve-animations/SKILL.md
+pub(crate) const FORGE_IMPROVE_ANIMATIONS: &str =
+    include_str!("skills/forge-improve-animations/SKILL.md");
+
+/// forge-review-animations/SKILL.md
+pub(crate) const FORGE_REVIEW_ANIMATIONS: &str =
+    include_str!("skills/forge-review-animations/SKILL.md");
+
+const FORGE_REVIEW_ANIMATIONS_STANDARDS_MD: &str =
+    include_str!("skills/forge-review-animations/STANDARDS.md");
+
+/// forge-remove-animations/SKILL.md
+pub(crate) const FORGE_REMOVE_ANIMATIONS: &str =
+    include_str!("skills/forge-remove-animations/SKILL.md");
+
+/// forge-find-animation-opportunities/SKILL.md
+pub(crate) const FORGE_FIND_ANIMATION_OPPORTUNITIES: &str =
+    include_str!("skills/forge-find-animation-opportunities/SKILL.md");
+
+/// forge-learn-taste/SKILL.md
+pub(crate) const FORGE_LEARN_TASTE: &str = include_str!("skills/forge-learn-taste/SKILL.md");
+
+/// forge-ui-research/SKILL.md
+pub(crate) const FORGE_UI_RESEARCH: &str = include_str!("skills/forge-ui-research/SKILL.md");
+
+const FORGE_PROTOTYPE_PICKER_MD: &str = include_str!("skills/forge-prototype/PICKER.md");
+
+/// forge-prototype/SKILL.md
+pub(crate) const FORGE_PROTOTYPE: &str = include_str!("skills/forge-prototype/SKILL.md");
+
+/// forge-pick-ui-library/SKILL.md
+pub(crate) const FORGE_PICK_UI_LIBRARY: &str =
+    include_str!("skills/forge-pick-ui-library/SKILL.md");
+
+/// forge-write-swift/SKILL.md
+pub(crate) const FORGE_WRITE_SWIFT: &str = include_str!("skills/forge-write-swift/SKILL.md");
+
+/// forge-docx/SKILL.md
+pub(crate) const FORGE_DOCX: &str = include_str!("skills/forge-docx/SKILL.md");
+
+const FORGE_DOCX_SCRIPTS_INIT_PY: &str = include_str!("skills/forge-docx/scripts/__init__.py");
+
+const FORGE_DOCX_SCRIPTS_ACCEPT_CHANGES_PY: &str =
+    include_str!("skills/forge-docx/scripts/accept_changes.py");
+
+const FORGE_DOCX_SCRIPTS_COMMENT_PY: &str = include_str!("skills/forge-docx/scripts/comment.py");
+
+const FORGE_DOCX_SCRIPTS_MERGE_RUNS_PY: &str =
+    include_str!("skills/forge-docx/scripts/merge_runs.py");
+
+const FORGE_DOCX_SCRIPTS_TEMPLATES_COMMENTS_XML: &str =
+    include_str!("skills/forge-docx/scripts/templates/comments.xml");
+
+const FORGE_DOCX_SCRIPTS_TEMPLATES_COMMENTSEXTENDED_XML: &str =
+    include_str!("skills/forge-docx/scripts/templates/commentsExtended.xml");
+
+const FORGE_DOCX_SCRIPTS_TEMPLATES_COMMENTSEXTENSIBLE_XML: &str =
+    include_str!("skills/forge-docx/scripts/templates/commentsExtensible.xml");
+
+const FORGE_DOCX_SCRIPTS_TEMPLATES_COMMENTSIDS_XML: &str =
+    include_str!("skills/forge-docx/scripts/templates/commentsIds.xml");
+
+const FORGE_DOCX_SCRIPTS_TEMPLATES_PEOPLE_XML: &str =
+    include_str!("skills/forge-docx/scripts/templates/people.xml");
+
+const FORGE_PDF_FORMS_MD: &str = include_str!("skills/forge-pdf/FORMS.md");
+
+const FORGE_PDF_REFERENCE_JS_MD: &str = include_str!("skills/forge-pdf/REFERENCE-JS.md");
+
+const FORGE_PDF_REFERENCE_MD: &str = include_str!("skills/forge-pdf/REFERENCE.md");
+
+/// forge-pdf/SKILL.md
+pub(crate) const FORGE_PDF: &str = include_str!("skills/forge-pdf/SKILL.md");
+
+const FORGE_PDF_SCRIPTS_CHECK_BOUNDING_BOXES_PY: &str =
+    include_str!("skills/forge-pdf/scripts/check_bounding_boxes.py");
+
+const FORGE_PDF_SCRIPTS_CHECK_FILLABLE_FIELDS_PY: &str =
+    include_str!("skills/forge-pdf/scripts/check_fillable_fields.py");
+
+const FORGE_PDF_SCRIPTS_CONVERT_PDF_TO_IMAGES_PY: &str =
+    include_str!("skills/forge-pdf/scripts/convert_pdf_to_images.py");
+
+const FORGE_PDF_SCRIPTS_CREATE_VALIDATION_IMAGE_PY: &str =
+    include_str!("skills/forge-pdf/scripts/create_validation_image.py");
+
+const FORGE_PDF_SCRIPTS_EXTRACT_FORM_FIELD_INFO_PY: &str =
+    include_str!("skills/forge-pdf/scripts/extract_form_field_info.py");
+
+const FORGE_PDF_SCRIPTS_EXTRACT_FORM_STRUCTURE_PY: &str =
+    include_str!("skills/forge-pdf/scripts/extract_form_structure.py");
+
+const FORGE_PDF_SCRIPTS_FILL_FILLABLE_FIELDS_PY: &str =
+    include_str!("skills/forge-pdf/scripts/fill_fillable_fields.py");
+
+const FORGE_PDF_SCRIPTS_FILL_PDF_FORM_WITH_ANNOTATIONS_PY: &str =
+    include_str!("skills/forge-pdf/scripts/fill_pdf_form_with_annotations.py");
+
+/// forge-pptx/SKILL.md
+pub(crate) const FORGE_PPTX: &str = include_str!("skills/forge-pptx/SKILL.md");
+
+const FORGE_PPTX_SCRIPTS_INIT_PY: &str = include_str!("skills/forge-pptx/scripts/__init__.py");
+
+const FORGE_PPTX_SCRIPTS_ADD_SLIDE_PY: &str =
+    include_str!("skills/forge-pptx/scripts/add_slide.py");
+
+const FORGE_PPTX_SCRIPTS_APPLY_THEME_JS: &str =
+    include_str!("skills/forge-pptx/scripts/apply_theme.js");
+
+const FORGE_PPTX_SCRIPTS_CLEAN_PY: &str = include_str!("skills/forge-pptx/scripts/clean.py");
+
+const FORGE_PPTX_SCRIPTS_SLIDE_TEXT_PY: &str =
+    include_str!("skills/forge-pptx/scripts/slide_text.py");
+
+const FORGE_PPTX_SCRIPTS_THUMBNAIL_PY: &str =
+    include_str!("skills/forge-pptx/scripts/thumbnail.py");
+
+/// forge-xlsx/SKILL.md
+pub(crate) const FORGE_XLSX: &str = include_str!("skills/forge-xlsx/SKILL.md");
+
+const FORGE_XLSX_SCRIPTS_RECALC_PY: &str = include_str!("skills/forge-xlsx/scripts/recalc.py");
+
+// The shared Office script and schema tree, embedded once and installed
+// under `scripts/office/` in forge-docx, forge-pptx and forge-xlsx.
+const OFFICE_HELPERS_INIT_PY: &str = include_str!("assets/office/helpers/__init__.py");
+const OFFICE_HELPERS_PPTX_CHART_PY: &str = include_str!("assets/office/helpers/pptx_chart.py");
+const OFFICE_HELPERS_PPTX_SLIDE_PY: &str = include_str!("assets/office/helpers/pptx_slide.py");
+const OFFICE_HELPERS_PPTX_THEME_PY: &str = include_str!("assets/office/helpers/pptx_theme.py");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_CHART_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/dml-chart.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_CHARTDRAWING_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/dml-chartDrawing.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_DIAGRAM_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/dml-diagram.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_LOCKEDCANVAS_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/dml-lockedCanvas.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_MAIN_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/dml-main.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_PICTURE_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/dml-picture.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_SPREADSHEETDRAWING_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/dml-spreadsheetDrawing.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_WORDPROCESSINGDRAWING_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/dml-wordprocessingDrawing.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_PML_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/pml.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_ADDITIONALCHARACTERISTICS_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/shared-additionalCharacteristics.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_BIBLIOGRAPHY_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/shared-bibliography.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_COMMONSIMPLETYPES_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/shared-commonSimpleTypes.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_CUSTOMXMLDATAPROPERTIES_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/shared-customXmlDataProperties.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_CUSTOMXMLSCHEMAPROPERTIES_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/shared-customXmlSchemaProperties.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESCUSTOM_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesCustom.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESEXTENDED_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesExtended.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESVARIANTTYPES_XSD: &str = include_str!(
+    "assets/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesVariantTypes.xsd"
+);
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_MATH_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/shared-math.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_RELATIONSHIPREFERENCE_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/shared-relationshipReference.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SML_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/sml.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_MAIN_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/vml-main.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_OFFICEDRAWING_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/vml-officeDrawing.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_PRESENTATIONDRAWING_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/vml-presentationDrawing.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_SPREADSHEETDRAWING_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/vml-spreadsheetDrawing.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_WORDPROCESSINGDRAWING_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/vml-wordprocessingDrawing.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_WML_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/wml.xsd");
+const OFFICE_SCHEMAS_ISO_IEC29500_4_2016_XML_XSD: &str =
+    include_str!("assets/office/schemas/ISO-IEC29500-4_2016/xml.xsd");
+const OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_CONTENTTYPES_XSD: &str =
+    include_str!("assets/office/schemas/ecma/fouth-edition/opc-contentTypes.xsd");
+const OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_COREPROPERTIES_XSD: &str =
+    include_str!("assets/office/schemas/ecma/fouth-edition/opc-coreProperties.xsd");
+const OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_DIGSIG_XSD: &str =
+    include_str!("assets/office/schemas/ecma/fouth-edition/opc-digSig.xsd");
+const OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_RELATIONSHIPS_XSD: &str =
+    include_str!("assets/office/schemas/ecma/fouth-edition/opc-relationships.xsd");
+const OFFICE_SCHEMAS_MCE_MC_XSD: &str = include_str!("assets/office/schemas/mce/mc.xsd");
+const OFFICE_SCHEMAS_MICROSOFT_WML_2010_XSD: &str =
+    include_str!("assets/office/schemas/microsoft/wml-2010.xsd");
+const OFFICE_SCHEMAS_MICROSOFT_WML_2012_XSD: &str =
+    include_str!("assets/office/schemas/microsoft/wml-2012.xsd");
+const OFFICE_SCHEMAS_MICROSOFT_WML_2018_XSD: &str =
+    include_str!("assets/office/schemas/microsoft/wml-2018.xsd");
+const OFFICE_SCHEMAS_MICROSOFT_WML_CEX_2018_XSD: &str =
+    include_str!("assets/office/schemas/microsoft/wml-cex-2018.xsd");
+const OFFICE_SCHEMAS_MICROSOFT_WML_CID_2016_XSD: &str =
+    include_str!("assets/office/schemas/microsoft/wml-cid-2016.xsd");
+const OFFICE_SCHEMAS_MICROSOFT_WML_SDTDATAHASH_2020_XSD: &str =
+    include_str!("assets/office/schemas/microsoft/wml-sdtdatahash-2020.xsd");
+const OFFICE_SCHEMAS_MICROSOFT_WML_SYMEX_2015_XSD: &str =
+    include_str!("assets/office/schemas/microsoft/wml-symex-2015.xsd");
+const OFFICE_SOFFICE_PY: &str = include_str!("assets/office/soffice.py");
+const OFFICE_VALIDATE_PY: &str = include_str!("assets/office/validate.py");
+const OFFICE_VALIDATORS_INIT_PY: &str = include_str!("assets/office/validators/__init__.py");
+const OFFICE_VALIDATORS_BASE_PY: &str = include_str!("assets/office/validators/base.py");
+const OFFICE_VALIDATORS_DOCX_PY: &str = include_str!("assets/office/validators/docx.py");
+const OFFICE_VALIDATORS_PPTX_PY: &str = include_str!("assets/office/validators/pptx.py");
+const OFFICE_VALIDATORS_REDLINING_PY: &str = include_str!("assets/office/validators/redlining.py");
+
 /// The handoff skill forge ships and installs into the config dir.
 pub const HANDOFF_SKILL: &str = include_str!("handoff/SKILL.md");
 
@@ -340,13 +539,25 @@ const REVIEW_LOOP_SKILL: &str = include_str!("review_loop/SKILL.md");
 /// One skill forge ships: its name, every file that lands in
 /// `<config_dir>/skills/<name>/`, and the files a previous version
 /// installed that the current asset no longer carries.
+///
+/// Every path in [`files`](Self::files) and [`retired`](Self::retired) is a
+/// slash-separated relative path under the skill directory with no empty,
+/// `.`, `..` or leading-dot component.
 pub struct ShippedSkill {
     pub name: &'static str,
+    /// The shipped files: each path is a slash-separated relative path from
+    /// the skill directory, naming a file the installer writes under
+    /// `<config_dir>/skills/<name>/` (parent directories are created as
+    /// needed), with no empty, `.`, `..` or leading-dot component; its paired
+    /// bytes are written there. The office assets install under
+    /// `scripts/office/`.
     pub files: &'static [(&'static str, &'static str)],
     /// **Only these names, and a temp file the installer itself left
-    /// behind, are ever swept.** The skills directory is the person's own as
-    /// well as forge's: anything else they put beside ours is theirs and is
-    /// left alone.
+    /// behind, are ever swept.** Each name is a slash-separated relative path
+    /// under the skill directory with no empty, `.`, `..` or leading-dot
+    /// component. The skills directory is the person's own as well as
+    /// forge's: anything else they put beside ours is theirs and is left
+    /// alone.
     pub retired: &'static [&'static str],
 }
 
@@ -354,6 +565,557 @@ const HANDOFF_FILES: &[(&str, &str)] = &[("SKILL.md", HANDOFF_SKILL)];
 const WIZARD_FILES: &[(&str, &str)] =
     &[("SKILL.md", WIZARD_SKILL), ("template.sh", WIZARD_TEMPLATE)];
 const REVIEW_LOOP_FILES: &[(&str, &str)] = &[("SKILL.md", REVIEW_LOOP_SKILL)];
+
+const FORGE_ANIMATE_FILES: &[(&str, &str)] =
+    &[("RECIPES.md", FORGE_ANIMATE_RECIPES_MD), ("SKILL.md", FORGE_ANIMATE)];
+const FORGE_ANIMATE_EXPO_FILES: &[(&str, &str)] =
+    &[("RECIPES.md", FORGE_ANIMATE_EXPO_RECIPES_MD), ("SKILL.md", FORGE_ANIMATE_EXPO)];
+const FORGE_CHOREOGRAPH_FILES: &[(&str, &str)] =
+    &[("RECIPES.md", FORGE_CHOREOGRAPH_RECIPES_MD), ("SKILL.md", FORGE_CHOREOGRAPH)];
+const FORGE_GESTURES_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_GESTURES)];
+const FORGE_INTERRUPT_UI_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_INTERRUPT_UI)];
+const FORGE_ANIMATION_PERFORMANCE_FILES: &[(&str, &str)] =
+    &[("SKILL.md", FORGE_ANIMATION_PERFORMANCE)];
+const FORGE_APPLE_DESIGN_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_APPLE_DESIGN)];
+const FORGE_DESIGN_ENG_FILES: &[(&str, &str)] =
+    &[("SKILL.md", FORGE_DESIGN_ENG), ("techniques.md", FORGE_DESIGN_ENG_TECHNIQUES_MD)];
+const FORGE_MOBILE_NATIVE_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_MOBILE_NATIVE)];
+const FORGE_BREAK_UI_FILES: &[(&str, &str)] =
+    &[("CATALOG.md", FORGE_BREAK_UI_CATALOG_MD), ("SKILL.md", FORGE_BREAK_UI)];
+const FORGE_FIX_LAYOUT_SHIFT_FILES: &[(&str, &str)] =
+    &[("CATALOG.md", FORGE_FIX_LAYOUT_SHIFT_CATALOG_MD), ("SKILL.md", FORGE_FIX_LAYOUT_SHIFT)];
+const FORGE_IMPROVE_ANIMATIONS_FILES: &[(&str, &str)] = &[
+    ("AUDIT.md", FORGE_IMPROVE_ANIMATIONS_AUDIT_MD),
+    ("PLAN-TEMPLATE.md", FORGE_IMPROVE_ANIMATIONS_PLAN_TEMPLATE_MD),
+    ("SKILL.md", FORGE_IMPROVE_ANIMATIONS),
+];
+const FORGE_REVIEW_ANIMATIONS_FILES: &[(&str, &str)] = &[
+    ("SKILL.md", FORGE_REVIEW_ANIMATIONS),
+    ("STANDARDS.md", FORGE_REVIEW_ANIMATIONS_STANDARDS_MD),
+];
+const FORGE_REMOVE_ANIMATIONS_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_REMOVE_ANIMATIONS)];
+const FORGE_FIND_ANIMATION_OPPORTUNITIES_FILES: &[(&str, &str)] =
+    &[("SKILL.md", FORGE_FIND_ANIMATION_OPPORTUNITIES)];
+const FORGE_LEARN_TASTE_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_LEARN_TASTE)];
+const FORGE_UI_RESEARCH_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_UI_RESEARCH)];
+const FORGE_PROTOTYPE_FILES: &[(&str, &str)] =
+    &[("PICKER.md", FORGE_PROTOTYPE_PICKER_MD), ("SKILL.md", FORGE_PROTOTYPE)];
+const FORGE_PICK_UI_LIBRARY_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_PICK_UI_LIBRARY)];
+const FORGE_WRITE_SWIFT_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_WRITE_SWIFT)];
+
+const FORGE_DOCX_FILES: &[(&str, &str)] = &[
+    ("SKILL.md", FORGE_DOCX),
+    ("scripts/__init__.py", FORGE_DOCX_SCRIPTS_INIT_PY),
+    ("scripts/accept_changes.py", FORGE_DOCX_SCRIPTS_ACCEPT_CHANGES_PY),
+    ("scripts/comment.py", FORGE_DOCX_SCRIPTS_COMMENT_PY),
+    ("scripts/merge_runs.py", FORGE_DOCX_SCRIPTS_MERGE_RUNS_PY),
+    ("scripts/templates/comments.xml", FORGE_DOCX_SCRIPTS_TEMPLATES_COMMENTS_XML),
+    ("scripts/templates/commentsExtended.xml", FORGE_DOCX_SCRIPTS_TEMPLATES_COMMENTSEXTENDED_XML),
+    (
+        "scripts/templates/commentsExtensible.xml",
+        FORGE_DOCX_SCRIPTS_TEMPLATES_COMMENTSEXTENSIBLE_XML,
+    ),
+    ("scripts/templates/commentsIds.xml", FORGE_DOCX_SCRIPTS_TEMPLATES_COMMENTSIDS_XML),
+    ("scripts/templates/people.xml", FORGE_DOCX_SCRIPTS_TEMPLATES_PEOPLE_XML),
+    ("scripts/office/helpers/__init__.py", OFFICE_HELPERS_INIT_PY),
+    ("scripts/office/helpers/pptx_chart.py", OFFICE_HELPERS_PPTX_CHART_PY),
+    ("scripts/office/helpers/pptx_slide.py", OFFICE_HELPERS_PPTX_SLIDE_PY),
+    ("scripts/office/helpers/pptx_theme.py", OFFICE_HELPERS_PPTX_THEME_PY),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-chart.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_CHART_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-chartDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_CHARTDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-diagram.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_DIAGRAM_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-lockedCanvas.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_LOCKEDCANVAS_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-main.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_MAIN_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-picture.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_PICTURE_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-spreadsheetDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_SPREADSHEETDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-wordprocessingDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_WORDPROCESSINGDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/pml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_PML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-additionalCharacteristics.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_ADDITIONALCHARACTERISTICS_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-bibliography.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_BIBLIOGRAPHY_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-commonSimpleTypes.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_COMMONSIMPLETYPES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-customXmlDataProperties.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_CUSTOMXMLDATAPROPERTIES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-customXmlSchemaProperties.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_CUSTOMXMLSCHEMAPROPERTIES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesCustom.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESCUSTOM_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesExtended.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESEXTENDED_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesVariantTypes.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESVARIANTTYPES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-math.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_MATH_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-relationshipReference.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_RELATIONSHIPREFERENCE_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/sml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-main.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_MAIN_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-officeDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_OFFICEDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-presentationDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_PRESENTATIONDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-spreadsheetDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_SPREADSHEETDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-wordprocessingDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_WORDPROCESSINGDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/wml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_WML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/xml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_XML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-contentTypes.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_CONTENTTYPES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-coreProperties.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_COREPROPERTIES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-digSig.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_DIGSIG_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-relationships.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_RELATIONSHIPS_XSD,
+    ),
+    ("scripts/office/schemas/mce/mc.xsd", OFFICE_SCHEMAS_MCE_MC_XSD),
+    ("scripts/office/schemas/microsoft/wml-2010.xsd", OFFICE_SCHEMAS_MICROSOFT_WML_2010_XSD),
+    ("scripts/office/schemas/microsoft/wml-2012.xsd", OFFICE_SCHEMAS_MICROSOFT_WML_2012_XSD),
+    ("scripts/office/schemas/microsoft/wml-2018.xsd", OFFICE_SCHEMAS_MICROSOFT_WML_2018_XSD),
+    (
+        "scripts/office/schemas/microsoft/wml-cex-2018.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_CEX_2018_XSD,
+    ),
+    (
+        "scripts/office/schemas/microsoft/wml-cid-2016.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_CID_2016_XSD,
+    ),
+    (
+        "scripts/office/schemas/microsoft/wml-sdtdatahash-2020.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_SDTDATAHASH_2020_XSD,
+    ),
+    (
+        "scripts/office/schemas/microsoft/wml-symex-2015.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_SYMEX_2015_XSD,
+    ),
+    ("scripts/office/soffice.py", OFFICE_SOFFICE_PY),
+    ("scripts/office/validate.py", OFFICE_VALIDATE_PY),
+    ("scripts/office/validators/__init__.py", OFFICE_VALIDATORS_INIT_PY),
+    ("scripts/office/validators/base.py", OFFICE_VALIDATORS_BASE_PY),
+    ("scripts/office/validators/docx.py", OFFICE_VALIDATORS_DOCX_PY),
+    ("scripts/office/validators/pptx.py", OFFICE_VALIDATORS_PPTX_PY),
+    ("scripts/office/validators/redlining.py", OFFICE_VALIDATORS_REDLINING_PY),
+];
+
+const FORGE_PDF_FILES: &[(&str, &str)] = &[
+    ("FORMS.md", FORGE_PDF_FORMS_MD),
+    ("REFERENCE-JS.md", FORGE_PDF_REFERENCE_JS_MD),
+    ("REFERENCE.md", FORGE_PDF_REFERENCE_MD),
+    ("SKILL.md", FORGE_PDF),
+    ("scripts/check_bounding_boxes.py", FORGE_PDF_SCRIPTS_CHECK_BOUNDING_BOXES_PY),
+    ("scripts/check_fillable_fields.py", FORGE_PDF_SCRIPTS_CHECK_FILLABLE_FIELDS_PY),
+    ("scripts/convert_pdf_to_images.py", FORGE_PDF_SCRIPTS_CONVERT_PDF_TO_IMAGES_PY),
+    ("scripts/create_validation_image.py", FORGE_PDF_SCRIPTS_CREATE_VALIDATION_IMAGE_PY),
+    ("scripts/extract_form_field_info.py", FORGE_PDF_SCRIPTS_EXTRACT_FORM_FIELD_INFO_PY),
+    ("scripts/extract_form_structure.py", FORGE_PDF_SCRIPTS_EXTRACT_FORM_STRUCTURE_PY),
+    ("scripts/fill_fillable_fields.py", FORGE_PDF_SCRIPTS_FILL_FILLABLE_FIELDS_PY),
+    (
+        "scripts/fill_pdf_form_with_annotations.py",
+        FORGE_PDF_SCRIPTS_FILL_PDF_FORM_WITH_ANNOTATIONS_PY,
+    ),
+];
+
+const FORGE_PPTX_FILES: &[(&str, &str)] = &[
+    ("SKILL.md", FORGE_PPTX),
+    ("scripts/__init__.py", FORGE_PPTX_SCRIPTS_INIT_PY),
+    ("scripts/add_slide.py", FORGE_PPTX_SCRIPTS_ADD_SLIDE_PY),
+    ("scripts/apply_theme.js", FORGE_PPTX_SCRIPTS_APPLY_THEME_JS),
+    ("scripts/clean.py", FORGE_PPTX_SCRIPTS_CLEAN_PY),
+    ("scripts/slide_text.py", FORGE_PPTX_SCRIPTS_SLIDE_TEXT_PY),
+    ("scripts/thumbnail.py", FORGE_PPTX_SCRIPTS_THUMBNAIL_PY),
+    ("scripts/office/helpers/__init__.py", OFFICE_HELPERS_INIT_PY),
+    ("scripts/office/helpers/pptx_chart.py", OFFICE_HELPERS_PPTX_CHART_PY),
+    ("scripts/office/helpers/pptx_slide.py", OFFICE_HELPERS_PPTX_SLIDE_PY),
+    ("scripts/office/helpers/pptx_theme.py", OFFICE_HELPERS_PPTX_THEME_PY),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-chart.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_CHART_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-chartDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_CHARTDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-diagram.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_DIAGRAM_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-lockedCanvas.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_LOCKEDCANVAS_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-main.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_MAIN_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-picture.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_PICTURE_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-spreadsheetDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_SPREADSHEETDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-wordprocessingDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_WORDPROCESSINGDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/pml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_PML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-additionalCharacteristics.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_ADDITIONALCHARACTERISTICS_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-bibliography.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_BIBLIOGRAPHY_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-commonSimpleTypes.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_COMMONSIMPLETYPES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-customXmlDataProperties.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_CUSTOMXMLDATAPROPERTIES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-customXmlSchemaProperties.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_CUSTOMXMLSCHEMAPROPERTIES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesCustom.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESCUSTOM_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesExtended.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESEXTENDED_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesVariantTypes.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESVARIANTTYPES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-math.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_MATH_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-relationshipReference.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_RELATIONSHIPREFERENCE_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/sml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-main.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_MAIN_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-officeDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_OFFICEDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-presentationDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_PRESENTATIONDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-spreadsheetDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_SPREADSHEETDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-wordprocessingDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_WORDPROCESSINGDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/wml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_WML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/xml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_XML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-contentTypes.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_CONTENTTYPES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-coreProperties.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_COREPROPERTIES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-digSig.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_DIGSIG_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-relationships.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_RELATIONSHIPS_XSD,
+    ),
+    ("scripts/office/schemas/mce/mc.xsd", OFFICE_SCHEMAS_MCE_MC_XSD),
+    ("scripts/office/schemas/microsoft/wml-2010.xsd", OFFICE_SCHEMAS_MICROSOFT_WML_2010_XSD),
+    ("scripts/office/schemas/microsoft/wml-2012.xsd", OFFICE_SCHEMAS_MICROSOFT_WML_2012_XSD),
+    ("scripts/office/schemas/microsoft/wml-2018.xsd", OFFICE_SCHEMAS_MICROSOFT_WML_2018_XSD),
+    (
+        "scripts/office/schemas/microsoft/wml-cex-2018.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_CEX_2018_XSD,
+    ),
+    (
+        "scripts/office/schemas/microsoft/wml-cid-2016.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_CID_2016_XSD,
+    ),
+    (
+        "scripts/office/schemas/microsoft/wml-sdtdatahash-2020.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_SDTDATAHASH_2020_XSD,
+    ),
+    (
+        "scripts/office/schemas/microsoft/wml-symex-2015.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_SYMEX_2015_XSD,
+    ),
+    ("scripts/office/soffice.py", OFFICE_SOFFICE_PY),
+    ("scripts/office/validate.py", OFFICE_VALIDATE_PY),
+    ("scripts/office/validators/__init__.py", OFFICE_VALIDATORS_INIT_PY),
+    ("scripts/office/validators/base.py", OFFICE_VALIDATORS_BASE_PY),
+    ("scripts/office/validators/docx.py", OFFICE_VALIDATORS_DOCX_PY),
+    ("scripts/office/validators/pptx.py", OFFICE_VALIDATORS_PPTX_PY),
+    ("scripts/office/validators/redlining.py", OFFICE_VALIDATORS_REDLINING_PY),
+];
+
+const FORGE_XLSX_FILES: &[(&str, &str)] = &[
+    ("SKILL.md", FORGE_XLSX),
+    ("scripts/recalc.py", FORGE_XLSX_SCRIPTS_RECALC_PY),
+    ("scripts/office/helpers/__init__.py", OFFICE_HELPERS_INIT_PY),
+    ("scripts/office/helpers/pptx_chart.py", OFFICE_HELPERS_PPTX_CHART_PY),
+    ("scripts/office/helpers/pptx_slide.py", OFFICE_HELPERS_PPTX_SLIDE_PY),
+    ("scripts/office/helpers/pptx_theme.py", OFFICE_HELPERS_PPTX_THEME_PY),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-chart.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_CHART_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-chartDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_CHARTDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-diagram.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_DIAGRAM_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-lockedCanvas.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_LOCKEDCANVAS_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-main.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_MAIN_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-picture.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_PICTURE_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-spreadsheetDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_SPREADSHEETDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/dml-wordprocessingDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_DML_WORDPROCESSINGDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/pml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_PML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-additionalCharacteristics.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_ADDITIONALCHARACTERISTICS_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-bibliography.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_BIBLIOGRAPHY_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-commonSimpleTypes.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_COMMONSIMPLETYPES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-customXmlDataProperties.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_CUSTOMXMLDATAPROPERTIES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-customXmlSchemaProperties.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_CUSTOMXMLSCHEMAPROPERTIES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesCustom.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESCUSTOM_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesExtended.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESEXTENDED_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-documentPropertiesVariantTypes.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_DOCUMENTPROPERTIESVARIANTTYPES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-math.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_MATH_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/shared-relationshipReference.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SHARED_RELATIONSHIPREFERENCE_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/sml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_SML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-main.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_MAIN_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-officeDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_OFFICEDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-presentationDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_PRESENTATIONDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-spreadsheetDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_SPREADSHEETDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/vml-wordprocessingDrawing.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_VML_WORDPROCESSINGDRAWING_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/wml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_WML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ISO-IEC29500-4_2016/xml.xsd",
+        OFFICE_SCHEMAS_ISO_IEC29500_4_2016_XML_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-contentTypes.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_CONTENTTYPES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-coreProperties.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_COREPROPERTIES_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-digSig.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_DIGSIG_XSD,
+    ),
+    (
+        "scripts/office/schemas/ecma/fouth-edition/opc-relationships.xsd",
+        OFFICE_SCHEMAS_ECMA_FOUTH_EDITION_OPC_RELATIONSHIPS_XSD,
+    ),
+    ("scripts/office/schemas/mce/mc.xsd", OFFICE_SCHEMAS_MCE_MC_XSD),
+    ("scripts/office/schemas/microsoft/wml-2010.xsd", OFFICE_SCHEMAS_MICROSOFT_WML_2010_XSD),
+    ("scripts/office/schemas/microsoft/wml-2012.xsd", OFFICE_SCHEMAS_MICROSOFT_WML_2012_XSD),
+    ("scripts/office/schemas/microsoft/wml-2018.xsd", OFFICE_SCHEMAS_MICROSOFT_WML_2018_XSD),
+    (
+        "scripts/office/schemas/microsoft/wml-cex-2018.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_CEX_2018_XSD,
+    ),
+    (
+        "scripts/office/schemas/microsoft/wml-cid-2016.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_CID_2016_XSD,
+    ),
+    (
+        "scripts/office/schemas/microsoft/wml-sdtdatahash-2020.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_SDTDATAHASH_2020_XSD,
+    ),
+    (
+        "scripts/office/schemas/microsoft/wml-symex-2015.xsd",
+        OFFICE_SCHEMAS_MICROSOFT_WML_SYMEX_2015_XSD,
+    ),
+    ("scripts/office/soffice.py", OFFICE_SOFFICE_PY),
+    ("scripts/office/validate.py", OFFICE_VALIDATE_PY),
+    ("scripts/office/validators/__init__.py", OFFICE_VALIDATORS_INIT_PY),
+    ("scripts/office/validators/base.py", OFFICE_VALIDATORS_BASE_PY),
+    ("scripts/office/validators/docx.py", OFFICE_VALIDATORS_DOCX_PY),
+    ("scripts/office/validators/pptx.py", OFFICE_VALIDATORS_PPTX_PY),
+    ("scripts/office/validators/redlining.py", OFFICE_VALIDATORS_REDLINING_PY),
+];
 
 /// Every skill forge installs at boot.
 ///
@@ -467,11 +1229,6 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
         retired: &[],
     },
     ShippedSkill {
-        name: "forge-skill-authoring",
-        files: &[("SKILL.md", FORGE_SKILL_AUTHORING)],
-        retired: &[],
-    },
-    ShippedSkill {
         name: "forge-api-review",
         files: &[("SKILL.md", FORGE_API_REVIEW)],
         retired: &[],
@@ -497,41 +1254,6 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
         retired: &[],
     },
     ShippedSkill { name: "forge-harden", files: &[("SKILL.md", FORGE_HARDEN)], retired: &[] },
-    ShippedSkill {
-        name: "forge-makefile-review",
-        files: &[("SKILL.md", FORGE_MAKEFILE_REVIEW)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-math-review",
-        files: &[("SKILL.md", FORGE_MATH_REVIEW)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-performance-review",
-        files: &[("SKILL.md", FORGE_PERFORMANCE_REVIEW)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-rust-review",
-        files: &[("SKILL.md", FORGE_RUST_REVIEW)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-safety-critical-patterns",
-        files: &[("SKILL.md", FORGE_SAFETY_CRITICAL_PATTERNS)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-shell-review",
-        files: &[("SKILL.md", FORGE_SHELL_REVIEW)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-test-review",
-        files: &[("SKILL.md", FORGE_TEST_REVIEW)],
-        retired: &[],
-    },
     ShippedSkill {
         name: "forge-tiered-audit",
         files: &[("SKILL.md", FORGE_TIERED_AUDIT)],
@@ -578,43 +1300,8 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
         retired: &[],
     },
     ShippedSkill {
-        name: "forge-progressive-loading",
-        files: &[("SKILL.md", FORGE_PROGRESSIVE_LOADING)],
-        retired: &[],
-    },
-    ShippedSkill {
         name: "forge-error-patterns",
         files: &[("SKILL.md", FORGE_ERROR_PATTERNS)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-testing-quality-standards",
-        files: &[("SKILL.md", FORGE_TESTING_QUALITY_STANDARDS)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-skills-eval",
-        files: &[("SKILL.md", FORGE_SKILLS_EVAL)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-subagent-testing",
-        files: &[("SKILL.md", FORGE_SUBAGENT_TESTING)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-skill-graph-audit",
-        files: &[("SKILL.md", FORGE_SKILL_GRAPH_AUDIT)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-methodology-curator",
-        files: &[("SKILL.md", FORGE_METHODOLOGY_CURATOR)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-modular-skills",
-        files: &[("SKILL.md", FORGE_MODULAR_SKILLS)],
         retired: &[],
     },
     ShippedSkill {
@@ -644,20 +1331,10 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
         files: &[("SKILL.md", FORGE_DRAWING_FIRST)],
         retired: &[],
     },
-    ShippedSkill {
-        name: "forge-design-review",
-        files: &[("SKILL.md", FORGE_DESIGN_REVIEW)],
-        retired: &[],
-    },
     ShippedSkill { name: "forge-dataviz", files: &[("SKILL.md", FORGE_DATAVIZ)], retired: &[] },
     ShippedSkill {
         name: "forge-mutation-testing",
         files: &[("SKILL.md", FORGE_MUTATION_TESTING)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-skill-portfolio-review",
-        files: &[("SKILL.md", FORGE_SKILL_PORTFOLIO_REVIEW)],
         retired: &[],
     },
     ShippedSkill {
@@ -722,11 +1399,6 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
         retired: &[],
     },
     ShippedSkill {
-        name: "forge-friction-detector",
-        files: &[("SKILL.md", FORGE_FRICTION_DETECTOR)],
-        retired: &[],
-    },
-    ShippedSkill {
         name: "forge-hook-authoring",
         files: &[("SKILL.md", FORGE_HOOK_AUTHORING)],
         retired: &[],
@@ -742,11 +1414,6 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
         retired: &[],
     },
     ShippedSkill {
-        name: "forge-metacognitive-self-mod",
-        files: &[("SKILL.md", FORGE_METACOGNITIVE_SELF_MOD)],
-        retired: &[],
-    },
-    ShippedSkill {
         name: "forge-plugin-review",
         files: &[("SKILL.md", FORGE_PLUGIN_REVIEW)],
         retired: &[],
@@ -759,11 +1426,92 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
     ShippedSkill { name: "forge-brand", files: &[("SKILL.md", FORGE_BRAND)], retired: &[] },
     ShippedSkill { name: "forge-slides", files: &[("SKILL.md", FORGE_SLIDES)], retired: &[] },
     ShippedSkill { name: "forge-banner", files: &[("SKILL.md", FORGE_BANNER)], retired: &[] },
+    ShippedSkill { name: "forge-animate", files: FORGE_ANIMATE_FILES, retired: &[] },
+    ShippedSkill { name: "forge-animate-expo", files: FORGE_ANIMATE_EXPO_FILES, retired: &[] },
+    ShippedSkill { name: "forge-choreograph", files: FORGE_CHOREOGRAPH_FILES, retired: &[] },
+    ShippedSkill { name: "forge-gestures", files: FORGE_GESTURES_FILES, retired: &[] },
+    ShippedSkill { name: "forge-interrupt-ui", files: FORGE_INTERRUPT_UI_FILES, retired: &[] },
+    ShippedSkill {
+        name: "forge-animation-performance",
+        files: FORGE_ANIMATION_PERFORMANCE_FILES,
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-apple-design", files: FORGE_APPLE_DESIGN_FILES, retired: &[] },
+    ShippedSkill { name: "forge-design-eng", files: FORGE_DESIGN_ENG_FILES, retired: &[] },
+    ShippedSkill { name: "forge-mobile-native", files: FORGE_MOBILE_NATIVE_FILES, retired: &[] },
+    ShippedSkill { name: "forge-break-ui", files: FORGE_BREAK_UI_FILES, retired: &[] },
+    ShippedSkill {
+        name: "forge-fix-layout-shift",
+        files: FORGE_FIX_LAYOUT_SHIFT_FILES,
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-improve-animations",
+        files: FORGE_IMPROVE_ANIMATIONS_FILES,
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-review-animations",
+        files: FORGE_REVIEW_ANIMATIONS_FILES,
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-remove-animations",
+        files: FORGE_REMOVE_ANIMATIONS_FILES,
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-find-animation-opportunities",
+        files: FORGE_FIND_ANIMATION_OPPORTUNITIES_FILES,
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-learn-taste", files: FORGE_LEARN_TASTE_FILES, retired: &[] },
+    ShippedSkill { name: "forge-ui-research", files: FORGE_UI_RESEARCH_FILES, retired: &[] },
+    ShippedSkill { name: "forge-prototype", files: FORGE_PROTOTYPE_FILES, retired: &[] },
+    ShippedSkill {
+        name: "forge-pick-ui-library",
+        files: FORGE_PICK_UI_LIBRARY_FILES,
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-write-swift", files: FORGE_WRITE_SWIFT_FILES, retired: &[] },
+    ShippedSkill { name: "forge-docx", files: FORGE_DOCX_FILES, retired: &[] },
+    ShippedSkill { name: "forge-pdf", files: FORGE_PDF_FILES, retired: &[] },
+    ShippedSkill { name: "forge-pptx", files: FORGE_PPTX_FILES, retired: &[] },
+    ShippedSkill { name: "forge-xlsx", files: FORGE_XLSX_FILES, retired: &[] },
 ];
 
 /// The skills forge installs at boot.
 pub fn shipped_skills() -> &'static [ShippedSkill] {
     SHIPPED_SKILLS
+}
+
+/// Shipped skills retired by this cut: the installer removes their
+/// installed directories at boot. Never a currently shipped name.
+pub const RETIRED_SKILLS: &[&str] = &[
+    "forge-skill-authoring",
+    "forge-methodology-curator",
+    "forge-modular-skills",
+    "forge-progressive-loading",
+    "forge-skills-eval",
+    "forge-subagent-testing",
+    "forge-skill-graph-audit",
+    "forge-friction-detector",
+    "forge-metacognitive-self-mod",
+    "forge-skill-portfolio-review",
+    "forge-test-review",
+    "forge-testing-quality-standards",
+    "forge-rust-review",
+    "forge-shell-review",
+    "forge-makefile-review",
+    "forge-math-review",
+    "forge-performance-review",
+    "forge-safety-critical-patterns",
+    "forge-design-review",
+];
+
+/// The shipped skills whose installed directories the boot sweep retires.
+pub fn retired_skills() -> &'static [&'static str] {
+    RETIRED_SKILLS
 }
 
 #[cfg(test)]

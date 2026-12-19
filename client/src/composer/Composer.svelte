@@ -29,7 +29,6 @@
   import Field from './Field.svelte';
   import Hold from './Hold.svelte';
   import LiveRow from './LiveRow.svelte';
-  import { composerRest, liveExtent, restingHeight } from './rest.svelte';
   import TakeoverBar from './TakeoverBar.svelte';
   import { LIST_ID, offer, rowId, type Sources } from './autocomplete';
   import { axesFor, deviceFor, rememberAxes, rememberDevice } from './dictation';
@@ -412,114 +411,6 @@
    * box, which stands down while the record shows a take.
    */
   const silentLine = $derived(takeSilenceLine(dictate, slot)?.text ?? null);
-
-  /**
-   * The resting composer height, published per seat for the conversation
-   * scroller's bottom reserve: the live row wrapper plus the field row while
-   * no take runs, plus the surface chrome. A take card, dock ask, notice or
-   * paste row is transient chrome and never enters the reserve.
-   */
-  let liveHeight = $state(0);
-  let lineRest = $state(0);
-  /**
-   * The seats the two heights above were measured for. **Both must match the
-   * showing seat before a reserve is published**: this component stays
-   * mounted across a seat switch, so a height left over from the seat being
-   * left must never be summed and written under the arriving seat's key.
-   */
-  let liveFor = $state<string | null>(null);
-  let lineFor = $state<string | null>(null);
-  /** The element the live row is wrapped in, measured here. */
-  let liveMeasure = $state<HTMLElement | null>(null);
-  const restKey = $derived(subjectKey({ session: slot }));
-  $effect(() => {
-    const key = restKey;
-    const el = liveMeasure;
-    if (el === null) {
-      liveHeight = 0;
-      liveFor = null;
-      return;
-    }
-    const read = (): void => {
-      const height = el.clientHeight;
-      if (height > 0) {
-        liveHeight = height;
-        liveFor = key;
-      }
-    };
-    read();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(read);
-    observer.observe(el);
-    return () => observer.disconnect();
-  });
-  $effect(() => {
-    const key = restKey;
-    if (rowPhase !== null) {
-      lineRest = 0;
-      lineFor = null;
-      return;
-    }
-    const el = inputBox;
-    if (el === null) {
-      lineRest = 0;
-      lineFor = null;
-      return;
-    }
-    const read = (): void => {
-      const height = el.clientHeight;
-      if (height > 0) {
-        lineRest = height;
-        lineFor = key;
-      }
-    };
-    read();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(read);
-    observer.observe(el);
-    return () => observer.disconnect();
-  });
-  $effect(() => {
-    const key = restKey;
-    if (liveFor !== key || lineFor !== key) return;
-    const rest = restingHeight(liveHeight, lineRest);
-    if (rest > 0) composerRest.set(key, rest);
-  });
-  /**
-   * The composer root's live box height, published per seat so the queue pile
-   * clears every transient lane the composer draws, not only the resting
-   * surface. The `.composer` wrapper's 2px foot padding is part of that box.
-   *
-   * **Open popovers reach above the box's own rect** - the autocomplete
-   * popover (`.ac`, inside `.surf`, shared by the `/`, `/resume`, `@`, `&` and
-   * emoji lists) and the dictation panel (`.pop`, a child of `.comp`,
-   * positioned off it) - so the extent runs to whichever of the box top and
-   * their tops is highest.
-   */
-  const FOOT_PAD_PX = 2;
-  let compBox = $state<HTMLElement | null>(null);
-  function measureLive(key: string): void {
-    const el = compBox;
-    if (el === null) return;
-    const box = el.getBoundingClientRect();
-    const popTops = [...el.querySelectorAll<HTMLElement>('.ac, .pop')]
-      .map((node) => node.getBoundingClientRect())
-      .filter((rect) => rect.bottom > rect.top)
-      .map((rect) => rect.top);
-    const height = liveExtent(box.top, box.bottom, popTops, FOOT_PAD_PX);
-    if (height > 0) composerRest.setLive(key, height);
-  }
-  $effect(() => {
-    const el = compBox;
-    const key = restKey;
-    if (el === null) return;
-    const read = (): void => measureLive(key);
-    read();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(read);
-    observer.observe(el);
-    return () => observer.disconnect();
-  });
 
   /** Whether the dock has its own box open, which is what makes it a destination. */
   let dockOpen = $state(false);
@@ -996,49 +887,6 @@
   }
   const held = $derived(offer(box.draft, sources));
   const list = $derived(box.closed === box.draft ? null : held);
-
-  // **An open popover extends the composer's published live box**, so the
-  // queue pile clears the autocomplete popover and the dictation panel too.
-  // The ResizeObserver on the box sees neither (both are out of flow), and
-  // they can grow while they stay open, so measure again once the render
-  // that draws or removes them has landed and observe each open popover
-  // itself.
-  //
-  // **Read the gate that mounts `.ac` as well as the list it draws.** The list
-  // identity can stay the same across an unmount and remount - a blocker that
-  // appears and clears, or the dock ask's draft swapping the field back in -
-  // so the effect has to rerun on those conditions to disconnect the observer
-  // still holding the detached node and observe the node that mounted.
-  $effect(() => {
-    void list;
-    void dictate.panel;
-    void blocker;
-    void dockAsk;
-    void box.draftOpen;
-    const key = restKey;
-    let live = true;
-    const watched: Array<{ node: Element; observer: ResizeObserver }> = [];
-    const observePopovers = (): void => {
-      const el = compBox;
-      if (el === null || typeof ResizeObserver === 'undefined') return;
-      for (const node of el.querySelectorAll('.ac, .pop')) {
-        if (watched.some((held) => held.node === node)) continue;
-        const observer = new ResizeObserver(() => measureLive(key));
-        observer.observe(node);
-        watched.push({ node, observer });
-      }
-    };
-    measureLive(key);
-    void tick().then(() => {
-      if (!live) return;
-      measureLive(key);
-      observePopovers();
-    });
-    return () => {
-      live = false;
-      for (const held of watched) held.observer.disconnect();
-    };
-  });
 
   // A new query is a new list, so a key starts at its first row again.
   $effect(() => {
@@ -2485,7 +2333,7 @@
   }
 </script>
 
-<div class="comp" bind:this={compBox}>
+<div class="comp">
   {#if takeoverUp}
     <TakeoverBar
       title={takeoverTitle}
@@ -2672,17 +2520,15 @@
          The seat's figures and its segments stay on screen while a prompt, a
          take or a blocked line holds the slot below, so the context is never
          something the reader has to press for. -->
-    <div class="live-measure" bind:this={liveMeasure}>
-      <LiveRow
-        info={pinnedRow.of(seatKey)}
-        {slot}
-        sessionless={refused !== null}
-        ask={askChip}
-        draft={draftChip}
-        onask={swapToAsk}
-        ondraft={swapToDraft}
-      />
-    </div>
+    <LiveRow
+      info={pinnedRow.of(seatKey)}
+      {slot}
+      sessionless={refused !== null}
+      ask={askChip}
+      draft={draftChip}
+      onask={swapToAsk}
+      ondraft={swapToDraft}
+    />
     <div class="slot">
       {#if blocker !== null}
         <!-- Keyed on the live-region line so crossing into an announced hold

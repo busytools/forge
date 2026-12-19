@@ -1711,6 +1711,51 @@ mod tests {
         );
     }
 
+    /// A sub-agent's own task notification opens no turn. The task tracker
+    /// stamps the dispatch into the frame's unmodelled `parent_tool_use_id`,
+    /// and the typed `tool_use_id` names the agent's inner call rather than
+    /// the dispatch, so the id alone cannot tell it from a background
+    /// command's completion. The turn it used to open held only the agent's
+    /// frames and silent lifecycle ticks, and drew as the 24px blank band.
+    #[test]
+    fn a_dispatched_task_notification_opens_no_turn() {
+        let child = || {
+            let mut frame = completion_frame("call-a1a5905e-c544-43cd-b7ae-945c074e5504");
+            if let Message::TaskNotification { extras, .. } = &mut frame {
+                extras.insert(
+                    "parent_tool_use_id".to_owned(),
+                    serde_json::Value::String(
+                        "call-d74bf265-5fec-4a71-ae75-b1dc45e05123".to_owned(),
+                    ),
+                );
+            }
+            frame
+        };
+        let own = dispatched(assistant(vec![ContentBlock::Text {
+            text: "done".to_owned(),
+            extras: serde_json::Map::new(),
+        }]));
+
+        assert!(
+            settled(&[child()]).turns.is_empty(),
+            "a sub-agent's own task notification opens no turn",
+        );
+        assert!(settled(&[child(), own]).turns.is_empty(), "nor do the agent frames around it");
+
+        // The control: the same frame with no parent is the session's own
+        // background completion and still opens its turn, and a blank parent
+        // is no dispatch, the same guard every typed parent keeps.
+        assert_eq!(settled(&[completion_frame("call_bg")]).turns.len(), 1);
+        let mut blank = completion_frame("call_bg");
+        if let Message::TaskNotification { extras, .. } = &mut blank {
+            extras.insert(
+                "parent_tool_use_id".to_owned(),
+                serde_json::Value::String("  ".to_owned()),
+            );
+        }
+        assert_eq!(settled(&[blank]).turns.len(), 1, "a blank parent is no dispatch");
+    }
+
     /// **The read fold's twin of the client's parity list** (`Chat.test.ts`,
     /// `cuts the same turn boundaries live as the read fold does`).
     ///

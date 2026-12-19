@@ -63,15 +63,17 @@
   /* ---------- the card ---------- */
   /* One bar: a live row of what this seat is doing, and one body slot holding
      exactly one of the field, an ask, a take's card or a blocked line. On the
-     session page the composer is an absolutely positioned overlay over the
-     column's foot, so only the card takes the pointer. */
+     session page the composer is the column's in-flow foot, the last flex
+     child of `main.chat` below the conversation box, so the conversation box
+     ends at its top (with a pile drawn the scroller ends at the pile top) and
+     its body slot scrolls an over-tall card. */
   .comp { position: relative; display: flex; flex-direction: column; gap: 2px;
-    pointer-events: auto; }
+    flex: 0 1 auto; min-height: 0; }
   .surf { position: relative; container-type: inline-size;
     border: 1.5px solid var(--ctl); border-radius: 16px;
     background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));
     backdrop-filter: blur(10px); box-shadow: 0 14px 38px rgba(0,0,0,.42);
-    display: flex; flex-direction: column;
+    display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
     transition: border-color .3s ease; }
   .surf.rec { border-color: color-mix(in srgb, var(--accent) 35%, var(--hot)); }
   .surf.tr { border-color: var(--blue); }
@@ -93,7 +95,7 @@
   /* Never wraps: the chips past the measured width collapse behind +N, and
      the row clips rather than scrolling sideways. */
   .live-row { position: relative; display: flex; align-items: center; gap: 2px;
-    flex-wrap: nowrap; padding: 5px 10px 5px 8px;
+    flex: none; flex-wrap: nowrap; padding: 5px 10px 5px 8px;
     border-bottom: 1px solid var(--line); overflow: hidden;
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
   .live-fig { display: inline-flex; align-items: center; gap: 6px; flex: none;
@@ -138,7 +140,8 @@
   .live-panel .lp-row { display: flex; align-items: center; padding: 3px 6px; }
 
   /* ---------- the body slot ---------- */
-  .slot { display: flex; flex-direction: column; }
+  .slot { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
+    overflow-y: auto; }
   .line { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 14px; }
   .line .txt { flex: 1; min-width: 0; font-size: var(--fs-prose); line-height: 1.5;
     white-space: pre-wrap; word-break: break-word; }
@@ -158,7 +161,7 @@
   .voice.on { color: var(--accent); }
   .voice .dot { position: absolute; top: 0; right: 0; width: 6px; height: 6px;
     border-radius: 50%; background: var(--accent); }
-  /* The room, when more than this client is listening: the count beside
+  /* The listening room, when more than this client is listening: the count beside
      the icon, so a second listener is visible rather than only announced. */
   .voice .room { position: absolute; left: -3px; bottom: -3px;
     font-family: var(--mono); font-size: 9px; line-height: 1; color: var(--accent); }
@@ -244,11 +247,12 @@
     margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The verb on the head that carries the destination line is fixed. */
   .dock .d-head .q.dest-verb { flex: 0 0 auto; }
+  .dock .d-head .bt { color: var(--text); font-weight: 500; }
   /* A batch head wraps cleanly: the count never ellipsizes, and the tag and
-     tool name take the next line instead. */
-  .dock .d-head.wrap { flex-wrap: wrap; }
-  .dock .d-head.wrap .q { flex: none; }
-  .dock .d-head.wrap .headend .q { margin-left: 0; }
+     title take the next line instead. */
+  .dock .d-head.batch-head { flex-wrap: wrap; }
+  .dock .d-head.batch-head .q { flex: none; }
+  .dock .d-head.batch-head .headend .q { margin-left: 0; }
   .dock .d-q { font-size: 16px; font-weight: 500; color: var(--text); }
   .dock .headend { margin-left: auto; display: flex; align-items: center; gap: 5px; }
   .dock .segs { display: flex; align-items: center; gap: 5px; }
@@ -312,7 +316,12 @@
     .dock .dest { column-gap: 8px; }
     .dock .thr { flex-wrap: wrap; row-gap: 0; }
     .dock .thr .ex { flex: 1 1 100%; min-width: 0; }
-    .dock .d-head .q { font-size: var(--fs-label); } }
+    .dock .d-head .q { font-size: var(--fs-label); }
+    /* The single vault head keeps its badge on one line and its longer tool
+       names whole at a narrow width. */
+    .dock .d-head.vault-head { gap: 3px; }
+    .dock .d-head.vault-head .tag { flex: none; white-space: nowrap; }
+    .dock .d-head.vault-head .chevb { margin-left: 3px; } }
   .dock .reason { color: var(--warn); font-size: var(--fs-base); }
   .dock .desc { color: var(--dim); font-size: var(--fs-base); }
   /* Why the last press did not send, drawn for every vault card. */
@@ -330,14 +339,25 @@
     max-height: 252px; }
   .dock .vb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .dock .wv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .dock .vb-item { display: flex; gap: 10px; padding: 8px 11px;
+  .dock .vb-item { display: flex; gap: 10px; padding: 7px 11px;
     border-top: 1px solid var(--line); }
   .dock .vb-item:first-child { border-top: 0; }
   .dock .vb-n { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
     flex: none; width: 14px; padding-top: 2px; }
   .dock .vb-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  .dock .vb-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-  .dock .vb-tool { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
+  .dock .vb-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  /* The batch row's chip: the tool's human word in the dock's pill shape,
+     its own rule because its --s2 ground and tight padding differ from the
+     tag pill's. */
+  .dock .vb-verb { flex: none; font-family: var(--mono); font-size: var(--fs-label);
+    line-height: 1.5; color: var(--muted); background: var(--s2);
+    border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px;
+    white-space: nowrap; }
+  /* The destructive chips carry the failure tone: the label says what it is
+     and the tint says to read it twice. */
+  .dock .vb-verb.bad { color: var(--bad);
+    border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+    background: color-mix(in srgb, var(--bad) 8%, var(--s1)); }
   .dock .vb-sum { font-size: var(--fs-base); font-weight: 500; color: var(--text);
     overflow-wrap: anywhere; }
   .dock .vb-desc { color: var(--dim); font-size: var(--fs-data);
@@ -456,7 +476,7 @@
   .prose p + p { margin-top: 20px; }
   .ask-body.covered { display: none; }
 
-  /* ---------- autocomplete: a popover over the conversation ---------- */
+  /* ---------- autocomplete: a floating popover above the card ---------- */
   .ac { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 8px); z-index: 5;
     border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
     background: linear-gradient(180deg, var(--s2), var(--s1));
@@ -493,32 +513,38 @@
     color: transparent; animation: shimmer 1.4s cubic-bezier(.37, 0, .63, 1) infinite; }
 
   /* ---------- the queued pile above the bar ---------- */
-  /* The pile hangs above the composer's live box: positioned absolutely
-     against the column's bottom, lifted by the composer's live height (every
-     transient lane included, resting height as fallback) plus the 8px gap
-     above the box, so opening or closing it never resizes the conversation
-     list. Its right edge stops at the scrollbar gutter so the column's
-     scrollbar stays clear. The ending-only line (a cancelled or refused
-     prompt's) rides the same overlay rule in the app. Inside the
-     conversation column's stacking context it sits above the follow
-     circle's resting position (z-index 6) and below the composer's own
-     stacking context; while a pile or ending line is drawn the 44px follow
-     circle lifts above the pile's extent - the pile's own height plus the
-     8px gap above the composer's live box plus the circle's 14px
-     clearance. Once the box height is measured the lift is clamped inside
-     the conversation box: when the pile's top reaches the top 72px of the
-     box the circle sits 14px under the box top, or 14px above the foot
-     for a box under 72px tall. While the lift is unclamped the circle
-     keeps its 14px clearance above the pile and the pile never covers it;
-     once clamped, a pile whose top reaches the pinned circle's band -
-     including any pile deeper than the column - can cover it. */
-  .queue-pile { position: absolute; left: 0; right: 8px;
-    bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px); z-index: 7;
-    margin-top: 0; margin-bottom: 0;
-    display: flex; flex-direction: column; gap: 4px; }
-  /* Drawing room only: the specimen leaves empty column above the card for
-     the overlaid pile to draw into, as the session page's conversation does. */
-  .pilecol .comp { --composer-rest: 82px; --composer-live: 82px; margin-top: 84px; }
+  /* The pile sits in flow above the card as it does at the conversation
+     box's foot on the session page: it takes its own height, shrinking the
+     conversation viewport by that height plus its 8px bottom margin, matches
+     the scroller's 8px scrollbar gutter with its 8px right margin, lining the
+     pile up with the composer card's right edge, and is capped at half the
+     conversation box with its pile body scrolling the card list and any
+     ending lines under the pinned header. In this
+     specimen the card is the whole foot,
+     so the pile draws in column flow above it. In the stacking context the
+     conversation box sits in (the box creates none of its own), the pile's
+     z-index 7 paints over the follow circle's base position (z-index 6), and
+     the app's `.session-page .composer` rule - the composer's own z-index-7
+     stacking context, later in tree order - paints above both; while a pile
+     or ending line is drawn the 44px follow circle lifts above the pile's
+     extent - the pile's own height plus its 8px bottom margin plus the
+     circle's 14px clearance - clamped 14px inside the room's top edge (the
+     room is the space below any status line standing above the conversation,
+     a refusal, catching-up or unread-update line: the scroller plus the pile
+     and its 8px margin): when the pile's top
+     reaches the top 72px of that room (the 44px circle
+     plus two 14px gaps) the circle sits 14px under its top edge, or 14px
+     above the foot for a room under 72px tall; a laid-out box leaving a room
+     under 63px (the 44px circle, its 14px foot gap and the 5px badge overhang)
+     hides the circle, including a room collapsed to zero or negative by status
+     lines, while a box reporting no layout leaves it. Once a short room clamps
+     it, the pile can cover the circle since the pile paints over it. */
+  .queue-pile { position: relative; flex: 0 1 auto; min-height: 0;
+    max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
+    gap: 4px; z-index: 7; margin: 0 8px 8px 0; }
+  /* Drawing only: no flex gap between the specimen's pile and card, so the
+     pile's 8px bottom margin is the whole gap above the composer. */
+  .pilecol .comp { gap: 0; }
   .qrow { display: flex; align-items: center; gap: 9px; padding: 5px 12px;
     border: 1px solid var(--line); border-radius: 10px; background: var(--s1);
     font-size: var(--fs-data); color: var(--muted); }
@@ -595,10 +621,14 @@
 <p class="lede">The composer's band is one bar. A live row at its top carries the running
 turn's figures and the seat's segments; one body slot below holds exactly one of the field, an
 ask, a take's card or the reason it cannot take input. The autocomplete leaves the bar for a
-popover, and every ask folds to a single line. On a session page the band is anchored at the
-column's foot and grows upward over the conversation; the conversation reserves only the resting
-row, so a dock, a take, a notice, a menu or the queue pile draws over the column rather than
-resizing it. Each state below is drawn at 1258px with its measured height.</p>
+floating popover, and every ask folds to a single line. On a session page the band is the
+chat column's in-flow foot, the last flex child of <span class="mono">main.chat</span>, so the
+conversation box ends at its top (with a pile drawn, the scroller ends at the pile top): a dock, a take, a notice or a pasted image grows the band
+and shrinks the conversation viewport, never drawing over chat content, while an open menu
+floats above the card and moves nothing. The queue pile is in flow below the scroller and above
+the composer, shrinking the conversation viewport by its height plus its 8px bottom margin,
+capped at half the conversation box, its pile body scrolling the card list and any ending lines under the pinned header. Each state below is
+drawn at 1258px with its measured height.</p>
 
 <h2>The bar</h2>
 <p class="note"><b>The body is one slot, not a stack.</b> What is drawn there is one thing at a
@@ -620,7 +650,7 @@ not fit collapse behind <span class="mono">+N</span>, which lists them.</p>
       <p class="note" style="margin:8px 0 0">Nothing to report, so the live row does not draw
       and the field is the whole bar. The voice switch beside the mic draws when
       <span class="mono">[tts] enabled</span> is set; a click turns the agent's voice on, a second
-      click turns it off. The count beside the icon is the room: two other clients are listening
+      click turns it off. The count beside the icon is the listening room: two other clients are listening
       while this one's switch is off, and the title names it.</p>
     </div>
     <div class="col">
@@ -638,7 +668,7 @@ not fit collapse behind <span class="mono">+N</span>, which lists them.</p>
         </div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">off (a struck speaker), on (a plain one), a reply
-      sounding (the mark), and the room when a second client listens. The notice row is for a
+      sounding (the mark), and the listening room when a second client listens. The notice row is for a
       command's own refusal; <b>a refused send draws no line here</b> - its words and reason stay
       on the pile's card (see <span class="mono">web-queue.html</span>).</p>
     </div>
@@ -986,31 +1016,50 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q mono">vault &middot; vault_update</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q">change the login for 'bank'</div>
+          <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">the change, with every secret value masked</div>
-          <div class="wv mono">password: ********</div>
+          <pre class="wv mono" tabindex="0" role="region" aria-label="the change with every secret value masked">password changed</pre>
           <div class="unlock">
             <span class="fld"><span class="ph">master password</span></span>
             <span class="fld"><span class="ph">2FA code (optional)</span></span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn p off">Approve</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">tab</span> between the fields and the verbs</span>
+          <div class="keys"><span><span class="k">tab</span> through the diff, the fields and the verbs</span>
             <span><span class="k">&#9166;</span> activates</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">A locked card cannot name the item - naming it needs
-      the keys - so it draws the id, the masked diff and an attachment's name, then the masked
-      master-password field and the optional 2FA code. Approve waits, drawn unavailable, until the
-      password is entered. The draft carries no secret value; the password rides only the unlock.</p>
+      <p class="note" style="margin:8px 0 0">A locked card cannot decrypt an existing item's name -
+      naming it needs the keys - so for an existing item or folder it draws the id in place of
+      the decrypted name; a create or folder-create card draws the caller-supplied name, a
+      folder-update card the folder id and new name, and a search card its query (no decrypted
+      metadata). It still draws the key-free field, masked diff, destination, attachment local
+      file name and size and a fill's tab origin, then the unlock block; the helper line says
+      <code>Unlocking approves and runs this call.</code>
+      and approving unlocks the shared session and runs the operation in one step, with no second
+      card. On the password form <code>Approve</code> waits, drawn unavailable, until the password
+      is entered. The draft carries no secret value; the password rides only the unlock. The item's
+      name is decrypted after the unlock for the audit JSONL line's <span class="mono">item_name</span>
+      (the line's fields are at, caller, tool, item_id, item_name, field, decision and result - never
+      a summary) and the operation's result where the tool returns an item name (get, update,
+      trash, restore, search, folder_list and folder_delete carry names; fill returns
+      <span class="mono">{filled, field}</span>, attachment_get
+      <span class="mono">{path, size, sha256}</span> and attachment_put the attachment file's own
+      name only, so none of those three carries the item name). A batch result row's summary
+      carries the refilled summary, and a fill row's summary also carries the item's URI origins
+      as <span class="mono">(the item's URI is X)</span> for one distinct origin or
+      <span class="mono">(the item's URIs are X, Y)</span> for several (origins are deduplicated);
+      an item with no URI fails with <code>the item has no URI, so there is nothing to check the
+      tab against</code>.</p>
     </div>
     <div class="col">
-      <div class="lab">held vault call, the operation <span class="h">386px</span></div>
+      <div class="lab">held vault call, unlocked <span class="h">386px</span></div>
       <div class="comp"><div class="surf">
         <div class="live-row">
           <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
@@ -1020,7 +1069,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">read password, totp for 'bank'</div>
@@ -1035,10 +1084,10 @@ on the folded bar.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">The unlock was the first phase: a fresh card comes
-      back under a fresh id, named with the item the unlock made readable, and this approval is
-      the one that runs the read. One card carries the whole field list, and the destination is
-      named before any plaintext is written.</p>
+      <p class="note" style="margin:8px 0 0">An already-open session needs no unlock: this is an
+      ordinary approve card, named with the item the open session made readable, and an approval
+      runs the call. One card carries the whole field list, and the destination is named before
+      any plaintext is written.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, a refused unlock <span class="h">386px</span></div>
@@ -1051,11 +1100,10 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">the master password was refused; type it again to retry</div>
-          <div class="desc">item: bank</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">field: password, totp</div>
           <div class="desc mono">writes to: /tmp/forge-vault-1</div>
@@ -1063,23 +1111,38 @@ on the folded bar.</p>
             <span class="fld"><span class="ph">master password</span></span>
             <span class="fld"><span class="ph">2FA code (optional)</span></span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn p off">Approve</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">tab</span> between the fields and the verbs</span>
+          <div class="keys"><span><span class="k">tab</span> between the fields and the card's verbs</span>
             <span><span class="k">&#9166;</span> activates</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">A refused unlock does not leave the card gone with a
-      tool-row error. The spent card settles and the call re-parks under a fresh id whose line
-      names the failure - the master password was refused, the device unlock was refused, or
-      the vault locked while the card waited - with the unlock asked again, by the password
-      field or the device gesture where the card leads with it: the retry happens where the
-      person is. A session that locks under an operation card whose approval carries unlock
-      material opens in place and runs the operation already approved; an approval with no
-      unlock material comes back the same way, and its retry runs the operation already
-      approved. A failed write draws no such card; its card is spent and the tool row says what,
-      if anything, ran.</p>
+      <p class="note" style="margin:8px 0 0">A refused unlock that a retype fixes does not leave the card gone with a
+      tool-row error. Only <span class="mono">LoginRefused</span>, <span class="mono">ReleaseRefused</span>
+      and <span class="mono">Locked</span> re-park a retry card: the spent card settles as
+      approved, the failure class is recorded in the audit, and the call re-parks under a fresh
+      id whose headline summary is the refusal sentence - the master password was refused, the
+      device unlock was refused, or the vault locked while the card waited - with the unlock
+      asked again, by the password field or the device gesture where the card leads with it: the
+      retry happens where the person is. The refusal class <span class="mono">Locked</span> is
+      the lock overtaking the unlock's own network work, distinct from the terminal <span
+      class="mono">Locked</span> error. Any other unlock failure (prelogin, sync, key or
+      transport) ends the call with the tool row's error and parks no retry card. The retry card
+      re-parks from the draft as it was parked, never from the refilled draft, so it carries no
+      name or summary the unlock refilled; a card parked on an open session keeps the item name
+      it already showed, while its old summary is replaced by the refusal sentence, and only a
+      card parked while locked is key-free; its unlock runs the already-approved operation with
+      no further approval card. A session that locks under a card approved while open re-parks
+      the failure card naming the lock (as can the first approve on a quiet session whose idle
+      lock is not yet announced), and an approval carrying unlock material offered on the card
+      itself opens the session in place and runs the operation, while an approval with no unlock
+      material on a card parked locked answers with the <span class="mono">Locked</span> error
+      (the vault session is locked; the next call asks for the master password) and runs nothing.
+      A second relock fails the call with the same <span class="mono">Locked</span> error. A
+      failed write draws no such card; its card is spent and the tool row says what, if anything,
+      ran.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, the answer on its way <span class="h">386px</span></div>
@@ -1092,7 +1155,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">read password, totp for 'bank'</div>
@@ -1124,7 +1187,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">read password, totp for 'bank'</div>
@@ -1157,7 +1220,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">read password, totp for 'bank'</div>
@@ -1209,28 +1272,38 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q mono">vault &middot; vault_update</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q">change the login for 'bank'</div>
+          <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">the change, with every secret value masked</div>
-          <div class="wv mono">password: ********</div>
+          <pre class="wv mono" tabindex="0" role="region" aria-label="the change with every secret value masked">password changed</pre>
           <div class="unlock">
-            <span class="btn p bio">Unlock with this device</span>
+            <span class="btn p bio">Unlock and approve with this device</span>
             <span class="btn link">use the Vaultwarden password</span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">&#9166;</span> unlocks with this device</span>
-            <span><span class="k">tab</span> to the password, the send-back or the decline</span>
+          <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
+            <span><span class="k">tab</span> through the diff, the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">Where the device holds an enrolment, the gesture is
       the card's primary action and Enter runs it; the master password is one link beneath it, so
-      a broken sensor is a working path away. The gesture is the first phase: the unlock material
-      it releases rides only that approval, and the operation is a second card.</p>
+      a broken sensor is a working path away. The gesture button reads <code>Unlock and approve
+      with this device</code> and its approval unlocks the shared session and runs the operation
+      in one step: the unlock material it releases rides that one answer, and there is no second
+      card. The item's name appears after the unlock in the audit JSONL line's item_name field
+      and in the operation's result where the tool returns an item name (fill returns
+      <span class="mono">{filled, field}</span>, attachment_get
+      <span class="mono">{path, size, sha256}</span> and attachment_put the attachment file's own
+      name only, so none of those three carries the item name). The drawing shows the this-device
+      variants; where the gate's fallback is the device password, the button reads <code>Unlock
+      and approve with the device password</code> and the Enter hint reads <code>Enter unlocks
+      and approves with the device password</code>.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; the gesture refused <span class="h">340px</span></div>
@@ -1243,28 +1316,34 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q mono">vault &middot; vault_update</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q">change the login for 'bank'</div>
+          <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">the change, with every secret value masked</div>
-          <div class="wv mono">password: ********</div>
+          <pre class="wv mono" tabindex="0" role="region" aria-label="the change with every secret value masked">password changed</pre>
           <div class="unlock">
-            <span class="btn p bio">Unlock with this device</span>
+            <span class="btn p bio">Unlock and approve with this device</span>
             <span class="btn link">use the Vaultwarden password</span>
             <span class="desc why">the gesture was cancelled</span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">&#9166;</span> unlocks with this device</span>
-            <span><span class="k">tab</span> to the password, the send-back or the decline</span>
+          <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
+            <span><span class="k">tab</span> through the diff, the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">A refused gesture never settles the call: the card
-      stands, says the platform's own reason under the button, and the password it offers is the
-      same link as before. Only a release that succeeds sends the approval.</p>
+      <p class="note" style="margin:8px 0 0">A platform gesture refused locally (cancelled or
+      unavailable) sends nothing and never settles the call: the card stands, says the platform's
+      own reason inside the unlock block, under the control and its link and before the helper
+      line, and the password it offers is the same link as before. On a card that draws no
+      unlock block a refusal or failed send draws its alert above the verbs. This is
+      not the server's refusal of released material: that card's answer crossed, so the spent card
+      settles approved and a retry card re-parks with <code>the device unlock was refused; enter
+      the master password to retry</code>. Only a release that succeeds sends the approval.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; the gesture running <span class="h">340px</span></div>
@@ -1277,21 +1356,22 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q mono">vault &middot; vault_update</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q">change the login for 'bank'</div>
+          <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
           <div class="desc">the change, with every secret value masked</div>
-          <div class="wv mono">password: ********</div>
+          <pre class="wv mono" tabindex="0" role="region" aria-label="the change with every secret value masked">password changed</pre>
           <div class="unlock">
             <span class="btn p bio off">waiting for this device&hellip;</span>
             <span class="btn link">use the Vaultwarden password</span>
           </div>
+          <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">&#9166;</span> unlocks with this device</span>
-            <span><span class="k">tab</span> to the password, the send-back or the decline</span>
+          <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
+            <span><span class="k">tab</span> through the diff, the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
@@ -1312,14 +1392,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">3 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">3 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password, notes on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1327,13 +1407,13 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">notes, password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+              <div class="vb-top"><span class="vb-verb bad">trash</span>
                 <span class="vb-sum">move 'old forum' to the trash</span></div>
               <div class="vb-desc">item: old forum</div>
               <div class="vb-desc mono">id: cipher-forum</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">3</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__folder_create</span>
+              <div class="vb-top"><span class="vb-verb">new folder</span>
                 <span class="vb-sum">create folder 'Finance'</span></div>
               <div class="vb-desc">item: Finance</div>
             </div></div>
@@ -1348,10 +1428,15 @@ on the folded bar.</p>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">A held vault batch is one card listing every action
-      in the agent's order, each row carrying the tool's wire name, the core's one-line
-      summary and the same detail lines a single vault card draws. The list is read-only: one
-      approval covers every row, so there is no per-row tick box. The line under the list
-      states the order and the partial-failure rule before the person approves.</p>
+      in the agent's order, each row carrying a human verb chip for the action's tool, the core's one-line
+      summary and the same detail lines a single vault card draws - an open-session row shows
+      the item name and id, while a locked row naming an existing item or folder draws the id in
+      place of the decrypted name, its summary naming the id, and gains the decrypted name only
+      after unlock; a create or folder-create row draws the caller-supplied name, a
+      folder-update row the folder id and new name, and a search row its query, with the
+      key-free field, destination, masked diff and fill origin still drawn. The list is
+      read-only: one approval covers every row, so there is no per-row tick box. The line under
+      the list states the order and the partial-failure rule before the person approves.</p>
     </div>
     <div class="col vb-col">
       <div class="lab">held vault batch, reads and writes</div>
@@ -1364,14 +1449,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password, totp for 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1379,7 +1464,7 @@ on the folded bar.</p>
               <div class="vb-desc mono">writes to: /tmp/forge-vault-1/a-2</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__attachment_put</span>
+              <div class="vb-top"><span class="vb-verb">upload</span>
                 <span class="vb-sum">replace 'recovery.txt' on 'bank' with 'codes.txt'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1398,7 +1483,25 @@ on the folded bar.</p>
       <p class="note" style="margin:8px 0 0">All thirteen single vault tools can ride a batch,
       reads included: a <span class="mono">get</span> row names its fields and the destination
       its plaintext lands in, and an attachment row names the file, its size and what it
-      replaces. A send-back note is one note for the whole batch.</p>
+      replaces. A send-back note is one note for the whole batch. Any lock or cleared reveal root
+      that makes the vault ask gate re-prepare a batch <span class="mono">get</span>'s stale
+      reveal directory
+      (including a lock during or after the post-unlock refill), not only a lock during the
+      card's wait, parks a second <code>vault_batch_ask_pending</code> card under a fresh id
+      whose headline is
+      <code>the reveal destination moved; approving runs the batch at the new destination</code>,
+      answered by <code>respond_vault_ask { key, id, answer }</code>
+      addressed to that new id; its rows carry the refreshed destinations, names and
+      summaries, and the card parks on an unlocked session. Nothing
+      has run before this card: the <span class="mono">get</span> runs only after the
+      confirmation is approved. A decline or send-back at it runs nothing (the whole batch
+      audited not run); a retry card re-parks from the as-parked rows with the confirmed
+      destinations and never refilled names or summaries; a lock during its wait that clears the
+      root fails the batch as <span class="mono">Locked</span> before any action runs and never
+      parks another confirmation card; when the card's own unlock opens the session but the
+      destination moved again, the batch fails with
+      <span class="mono">the reveal destination moved again; nothing ran</span>. When no
+      destination moved there is no second card.</p>
     </div>
     <div class="col vb-col">
       <div class="lab">held vault batch, locked</div>
@@ -1411,21 +1514,21 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'cipher-bank'</span></div>
               <div class="vb-desc mono">id: cipher-bank</div>
               <div class="vb-desc">the change, with every secret value masked</div>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password for item cipher-notes</span></div>
               <div class="vb-desc mono">id: cipher-notes</div>
               <div class="vb-desc">field: password</div>
@@ -1434,13 +1537,11 @@ on the folded bar.</p>
           </div>
           <div class="desc">Every item is attempted in this order after approval. If one fails,
             the rest still run and the result names each item applied or failed.</div>
-          <div class="desc">Approving unlocks the shared session first; the batch card returns
-            under a fresh id whose rows gain the decrypted item names and summaries, and its
-            own approval runs them.</div>
           <div class="unlock">
             <span class="fld"><span class="ph">master password</span></span>
             <span class="fld"><span class="ph">2FA code (optional)</span></span>
           </div>
+          <div class="desc">Unlocking approves and runs every action, in this order.</div>
           <div class="acts"><span class="btn p off">Approve all 2</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
           <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the fields</span>
@@ -1448,14 +1549,70 @@ on the folded bar.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">The unlock rule is unchanged: a locked batch
-      card's approval unlocks the shared session and nothing else. The verb keeps the
-      <span class="mono">Approve all 2</span> label while its press only unlocks, as the
-      unlock line above it says. A fresh batch card comes back under a new id whose rows
-      gain the decrypted item names and summaries the unlock made readable (actions with no
-      decryptable item stay as they were), while the headline stays the count line, and its
-      own <span class="mono">Approve all 2</span> runs the batch. A refused unlock re-parks
-      the batch card as a failure card the same way a single call's does.</p>
+      <p class="note" style="margin:8px 0 0">A locked batch card's approval unlocks the shared
+      session and runs every action in this order. That one-step rule holds after either unlock
+      door - the password form or the device gesture - with no second batch card, except a
+      destination confirmation when a reveal destination moved. The trigger is any lock or
+      cleared reveal root that makes the vault ask gate re-prepare a batch <span
+      class="mono">get</span>'s stale reveal directory (including a lock during or after the
+      post-unlock refill), not only a lock during the batch card's wait. When that happens, the
+      vault ask gate parks a second <code>vault_batch_ask_pending</code> card under a fresh id whose
+      headline is
+      <code>the reveal destination moved; approving runs the batch at the new destination</code>;
+      the blocked call waits for <code>respond_vault_ask { key, id, answer }</code> addressed
+      to that new id (not the original batch id). Its rows carry the
+      refreshed destinations, names and summaries; the card parks on an unlocked session.
+      Nothing has run before this card: the <span class="mono">get</span> runs only
+      after the confirmation is approved, and when no destination changed there is no second
+      card. A decline or send-back at the confirmation card runs nothing (the whole batch is
+      audited not run). A retry card from it re-parks from the as-parked rows with the confirmed
+      destinations, never the names or summaries the unlock refilled. A lock during the
+      confirmation card's wait that clears the root fails the batch with the <span
+      class="mono">Locked</span> error (the vault session is locked; the next call asks for the
+      master password) before any action runs and never parks another confirmation card; when
+      the card's own unlock opens the session but the refreshed destination moved again, the
+      batch fails with <span class="mono">the reveal destination moved again; nothing ran</span>
+      and the audit records the same.
+
+      The locked rows carry only what needs no keys: a row naming an existing item or folder
+      draws the id in place of the decrypted name, each summary naming its item id; a create or
+      folder-create row draws the caller-supplied name, a folder-update row the folder id and
+      new name, and a search row its query; a fill row still names the tab's origin, and the
+      field, destination and masked diff still draw. On the password form the verb keeps the
+      <span class="mono">Approve all 2</span> label, unavailable until the password is entered,
+      because the approval is what performs the unlock; the helper line says <code>Unlocking
+      approves and runs every action, in this order.</code> After unlock the rows' decrypted
+      item names appear in the result rows' summary (which carries the refilled summary) and in
+      the audit JSONL lines' item_name fields (a fill row's summary also carries the item's URI
+      origins as (the item's URI is X) for one distinct origin or (the item's URIs are X, Y)
+      for several; an item with no URI fails with <code>the item has no URI, so there is nothing
+      to check the tab against</code>; actions with no decryptable item stay as they were),
+      while the headline stays the count line. Each action's result is that tool's own payload,
+      carrying the item name only where the tool returns one (fill returns {filled, field},
+      attachment_get {path, size, sha256} and attachment_put the attachment file's own name
+      only, so none of those three carries the item name). A refused unlock that a retype fixes
+      (the LoginRefused, ReleaseRefused or Locked refusal) settles the spent card as approved,
+      records the failure class in the audit, and re-parks a failure card under a fresh id whose
+      headline summary is the refusal sentence, re-parked from the rows as they were parked,
+      never from the refilled rows, so it carries no name or summary the unlock refilled; a
+      card parked on an open session keeps its rows' item names and summaries while its
+      headline summary becomes the refusal sentence, and only a card parked while locked is
+      key-free; the refusal class <span class="mono">Locked</span> is the lock overtaking the
+      unlock's own network work, distinct from the terminal <span class="mono">Locked</span>
+      error. Its retry unlock runs the batch with no further approval card. Any other unlock
+      failure (prelogin, sync, key or transport) ends the batch with the tool row's error and
+      parks no retry card. If the session locks while the card waits, the card draws the unlock
+      fields: an approval carrying unlock material opens the session in place and the
+      already-approved batch runs; a quiet session's first approve on a card parked on an open
+      session can still arrive with the session already locked, and an approval carrying no
+      unlock material then re-parks the failure card naming the lock (as does a card drawn
+      unlocked that locked while it waited), whose retry unlock runs the batch; a card parked
+      locked answered with no material answers with the <span class="mono">Locked</span> error
+      (the vault session is locked; the next call asks for the master password) and runs
+      nothing and parks no failure card. A <span class="mono">[vault]</span> reload during or
+      after the unlock fails the batch with the vault configuration changed while the call was
+      parked; nothing ran (the <span class="mono">SESSION_CHANGED</span> error) and runs
+      nothing.</p>
     </div>
   </div>
   <div class="row">
@@ -1470,14 +1627,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">8 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">8 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1485,7 +1642,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'email'</span></div>
               <div class="vb-desc">item: email</div>
               <div class="vb-desc mono">id: cipher-email</div>
@@ -1493,7 +1650,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 2 (email) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">3</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'git host'</span></div>
               <div class="vb-desc">item: git host</div>
               <div class="vb-desc mono">id: cipher-git</div>
@@ -1501,13 +1658,13 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 3 (git host) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">4</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+              <div class="vb-top"><span class="vb-verb bad">trash</span>
                 <span class="vb-sum">move 'old forum' to the trash</span></div>
               <div class="vb-desc">item: old forum</div>
               <div class="vb-desc mono">id: cipher-forum</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">5</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'shared vault'</span></div>
               <div class="vb-desc">item: shared vault</div>
               <div class="vb-desc mono">id: cipher-shared</div>
@@ -1515,7 +1672,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 5 (shared vault) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">6</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'router'</span></div>
               <div class="vb-desc">item: router</div>
               <div class="vb-desc mono">id: cipher-router</div>
@@ -1523,7 +1680,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 6 (router) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">7</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'nas'</span></div>
               <div class="vb-desc">item: nas</div>
               <div class="vb-desc mono">id: cipher-nas</div>
@@ -1531,7 +1688,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 7 (nas) with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">8</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__folder_create</span>
+              <div class="vb-top"><span class="vb-verb">new folder</span>
                 <span class="vb-sum">create folder 'Finance'</span></div>
               <div class="vb-desc">item: Finance</div>
             </div></div>
@@ -1562,14 +1719,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password, totp for 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1577,7 +1734,7 @@ on the folded bar.</p>
               <div class="vb-desc mono">writes to: /tmp/forge-vault-1/a-2</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__attachment_put</span>
+              <div class="vb-top"><span class="vb-verb">upload</span>
                 <span class="vb-sum">replace 'recovery.txt' on 'bank' with 'codes.txt'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1595,11 +1752,13 @@ on the folded bar.</p>
       </div></div>
       <p class="note" style="margin:8px 0 0">A press does not stand the batch card down: it stays
       with the answer on its way, every verb drawn unavailable, until the seat's pending read
-      drops the ask. A send that could not cross draws its reason as the alert line under the
-      unlock block and the verbs answer again; a refusal the core answers re-parks the card
-      under a fresh id with the refusal sentence as its headline. A crossing that hears nothing
-      for the bound says the answer may still go through and offers only the timed-out verb
-      again.</p>
+      drops the ask. A send that could not cross draws its reason as an alert line - inside the
+      unlock block, under the control and its link and before the helper line, on a card that
+      draws the unlock block;
+      above the verbs on a card that draws none; and as the standalone line on an empty batch - and
+      the verbs answer again; a refusal the core answers re-parks a retry card under a fresh id
+      with the refusal sentence as its headline. A crossing that hears nothing for the bound
+      says the answer may still go through and offers only the timed-out verb again.</p>
     </div>
     <div class="col vb-col">
       <div class="lab">held vault batch, a refused unlock</div>
@@ -1612,21 +1771,21 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">the master password was refused; type it again to retry</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'cipher-bank'</span></div>
               <div class="vb-desc mono">id: cipher-bank</div>
               <div class="vb-desc">the change, with every secret value masked</div>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password for item cipher-notes</span></div>
               <div class="vb-desc mono">id: cipher-notes</div>
               <div class="vb-desc">field: password</div>
@@ -1635,13 +1794,11 @@ on the folded bar.</p>
           </div>
           <div class="desc">Every item is attempted in this order after approval. If one fails,
             the rest still run and the result names each item applied or failed.</div>
-          <div class="desc">Approving unlocks the shared session first; the batch card returns
-            under a fresh id whose rows gain the decrypted item names and summaries, and its
-            own approval runs them.</div>
           <div class="unlock">
             <span class="fld"><span class="ph">master password</span></span>
             <span class="fld"><span class="ph">2FA code (optional)</span></span>
           </div>
+          <div class="desc">Unlocking approves and runs every action, in this order.</div>
           <div class="acts"><span class="btn p off">Approve all 2</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
           <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the fields</span>
@@ -1649,19 +1806,43 @@ on the folded bar.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">A refused unlock does not leave the batch gone with a
-      tool-row error. The spent card settles and the batch re-parks under a fresh id whose
-      failure sentence is its headline - the master password was refused, the device unlock
-      was refused, or the vault locked while the card waited - with the unlock asked again,
-      by the password field or the device gesture where the card leads with it. The alert
-      line under the unlock block is where a refusal the card itself raises draws - a press
-      that could not send, a timed-out answer, a refused gesture - and every verb answers
-      again once the card is waiting. If the session locks while the batch card waits, the
-      card draws the unlock fields: an approval carrying unlock material offered on the card
-      itself (a typed master password or the device gesture) opens the session in place and the
-      batch already approved runs, while an approval with no unlock material re-parks the
-      failure card naming the lock, and its retry unlock runs the batch without a further
-      batch-approval card.</p>
+      <p class="note" style="margin:8px 0 0">A refused unlock that a retype fixes does not leave the batch gone with a
+      tool-row error. Only <span class="mono">LoginRefused</span>, <span class="mono">ReleaseRefused</span>
+      and <span class="mono">Locked</span> re-park a retry card: the spent card settles as
+      approved, the failure class is recorded in the audit, and the batch re-parks under a fresh
+      id whose headline summary is the refusal sentence - the master password was refused, the
+      device unlock was refused, or the vault locked while the card waited - with the unlock
+      asked again, by the password field or the device gesture where the card leads with it.
+      The refusal class <span class="mono">Locked</span> is the lock overtaking the unlock's own
+      network work, distinct from the terminal <span class="mono">Locked</span> error. Any other
+      unlock failure (prelogin, sync, key or transport) ends the batch with the tool row's error
+      and parks no retry card. The retry card re-parks from the rows as they were
+      parked, never from the refilled rows, so it carries no name or summary the unlock
+      refilled; a card parked on an open session keeps its rows' item names and summaries,
+      while its headline summary becomes the refusal sentence, and only a card parked while
+      locked is key-free; its retry unlock runs the batch with no further approval card. On a
+      card that draws the unlock block a refusal the card itself raises - a press that could not send, a timed-out
+      answer, a refused gesture - draws inside the unlock block, under the control and its link
+      and before the helper line; on a card that draws none it draws as an alert above the verbs, and
+      an empty batch keeps the standalone line; every verb answers again once the card is
+      waiting. A locally refused platform gesture sends nothing and leaves the card standing
+      with its reason inside the unlock block, under the control and its link and before the
+      helper line, and the password one link away; a released-material refusal by the server is
+      the answered-card retry above (<code>the device unlock was refused; enter the master
+      password to retry</code>). If the session locks while
+      the batch card waits, the card draws the unlock fields: an approval carrying unlock
+      material offered on the card itself (a typed master password or the device gesture) opens
+      the session in place and the batch already approved runs; a quiet session's first approve
+      on a card parked on an open session can still arrive with the session already locked, and
+      an approval carrying no unlock material then re-parks the failure card naming the lock (as
+      does a card drawn unlocked that locked while it waited), whose retry unlock runs the batch
+      without a further batch-approval card; a card parked locked answered with no material
+      answers with the <span class="mono">Locked</span> error (the vault session is locked; the
+      next call asks for the master password) and runs nothing and parks no failure card. A
+      second relock fails the batch with the same <span class="mono">Locked</span> error. A
+      <span class="mono">[vault]</span> reload during or after the unlock fails the batch with
+      the vault configuration changed while the call was parked; nothing ran (the
+      <span class="mono">SESSION_CHANGED</span> error) and runs nothing.</p>
     </div>
   </div>
   <div class="row">
@@ -1676,14 +1857,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password, notes on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1691,7 +1872,7 @@ on the folded bar.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">notes, password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+              <div class="vb-top"><span class="vb-verb bad">trash</span>
                 <span class="vb-sum">move 'old forum' to the trash</span></div>
               <div class="vb-desc">item: old forum</div>
               <div class="vb-desc mono">id: cipher-forum</div>
@@ -1724,21 +1905,21 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">2 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">2 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'cipher-bank'</span></div>
               <div class="vb-desc mono">id: cipher-bank</div>
               <div class="vb-desc">the change, with every secret value masked</div>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 with every secret value masked">password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__get</span>
+              <div class="vb-top"><span class="vb-verb">read</span>
                 <span class="vb-sum">read password for item cipher-notes</span></div>
               <div class="vb-desc mono">id: cipher-notes</div>
               <div class="vb-desc">field: password</div>
@@ -1747,25 +1928,30 @@ on the folded bar.</p>
           </div>
           <div class="desc">Every item is attempted in this order after approval. If one fails,
             the rest still run and the result names each item applied or failed.</div>
-          <div class="desc">Approving unlocks the shared session first; the batch card returns
-            under a fresh id whose rows gain the decrypted item names and summaries, and its
-            own approval runs them.</div>
           <div class="unlock">
-            <span class="btn p bio">Unlock with this device</span>
+            <span class="btn p bio">Unlock and approve with this device</span>
             <span class="btn link">use the Vaultwarden password</span>
           </div>
+          <div class="desc">Unlocking approves and runs every action, in this order.</div>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">&#9166;</span> unlocks with this device</span>
-            <span><span class="k">tab</span> to the password, the send-back or the decline</span>
+          <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
+            <span><span class="k">tab</span> through the list, its diffs and the verbs</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">Where the device holds an enrolment, the gesture is
       the card's primary action and Enter runs it; the master password is one link beneath it,
-      so a broken sensor is a working path away. The gesture is the first phase: the unlock
-      material it releases rides only that approval, and the batch is a second card. The list
-      stays the same read-only list, and its scroll keys reach it from the keyboard.</p>
+      so a broken sensor is a working path away. The gesture button reads <code>Unlock and
+      approve with this device</code> and its approval unlocks the shared session and runs every
+      action in this order, with no second batch card - except a destination confirmation when a
+      reveal destination moved: a second <code>vault_batch_ask_pending</code> parks under a fresh
+      id with headline
+      <code>the reveal destination moved; approving runs the batch at the new destination</code>
+      before the batch runs, and decline or send-back at it runs nothing (the
+      whole batch audited not run). The unlock material the gesture releases rides that
+      one answer. The list stays the same read-only list, and its scroll keys reach it from the
+      keyboard.</p>
     </div>
   </div>
   <div class="row">
@@ -1780,14 +1966,14 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">1 action</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">1 vault action, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -1820,8 +2006,8 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">0 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">batch of unreadable actions</div>
@@ -2091,9 +2277,9 @@ on the folded bar.</p>
 </div>
 
 <h2>Menus leave the bar</h2>
-<p class="note"><b>The autocomplete is a popover over the conversation.</b> It was a lane of the
-box, and it took the band from 121px to 557px while it was open. The bar's height does not move
-with a list.</p>
+<p class="note"><b>The autocomplete is a floating popover above the card.</b> It was a lane of the
+box, and it took the band from 121px to 557px while it was open. Neither the bar's height nor
+the conversation's viewport moves with a list.</p>
 <div class="stage">
   <div class="row">
     <div class="col">
@@ -2413,9 +2599,14 @@ stands above it; the order the states are read in is the one a reader has to be 
       <div class="comp"><div class="surf">
         <div class="slot"><div class="blocked" role="status"><span class="b1"><span class="shimmer">Reading the conversation...</span></span></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">The seat's first page is still out. It holds the
-      body like every other narrative state: nothing can be typed until the page lands, so
-      the line takes the box rather than sitting above a live field.</p>
+      <p class="note" style="margin:8px 0 0">The seat's first page is still out, or an empty
+      tail window's older history is still being read from the transcript through its floor
+      cursor (a below-floor read; the session page defines the tail window, its floor and
+      the read). It holds the body like every other narrative state, so the line takes the
+      box rather than sitting above a live field; it ends when rows land, the read is
+      refused, or the floor ends - an empty below-floor read (no rows) answers no
+      cursor or repeats the cursor it was asked with. A repeated-cursor page that
+      carries rows does not end the floor.</p>
     </div>
     <div class="col">
       <div class="lab">a command in flight <span class="h">53px</span></div>
@@ -2452,7 +2643,7 @@ stands above it; the order the states are read in is the one a reader has to be 
       </div></div>
     </div>
     <div class="col pilecol">
-      <div class="lab">a prompt queued, and a cron's <span class="h">82px + overlay pile</span></div>
+      <div class="lab">a prompt queued, and a cron's <span class="h">82px + in-flow pile</span></div>
       <div class="comp">
         <div class="queue-pile">
           <div class="qrow"><span class="src cron">cron</span><span>nightly sweep: re-run the bench suite</span><span class="pos">2nd</span></div>
@@ -2471,18 +2662,35 @@ stands above it; the order the states are read in is the one a reader has to be 
         </div>
       </div>
       <p class="note" style="margin:8px 0 0">The pile (and the ending-only line a
-      cancelled or refused prompt draws) overlays the conversation above the
-      composer's live box, clear of the scrollbar gutter; neither adds height
-      to the column. While a pile or ending line is drawn the 44px follow circle
-      lifts above its extent - the pile's own height plus the 8px gap above the
-      composer's live box plus the 14px clearance. Once the box height is
-      measured the lift is clamped inside the conversation box: when the pile's
-      top reaches the top 72px of the box the circle sits 14px under the box
-      top, or 14px above the foot for a box under 72px tall. While the lift is
-      unclamped the circle keeps its 14px clearance above the pile and the pile
-      never covers it; once clamped, a pile whose top reaches the pinned
-      circle's band - including any pile deeper than the column - can cover
-      it; the composer stays above both.</p>
+      cancelled or refused prompt draws) sits in flow below the scroller and
+      above the composer, taking its own height: the conversation viewport
+      shrinks by the pile's height plus its 8px bottom margin and restores
+      when the pile leaves, and its 8px right margin clears the scroller's 8px
+      scrollbar gutter and lines the pile up with the composer card's right edge.
+      A pile deeper than half the conversation box is capped there: the
+      <span class="mono">queued N</span> header stays pinned above the pile
+      body, which scrolls the card list and any ending lines as one region;
+      the walk parks the body so the face card (the walked row, or the newest
+      while the walk is in the box) sits above any ending lines; a new ending
+      line parks the body at its foot to show it (a reader who scrolled the body
+      up keeps their place; a line taller than the body leaves its top above the
+      viewport, and its retry control too once the overflow passes the control's
+      height; the `.qends` focus stop reaches the clipped control). While a
+      pile or ending line is drawn the 44px follow circle lifts above its
+      extent - the pile's own height plus the 8px bottom margin plus the 14px
+      clearance - clamped inside the room below any status line above the
+      conversation, using that room's measured height (the conversation box
+      less its 2px top inset and any status line above the scroller: the
+      scroller plus the pile and its 8px margin; with no box mounted, the
+      scroller plus the pile and its 8px margin is the fallback): when the pile's top reaches
+      the top 72px of that room the circle sits 14px under its top edge, or
+      14px above the foot for a room under 72px tall; a laid-out box leaving a
+      room under 63px (the 44px circle, its 14px foot gap and the 5px badge
+      overhang) hides
+      the circle, including a room collapsed to zero or negative by status
+      lines, while a box reporting no layout leaves it. Once a short room
+      clamps it, the pile can cover the circle since the pile paints over it
+      (z-index 7 over 6); the composer paints over both.</p>
     </div>
     <div class="col">
       <div class="lab">a send that never left <span class="h">120px</span></div>
@@ -2681,14 +2889,14 @@ the key hints stand down; the row clips rather than wrapping.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
-            <span class="mono">vault &middot; vault__batch</span>
+          <div class="d-head batch-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="bt">Vault batch</span>
             <span class="headend"><span class="q mono">3 actions</span>
               <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
           <div class="d-q">3 vault actions, applied in order</div>
           <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__update</span>
+              <div class="vb-top"><span class="vb-verb">update</span>
                 <span class="vb-sum">change password, notes on 'bank'</span></div>
               <div class="vb-desc">item: bank</div>
               <div class="vb-desc mono">id: cipher-bank</div>
@@ -2696,13 +2904,13 @@ the key hints stand down; the row clips rather than wrapping.</p>
               <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">notes, password changed</pre>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+              <div class="vb-top"><span class="vb-verb bad">trash</span>
                 <span class="vb-sum">move 'old forum' to the trash</span></div>
               <div class="vb-desc">item: old forum</div>
               <div class="vb-desc mono">id: cipher-forum</div>
             </div></div>
             <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">3</span><div class="vb-body">
-              <div class="vb-top"><span class="vb-tool">vault__folder_create</span>
+              <div class="vb-top"><span class="vb-verb">new folder</span>
                 <span class="vb-sum">create folder 'Finance'</span></div>
               <div class="vb-desc">item: Finance</div>
             </div></div>
@@ -2716,11 +2924,14 @@ the key hints stand down; the row clips rather than wrapping.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div></div></div>
-      <p class="note" style="margin:8px 0 0">At phone width the tool name and summary stack
+      <p class="note" style="margin:8px 0 0">At phone width the verb chip and summary stack
       inside each row, the list keeps its capped scroll, the verbs keep 44px targets under
       <span class="mono">pointer: coarse</span>, and the key hints row draws as on every other
       card. The same markup draws on desktop, Android and web because it is one Svelte
-      component in the shared dock.</p>
+      component in the shared dock. The desktop (macOS Touch ID) and Android platform-biometric
+      gate lead with the gesture where the device is enrolled; the web client uses its
+      passkey/platform gate where available and enrolled and falls back to the password form
+      otherwise (no device gesture where the platform has no gate).</p>
     </div>
   </div>
 </div>

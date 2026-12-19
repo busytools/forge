@@ -2650,6 +2650,48 @@ mod tests_message_extras {
     use crate::{AssistantMessageError, Message};
     use serde_json::json;
 
+    /// The task tracker stamps a dispatch's tool-use id into a system frame's
+    /// unmodelled fields, and that is where the turn folds read a sub-agent's
+    /// own `task_notification` from: the typed `tool_use_id` names the inner
+    /// call. The round trip must keep the parent at the frame's top level.
+    #[test]
+    fn task_notification_keeps_its_dispatch_parent_across_the_wire() {
+        let raw = json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t1",
+            "status": "completed",
+            "output_file": "",
+            "summary": "done",
+            "uuid": "n-1",
+            "session_id": "s",
+            "tool_use_id": "call-inner",
+            "parent_tool_use_id": "call-dispatch",
+        });
+        let msg: Message = serde_json::from_value(raw).expect("a parented completion decodes");
+        match &msg {
+            Message::TaskNotification { tool_use_id, extras, .. } => {
+                assert_eq!(
+                    tool_use_id.as_deref(),
+                    Some("call-inner"),
+                    "the inner call stays typed"
+                );
+                assert_eq!(
+                    extras.get("parent_tool_use_id").and_then(serde_json::Value::as_str),
+                    Some("call-dispatch"),
+                    "and the dispatch parent lands in the unmodelled fields",
+                );
+            }
+            other => panic!("expected TaskNotification, got {other:?}"),
+        }
+        let encoded = serde_json::to_value(&msg).expect("serialize");
+        assert_eq!(
+            encoded.get("parent_tool_use_id").and_then(serde_json::Value::as_str),
+            Some("call-dispatch"),
+            "and serializes back at the frame's top level",
+        );
+    }
+
     /// A backend with no prompt cache reports the cache counters as
     /// `null` rather than `0`. Verbatim `usage` block measured from
     /// OpenRouter serving `z-ai/glm-5.3-flash`; a decode failure here

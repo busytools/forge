@@ -691,7 +691,8 @@ impl Tool for Spawn {
          for any slice that stayed inline. A charter that names none \
          of these leaves the thread's shape to the always-on block, which is \
          not the shape you meant. INTAKE FIRST: classify the ask with \
-         `forge-router` and write the brief - the ask in one paragraph, \
+         `forge-router`, run `forge-orchestrate` for the intake and write \
+         the brief - the ask in one paragraph, \
          the acceptance criteria, the scope boundary, the non-goals and the \
          project's constraints; the brief carries no design decisions and \
          no code, because the orchestrator does not decide the design. NAME \
@@ -719,7 +720,8 @@ impl Tool for Spawn {
          spec, the plan and the user's approval before any code. On a cut's own work, \
          your only acts are intake, the brief, dispatch, \
          answering and unblocking, the anchor at the reviewed head, merge \
-         preparation and putting deferred items to the user: the thread owns the design \
+         preparation and putting deferred items to the user - `forge-anchor` for the \
+         anchor and `forge-land` for the land: the thread owns the design \
          and the code, and you never code, \
          never decide the design, never test. A reviewable spec or plan a THREAD \
          writes lives under a configured document root - an absolute path, `~`, \
@@ -868,7 +870,8 @@ impl Tool for Spawn {
                 "charter": {
                     "type": "string",
                     "description": "The thread's mission, threaded into the new session's system prompt. This is what defines the thread, so say what it is responsible for and how it should work. It must name the stage skill the thread invokes before its work (`forge-thread` for a cut's whole chain, `forge-build` for a build-only thread, and `forge-review` for a review-only thread, which is the long-lived reviewer) - a live-mutation thread has no cut, so its charter names the operation, its target, the evidence to hand back and the approval the change needs instead - for a thread that builds, the expected file-disjoint build slices or the named reason the build cannot be split, and the requirement that the thread's report carry its dispatch list: one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline. INTAKE FIRST: classify the ask with \
-                    `forge-router` and write the brief - the ask in one paragraph, \
+                    `forge-router`, run `forge-orchestrate` for the intake and write \
+                    the brief - the ask in one paragraph, \
                     the acceptance criteria, the scope boundary, the non-goals and the \
                     project's constraints; the brief carries no design decisions and \
                     no code, because the orchestrator does not decide the design. NAME \
@@ -896,7 +899,8 @@ impl Tool for Spawn {
                     spec, the plan and the user's approval before any code. On a cut's own work, \
                     your only acts are intake, the brief, dispatch, \
                     answering and unblocking, the anchor at the reviewed head, merge \
-                    preparation and putting deferred items to the user: the thread owns the design \
+                    preparation and putting deferred items to the user - `forge-anchor` for the \
+                    anchor and `forge-land` for the land: the thread owns the design \
          and the code, and you never code, \
                     never decide the design, never test. A reviewable spec or plan \
                     a THREAD writes lives under a configured document root - an \
@@ -1978,7 +1982,8 @@ mod tests {
             .as_str()
             .expect("the charter argument carries a description");
         for clause in [
-            "INTAKE FIRST: classify the ask with `forge-router`",
+            "INTAKE FIRST: classify the ask with `forge-router`, run `forge-orchestrate` \
+             for the intake and write the brief",
             "the ask in one paragraph, the acceptance criteria, the scope boundary, the \
              non-goals and the project's constraints",
             "the brief carries no design decisions and no code, because the orchestrator does \
@@ -2007,6 +2012,7 @@ mod tests {
              design, never test",
             "the anchor at the reviewed head, merge preparation and putting deferred items \
              to the user",
+            "`forge-anchor` for the anchor and `forge-land` for the land",
             "A reviewable spec or plan a THREAD writes lives under a configured document root",
             "an absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
              `forge.toml`",

@@ -883,6 +883,71 @@ pub fn skill_path(config_dir: &Path, name: &str) -> PathBuf {
     skill_dir(config_dir, name).join("SKILL.md")
 }
 
+/// Resolve one shipped file's path under `dir`, refusing any name that is
+/// absolute, empty, or carries an empty, `.`, `..` or leading-dot component.
+///
+/// **The shipped set is data, and a bad entry must fail loudly.** Allowing
+/// such a name would let a write or sweep land outside the skill directory.
+pub(crate) fn skill_file_path(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let unsafe_path = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unsafe shipped file path {name:?}"),
+        )
+    };
+    if name.is_empty() || Path::new(name).is_absolute() {
+        return Err(unsafe_path());
+    }
+    let mut path = dir.to_path_buf();
+    for component in name.split('/') {
+        if component.is_empty()
+            || component == "."
+            || component == ".."
+            || component.starts_with('.')
+        {
+            return Err(unsafe_path());
+        }
+        path.push(component);
+    }
+    Ok(path)
+}
+
+/// Refuse a target whose existing path under `dir` runs through a symlink.
+///
+/// Walked from the skill directory down to the target's parent, or to the
+/// target itself when `leaf` is set. **A parent symlink can make a write or a
+/// removal land outside the directory**, so every existing parent component
+/// is checked before anything is created. The leaf is checked for the temp
+/// path, which `fs::write` follows, and skipped for the destination, which a
+/// rename replaces rather than follows - the link's own target stays
+/// untouched.
+fn refuse_symlink_components(dir: &Path, name: &str, leaf: bool) -> std::io::Result<()> {
+    let components: Vec<&str> = name.split('/').collect();
+    let checked = if leaf { components.len() } else { components.len().saturating_sub(1) };
+    let relative: PathBuf = components[..checked].iter().collect();
+    refuse_symlink_path(dir, &relative)
+}
+
+/// The component walk behind [`refuse_symlink_components`].
+fn refuse_symlink_path(dir: &Path, relative: &Path) -> std::io::Result<()> {
+    let mut cursor = dir.to_path_buf();
+    for component in relative.components() {
+        cursor.push(component.as_os_str());
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("{}: symlink in the skill directory path", cursor.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(named(&error, &cursor)),
+        }
+    }
+    Ok(())
+}
+
 /// Install one shipped skill into [`skill_dir`].
 ///
 /// **forge.toml is not written by this path; these skill directories are
@@ -893,7 +958,27 @@ pub fn skill_path(config_dir: &Path, name: &str) -> PathBuf {
 /// next boot finishes it. A temp file this installer left behind, or a name
 /// the skill retired, is removed; nothing else in the directory is, because
 /// the person's own files live there too.
+///
+/// # Errors
+///
+/// Returns [`std::io::ErrorKind::InvalidInput`] when `skill.name` is not one
+/// safe single path component (empty, carrying `/`, equal to `.` or `..`, or
+/// starting with a dot), when the skill directory is itself a symlink, when
+/// any path in `skill.files` or `skill.retired` is unsafe (absolute, empty,
+/// or carrying an empty, `.`, `..` or leading-dot component), when an
+/// existing parent component of a path to write runs through a symlink, or
+/// when a `<file>.tmp` temp path is itself a symlink: the temp write would
+/// follow it, so such a temp leaf is refused before any write. Nothing is
+/// written on any of those refusals. A symlinked destination file is not
+/// refused: the rename replaces the link itself and leaves its target
+/// untouched.
 pub fn install_skill(config_dir: &Path, skill: &ShippedSkill) -> std::io::Result<InstallOutcome> {
+    if !is_safe_single_component(skill.name) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unsafe skill name {:?}", skill.name),
+        ));
+    }
     let dir = skill_dir(config_dir, skill.name);
     // **A symlinked skill directory is refused, not followed.** Writing
     // through it would put forge's files wherever the link points, and the
@@ -913,6 +998,15 @@ pub fn install_skill(config_dir: &Path, skill: &ShippedSkill) -> std::io::Result
             format!("{}: the skill directory is a symlink", dir.display()),
         ));
     }
+    for (name, _) in skill.files {
+        skill_file_path(&dir, name)?;
+    }
+    // **A bad retired name fails the install loudly too.** The sweep skips
+    // unsafe names as a defence in depth, but a shipped table carrying one is
+    // a mistake in the asset and is refused before anything is touched.
+    for name in skill.retired {
+        skill_file_path(&dir, name)?;
+    }
     let (held_a_copy, differing) = compare_file_set(&dir, skill.files)?;
     let sweep = sweep_candidates(&dir, skill.files, skill.retired);
     let Some(outcome) = install_outcome(held_a_copy, &differing, &sweep) else {
@@ -925,6 +1019,13 @@ pub fn install_skill(config_dir: &Path, skill: &ShippedSkill) -> std::io::Result
     // WARN says so without sending the boot down its failure line.
     let mut removed = 0_usize;
     for path in &sweep {
+        // **Re-checked right before removal**: a parent swapped for a symlink
+        // between the sweep and this loop must not send the removal outside
+        // the skill directory.
+        let Ok(relative) = path.strip_prefix(&dir) else { continue };
+        if refuse_symlink_path(&dir, relative).is_err() {
+            continue;
+        }
         match std::fs::remove_file(path) {
             Ok(()) => {
                 removed += 1;
@@ -971,7 +1072,8 @@ pub(crate) fn compare_file_set<'a>(
     let mut held_a_copy = false;
     let mut differing: Vec<(&'a str, &'a str)> = Vec::new();
     for (name, contents) in files {
-        match std::fs::read(dir.join(name)) {
+        let path = skill_file_path(dir, name)?;
+        match std::fs::read(&path) {
             Ok(existing) => {
                 held_a_copy = true;
                 if existing != contents.as_bytes() {
@@ -981,7 +1083,7 @@ pub(crate) fn compare_file_set<'a>(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 differing.push((*name, *contents));
             }
-            Err(error) => return Err(named(&error, &dir.join(name))),
+            Err(error) => return Err(named(&error, &path)),
         }
     }
     Ok((held_a_copy, differing))
@@ -1015,13 +1117,29 @@ pub(crate) fn install_outcome(
 /// two-file set whose second write failed would otherwise leave the first
 /// file new and the second old. **Nothing half-written is left behind**: the
 /// temps sit in a config dir a sync daemon watches, so a failure removes
-/// every one.
+/// every one. **No path is written through a symlink**: a symlinked parent
+/// component or a symlinked temp target is refused before any directory or
+/// temp is created, leaving the tree as it was. A symlink at the destination
+/// file itself is replaced by the rename rather than followed, so its target
+/// is left untouched.
 pub(crate) fn write_file_set(dir: &Path, differing: &[(&str, &str)]) -> std::io::Result<()> {
+    let mut targets: Vec<(PathBuf, PathBuf, &str)> = Vec::with_capacity(differing.len());
+    for &(name, contents) in differing {
+        let path = skill_file_path(dir, name)?;
+        let temp_name = format!("{name}.tmp");
+        let temp = skill_file_path(dir, &temp_name)?;
+        refuse_symlink_components(dir, name, false)?;
+        refuse_symlink_components(dir, &temp_name, true)?;
+        targets.push((path, temp, contents));
+    }
     std::fs::create_dir_all(dir)?;
-    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(differing.len());
-    for (name, contents) in differing {
-        let path = dir.join(name);
-        let temp = dir.join(format!("{name}.tmp"));
+    for (path, _, _) in &targets {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| named(&error, parent))?;
+        }
+    }
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(targets.len());
+    for (path, temp, contents) in targets {
         if let Err(error) = std::fs::write(&temp, contents.as_bytes()) {
             let _ = std::fs::remove_file(&temp);
             remove_all(&staged);
@@ -1053,20 +1171,85 @@ pub(crate) fn sweep_candidates(
     retired: &[&str],
 ) -> Vec<PathBuf> {
     let mut sweep = Vec::new();
-    let mut push = |path: PathBuf| {
+    let mut push = |name: &str| {
+        let Ok(path) = skill_file_path(dir, name) else { return };
+        // **A candidate reached through a symlinked parent is skipped.** The
+        // walk matches `write_file_set`'s, so a sweep can never reach outside
+        // the skill directory through a link someone planted there.
+        if refuse_symlink_components(dir, name, true).is_err() {
+            return;
+        }
         if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_file()) {
             sweep.push(path);
         }
     };
     for (name, _) in files {
-        push(dir.join(format!("{name}.tmp")));
+        let temp_name = format!("{name}.tmp");
+        push(&temp_name);
     }
     for retired in retired {
         if !files.iter().any(|(name, _)| name == retired) {
-            push(dir.join(retired));
+            push(retired);
         }
     }
     sweep
+}
+
+/// What [`retire_skill`] did to an installed retired skill's directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetireOutcome {
+    /// A real directory was removed.
+    Removed,
+    /// Nothing was installed under that name.
+    Absent,
+    /// The name is not a safe single path component, is not on the retired
+    /// list, or the installed entry is a symlink or is not a directory.
+    Refused,
+}
+
+/// Whether `name` is one safe path component under the skills directory:
+/// non-empty, no `/`, not `.` or `..`, and not starting with a dot.
+pub(crate) fn is_safe_single_component(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/') && name != "." && name != ".." && !name.starts_with('.')
+}
+
+/// Remove the installed directory of a skill on the retired list.
+///
+/// **Only a name in `forge_skills::retired_skills()` is ever touched.** A
+/// user's own skill directory is not on that list, so this sweep cannot
+/// delete it. The name must also be one safe single path component, checked
+/// before it is joined into a path so a bad entry never reaches the disk. A
+/// symlinked directory is refused and warned about, left alone rather than
+/// removed or followed; an entry that is not a directory is refused silently
+/// and left intact. A removal error is returned for the caller to log; the
+/// directory stays for a later boot.
+pub fn retire_skill(config_dir: &Path, name: &str) -> std::io::Result<RetireOutcome> {
+    if !is_safe_single_component(name) || !forge_skills::retired_skills().contains(&name) {
+        return Ok(RetireOutcome::Refused);
+    }
+    let dir = skill_dir(config_dir, name);
+    let metadata = match std::fs::symlink_metadata(&dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RetireOutcome::Absent);
+        }
+        Err(error) => return Err(named(&error, &dir)),
+    };
+    if metadata.file_type().is_symlink() {
+        tracing::warn!(
+            target: "forge_workspace::skills",
+            event_name = "skill_retire_refused",
+            skill = name,
+            path = %dir.display(),
+            "the retired skill directory is a symlink; it is left alone",
+        );
+        return Ok(RetireOutcome::Refused);
+    }
+    if !metadata.is_dir() {
+        return Ok(RetireOutcome::Refused);
+    }
+    std::fs::remove_dir_all(&dir).map_err(|error| named(&error, &dir))?;
+    Ok(RetireOutcome::Removed)
 }
 
 fn remove_all(staged: &[(PathBuf, PathBuf)]) {
@@ -4406,20 +4589,12 @@ fix the parser, then the client row.";
                 "forge-using-git-worktrees",
                 "forge-finishing-a-development-branch",
                 "forge-session-diagnosis",
-                "forge-skill-authoring",
                 "forge-api-review",
                 "forge-architecture-review",
                 "forge-blast-radius",
                 "forge-bug-review",
                 "forge-code-refinement",
                 "forge-harden",
-                "forge-makefile-review",
-                "forge-math-review",
-                "forge-performance-review",
-                "forge-rust-review",
-                "forge-safety-critical-patterns",
-                "forge-shell-review",
-                "forge-test-review",
                 "forge-tiered-audit",
                 "forge-unified-review",
                 "forge-risk-classification",
@@ -4429,14 +4604,7 @@ fix the parser, then the client row.";
                 "forge-damage-control",
                 "forge-decision-journal",
                 "forge-markdown-formatting",
-                "forge-progressive-loading",
                 "forge-error-patterns",
-                "forge-testing-quality-standards",
-                "forge-skills-eval",
-                "forge-subagent-testing",
-                "forge-skill-graph-audit",
-                "forge-methodology-curator",
-                "forge-modular-skills",
                 "forge-design-direction",
                 "forge-design-system",
                 "forge-ui-build",
@@ -4444,10 +4612,8 @@ fix the parser, then the client row.";
                 "forge-accessibility",
                 "forge-touch-and-mobile",
                 "forge-drawing-first",
-                "forge-design-review",
                 "forge-dataviz",
                 "forge-mutation-testing",
-                "forge-skill-portfolio-review",
                 "forge-authentication-patterns",
                 "forge-document-conversion",
                 "forge-git-platform",
@@ -4461,19 +4627,41 @@ fix the parser, then the client row.";
                 "forge-usage-logging",
                 "forge-utility",
                 "forge-escalation-governance",
-                "forge-friction-detector",
                 "forge-hook-authoring",
                 "forge-hook-scope-guide",
                 "forge-hooks-eval",
-                "forge-metacognitive-self-mod",
                 "forge-plugin-review",
                 "forge-rules-eval",
                 "forge-brand",
                 "forge-slides",
                 "forge-banner",
+                "forge-animate",
+                "forge-animate-expo",
+                "forge-choreograph",
+                "forge-gestures",
+                "forge-interrupt-ui",
+                "forge-animation-performance",
+                "forge-apple-design",
+                "forge-design-eng",
+                "forge-mobile-native",
+                "forge-break-ui",
+                "forge-fix-layout-shift",
+                "forge-improve-animations",
+                "forge-review-animations",
+                "forge-remove-animations",
+                "forge-find-animation-opportunities",
+                "forge-learn-taste",
+                "forge-ui-research",
+                "forge-prototype",
+                "forge-pick-ui-library",
+                "forge-write-swift",
+                "forge-docx",
+                "forge-pdf",
+                "forge-pptx",
+                "forge-xlsx",
             ],
-            "the shipped set is the three pre-existing skills, the fourteen core assets, \
-             the fifty-five planned portfolio assets and the twenty-three expansion assets"
+            "the shipped set is the three pre-existing skills and the ninety-seven registered \
+             portfolio assets"
         );
 
         for skill in shipped_skills() {
@@ -4687,6 +4875,13 @@ fix the parser, then the client row.";
         let leftover = root.join("SKILL.md.tmp");
         std::fs::write(&leftover, "half a write").expect("temp");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).expect("mode");
+        // Privileged users (root) ignore mode bits, so the failed removal
+        // this test depends on cannot happen; skip rather than assert one.
+        if std::fs::write(root.join(".privilege-probe"), b"").is_ok() {
+            let _ = std::fs::remove_file(root.join(".privilege-probe"));
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            return;
+        }
         let result = install_skill(dir.path(), wizard);
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("mode");
 
@@ -4739,6 +4934,387 @@ fix the parser, then the client row.";
         );
         assert!(outside.path().join("SKILL.md.tmp").exists(), "nothing outside is swept");
         assert!(!outside.path().join("SKILL.md").exists(), "nothing outside is written");
+    }
+
+    /// A nested shipped file set: paths under the skill directory, not only
+    /// beside `SKILL.md`.
+    const NESTED_FILES: &[(&str, &str)] = &[
+        ("SKILL.md", "the skill"),
+        ("scripts/office/x.py", "print('x')\n"),
+        ("scripts/office/deep/y.txt", "deep"),
+    ];
+
+    /// **A symlinked destination file is replaced, not refused and not
+    /// followed.** The rename swaps the link for a regular file with the
+    /// shipped bytes, and the link's own target is left untouched.
+    #[test]
+    fn a_symlinked_destination_file_is_replaced_and_its_target_is_untouched() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        let target = outside.path().join("target.md");
+        std::fs::write(&target, b"the link's own target").expect("target file");
+        let wizard = skill_named("forge-wizard");
+        let root = skill_dir(dir.path(), wizard.name);
+        std::fs::create_dir_all(&root).expect("skill dir");
+        symlink(&target, root.join("SKILL.md")).expect("symlinked destination");
+
+        assert_eq!(
+            install_skill(dir.path(), wizard).expect("install"),
+            InstallOutcome::Replaced,
+            "the differing link is replaced with the shipped bytes",
+        );
+        let metadata = std::fs::symlink_metadata(root.join("SKILL.md")).expect("stat");
+        assert!(metadata.file_type().is_file(), "the destination is a regular file now");
+        assert!(!metadata.file_type().is_symlink(), "the link itself was replaced");
+        assert_eq!(
+            std::fs::read(root.join("SKILL.md")).expect("read"),
+            skill_file(wizard, "SKILL.md").as_bytes(),
+            "the shipped bytes land in the regular file",
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("read target"),
+            b"the link's own target",
+            "the link's target is untouched",
+        );
+    }
+
+    /// **A file nested under the skill directory installs like a top-level
+    /// one.** The directories are created, the bytes land intact, a second
+    /// install changes nothing, and editing one nested file replaces only
+    /// that file and leaves no temp behind.
+    #[test]
+    fn nested_files_install_byte_identically_and_an_edit_replaces_only_that_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let skill = ShippedSkill { name: "forge-wizard", files: NESTED_FILES, retired: &[] };
+        assert_eq!(install_skill(dir.path(), &skill).expect("install"), InstallOutcome::Created);
+        let root = skill_dir(dir.path(), "forge-wizard");
+        for (name, contents) in NESTED_FILES {
+            assert_eq!(
+                std::fs::read(root.join(name)).expect("read"),
+                contents.as_bytes(),
+                "{name} is installed byte for byte",
+            );
+        }
+        assert_eq!(
+            install_skill(dir.path(), &skill).expect("install"),
+            InstallOutcome::Unchanged,
+            "a second install finds every nested file current",
+        );
+        for (name, _) in NESTED_FILES {
+            assert!(!root.join(format!("{name}.tmp")).exists(), "no temp is left for {name}");
+        }
+
+        let x = root.join("scripts/office/x.py");
+        let y = root.join("scripts/office/deep/y.txt");
+        let before = std::fs::metadata(&y).expect("stat").modified().expect("mtime");
+        std::fs::write(&x, b"edited").expect("edit");
+        assert_eq!(
+            install_skill(dir.path(), &skill).expect("install"),
+            InstallOutcome::Replaced,
+            "one edited nested file is a replacement",
+        );
+        assert_eq!(
+            std::fs::read(&x).expect("read"),
+            b"print('x')\n",
+            "the edited file is restored"
+        );
+        assert_eq!(std::fs::read(&y).expect("read"), b"deep", "the sibling nested file stays");
+        let after = std::fs::metadata(&y).expect("stat").modified().expect("mtime");
+        assert_eq!(before, after, "an unchanged nested file is not rewritten");
+        for (name, _) in NESTED_FILES {
+            assert!(!root.join(format!("{name}.tmp")).exists(), "no temp is left for {name}");
+        }
+    }
+
+    /// **A symlinked parent inside the skill directory is refused before
+    /// anything is created.** Writing through it would land a file outside
+    /// the config dir; the refusal leaves the tree exactly as it was.
+    #[test]
+    fn a_symlinked_nested_parent_directory_is_refused_and_nothing_is_written() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        let root = skill_dir(dir.path(), "forge-wizard");
+        std::fs::create_dir_all(&root).expect("skill dir");
+        symlink(outside.path(), root.join("scripts")).expect("symlink");
+        let skill = ShippedSkill { name: "forge-wizard", files: NESTED_FILES, retired: &[] };
+
+        let error = install_skill(dir.path(), &skill).expect_err("refused");
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "a refusal, not a write: {error}",
+        );
+        assert!(
+            error.to_string().contains("symlink in the skill directory path"),
+            "the refusal names the symlink component: {error}",
+        );
+        assert!(!root.join("SKILL.md").exists(), "the sibling top-level file is not written");
+        assert!(!root.join("SKILL.md.tmp").exists(), "no temp is staged");
+        assert!(!outside.path().join("office/x.py").exists(), "nothing is written through it");
+        assert!(!outside.path().join("office/deep/y.txt").exists(), "nor deeper through it");
+    }
+
+    /// **A shipped path that is absolute, empty or carries a dot component is
+    /// refused** with `InvalidInput`, both by the resolver and before an
+    /// install writes anything.
+    #[test]
+    fn an_unsafe_shipped_file_path_is_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for bad in ["../x", "/abs", ".hidden", "scripts/../x", "./SKILL.md", "a//b", ""] {
+            let error = skill_file_path(dir.path(), bad).expect_err("refused");
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{bad:?} is an invalid input: {error}",
+            );
+            assert!(
+                error.to_string().contains("unsafe shipped file path"),
+                "{bad:?} says why: {error}",
+            );
+        }
+        assert_eq!(
+            skill_file_path(dir.path(), "scripts/office/x.py").expect("safe"),
+            dir.path().join("scripts").join("office").join("x.py"),
+            "a nested relative path resolves under the directory",
+        );
+
+        let skill = ShippedSkill {
+            name: "forge-wizard",
+            files: &[("SKILL.md", "the skill"), ("../escape.md", "bad")],
+            retired: &[],
+        };
+        let error = install_skill(dir.path(), &skill).expect_err("refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        assert!(error.to_string().contains("unsafe shipped file path"), "{error}");
+        assert!(
+            !skill_dir(dir.path(), "forge-wizard").join("SKILL.md").exists(),
+            "the invalid entry stops the install before any file is written",
+        );
+    }
+
+    /// **A bad retired entry fails the install loudly**, beside the files
+    /// check, before anything is written.
+    #[test]
+    fn an_unsafe_retired_path_is_rejected_before_anything_is_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let skill = ShippedSkill {
+            name: "forge-wizard",
+            files: &[("SKILL.md", "the skill")],
+            retired: &["../escape"],
+        };
+        let error = install_skill(dir.path(), &skill).expect_err("refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        assert!(error.to_string().contains("unsafe shipped file path"), "{error}");
+        assert!(
+            !skill_dir(dir.path(), "forge-wizard").exists(),
+            "the invalid retired entry stops the install before anything is written",
+        );
+    }
+
+    /// **A skill whose `name` is not one safe single path component is
+    /// refused before it is joined into the skills directory.** A name such
+    /// as `../agents` would otherwise resolve to the neighbouring agents
+    /// directory.
+    #[test]
+    fn an_unsafe_skill_name_is_rejected_before_anything_is_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let escaping =
+            ShippedSkill { name: "../agents", files: &[("SKILL.md", "the skill")], retired: &[] };
+        let error = install_skill(dir.path(), &escaping).expect_err("refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        assert!(
+            error.to_string().contains("unsafe skill name"),
+            "the refusal names the skill name: {error}",
+        );
+        for bad in ["", ".", "..", ".hidden", "a/b", "/abs"] {
+            let skill =
+                ShippedSkill { name: bad, files: &[("SKILL.md", "the skill")], retired: &[] };
+            let error = install_skill(dir.path(), &skill).expect_err("refused");
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{bad:?} is an invalid input: {error}",
+            );
+        }
+        assert!(!dir.path().join("skills").exists(), "nothing is created for a refused name");
+        assert!(!dir.path().join("agents").exists(), "nothing is written beside skills");
+    }
+
+    /// **The sweep routes nested names through the path guard too:** a
+    /// nested temp is swept, and a retired name that would escape the skill
+    /// directory is skipped rather than followed.
+    #[test]
+    fn sweep_candidates_keeps_nested_names_inside_the_skill_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("skill");
+        std::fs::create_dir_all(root.join("scripts/office")).expect("nested dirs");
+        std::fs::write(root.join("scripts/office/x.py.tmp"), "half a write").expect("temp");
+        std::fs::write(root.join("old.md"), "old").expect("retired");
+        let files = &[("scripts/office/x.py", "print('x')")];
+        assert_eq!(
+            sweep_candidates(&root, files, &["old.md", "../escape", ".hidden"]),
+            vec![root.join("scripts/office/x.py.tmp"), root.join("old.md")],
+            "only safe names under the skill directory are candidates",
+        );
+    }
+
+    /// **The sweep never follows a symlinked parent component.** A nested
+    /// parent swapped for a link to an outside directory holding
+    /// byte-identical shipped files and a stale temp leaves that outside temp
+    /// alone; the install sees current bytes and changes nothing.
+    #[test]
+    fn sweep_does_not_follow_a_symlinked_nested_parent_directory() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        let skill = ShippedSkill {
+            name: "forge-wizard",
+            files: &[
+                ("SKILL.md", "the skill"),
+                ("scripts/office/validate.py", "print('validate')\n"),
+            ],
+            retired: &[],
+        };
+        let root = skill_dir(dir.path(), skill.name);
+        std::fs::create_dir_all(root.join("scripts")).expect("scripts dir");
+        std::fs::write(root.join("SKILL.md"), "the skill").expect("top-level file");
+        std::fs::write(outside.path().join("validate.py"), "print('validate')\n")
+            .expect("shipped file outside");
+        std::fs::write(outside.path().join("validate.py.tmp"), "half a write")
+            .expect("stale temp outside");
+        symlink(outside.path(), root.join("scripts/office")).expect("symlinked nested parent");
+
+        assert_eq!(
+            install_skill(dir.path(), &skill).expect("install"),
+            InstallOutcome::Unchanged,
+            "every shipped file is current, so the install changes nothing",
+        );
+        assert!(
+            outside.path().join("validate.py.tmp").exists(),
+            "the stale temp outside the config dir survives the sweep",
+        );
+        assert_eq!(
+            std::fs::read(outside.path().join("validate.py")).expect("read"),
+            b"print('validate')\n",
+            "nothing outside is removed or rewritten",
+        );
+    }
+
+    /// A retired directory with nested files is removed whole, a user's own
+    /// skill directory is untouched, and the second call is a no-op.
+    #[test]
+    fn retire_skill_removes_a_retired_directory_with_nested_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let retired = *forge_skills::retired_skills().first().expect("a retired skill");
+        let root = skill_dir(dir.path(), retired);
+        std::fs::create_dir_all(root.join("scripts/office")).expect("nested dirs");
+        std::fs::write(root.join("SKILL.md"), "old skill").expect("file");
+        std::fs::write(root.join("scripts/office/x.py"), "print(1)").expect("nested file");
+        let user = skill_dir(dir.path(), "my-own-skill");
+        std::fs::create_dir_all(&user).expect("user dir");
+        std::fs::write(user.join("SKILL.md"), "mine").expect("user file");
+
+        assert_eq!(
+            retire_skill(dir.path(), retired).expect("retire"),
+            RetireOutcome::Removed,
+            "a planted retired directory is removed",
+        );
+        assert!(!root.exists(), "the retired directory and its nested files are gone");
+        assert_eq!(
+            std::fs::read(user.join("SKILL.md")).expect("read"),
+            b"mine",
+            "an unrelated user skill directory is untouched",
+        );
+        assert_eq!(
+            retire_skill(dir.path(), retired).expect("retire"),
+            RetireOutcome::Absent,
+            "a second call finds nothing",
+        );
+    }
+
+    /// A symlinked retired directory is refused and left alone rather than
+    /// removed or followed.
+    #[test]
+    fn retire_skill_refuses_a_symlinked_retired_directory_and_leaves_it_alone() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        let retired = *forge_skills::retired_skills().first().expect("a retired skill");
+        std::fs::write(outside.path().join("keep.md"), "outside").expect("file");
+        std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
+        let link = skill_dir(dir.path(), retired);
+        symlink(outside.path(), &link).expect("symlink");
+
+        assert_eq!(
+            retire_skill(dir.path(), retired).expect("retire"),
+            RetireOutcome::Refused,
+            "a symlinked retired directory is refused",
+        );
+        assert_eq!(
+            std::fs::read(outside.path().join("keep.md")).expect("read"),
+            b"outside",
+            "the link target is untouched",
+        );
+        assert!(
+            std::fs::symlink_metadata(&link).expect("stat").file_type().is_symlink(),
+            "the link itself is left in place",
+        );
+    }
+
+    /// **A retired name holding a regular file is refused, not removed.**
+    /// Only a real directory goes to `remove_dir_all`; the file stays intact.
+    #[test]
+    fn retire_skill_refuses_a_regular_file_at_the_retired_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let retired = *forge_skills::retired_skills().first().expect("a retired skill");
+        let path = skill_dir(dir.path(), retired);
+        std::fs::create_dir_all(path.parent().expect("skills dir")).expect("skills dir");
+        std::fs::write(&path, "not a directory").expect("file at retired name");
+
+        assert_eq!(
+            retire_skill(dir.path(), retired).expect("retire"),
+            RetireOutcome::Refused,
+            "a regular file is not a retired skill directory",
+        );
+        assert!(path.is_file(), "the file is left intact");
+        assert_eq!(std::fs::read(&path).expect("read"), b"not a directory");
+    }
+
+    /// Only one safe path component can name a retired skill before it is
+    /// joined into a path; traversal, separators and dot names are refused
+    /// while ordinary slug names are accepted.
+    #[test]
+    fn retire_skill_name_must_be_one_safe_component() {
+        for bad in ["", "../agents", "a/b", ".hidden", "."] {
+            assert!(!is_safe_single_component(bad), "{bad:?} is not one safe component");
+        }
+        assert!(is_safe_single_component("forge-test-review"), "an ordinary name is accepted");
+    }
+
+    /// Only a retired name is ever touched: a live shipped name, a user's
+    /// own skill name and a traversal-looking name are all refused.
+    #[test]
+    fn retire_skill_refuses_a_name_that_is_not_retired() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live = skill_named("forge-wizard").name;
+        let live_dir = skill_dir(dir.path(), live);
+        std::fs::create_dir_all(&live_dir).expect("dir");
+        std::fs::write(live_dir.join("SKILL.md"), "mine").expect("file");
+        let user = "my-own-skill";
+        let user_dir = skill_dir(dir.path(), user);
+        std::fs::create_dir_all(&user_dir).expect("dir");
+
+        for name in [live, user, "../escape", "forge-not-a-skill"] {
+            assert_eq!(
+                retire_skill(dir.path(), name).expect("retire"),
+                RetireOutcome::Refused,
+                "{name} is not on the retired list",
+            );
+        }
+        assert_eq!(std::fs::read(live_dir.join("SKILL.md")).expect("read"), b"mine");
+        assert!(user_dir.exists(), "a user's own skill directory is never removed");
     }
 
     /// The name the prompt invokes is the name the skill declares and the

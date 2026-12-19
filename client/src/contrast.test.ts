@@ -337,6 +337,9 @@ const DRAWN: readonly Pair[] = [
   // 4.43 there.
   ['--accent', 'color-mix(in srgb, var(--accent) 8%, var(--s1))', TEXT],
   ['--muted', 'color-mix(in srgb, var(--accent) 16%, var(--bg))', TEXT],
+  // The vault batch row's destructive verb chip: --bad written on its own 8%
+  // mix over the list card's --s1 ground.
+  ['--bad', 'color-mix(in srgb, var(--bad) 8%, var(--s1))', TEXT],
 ];
 
 /**
@@ -469,7 +472,7 @@ describe('the palette', () => {
     const mixedGrounds = DRAWN.map(([, ground]) => ground).filter((ground) =>
       ground.startsWith('color-mix('),
     );
-    expect(mixedGrounds.length, 'the mixed grounds are rows of the table').toBe(4);
+    expect(mixedGrounds.length, 'the mixed grounds are rows of the table').toBe(5);
     for (const ground of mixedGrounds) {
       expect(sheet, `the sheet draws ${ground}`).toContain(ground);
     }

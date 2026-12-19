@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use forge_skills::shipped_agents;
 
 use crate::handoff::{
-    InstallOutcome, compare_file_set, install_outcome, sweep_candidates, write_file_set,
+    InstallOutcome, compare_file_set, install_outcome, is_safe_single_component, skill_file_path,
+    sweep_candidates, write_file_set,
 };
 
 /// Files a previous release installed that this one no longer ships.
@@ -30,10 +31,34 @@ pub fn agent_path(config_dir: &Path, name: &str) -> PathBuf {
     agents_dir(config_dir).join(format!("{name}.md"))
 }
 
+/// Refuse an agent file name that is not one safe single path component under
+/// `dir`: the shared path checker runs first for its message, then the
+/// single-component rule keeps agent files flat in the agents directory.
+fn check_agent_file_name(dir: &Path, name: &str) -> std::io::Result<()> {
+    skill_file_path(dir, name)?;
+    if is_safe_single_component(name) {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unsafe agent file name {name:?}"),
+        ))
+    }
+}
+
 /// Install every shipped agent into [`agents_dir`].
 pub fn install_agents(config_dir: &Path) -> std::io::Result<InstallOutcome> {
+    let agents = shipped_agents();
+    for agent in agents {
+        if !is_safe_single_component(agent.name) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("unsafe agent name {:?}", agent.name),
+            ));
+        }
+    }
     let files: Vec<(&str, &str)> =
-        shipped_agents().iter().map(|agent| (agent.file, agent.contents)).collect();
+        agents.iter().map(|agent| (agent.file, agent.contents)).collect();
     install_agent_files(config_dir, &files, RETIRED)
 }
 
@@ -52,6 +77,16 @@ pub(crate) fn install_agent_files(
     retired: &[&str],
 ) -> std::io::Result<InstallOutcome> {
     let dir = agents_dir(config_dir);
+    // **A bad file or retired name fails the install loudly, before anything
+    // is compared or swept.** The sweep skips unsafe names as defence in
+    // depth, but a shipped table carrying one is a mistake in the asset and
+    // is refused with `InvalidInput` instead of being silently dropped.
+    for (name, _) in files {
+        check_agent_file_name(&dir, name)?;
+    }
+    for name in retired {
+        check_agent_file_name(&dir, name)?;
+    }
     // **A symlinked agents directory is refused, not followed.** Writing
     // through it would put forge's definitions wherever the link points, and
     // the sweep would read outside the config dir.
@@ -260,5 +295,43 @@ mod tests {
             !outside.path().join("forge-code-reviewer.md").exists(),
             "nothing is written through it"
         );
+    }
+
+    /// **An unsafe retired name fails the install loudly**, before anything
+    /// is written, rather than being skipped by the sweep.
+    #[test]
+    fn an_unsafe_retired_name_is_rejected_before_anything_is_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = [("forge-current.md", "current")];
+        let error = install_agent_files(dir.path(), &files, &["../escape.md"])
+            .expect_err("an unsafe retired name is refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        assert!(!agents_dir(dir.path()).exists(), "nothing is created for a refused name");
+    }
+
+    /// **An agent file name must be one safe single path component.** A
+    /// nested, dot, hidden or empty name is refused before anything is
+    /// compared or written, for both the shipped files and the retired list.
+    #[test]
+    fn an_unsafe_agent_file_name_is_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for bad in ["../escape.md", "sub/nested.md", ".hidden.md", "..", "", "/abs.md"] {
+            let error = install_agent_files(dir.path(), &[(bad, "contents")], &[])
+                .expect_err("an unsafe file name is refused");
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{bad:?} is an invalid input: {error}",
+            );
+            let error =
+                install_agent_files(dir.path(), &[("forge-current.md", "contents")], &[bad])
+                    .expect_err("an unsafe retired name is refused");
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{bad:?} is an invalid input: {error}",
+            );
+        }
+        assert!(!agents_dir(dir.path()).exists(), "nothing is created for a refused name");
     }
 }
