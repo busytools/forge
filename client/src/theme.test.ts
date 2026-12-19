@@ -237,18 +237,27 @@ describe('the type scale', () => {
 
 /**
  * **A door's owner yields to its label on a narrow width.** The door is a
- * flex line; without a shrink basis and a minimum of zero the nowrap owner
- * keeps its min-content width and overflows the drawer.
+ * flex line: the label takes a content basis and the free space, while the
+ * owner carries a near-total shrink factor and a minimum of zero, so the
+ * owner ellipsizes first and the label truncates only once the owner has
+ * collapsed.
  */
 describe('the drawer doors', () => {
   it('lets a door owner shrink and ellipsize beside its label', () => {
+    const label = rulesFor('.dr-kid .l');
+    expect(label.length, '.dr-kid .l draws no rule').toBeGreaterThan(0);
+    expect(label.join(' '), 'the label has no content basis to keep its width').toMatch(
+      /flex:\s*1 1 auto/,
+    );
     const rules = rulesFor('.dr-kid .who');
     expect(rules.length, '.dr-kid .who draws no rule').toBeGreaterThan(0);
     const rule = rules.join(' ');
     expect(rule, 'the owner has no minimum of zero to shrink below').toContain('min-width: 0');
     expect(rule, 'the owner cannot clip').toContain('overflow: hidden');
     expect(rule, 'the clipped owner has no ellipsis').toContain('text-overflow: ellipsis');
-    expect(rule, 'the owner does not yield its width to the label').toMatch(/flex:\s*0 1 auto/);
+    expect(rule, 'the owner does not yield its width to the label first').toMatch(
+      /flex:\s*0 100000 auto/,
+    );
   });
 
   /**
