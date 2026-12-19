@@ -2340,6 +2340,13 @@ fn add_slide_parses_presentation_by_namespace() {
         parse_root < slide_list_check,
         "add_slide parses presentation.xml before checking the on-disk slide list"
     );
+    let prefix_resolution = add_slide
+        .find("pres_prefix, rel_prefix = _presentation_prefixes(xml)")
+        .expect("add_slide resolves presentation prefixes after parsing presentation.xml");
+    assert!(
+        parse_root < prefix_resolution,
+        "add_slide parses presentation.xml before resolving its namespace prefixes"
+    );
     let after_rid_call = "after_rid = _precheck_registration(unpacked_dir, after, dest)";
     let after_rid_calls: Vec<usize> =
         add_slide.match_indices(after_rid_call).map(|(index, _)| index).collect();
