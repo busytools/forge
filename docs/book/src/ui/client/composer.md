@@ -253,7 +253,7 @@ URI, so there is nothing to check the tab against`; a carded fill whose tab move
 another of the item's origins than the card named refuses with `the tab's
 origin changed; nothing was typed`, while a tab on an origin outside the item's URIs
 takes the mismatch answer above; it types nothing, leaves the session unlocked and draws
-no card. Where the
+no retry card. Where the
 device holds a biometric enrolment the locked card leads with the gesture - `Unlock and
 approve with this device`, or `Unlock and approve with the device password` where the gate's
 fallback is the password - with `use the Vaultwarden password` one link beneath it; the
