@@ -1001,6 +1001,16 @@ fn orchestrator_charter_carries_the_promoted_sweep_rules() {
             "the orchestrator charter drops '{clause}' ({why})",
         );
     }
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("The exception is a user wait that is overdue"),
+        "the overdue-wait exception to the direct-ask session cost is pinned",
+    );
+    assert!(
+        !DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("and nothing else can run. When a recommendation exists"),
+        "the direct-ask rule no longer reads as unconditional-only: the exception now sits \
+         between it and the proceed-on-recommendation route",
+    );
 }
 
 /// **The user presses the merge.** The orchestrator prepares it; only
@@ -1650,9 +1660,29 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         ("a parked wait is left alone", "a parked wait is not re-surfaced"),
         (
-            "Present the user's open asks together in your report line, one item per ask, \
-             and keep each ask on its own board row",
-            "the batch rule",
+            "A re-surface is `tasks__raise` on the row - never a report line alone - and \
+             every open ask stays on its own board row; when a user wait is overdue - its \
+             deadline default ran, or an acknowledgement was forgotten - put the question \
+             to the user directly with `AskUserQuestion` (the row's question and its \
+             options; for a look, approve or send back) and record the answer on the row \
+             with `tasks__answer` or `tasks__approve`",
+            "the re-raise duty and the overdue direct ask on the standing goal",
+        ),
+        (
+            "or re-raise a genuine decision for the user with `tasks__raise` (and when it is \
+             overdue, put it to the user directly with `AskUserQuestion` and record the \
+             answer on the row)",
+            "the sweep's decision door re-raises through the row",
+        ),
+        ("and the waits re-raised to the user.", "the sweep line reports the waits re-raised"),
+        (
+            "Every ask on the person becomes a board row waiting on the user the moment it \
+             arises - a choice, a fact, a disposition, a lesson, or a manual step only they \
+             can perform such as running a release or restarting forge; a manual step is a \
+             `clarification` whose question states the step (their answer marks it done) or \
+             a `decision` with its options. A chat line or a handoff note is never where an \
+             ask lives.",
+            "the mint-all-asks rule, manual steps included",
         ),
         (
             "A hand-over wait shows its cut moving, never merely parked.",

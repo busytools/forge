@@ -161,11 +161,16 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         "complete the row at the cut's merge, or cancel it with the close's verdict",
         "a completed row with no children and no epic above it is deleted then",
         "hand-over waits held",
+        "re-raise a genuine decision for the user with `tasks__raise`",
         "Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, \
          withdrawn, parked or snoozed",
+        "a re-surface is `tasks__raise` on the row, never a report line alone",
+        "put the question to the user directly with `AskUserQuestion`",
+        "record the answer on the row",
         "Advance every unparked dependency or resource wait - move its blocker or blockers or its \
          resource, or say why it stays",
         "waits advanced",
+        "waits re-raised",
     ] {
         assert!(
             body.contains(clause),
