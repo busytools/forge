@@ -339,7 +339,9 @@ action - as its headline; the head's chevron folds the whole card to one bar lik
 ask. A batch whose every action is an already-cached read by the same seat while the session
 stays unlocked draws no card, runs directly and audits every row `cached`; any other valid
 batch parks a card listing every action. Approving it runs the actions in order, caches each
-read action that ran and succeeded and never a write, and audits every row `approve`; a
+read action that ran and succeeded under the lock generation captured at its prepare (a
+card whose wait crossed a lock runs its reads but seeds nothing) and never a write, and
+audits every row `approve`; a
 decline or send-back runs nothing and audits every row `decline` or `send_back` with result
 `not run`. The body is a bordered,
 read-only list of numbered rows in the agent's order, each row

@@ -448,8 +448,10 @@ summary; a batch card restamped by another call's unlock keeps its as-parked
 rows), and a deferred check that fails at run - a fill's origin mismatch, a
 tab moved away from the origin its card named (`the tab's origin changed;
 nothing was typed`), or an item with no URI among them - fails only that item
-while the rest still run. Approving a batch card runs the actions in the listed order, caches each
-read action that ran and succeeded and never a write, and audits every row
+while the rest still run. Approving a batch card runs the actions in the listed order, caches
+each read action that ran and succeeded under the lock generation captured at
+its prepare (a card whose wait crossed a lock runs its reads but seeds
+nothing) and never a write, and audits every row
 `approve`; a decline or send-back runs nothing, caches nothing and audits
 every row `decline` or `send_back` with result `not run`. A
 valid batch parks as `vault_batch_ask_pending` on the seat, carrying one

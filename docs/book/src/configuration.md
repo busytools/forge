@@ -968,8 +968,9 @@ for one action - as its headline. A batch whose every action is an
 already-cached read by the same seat while the session stays unlocked runs
 directly with no card and audits every row `cached`; any other valid batch
 parks the card. When approved, the batch runs the actions in that order, one
-after another, caches each read action that ran and succeeded and never a
-write, and audits every row `approve`; a decline or send-back runs nothing and
+after another, caches each read action that ran and succeeded under the lock
+generation captured at its prepare (a card whose wait crossed a lock runs its
+reads but seeds nothing) and never a write, and audits every row `approve`; a decline or send-back runs nothing and
 audits every row `decline` or `send_back` with result `not run`. If an action fails the rest still run, and the tool result
 is `{results: [{index, tool, summary, outcome, result|error}]}` in that
 order: `index` is the 1-based position (an integer), `tool` the action's
