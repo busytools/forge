@@ -818,6 +818,21 @@ impl ProdVaultFacade {
                     };
             }
         }
+        // A reload that landed after a widening re-entry leaves no session to
+        // park the fresh card against: fail without emitting it.
+        if prepared.force_full_card && self.reloaded(&session) {
+            session.audit(
+                caller,
+                tool,
+                prepared.draft.item_id.as_deref(),
+                prepared.draft.item_name.as_deref(),
+                prepared.audit_field().as_deref(),
+                "approve",
+                "failed: the vault configuration changed",
+                prepared.audit_query().as_deref(),
+            );
+            return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+        }
         // Remember whether this card parked locked, and keep the draft
         // exactly as the person saw it: every retry card re-parks from this
         // snapshot, never from the refilled draft, so a retry never shows a
@@ -978,6 +993,25 @@ impl ProdVaultFacade {
                         return Err(VaultToolError::Vault(error));
                     }
                 };
+                // A reload that landed while the revalidation fetched the live
+                // item leaves no account to widen against; fail here instead of
+                // re-parking a full-field card for the replaced session.
+                if self.reloaded(&session) {
+                    wipe_answer(&mut answer);
+                    session.audit(
+                        caller,
+                        tool,
+                        prepared.draft.item_id.as_deref(),
+                        prepared.draft.item_name.as_deref(),
+                        prepared.audit_field().as_deref(),
+                        "approve",
+                        "failed: the vault configuration changed",
+                        prepared.audit_query().as_deref(),
+                    );
+                    guard.armed = false;
+                    self.asks.settle(id, caller, VaultAskEnding::Approved);
+                    return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 let live_revision = ItemRevision::of(&live);
                 let revision_changed = prepared_revision.as_ref() != Some(&live_revision);
                 let generation = session.approval_generation();
@@ -26630,6 +26664,84 @@ mod tests {
         assert_eq!(cached["values"].as_array().expect("values").len(), 2);
         assert_eq!(workspace.note_count(), notes);
         assert_no_card_frames(&mut rx);
+    }
+
+    #[tokio::test]
+    async fn a_reload_during_a_partly_cached_reveal_revalidation_fails_session_changed() {
+        use forge_primitives::AskSource;
+        let keys = fixture_unlocked();
+        let v1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish")
+            .to_string();
+        let step = |body: &str| Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(body.to_owned()),
+            pause: None,
+        };
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            step(&v1),
+            step(&v1),
+            step(&v1),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(v1.clone()),
+                pause: Some((seen_tx, release_rx)),
+            },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let partial = parked_draft(&mut rx).await;
+        assert_eq!(partial.field.as_deref(), Some("notes"));
+        // A write clears the cached field while the card waits, so the
+        // revalidation would widen and re-park if the session stayed live.
+        session.invalidate_item_write("item-1");
+        let notes = workspace.note_count();
+        approve(&workspace, &caller, partial.id);
+        seen_rx.await.expect("the revalidation fetch paused");
+        let fresh_config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let fresh = Arc::new(
+            test_session(&fresh_config, Some(dir.path()), "store").expect("the reloaded session"),
+        );
+        *workspace.vault.write() = Some(fresh);
+        release_tx.send(()).expect("the revalidation fetch is released");
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+            .await
+            .expect("the call fails without parking a fresh card")
+            .expect("finishes")
+            .expect_err("the reload fails the call");
+        match &error {
+            VaultToolError::Message(message) => assert_eq!(message, SESSION_CHANGED),
+            other => panic!("a reload returns SESSION_CHANGED: {other:?}"),
+        }
+        assert_eq!(workspace.note_count(), notes, "no fresh card is noted");
+        assert_eq!(
+            workspace.asks.held(&caller),
+            vec![(forge_primitives::PendingInteractionKind::Vault, 0)],
+            "no fresh card is held",
+        );
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "approve");
+        assert_eq!(lines[1]["field"], "password, notes");
+        assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
     }
 
     #[tokio::test]
