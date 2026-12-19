@@ -106,9 +106,10 @@ pub(crate) struct ApprovalCache {
 
 impl ApprovalCache {
     /// Whether `key` is approved and still matches `fact` at `generation`.
-    /// A mismatch drops what the stale entry could have vouched for: every
-    /// search entry for a fingerprint mismatch, every folder-list entry for a
-    /// folder mismatch, every entry for that item for an item mismatch.
+    /// A mismatch drops what the stale entry could have vouched for in the
+    /// same scope, keeping any entry that already sits at the live fact and
+    /// generation: the scope is every search, every folder-list entry, or
+    /// every entry for that item across seats and kinds.
     pub(crate) fn lookup(&self, key: &CacheKey, generation: u64, fact: &ValidationFact) -> bool {
         let mut map = self.inner.lock();
         let Some(entry) = map.get(key) else {
@@ -117,13 +118,17 @@ impl ApprovalCache {
         if entry.generation == generation && &entry.fact == fact {
             return true;
         }
+        let current = |entry: &Entry| entry.generation == generation && &entry.fact == fact;
         match key {
-            CacheKey::Search { .. } => map.retain(|candidate, _| !candidate.is_search()),
+            CacheKey::Search { .. } => {
+                map.retain(|candidate, entry| !candidate.is_search() || current(entry));
+            }
             CacheKey::FolderList { .. } => {
-                map.retain(|candidate, _| !candidate.is_folder_list());
+                map.retain(|candidate, entry| !candidate.is_folder_list() || current(entry));
             }
             _ => match key.item_id() {
-                Some(item) => map.retain(|candidate, _| candidate.item_id() != Some(item)),
+                Some(item) => map
+                    .retain(|candidate, entry| candidate.item_id() != Some(item) || current(entry)),
                 None => {
                     map.remove(key);
                 }
@@ -525,6 +530,51 @@ mod tests {
             cache.lookup(&metadata(&first, "item-2"), generation, &item_two),
             "the surviving entry still hits",
         );
+    }
+
+    #[test]
+    fn a_mismatch_lookup_keeps_entries_already_at_the_live_fact() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let second = seat("second");
+        let generation = 7;
+        let old = item_fact("rev-1");
+        let live = item_fact("rev-2");
+
+        let key_a = CacheKey::Metadata { seat: first.clone(), item_id: "item-1".to_owned() };
+        let key_b = CacheKey::Metadata { seat: second.clone(), item_id: "item-1".to_owned() };
+        cache.remember(key_a.clone(), old.clone(), generation);
+        cache.remember(key_b.clone(), live.clone(), generation);
+        assert!(!cache.lookup(&key_a, generation, &live), "seat A's stale entry misses");
+        assert!(!cache.contains_key_for_test(&key_a), "the stale entry is dropped");
+        assert!(
+            cache.contains_key_for_test(&key_b),
+            "seat B's entry at the live fact and generation survives seat A's mismatch",
+        );
+        assert!(cache.lookup(&key_b, generation, &live), "seat B's repeat stays cached");
+
+        let search_a = CacheKey::Search {
+            seat: first.clone(),
+            query: "bank".to_owned(),
+            limit: 20,
+            detail: false,
+        };
+        let search_b = CacheKey::Search {
+            seat: second.clone(),
+            query: "bank".to_owned(),
+            limit: 20,
+            detail: false,
+        };
+        let live_sync = ValidationFact::SyncFingerprint(11);
+        cache.remember(search_a.clone(), ValidationFact::SyncFingerprint(10), generation);
+        cache.remember(search_b.clone(), live_sync.clone(), generation);
+        assert!(!cache.lookup(&search_a, generation, &live_sync));
+        assert!(!cache.contains_key_for_test(&search_a));
+        assert!(
+            cache.contains_key_for_test(&search_b),
+            "a search entry at the live fingerprint survives another seat's mismatch",
+        );
+        assert!(cache.lookup(&search_b, generation, &live_sync));
     }
 
     #[test]
