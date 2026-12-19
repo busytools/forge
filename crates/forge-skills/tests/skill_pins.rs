@@ -2249,9 +2249,23 @@ fn add_slide_parses_presentation_by_namespace() {
         "unclosed <p:sldId> for",
         "is still registered in",
         "run clean.py first",
+        "sld_id_lst_tag = _qualify(pres_prefix, \"sldIdLst\")",
+        "sld_master_id_lst_tag = _qualify(pres_prefix, \"sldMasterIdLst\")",
+        "sld_id_tag = _qualify(pres_prefix, \"sldId\")",
+        "rel_id_attr = _qualify(rel_prefix, \"id\")",
+        "tag = _qualify(prefix, local)",
+        "attr = _qualify(prefix, \"id\")",
+        "findall(f\"{{{PRESENTATION_NS}}}sldId\")",
+        "pres_prefix, rel_prefix = _presentation_prefixes(xml)",
+        "_pres_prefix, rel_prefix = _presentation_prefixes(pres_xml)",
     ] {
         assert!(add_slide.contains(needle), "forge-pptx/scripts/add_slide.py drops '{needle}'");
     }
+    assert_eq!(
+        add_slide.matches("_sld_id_open_tag(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
+        2,
+        "the precheck and insertion share one sldId open-tag predicate"
+    );
     for raw in [
         "</p:sldIdLst>",
         "</p:sldMasterIdLst>",
