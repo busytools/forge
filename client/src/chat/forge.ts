@@ -2152,9 +2152,14 @@ function waitChip(input: unknown, record: TaskRecord): ForgeChip {
   const kind = str(held, 'kind');
   if (kind === 'user') return { text: 'waiting on you', tone: 'warn' };
   if (kind === 'dependency') {
-    const on = Array.isArray(held.on)
-      ? held.on.filter((id): id is string => typeof id === 'string')
-      : [];
+    // **A recorded transcript predates the array shape**: its `on` is one
+    // id string, which reads as a one-blocker list rather than as none.
+    const on =
+      typeof held.on === 'string'
+        ? [held.on]
+        : Array.isArray(held.on)
+          ? held.on.filter((id): id is string => typeof id === 'string')
+          : [];
     const label = on.length > 1 ? `on ${on.length} rows` : `on ${on[0] ?? 'another row'}`;
     return { text: label, tone: 'warn' };
   }

@@ -1061,7 +1061,7 @@ describe('the tasks card', () => {
   });
 
   it('names a dependency wait by its blocker set', () => {
-    const chip = (on?: string[]) => {
+    const chip = (on?: string | string[]) => {
       const card = forgeCardOf(
         'mcp__forge__tasks__wait',
         on === undefined
@@ -1072,6 +1072,9 @@ describe('the tasks card', () => {
       return card?.chips;
     };
     expect(chip(['t-9']), 'one blocker names its id').toEqual([{ text: 'on t-9', tone: 'warn' }]);
+    expect(chip('t-9'), 'a legacy single-string input still names its id').toEqual([
+      { text: 'on t-9', tone: 'warn' },
+    ]);
     expect(chip(['t-9', 't-10']), 'several blockers are a count').toEqual([
       { text: 'on 2 rows', tone: 'warn' },
     ]);
