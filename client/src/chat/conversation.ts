@@ -1909,14 +1909,18 @@ export class Chat {
   private foldedFrames: { from: number; to: number }[] = [];
   /**
    * The highest folded sequence number at the moment the most recent `more`
-   * ask went out, before anything folded while it was in flight.
+   * ask went out, before anything folded while it was in flight - or, for an
+   * unloaded conversation, at the moment the socket dropped.
    *
    * **The reference a same-occupant record's `header.seq` is judged against.**
    * A server restart on the same occupant lowers the count below what this
    * conversation had folded before asking; judging against the current highest
    * instead would read an answer merely outrun by frames folded after the ask
-   * as a restart and wipe the dedupe set. Null when no frames were folded at
-   * ask time, or when the folded set has since been cleared for a new run.
+   * as a restart and wipe the dedupe set. An unloaded conversation asks no
+   * page on the reconnect - the subscribe's snapshot is its next answer - so
+   * the drop captures the high-water itself. Null when no frames were folded
+   * at that moment, or when the folded set has since been cleared for a new
+   * run.
    */
   private askFoldedHigh: number | null = null;
 
@@ -2753,6 +2757,14 @@ export class Chat {
         // so the next snapshot is the only word on those holds - `armed`
         // reads this rather than trusting every snapshot's listing.
         this.missed = true;
+        // **An unloaded conversation gets no reconnect ask**, so the
+        // subscribe's snapshot is the answer its folded numbers are judged
+        // against: capture their high-water now, before frames that arrive
+        // later on the new socket move it, or a restarted server's lowered
+        // count would never clear the old run's folded numbers.
+        if (!this.held.loaded) {
+          this.askFoldedHigh = this.foldedFrames.at(-1)?.to ?? null;
+        }
         this.evictedReturn = false;
         const held = this.inFlight !== null || this.owed.size > 0;
         // **The walk's ask died with the socket.** Its step line would

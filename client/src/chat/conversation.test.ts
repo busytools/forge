@@ -10474,6 +10474,50 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **An unloaded conversation's reconnect answer clears the old run too.**
+   *
+   * A conversation still in its first load asks no newest page on the
+   * reconnect - the subscribe's snapshot is its next answer - so the drop
+   * itself has to capture the folded high-water the lowered count is judged
+   * against. Without it a restarted server's lowered answer never clears the
+   * folded numbers, and the new run's first frame is dropped as a duplicate.
+   */
+  it('folds a new-run frame after a lowered reconnect answer on an unloaded conversation', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    for (const [seq, text] of [
+      [1, 'old run one'],
+      [2, 'old run two'],
+      [3, 'old run three'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
+    expect(words(chat), 'precondition: the old run folded while unloaded').toContain(
+      'old run three',
+    );
+
+    server.reach('closed');
+    server.reach('open');
+    expect(newestReads(server), 'the unloaded reconnect asked a newest page').toBe(0);
+
+    server.send(recordOf('occ', [], 'c1', false, 1));
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'new run line' } },
+      seq: 1,
+      span: 1,
+    });
+    expect(words(chat), 'the new run frame was skipped as a duplicate').toContain('new run line');
+    stop();
+  });
+
+  /**
    * **An answer outrun by frames folded during the first load leaves the
    * dedupe set alone.** Those numbers belong to the run the answer's count
    * lags behind, not to a restarted one; wiping them would let a forwarded
