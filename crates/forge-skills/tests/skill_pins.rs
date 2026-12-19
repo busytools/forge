@@ -2244,6 +2244,9 @@ fn add_slide_parses_presentation_by_namespace() {
         "def _self_closing_tag(xml: str, tag: str) -> re.Match | None:",
         "</{re.escape(tag)}\\s*>",
         "<{re.escape(tag)}\\b[^>]*/>",
+        "def _mask_xml_comments(xml: str) -> str:",
+        "re.sub(r\"<!--.*?-->\", lambda match: \" \" * len(match.group(0)), xml, flags=re.DOTALL)",
+        "\" \" * len(match.group(0))",
         "{{{PRESENTATION_NS}}}sldIdLst",
         "{pres_path} not found - is this an unpacked PPTX?",
         "{layout_path} not found",
@@ -2300,6 +2303,11 @@ fn add_slide_parses_presentation_by_namespace() {
         add_slide.matches("_sld_id_open_tag(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
         1,
         "the insertion helper checks the sldId open tag once"
+    );
+    assert_eq!(
+        add_slide.matches("_mask_xml_comments(xml)").count(),
+        6,
+        "every text scan masks comments through the one helper"
     );
     for (needle, count) in [
         ("sld_id_lst_tag = _qualify(pres_prefix, \"sldIdLst\")", 2),
