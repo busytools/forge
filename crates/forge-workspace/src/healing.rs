@@ -1325,6 +1325,53 @@ mod tests {
         assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
     }
 
+    /// **A stale death cannot clear a live successor's cached approvals even
+    /// when it spends the last of the heal budget.** The exhausted-budget
+    /// clear is fenced on the dying task still owning the slot, so the old
+    /// owner's death leaves the successor's cache alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_exhausted_budget_death_keeps_cached_vault_approvals() {
+        let (workspace, slot) = seeded_thread();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        let (restart, _calls) = recorder(Ok(Some("session-healed".to_owned())));
+        let (notify, _notices) = notifier();
+        let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+        let old_owner = workspace.mint_session_teardown(&slot).expect("the old task's teardown");
+
+        for attempt in 1..=3 {
+            healing.note_death(&slot, "the subprocess closed", Some(&old_owner));
+            tokio::task::yield_now().await;
+            let wait = match attempt {
+                1 => 5,
+                2 => 30,
+                _ => 120,
+            };
+            tokio::time::advance(Duration::from_secs(wait)).await;
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+        }
+        // A live successor owns the slot now, with a fresh teardown identity
+        // and a routable command sender.
+        let _successor_owner =
+            workspace.mint_session_teardown(&slot).expect("the successor's teardown");
+        let (commands, _commands_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(slot.clone(), commands);
+
+        healing.note_death(&slot, "the stale subprocess closed", Some(&old_owner));
+
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "the stale exhausted-budget death leaves the successor's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+    }
+
     /// An orchestrator has no orchestrator above it: its death is drawn on the project row
     /// and is nobody's peer message.
     #[tokio::test(start_paused = true)]
