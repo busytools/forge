@@ -373,7 +373,9 @@ describe('a cold start from a notification', () => {
   it('routes a clicked notification by its target', async () => {
     vi.resetModules();
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
-    const invoke = vi.fn((_command: string, _args?: unknown) => Promise.resolve(null));
+    const invoke = vi.fn((command: string, _args?: unknown) =>
+      Promise.resolve(command === 'client_notifications_epoch' ? 7 : null),
+    );
     vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     const handlers: ((event: { payload: unknown }) => void)[] = [];
     const names: string[] = [];
@@ -403,9 +405,12 @@ describe('a cold start from a notification', () => {
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
+    expect(invoke, 'the shell is asked for the current epoch').toHaveBeenCalledWith(
+      'client_notifications_epoch',
+    );
     expect(invoke, 'the shell is told only after the listener attaches').toHaveBeenCalledWith(
       'client_notifications_ready',
-      { listening: true, epoch: 0 },
+      { listening: true, epoch: 7 },
     );
     const handler = handlers[0];
     if (handler === undefined) throw new Error('the click listener was not registered');
@@ -420,16 +425,17 @@ describe('a cold start from a notification', () => {
       name: 'session',
       slot: OTHER,
     });
+    await Promise.resolve();
     expect(invoke, 'a routed click is acknowledged with its notification id').toHaveBeenCalledWith(
       'client_notification_received',
-      { id: 42 },
+      { id: 42, epoch: 7 },
     );
     stop();
     await Promise.resolve();
     await Promise.resolve();
     expect(invoke, 'a torn-down listener is announced too').toHaveBeenCalledWith(
       'client_notifications_ready',
-      { listening: false, epoch: 0 },
+      { listening: false, epoch: 7 },
     );
     vi.doUnmock('@tauri-apps/api/event');
   });
@@ -440,7 +446,9 @@ describe('a cold start from a notification', () => {
   it('does not announce a listener that failed to attach', async () => {
     vi.resetModules();
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
-    const invoke = vi.fn((_command: string, _args?: unknown) => Promise.resolve(null));
+    const invoke = vi.fn((command: string, _args?: unknown) =>
+      Promise.resolve(command === 'client_notifications_epoch' ? 7 : null),
+    );
     vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     vi.doMock('@tauri-apps/api/event', () => ({
       listen: () => Promise.reject(new Error('the event plugin refused')),
@@ -458,6 +466,57 @@ describe('a cold start from a notification', () => {
     expect(warned, 'the failed listener is reported').toHaveBeenCalled();
     warned.mockRestore();
     vi.doUnmock('@tauri-apps/api/event');
+  });
+
+  /// **An epoch that could not be read is never guessed at.** The shell
+  /// matches an epoch against its own counter, so a made-up 0 lets a stale
+  /// page disarm a reloaded one; the failed read is reported and the page
+  /// announces nothing - neither ready, nor teardown, nor a route - to it.
+  it('announces nothing when the notification epoch could not be read', async () => {
+    for (const answer of [
+      () => Promise.reject(new Error('the epoch command is not there')),
+      () => Promise.resolve('not a number'),
+    ]) {
+      vi.resetModules();
+      Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+      const invoke = vi.fn((command: string, _args?: unknown) =>
+        command === 'client_notifications_epoch' ? answer() : Promise.resolve(null),
+      );
+      vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+      const handlers: ((event: { payload: unknown }) => void)[] = [];
+      vi.doMock('@tauri-apps/api/event', () => ({
+        listen: (_name: string, fn: (event: { payload: unknown }) => void) => {
+          handlers.push(fn);
+          return Promise.resolve(() => undefined);
+        },
+        emit: () => Promise.resolve(),
+      }));
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const fresh = await import('./platform');
+      const stop = fresh.platform().onNotificationRoute(() => undefined);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      const handler = handlers[0];
+      if (handler === undefined) throw new Error('the click listener was not registered');
+      handler({ payload: { ...OTHER, notice_id: 42 } });
+      await Promise.resolve();
+      await Promise.resolve();
+      stop();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warned, 'the failed epoch read is reported').toHaveBeenCalled();
+      expect(
+        invoke.mock.calls.some(([command]) => command === 'client_notifications_ready'),
+        'a listener with an unknown epoch is never announced',
+      ).toBe(false);
+      expect(
+        invoke.mock.calls.some(([command]) => command === 'client_notification_received'),
+        'a route with an unknown epoch is never acknowledged',
+      ).toBe(false);
+      warned.mockRestore();
+      vi.doUnmock('@tauri-apps/api/event');
+    }
   });
 
   /// A launch no notification opened names nothing, and the page routes as

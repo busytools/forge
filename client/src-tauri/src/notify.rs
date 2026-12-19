@@ -543,18 +543,22 @@ pub fn client_notifications_ready(listening: bool, epoch: u64) {
     let _ = (listening, epoch);
 }
 
-/// The page received one routed notification; its stored target is spent.
-#[tauri::command]
+/// The page received one routed notification at its teardown epoch; a stale
+/// epoch is ignored and its stored target is spent once.
+///
+/// **`async`, though the body is sync**: a sync command runs on the main
+/// thread, and the acknowledgement does file IO and takes the routing lock.
+#[tauri::command(async)]
 #[allow(
     clippy::needless_pass_by_value,
     reason = "tauri's IPC macro hands every command argument by value; a reference is not a \
               CommandArg"
 )]
-pub fn client_notification_received(app: AppHandle, id: i32) {
+pub fn client_notification_received(app: AppHandle, id: i32, epoch: u64) {
     #[cfg(target_os = "macos")]
-    macos::received(&app, id);
+    macos::received(&app, id, epoch);
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, id);
+    let _ = (app, id, epoch);
 }
 
 /// Install the macOS notification delegate before the app runs, so a click

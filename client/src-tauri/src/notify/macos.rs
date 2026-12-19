@@ -83,7 +83,8 @@ impl Routing {
 
     /// Record whether the page's listener is attached; answers whether the
     /// route worker should be woken for a queued click. A stale epoch from an
-    /// older page is ignored.
+    /// older page is ignored; a teardown at the current epoch advances it so
+    /// the torn-down page's later acknowledgements are stale too.
     fn set_listening(&mut self, listening: bool, epoch: u64) -> bool {
         if epoch != self.epoch {
             return false;
@@ -92,6 +93,7 @@ impl Routing {
             self.ready = true;
             !self.queue.is_empty()
         } else {
+            self.epoch = self.epoch.wrapping_add(1);
             self.gone();
             false
         }
@@ -162,6 +164,34 @@ fn live() -> &'static Mutex<HashMap<i32, (TapTarget, Instant)>> {
 /// Drop live warm targets older than the keep window.
 fn prune_live(map: &mut HashMap<i32, (TapTarget, Instant)>, now: Instant) {
     map.retain(|_, (_, at)| now.saturating_duration_since(*at) <= LIVE_KEEP);
+}
+
+/// Remember one live warm target, pruning expired entries as it goes.
+fn remember_live(id: i32, target: TapTarget, now: Instant) {
+    let mut held = live().lock().unwrap_or_else(PoisonError::into_inner);
+    prune_live(&mut held, now);
+    held.insert(id, (target, now));
+}
+
+/// Forget one live warm target.
+fn forget_live(id: i32) {
+    live().lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+}
+
+/// Remember one live warm target and schedule its notification; a schedule
+/// that fails forgets the entry so a dead notification leaves no target.
+fn deliver_live(
+    id: i32,
+    target: TapTarget,
+    now: Instant,
+    schedule: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    remember_live(id, target, now);
+    if let Err(why) = schedule() {
+        forget_live(id);
+        return Err(why);
+    }
+    Ok(())
 }
 
 define_class!(
@@ -240,29 +270,21 @@ fn notice_target(seat: &SessionSlot, notice: &Notice) -> TapTarget {
 pub(crate) fn deliver(app: &AppHandle, seat: &SessionSlot, notice: &Notice) -> Result<(), String> {
     let target = notice_target(seat, notice);
     let id = launch::remember_target(app, &target);
-    {
-        let mut held = live().lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        prune_live(&mut held, now);
-        held.insert(id, (target, now));
-    }
     let title = title(seat);
     let body = notice.body();
     let identifier = identifier(id);
-    let scheduled = app.run_on_main_thread(move || {
-        install_delegate();
-        let notification = NSUserNotification::new();
-        notification.setTitle(Some(&NSString::from_str(&title)));
-        notification.setInformativeText(Some(&NSString::from_str(&body)));
-        notification.setIdentifier(Some(&NSString::from_str(&identifier)));
-        let center = NSUserNotificationCenter::defaultUserNotificationCenter();
-        center.deliverNotification(&notification);
-    });
-    if let Err(why) = scheduled {
-        live().lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
-        return Err(why.to_string());
-    }
-    Ok(())
+    deliver_live(id, target, Instant::now(), || {
+        app.run_on_main_thread(move || {
+            install_delegate();
+            let notification = NSUserNotification::new();
+            notification.setTitle(Some(&NSString::from_str(&title)));
+            notification.setInformativeText(Some(&NSString::from_str(&body)));
+            notification.setIdentifier(Some(&NSString::from_str(&identifier)));
+            let center = NSUserNotificationCenter::defaultUserNotificationCenter();
+            center.deliverNotification(&notification);
+        })
+        .map_err(|why| why.to_string())
+    })
 }
 
 /// The route a click opens, in the shape the page's `routeFrom` reads: the
@@ -322,12 +344,26 @@ pub(crate) fn listening_for_test() -> bool {
     STATE.lock().unwrap_or_else(PoisonError::into_inner).ready
 }
 
-/// The page confirmed it received a route; the stored target is spent once.
-pub(crate) fn received(app: &AppHandle, id: i32) {
-    let acked = STATE.lock().unwrap_or_else(PoisonError::into_inner).ack(id);
-    if acked {
+/// The page confirmed it received a route at `epoch`; a stale epoch is
+/// ignored, and the stored target is spent once.
+pub(crate) fn received(app: &AppHandle, id: i32, epoch: u64) {
+    let _ = ack_route(&STATE, id, epoch, || {
         let _ = take_target(app, id);
+    });
+}
+
+/// Fence one page acknowledgement by its teardown epoch; the target is
+/// consumed outside the routing lock only when the id was still in flight.
+fn ack_route(state: &Mutex<Routing>, id: i32, epoch: u64, take: impl FnOnce()) -> bool {
+    let acked = {
+        let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
+        epoch == held.epoch && held.ack(id)
+    };
+    if !acked {
+        return false;
     }
+    take();
+    true
 }
 
 /// Put an unacknowledged route back for a later listener.
@@ -363,22 +399,65 @@ fn focus_window(app: &AppHandle) {
     }
 }
 
+/// Schedule one route on the main thread, requeueing the id when the payload
+/// could not be built or the schedule failed; answers whether it scheduled.
+fn schedule_route(
+    id: i32,
+    payload: Option<serde_json::Value>,
+    schedule: impl FnOnce(serde_json::Value) -> Result<(), String>,
+    requeue: &mut impl FnMut(i32),
+) -> bool {
+    let Some(payload) = payload else {
+        requeue(id);
+        return false;
+    };
+    if schedule(payload).is_err() {
+        requeue(id);
+        return false;
+    }
+    true
+}
+
+/// Emit one route to the page, focusing the window whether or not the emit
+/// lands; a failed emit requeues the id.
+fn emit_route(
+    id: i32,
+    payload: serde_json::Value,
+    focus: impl FnOnce(),
+    emit: impl FnOnce(serde_json::Value) -> Result<(), String>,
+    requeue: &mut impl FnMut(i32),
+) -> bool {
+    focus();
+    if emit(payload).is_err() {
+        requeue(id);
+        return false;
+    }
+    true
+}
+
 /// Bring the window forward and hand the route to the page.
 fn show_and_route(app: &AppHandle, id: i32, target: &TapTarget) {
-    let Some(payload) = route_payload(id, target) else {
-        requeue_id(id);
-        return;
-    };
-    let main = app.clone();
-    let scheduled = app.run_on_main_thread(move || {
-        focus_window(&main);
-        if main.emit(NOTIFICATION_EVENT, payload).is_err() {
-            requeue_id(id);
-        }
-    });
-    if scheduled.is_err() {
-        requeue_id(id);
-    }
+    let payload = route_payload(id, target);
+    let mut requeue = requeue_id;
+    let _ = schedule_route(
+        id,
+        payload,
+        |payload| {
+            let main = app.clone();
+            app.run_on_main_thread(move || {
+                let mut requeue = requeue_id;
+                emit_route(
+                    id,
+                    payload,
+                    || focus_window(&main),
+                    |payload| main.emit(NOTIFICATION_EVENT, payload).map_err(|why| why.to_string()),
+                    &mut requeue,
+                );
+            })
+            .map_err(|why| why.to_string())
+        },
+        &mut requeue,
+    );
 }
 
 /// Bring the window forward for a click whose seat is gone.
@@ -402,17 +481,7 @@ fn route_loop(app: &AppHandle) -> ! {
         };
         route_ids(
             ids,
-            |id| {
-                if !STATE.lock().unwrap_or_else(PoisonError::into_inner).is_inflight(id) {
-                    return Step::Skip;
-                }
-                if let Some(target) = look_target(app, id) {
-                    Step::Route(target)
-                } else {
-                    let acked = STATE.lock().unwrap_or_else(PoisonError::into_inner).ack(id);
-                    if acked { Step::Focus } else { Step::Skip }
-                }
-            },
+            |id| step_for(&STATE, id, |id| look_target(app, id)),
             |id, target| show_and_route(app, id, &target),
             || show_without_route(app),
         );
@@ -427,6 +496,21 @@ enum Step {
     Focus,
     /// The listener went away and this id is back in the queue.
     Skip,
+}
+
+/// What one drained id asks for, without holding the routing lock across the
+/// target lookup's file I/O: check inflight under the lock, drop it for the
+/// lookup, then lock once more to acknowledge a missing target.
+fn step_for(state: &Mutex<Routing>, id: i32, look: impl FnOnce(i32) -> Option<TapTarget>) -> Step {
+    let inflight = state.lock().unwrap_or_else(PoisonError::into_inner).is_inflight(id);
+    if !inflight {
+        return Step::Skip;
+    }
+    if let Some(target) = look(id) {
+        return Step::Route(target);
+    }
+    let acked = state.lock().unwrap_or_else(PoisonError::into_inner).ack(id);
+    if acked { Step::Focus } else { Step::Skip }
 }
 
 /// Route one batch of clicked ids: a stored target goes to the page, and a
@@ -524,15 +608,17 @@ mod tests {
         let mut routing = Routing::new();
         assert!(!routing.activate(4), "nothing listening: queued, no wake");
         assert!(!routing.set_listening(false, 0), "still not listening");
+        assert_eq!(routing.epoch, 1, "the teardown advances the epoch");
         assert!(routing.drain_ready().is_empty(), "nothing drains before the listener attaches");
-        assert!(routing.set_listening(true, 0), "attaching wakes for the queued click");
+        assert!(routing.set_listening(true, 1), "attaching wakes for the queued click");
         assert_eq!(routing.drain_ready(), vec![4], "queued ids drain in order");
         assert!(routing.drain_ready().is_empty(), "and are taken once");
         assert!(routing.ack(4), "the page acknowledges the route");
         assert!(!routing.ack(4), "an acknowledgement is taken once");
         assert!(routing.activate(7), "a click while listening wakes at once");
         assert_eq!(routing.drain_ready(), vec![7]);
-        routing.set_listening(false, 0);
+        routing.set_listening(false, 1);
+        assert_eq!(routing.epoch, 2, "the page's teardown advances the epoch");
         assert!(!routing.activate(9), "a click after the listener goes is queued again");
         assert_eq!(routing.drain_ready(), Vec::<i32>::new());
     }
@@ -545,7 +631,6 @@ mod tests {
         routing.activate(4);
         routing.set_listening(true, 0);
         assert_eq!(routing.drain_ready(), vec![4]);
-        assert!(routing.is_inflight(4));
         routing.listener_gone();
         assert!(!routing.is_inflight(4), "the in-flight route returned to the queue");
         assert!(!routing.set_listening(true, 0), "the old page's ready is stale");
@@ -553,6 +638,84 @@ mod tests {
         assert_eq!(routing.drain_ready(), vec![4], "the route is delivered again in order");
         assert!(routing.requeue(4), "an emit failure returns the route again");
         assert_eq!(routing.drain_ready(), vec![4]);
+    }
+
+    /// **A page's own teardown advances the epoch and requeues its in-flight
+    /// routes**, so a stale ready or acknowledgement from that page is
+    /// ignored.
+    #[test]
+    fn a_page_teardown_advances_the_epoch_and_requeues_inflight_clicks() {
+        let mut routing = Routing::new();
+        routing.activate(4);
+        assert!(routing.set_listening(true, 0));
+        assert_eq!(routing.drain_ready(), vec![4]);
+        assert!(!routing.set_listening(false, 0), "a teardown is not a wake");
+        assert_eq!(routing.epoch, 1, "the page's teardown advances the epoch");
+        assert!(!routing.ready, "the listener is no longer attached");
+        assert!(!routing.is_inflight(4), "the in-flight route returned to the queue");
+        assert!(!routing.set_listening(true, 0), "a ready from the torn-down epoch is stale");
+        assert!(!routing.set_listening(false, 0), "a stale teardown changes nothing");
+        assert_eq!(routing.epoch, 1, "and does not advance the epoch again");
+        assert!(routing.set_listening(true, 1), "the new page's epoch is accepted");
+        assert_eq!(routing.drain_ready(), vec![4], "the requeued route is delivered again");
+    }
+
+    /// **`gone` keeps every in-flight id ahead of the queued ids, in order**,
+    /// so a teardown never reorders a batch or leaves a queued click in front
+    /// of one already delivered.
+    #[test]
+    fn a_teardown_requeues_inflight_ids_ahead_of_queued_ids_in_order() {
+        let mut routing = Routing::new();
+        routing.activate(1);
+        routing.activate(2);
+        assert!(routing.set_listening(true, 0));
+        assert_eq!(routing.drain_ready(), vec![1, 2]);
+        assert!(routing.activate(3), "a click while listening queues");
+        routing.listener_gone();
+        assert!(routing.set_listening(true, 1), "the new page wakes for the queued clicks");
+        assert_eq!(routing.drain_ready(), vec![1, 2, 3]);
+    }
+
+    /// **An acknowledgement from a torn-down page's epoch is ignored**, and
+    /// does not consume the target the new page is still owed.
+    #[test]
+    fn a_stale_epoch_ack_is_ignored_and_does_not_consume_the_target() {
+        let state = Mutex::new(Routing::new());
+        {
+            let mut held = state.lock().expect("the routing state");
+            held.activate(5);
+            assert!(held.set_listening(true, 0));
+            assert_eq!(held.drain_ready(), vec![5]);
+            held.listener_gone();
+            assert!(held.set_listening(true, 1));
+            assert_eq!(held.drain_ready(), vec![5], "the new page drains the same id");
+        }
+        let mut taken = 0_u8;
+        assert!(!ack_route(&state, 5, 0, || taken += 1), "the old epoch's ack is ignored");
+        assert_eq!(taken, 0, "a stale ack does not consume the target");
+        assert!(
+            state.lock().expect("the routing state").is_inflight(5),
+            "the new page's route stays in flight",
+        );
+    }
+
+    /// **An acknowledgement at the current epoch consumes the target once**,
+    /// and a repeat of it is refused.
+    #[test]
+    fn an_ack_at_the_current_epoch_consumes_the_target_once() {
+        let state = Mutex::new(Routing::new());
+        {
+            let mut held = state.lock().expect("the routing state");
+            held.activate(6);
+            assert!(held.set_listening(true, 0));
+            assert_eq!(held.drain_ready(), vec![6]);
+        }
+        let mut taken = 0_u8;
+        assert!(ack_route(&state, 6, 0, || taken += 1), "the current epoch acks the route");
+        assert_eq!(taken, 1, "the target is consumed once");
+        assert!(!state.lock().expect("the routing state").is_inflight(6), "and only once");
+        assert!(!ack_route(&state, 6, 0, || taken += 1), "a second ack is refused");
+        assert_eq!(taken, 1, "and consumes nothing more");
     }
 
     /// **A cold launch takes the first queued click with a stored target and
@@ -599,6 +762,186 @@ mod tests {
         );
         assert_eq!(routed, vec![(3, false), (5, true)], "known targets route in order");
         assert_eq!(focused, 1, "a click with no stored seat still focuses the window");
+    }
+
+    fn inflight_state(id: i32) -> Mutex<Routing> {
+        let state = Mutex::new(Routing::new());
+        {
+            let mut held = state.lock().expect("the routing state");
+            held.activate(id);
+            assert!(held.set_listening(true, 0));
+            assert_eq!(held.drain_ready(), vec![id]);
+        }
+        state
+    }
+
+    /// **A route step checks in-flight under the lock, drops it for the
+    /// target lookup, and decides route, focus or skip from what it finds**:
+    /// a routed id stays in flight until the page acknowledges it, a missing
+    /// target acks and only focuses, and an id not in flight is skipped
+    /// without a lookup.
+    #[test]
+    fn a_route_step_routes_inflight_ids_acks_a_missing_target_and_skips_the_rest() {
+        let state = Mutex::new(Routing::new());
+        let target = TapTarget { seat: orchestrator(), board: true };
+
+        let mut looked = false;
+        let step = step_for(&state, 1, |_| {
+            looked = true;
+            Some(target.clone())
+        });
+        assert!(matches!(step, Step::Skip), "an id not in flight is skipped");
+        assert!(!looked, "and its target is never looked up");
+
+        {
+            let mut held = state.lock().expect("the routing state");
+            held.activate(2);
+            assert!(held.set_listening(true, 0));
+            assert_eq!(held.drain_ready(), vec![2]);
+        }
+        let step = step_for(&state, 2, |id| {
+            assert_eq!(id, 2);
+            assert!(
+                state.lock().expect("the routing state").is_inflight(2),
+                "the routing lock is not held across the lookup",
+            );
+            Some(target.clone())
+        });
+        match step {
+            Step::Route(found) => assert_eq!(found, target),
+            _ => panic!("an in-flight id with a stored target routes"),
+        }
+        assert!(
+            state.lock().expect("the routing state").is_inflight(2),
+            "a routed id stays in flight until the page acknowledges it",
+        );
+
+        let step = step_for(&state, 2, |_| None);
+        assert!(matches!(step, Step::Focus), "an in-flight id with no target focuses");
+        assert!(
+            !state.lock().expect("the routing state").is_inflight(2),
+            "a focus acknowledged the id",
+        );
+    }
+
+    /// **A listener teardown during the target lookup skips the id** rather
+    /// than acknowledging or focusing a route that is no longer in flight.
+    #[test]
+    fn a_route_step_skips_when_the_listener_leaves_during_the_lookup() {
+        let state = inflight_state(3);
+        let step = step_for(&state, 3, |_| {
+            state.lock().expect("the routing state").listener_gone();
+            None
+        });
+        assert!(matches!(step, Step::Skip), "the id was requeued under the lookup");
+        let held = state.lock().expect("the routing state");
+        assert!(!held.is_inflight(3), "the teardown took it out of flight");
+        assert!(held.queue.contains(&3), "and it waits for the next listener");
+    }
+
+    /// **A route whose payload cannot be built or whose schedule fails is
+    /// requeued**, so a click survives a payload or main-thread failure.
+    #[test]
+    fn a_schedule_failure_requeues_the_route() {
+        let payload = serde_json::json!({ "notice_id": 7 });
+
+        let mut requeued = Vec::new();
+        let scheduled = {
+            let mut requeue = |id: i32| requeued.push(id);
+            schedule_route(
+                7,
+                Some(payload.clone()),
+                |_| Err("the main thread is gone".to_owned()),
+                &mut requeue,
+            )
+        };
+        assert!(!scheduled, "a failed schedule did not schedule");
+        assert_eq!(requeued, vec![7], "a failed schedule requeues the id");
+
+        let mut requeued = Vec::new();
+        let built = {
+            let mut requeue = |id: i32| requeued.push(id);
+            schedule_route(8, None, |_| Ok(()), &mut requeue)
+        };
+        assert!(!built, "a route with no payload does not schedule");
+        assert_eq!(requeued, vec![8], "a missing payload requeues the id");
+
+        let mut requeued = Vec::new();
+        let scheduled = {
+            let mut requeue = |id: i32| requeued.push(id);
+            schedule_route(9, Some(payload), |_| Ok(()), &mut requeue)
+        };
+        assert!(scheduled, "a scheduled route answers true");
+        assert!(requeued.is_empty(), "a scheduled route requeues nothing");
+    }
+
+    /// **A failed emit still focuses the window and requeues the route once**,
+    /// while a successful emit focuses once and requeues nothing.
+    #[test]
+    fn an_emit_failure_focuses_once_and_requeues_the_route() {
+        let payload = serde_json::json!({ "notice_id": 4 });
+
+        let mut focused = 0_u8;
+        let mut requeued = Vec::new();
+        let emitted = {
+            let mut requeue = |id: i32| requeued.push(id);
+            emit_route(
+                4,
+                payload.clone(),
+                || focused += 1,
+                |_| Err("the page is gone".to_owned()),
+                &mut requeue,
+            )
+        };
+        assert!(!emitted, "a failed emit answers false");
+        assert_eq!(focused, 1, "the window is focused even when the emit fails");
+        assert_eq!(requeued, vec![4], "the failed emit requeues the id once");
+
+        let mut focused = 0_u8;
+        let mut requeued = Vec::new();
+        let emitted = {
+            let mut requeue = |id: i32| requeued.push(id);
+            emit_route(5, payload, || focused += 1, |_| Ok(()), &mut requeue)
+        };
+        assert!(emitted, "a successful emit answers true");
+        assert_eq!(focused, 1, "the window is focused once");
+        assert!(requeued.is_empty(), "a successful emit requeues nothing");
+    }
+
+    /// **A delivery whose notification could not be scheduled forgets its
+    /// live target**, so a dead notification leaves nothing to click.
+    #[test]
+    fn a_failed_delivery_forgets_its_live_target() {
+        let id = 990_001;
+        let target = TapTarget { seat: orchestrator(), board: true };
+        let error = deliver_live(id, target, Instant::now(), || Err("no main thread".to_owned()))
+            .expect_err("a failed schedule answers the error");
+        assert_eq!(error, "no main thread");
+        assert!(
+            !live().lock().expect("the live map").contains_key(&id),
+            "the failed delivery left no live target",
+        );
+    }
+
+    /// **A scheduled delivery keeps its live target and prunes expired ones**,
+    /// so a long-lived client accumulates no unclicked notifications.
+    #[test]
+    fn a_scheduled_delivery_keeps_its_target_and_prunes_older_ones() {
+        let stale = 990_002;
+        let id = 990_003;
+        let target = TapTarget { seat: orchestrator(), board: true };
+        let now = Instant::now();
+        let expired = now.checked_sub(LIVE_KEEP + Duration::from_secs(1)).expect("a past instant");
+        remember_live(stale, target.clone(), expired);
+        let delivered = deliver_live(id, target, now, || Ok(()));
+        assert!(delivered.is_ok(), "a scheduled delivery succeeds");
+        {
+            let held = live().lock().expect("the live map");
+            assert!(held.contains_key(&id), "the scheduled delivery's target is kept");
+            assert!(!held.contains_key(&stale), "an expired target is pruned");
+        }
+        forget_live(id);
+        forget_live(stale);
     }
 
     /// **Live targets older than the keep window are pruned**, so a

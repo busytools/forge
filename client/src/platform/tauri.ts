@@ -100,18 +100,32 @@ export const tauriPlatform: Platform = {
   onNotificationRoute(cb: (route: Route) => void): () => void {
     let closed = false;
     let stop: UnlistenFn | null = null;
-    let epoch: number | null = null;
-    const epochReady = invoke<unknown>('client_notifications_epoch')
-      .then((value) => (typeof value === 'number' ? value : 0))
-      .catch(() => 0);
+    // **An unknown epoch is never guessed at**: the shell matches an epoch
+    // against its own counter, so a made-up value lets a stale page disarm a
+    // reloaded one. A failed read is reported and nothing downstream is told.
+    const epochReady: Promise<number | null> = invoke<unknown>('client_notifications_epoch')
+      .then((value) => {
+        if (typeof value === 'number') return value;
+        report('the notification epoch was not a number', value);
+        return null;
+      })
+      .catch((why: unknown) => {
+        report('the notification epoch could not be read', why);
+        return null;
+      });
     void listen<unknown>('client://notification', (event) => {
       const route = routeFrom(event.payload);
       if (route !== null) cb(route);
       const id = noticeIdOf(event.payload);
       if (id !== null) {
-        void invoke('client_notification_received', { id }).catch((why: unknown) => {
-          report('the shell was not told the notification route arrived', why);
-        });
+        void epochReady
+          .then((epoch) => {
+            if (epoch === null) return undefined;
+            return invoke('client_notification_received', { id, epoch });
+          })
+          .catch((why: unknown) => {
+            report('the shell was not told the notification route arrived', why);
+          });
       }
     })
       .then((off) => {
@@ -125,10 +139,9 @@ export const tauriPlatform: Platform = {
         // emitting into a page that would drop it, and the epoch keeps a
         // stale page from arming a reloaded one.
         void epochReady
-          .then((value) => {
-            epoch = value;
-            if (closed) return undefined;
-            return invoke('client_notifications_ready', { listening: true, epoch: value });
+          .then((epoch) => {
+            if (epoch === null || closed) return undefined;
+            return invoke('client_notifications_ready', { listening: true, epoch });
           })
           .catch((why: unknown) => {
             report('the shell was not told the notification listener is up', why);
@@ -141,9 +154,10 @@ export const tauriPlatform: Platform = {
       closed = true;
       stop?.();
       void epochReady
-        .then((value) =>
-          invoke('client_notifications_ready', { listening: false, epoch: epoch ?? value }),
-        )
+        .then((epoch) => {
+          if (epoch === null) return undefined;
+          return invoke('client_notifications_ready', { listening: false, epoch });
+        })
         .catch((why: unknown) => {
           report('the shell was not told the notification listener is gone', why);
         });

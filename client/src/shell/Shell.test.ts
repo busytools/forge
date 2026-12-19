@@ -10,7 +10,7 @@ import { DEFAULT_ADDRESS, displayAddress } from '../connect/attempt';
 import { RETURN_HIDE_MS } from '../connect/resync';
 import { rememberedAddress, rememberAddress, serverParameter } from '../connect/remembered';
 import { homeWire } from '../dev/fixture.data';
-import { goTo } from '../routes';
+import { currentRoute, goTo } from '../routes';
 import { noteSeatClick } from '../perf';
 import { setPlatform } from '../platform';
 import { PROTOCOL_VERSION, subjectKey, type Subject } from '../protocol';
@@ -576,6 +576,45 @@ describe('the shell at launch', () => {
     expect(location.pathname, 'the click route was replaced by the launch').toBe(
       `/session/${clicked.org}/${clicked.project}/${clicked.label}`,
     );
+    expect(get(currentRoute), 'the click route was replaced by the launch').toEqual({
+      name: 'session',
+      slot: clicked,
+    });
+  });
+
+  /**
+   * **The same holds when the launch boots to a route of its own.** A launch
+   * from the root lands on the home, and `currentRoute.set` there would replace
+   * a clicked seat in the store while the URL stayed on the seat - the page
+   * would draw the home under a seat address.
+   */
+  it('keeps a notification route when the launch boots to the home', async () => {
+    const clicked: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'clicked' };
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: { transformCallback: () => 1, invoke: () => Promise.resolve(null) },
+      configurable: true,
+    });
+    Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
+      value: { unregisterListener: () => undefined },
+      configurable: true,
+    });
+    const forge = await stubForge({ mark: null, theme: null, font: null }, 'held');
+    forges.push(forge);
+    const opening = openAt('/', forge.address);
+    await until(() => forge.live() >= 1, 'the launch to dial');
+    const handler = notificationHandler.current;
+    if (handler === null) throw new Error('the notification listener was not registered');
+    handler({ payload: { ...clicked, board: false } });
+    forge.greet();
+    await opening;
+    await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
+    expect(location.pathname, 'the boot landing moved off the clicked seat').toBe(
+      `/session/${clicked.org}/${clicked.project}/${clicked.label}`,
+    );
+    expect(get(currentRoute), 'the boot landing replaced the clicked route').toEqual({
+      name: 'session',
+      slot: clicked,
+    });
   });
 
   /**
