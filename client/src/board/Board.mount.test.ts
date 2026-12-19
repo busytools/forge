@@ -1325,6 +1325,59 @@ describe("the row's own page", () => {
   });
 
   /**
+   * **A non-user waiting row keeps its brief above the wait section.** Its
+   * task detail is not the ask (the wait states its own), so the row's brief
+   * stays with its fields and the wait follows it, rather than the brief
+   * moving under an ask it does not answer.
+   */
+  it('keeps a non-user waiting row brief above the wait section', () => {
+    summon(
+      wireWith([
+        row(
+          task('d1', 'a row blocked on a parser', 'waiting', {
+            detail: 'the row brief',
+            waiting_on: {
+              kind: 'dependency',
+              detail: 'blocked on the parser',
+              on: ['parser'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="d1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    const detailEl = drawer?.querySelector('.dr-detail') ?? null;
+    const askEl = drawer?.querySelector('.dr-ask') ?? null;
+    const heading = [...(drawer?.querySelectorAll('h3') ?? [])].find(
+      (el) => el.textContent?.trim() === 'What it waits on',
+    );
+    expect(detailEl?.textContent, "the row's detail renders as its brief").toBe('the row brief');
+    expect(
+      askEl?.querySelector('.q')?.textContent?.trim(),
+      'the wait detail is the ask',
+    ).toBe('blocked on the parser');
+    expect(
+      askEl?.querySelector('.dr-detail'),
+      'the brief is not repeated under the ask',
+    ).toBeNull();
+    if (detailEl === null || heading === undefined || askEl === null) {
+      throw new Error('the row page lacks its brief, wait heading or ask');
+    }
+    expect(
+      detailEl.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'the brief sits above the wait heading',
+    ).not.toBe(0);
+    expect(
+      detailEl.compareDocumentPosition(askEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'the brief sits above the ask block',
+    ).not.toBe(0);
+  });
+
+  /**
    * An inherited park is not the reader's (#2423/A): its page says a plain
    * "Waiting." and offers no approve, never the look's sentence with no
    * control behind it.

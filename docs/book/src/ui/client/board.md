@@ -326,8 +326,9 @@ target is an http(s) URL, by its label or the target's last path segment,
 else the row's subject, else `this row` - the same sentence the window card
 leads with); an ask on the user on its request's `question`; else the
 wait's own `detail`, else the row's `detail`, else the row's subject, and a
-wait with none falls back to the state sentence. The row's `detail` brief
-sits under the ask it belongs to.
+wait with none falls back to the state sentence. For a wait on the user the
+row's `detail` brief sits under the ask it belongs to; a non-user waiting row
+keeps its brief above the wait section.
 An `orchestrator` wait is not the person's to answer, so it stays out of the
 waiting strip and draws no card there, while its lane card draws
 `waiting on the orchestrator`. One carrying a `question` is a thread's block

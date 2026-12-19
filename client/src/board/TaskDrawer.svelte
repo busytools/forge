@@ -317,9 +317,10 @@
       </dd>
     </dl>
 
-    {#if task.detail !== null && !detailIsAsk && task.waiting_on === null}
-      <!-- A row that is not waiting states no ask of its own: its prose is
-           the brief here. A waiting row draws its brief under the ask below. -->
+    {#if task.detail !== null && !detailIsAsk && (task.waiting_on === null || !waitOnUser(task))}
+      <!-- A row that is not waiting, or waits on something other than the
+           user, keeps its brief here above the wait section. A wait on the
+           user draws its brief under its ask below. -->
       <p class="dr-detail">{task.detail}</p>
     {/if}
 
@@ -354,7 +355,7 @@
             {/if}
           </div>
         {/if}
-        {#if task.detail !== null && !detailIsAsk}
+        {#if waitOnUser(task) && task.detail !== null && !detailIsAsk}
           <!-- The row's brief sits under the ask it belongs to. -->
           <p class="dr-detail">{task.detail}</p>
         {/if}
