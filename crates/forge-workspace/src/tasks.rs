@@ -9743,6 +9743,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert!(releases_for("t-1").is_empty());
+        let past = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let backdate_waiter = || {
+            ws.with_tasks_mut(|tasks| {
+                let waiter = tasks
+                    .iter_mut()
+                    .find(|task| task.id == TaskId::from("t-1"))
+                    .expect("the waiter");
+                waiter.updated_at = past;
+            });
+        };
+        backdate_waiter();
 
         ws.update_task("proj", &TaskId::from("b-1"), By::Seat(orchestrator.clone()), |task| {
             task.status = TaskStatus::Completed;
@@ -9761,10 +9772,16 @@ mod tests {
         );
         assert_eq!(waiter.version, initial.version + 1, "the shrink bumps the version");
         assert!(
+            waiter.updated_at > past,
+            "the shrink advances updated_at: {:?}",
+            waiter.updated_at
+        );
+        assert!(
             releases_for("t-1").is_empty(),
             "the shrink records no Waiting to Pending transition, so no WaitResolved fires",
         );
 
+        backdate_waiter();
         ws.update_task("proj", &TaskId::from("b-2"), By::Seat(orchestrator), |task| {
             task.status = TaskStatus::Completed;
         })
@@ -9775,6 +9792,11 @@ mod tests {
         assert_eq!(waiter.status, TaskStatus::Pending, "the last blocker ending releases the row");
         assert_eq!(waiter.waiting_on, None, "and clears the wait");
         assert_eq!(waiter.version, initial.version + 2, "the release bumps the version again");
+        assert!(
+            waiter.updated_at > past,
+            "the release advances updated_at: {:?}",
+            waiter.updated_at
+        );
         let releases = releases_for("t-1");
         assert_eq!(releases.len(), 1, "one Waiting to Pending release transition");
         assert_eq!(releases[0].by, By::System, "driven by the core");
