@@ -333,7 +333,8 @@ dropped from the ask block and the state sentence draws instead; the
 waiting strip keeps the subject as its ask and hides the subject line
 under it. For a wait on the user the row's `detail` brief sits under the
 ask it belongs to; a non-user waiting row keeps its brief above the wait
-section.
+section. When the row's `detail` is itself the ask, it is drawn once as
+the ask and no separate brief appears.
 An `orchestrator` wait is not the person's to answer, so it stays out of the
 waiting strip and draws no card there, while its lane card draws
 `waiting on the orchestrator`. One carrying a `question` is a thread's block
