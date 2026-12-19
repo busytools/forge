@@ -36,7 +36,7 @@ def refuse_package_symlinks(root: Path) -> None:
                 path = Path(entry.path)
                 if entry.is_symlink():
                     relative = path.relative_to(root).as_posix()
-                    raise ValueError(f"package contains a symlink: {relative}")
+                    raise ValueError(f"package contains a symlink: {one_line(relative, 200)}")
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(path)
 

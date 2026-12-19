@@ -652,7 +652,8 @@ fn clean_refuses_symlinked_package() -> TestResult<()> {
     let base = o.work("i3_clean")?;
     let presentation =
         presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
-    for (index, case) in ["media_dir", "trash_dir", "rels_file"].iter().enumerate() {
+    for (index, case) in ["media_dir", "trash_dir", "rels_file", "control_name"].iter().enumerate()
+    {
         let case_dir = base.join(format!("case-{index}-{case}"));
         let deck = case_dir.join("deck");
         let outside = case_dir.join("outside");
@@ -668,6 +669,9 @@ fn clean_refuses_symlinked_package() -> TestResult<()> {
                 fs::remove_file(&link)?;
                 symlink(outside.join("slide1.xml.rels"), &link)?;
             }
+            "control_name" => {
+                symlink(outside.join("victim.txt"), deck.join("evil\n\x1b[31mError.txt"))?;
+            }
             _ => return Err("unknown case".into()),
         }
         let before_deck = snapshot(&deck)?;
@@ -678,8 +682,27 @@ fn clean_refuses_symlinked_package() -> TestResult<()> {
             "media_dir" => "ppt/media",
             "trash_dir" => "[trash]",
             "rels_file" => "ppt/slides/_rels/slide1.xml.rels",
+            "control_name" => "evil\\n\\x1b[31mError.txt",
             _ => return Err("unknown case".into()),
         };
+        if *case == "control_name" {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let lines: Vec<&str> = stderr.lines().collect();
+            if output.stderr.contains(&0x1b) {
+                return Err(format!("case {case} emitted a raw ESC byte: {stderr:?}").into());
+            }
+            if lines
+                != [
+                    "Error: package contains a symlink: evil\\n\\x1b[31mError.txt",
+                    "Nothing was deleted.",
+                ]
+            {
+                return Err(format!(
+                    "case {case} stderr did not sanitise the symlink name: {stderr:?}"
+                )
+                .into());
+            }
+        }
         assert_refused(
             &output,
             case,
