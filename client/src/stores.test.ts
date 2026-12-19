@@ -233,7 +233,9 @@ describe('the stores one connection holds', () => {
     // record the seat still holds, never onto a store left empty.
     store.push({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } });
     expect(store.snapshot(), 'the failed spawn left the seat without its record').toBe(record);
-    expect(store.state(), 'the failed spawn put the seat back to loading').toEqual({ kind: 'ready' });
+    expect(store.state(), 'the failed spawn put the seat back to loading').toEqual({
+      kind: 'ready',
+    });
   });
 
   /**
