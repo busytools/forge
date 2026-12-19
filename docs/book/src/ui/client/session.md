@@ -893,17 +893,20 @@ seat's first answer is in flight is not that line**: the answer on its way
 carries it, and the column withholds the unread-update line while the store is
 loading; a later version gap draws it beside the catching-up line.
 
-**A pushed full record is adopted, never re-asked.** A `snapshot` carrying
-`push: "session"` or `push: "replacement"` answers no ask and consumes no ask
-mark: the page adopts it as the server's current record, seeds its patch base
-at the pushed version, resets its seat run to the pushed epoch and count, and
-clears any refusal the seat held. A sessionless seat's refused read stays
-subscribed, so when its session appears that push replaces the refusal and
-draws the seat with no `more` or second `subscribe`; a drawn seat whose
-occupant is swapped receives `push: "replacement"` after the seal frame and
-before later numbered frames, and the conversation swaps with it and asks
-nothing. A push never triggers the missed-range replay; a reconnect's fresh
-answer in the same epoch does, once. **A push that faults** sends an `error`
+**A pushed full record is adopted without asking the newest page.** A
+`snapshot` carrying `push: "session"` or `push: "replacement"` answers no ask
+and consumes no ask mark: the page adopts it as the server's current record,
+seeds its patch base at the pushed version, resets its seat run to the pushed
+epoch and count, and clears any refusal the seat held. A sessionless seat's
+refused read stays subscribed, so when its session appears that push replaces
+the refusal and draws the seat with no newest-page `more` or second
+`subscribe`; a drawn seat whose occupant is swapped receives
+`push: "replacement"` after the seal frame and before later numbered frames,
+and the conversation swaps with it without asking the newest page. An empty
+tail window a pushed record lands is still floor-waiting: it walks its floor
+cursor with a below-floor `more before=<floor cursor>`, and the read wait
+applies while that read is out. A push never triggers the missed-range
+replay; a reconnect's fresh answer in the same epoch does, once. **A push that faults** sends an `error`
 with `what: "snapshot_push"`, `seat` naming the seat and no `ask`: the seat's
 column draws its refusal line, `This forge would not answer for the seat:
 <why>`, and the refusal clears on the next push or fresh answer - no timer
@@ -946,7 +949,7 @@ re-asks it.
   rather than the newest page that would answer the same empty tail window
   again - and for a zero-turn conversation with no cursor, the newest page.
   While that ask is in flight the button is disabled and the line gives way to
-  a working status line (`Retrying...`, `role="status"`), so the standing
+  a working status line (`Retrying…`, `role="status"`), so the standing
   refusal clears as the ask goes out and a repeated refusal lands as a new
   answer rather than reading as unchanged. Reopening the seat when nothing is
   in flight asks again too, and a reconnect re-subscribes the shown seat
