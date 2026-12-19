@@ -3559,6 +3559,7 @@ impl ProdVaultFacade {
                     };
                     approved.cached_guard()?;
                     let fact = ValidationFact::Item(ItemRevision::of(&cipher));
+                    approved.cached_fields_guard(&cached_fields, &id, &fact)?;
                     let mut result =
                         self.item_metadata_for(session.as_ref(), &caller, &keys, &cipher)?;
                     if let Some(guard) = guard.as_mut() {
@@ -3573,6 +3574,7 @@ impl ProdVaultFacade {
                         // in a new one. A failed write leaves the guard armed so its
                         // drop abandons the slot; a successful write keeps it.
                         approved.cached_guard()?;
+                        approved.cached_fields_guard(&cached_fields, &id, &fact)?;
                         approved.ensure_unlocked()?;
                         let paths = session.reveal().write_at(guard.prepared(), &files)?;
                         guard.disarm();
@@ -4752,6 +4754,42 @@ impl Approved {
                 )
             });
         if !still_valid {
+            return Err(VaultToolError::Message(CACHED_INVALID.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Re-check a partly cached reveal's cached fields before it reveals:
+    /// the approval is a carded read whose earlier fields were already cached
+    /// when the card was drawn, so a write that cleared or moved that cache
+    /// after the answer revalidated it must refuse before any plaintext is
+    /// written.
+    fn cached_fields_guard(
+        &self,
+        cached_fields: &[String],
+        item_id: &str,
+        fact: &ValidationFact,
+    ) -> Result<(), VaultToolError> {
+        if self.decision != Decision::Approve || cached_fields.is_empty() {
+            return Ok(());
+        }
+        let mut keys = vec![CacheKey::Metadata {
+            seat: self.caller.clone(),
+            item_id: item_id.to_owned(),
+        }];
+        for field in cached_fields {
+            keys.push(CacheKey::Field {
+                seat: self.caller.clone(),
+                item_id: item_id.to_owned(),
+                field: field.clone(),
+            });
+        }
+        if !self.session.approvals().contains_all(
+            &keys,
+            fact,
+            self.session.approval_generation(),
+            self.scope_epoch,
+        ) {
             return Err(VaultToolError::Message(CACHED_INVALID.to_owned()));
         }
         Ok(())
@@ -27348,6 +27386,153 @@ mod tests {
         decline(&workspace, &caller, next.id);
         assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
         assert_eq!(paths.lock().len(), 5, "{:?}", paths.lock());
+    }
+
+    #[tokio::test]
+    async fn a_partly_cached_reveal_refuses_a_write_after_its_revalidation() {
+        let keys = fixture_unlocked();
+        let cipher =
+            encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish");
+        let (address, _paths) = serve_recorded_steps(vec![]).await;
+        let (workspace, facade, caller, _dir, _rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let generation = session.approval_generation();
+        let seat_epoch = session.approvals().seat_epoch(&caller);
+        let clear_epoch = session.approvals().clear_epoch();
+        let scope_epoch =
+            session.approvals().scope_epoch(&CacheScope::Item("item-1".to_owned()));
+        let rev1 = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-1".to_owned()),
+            deleted: false,
+        });
+        let seed = || {
+            for key in [
+                CacheKey::Metadata { seat: caller.clone(), item_id: "item-1".to_owned() },
+                CacheKey::Field {
+                    seat: caller.clone(),
+                    item_id: "item-1".to_owned(),
+                    field: "password".to_owned(),
+                },
+            ] {
+                session.approvals().remember(key, rev1.clone(), generation);
+            }
+        };
+        let build = || -> (PreparedAction, Approved, PathBuf) {
+            let slot = session.reveal().prepare().expect("the reveal slot");
+            let root = slot.path.clone();
+            let prepared = PreparedAction {
+                session: Arc::clone(&session),
+                host: None,
+                tool: VaultTool::Get,
+                draft: VaultDraft::new(
+                    VaultTool::Get,
+                    "read password, notes for item item-1".to_owned(),
+                ),
+                generation,
+                seat_epoch,
+                clear_epoch,
+                scope_epoch,
+                force_full_card: false,
+                state: PreparedState::Get {
+                    id: "item-1".to_owned(),
+                    fields: vec!["password".to_owned(), "notes".to_owned()],
+                    prepared: Some(SlotGuard::new(Arc::clone(&session), slot, false)),
+                    group: None,
+                    revision: Some(ItemRevision {
+                        revision_date: Some("rev-1".to_owned()),
+                        deleted: false,
+                    }),
+                    cipher: Some(cipher.clone()),
+                    cached_fields: vec!["password".to_owned()],
+                },
+            };
+            let approved = Approved {
+                asks: Arc::clone(&workspace.asks),
+                session: Arc::clone(&session),
+                keys: session.keys().expect("keys"),
+                caller: caller.clone(),
+                tool: VaultTool::Get,
+                item_id: Some("item-1".to_owned()),
+                item_name: Some("bank".to_owned()),
+                field: Some("password, notes".to_owned()),
+                query: None,
+                decision: Decision::Approve,
+                generation,
+                seat_epoch,
+                clear_epoch,
+                scope_epoch,
+                cache_keys: vec![
+                    CacheKey::Metadata { seat: caller.clone(), item_id: "item-1".to_owned() },
+                    CacheKey::Field {
+                        seat: caller.clone(),
+                        item_id: "item-1".to_owned(),
+                        field: "password".to_owned(),
+                    },
+                    CacheKey::Field {
+                        seat: caller.clone(),
+                        item_id: "item-1".to_owned(),
+                        field: "notes".to_owned(),
+                    },
+                ],
+                cache_fact: None,
+            };
+            (prepared, approved, root)
+        };
+
+        // The live case: the cached field still validates and both fields
+        // reveal from the revalidated snapshot.
+        seed();
+        let (prepared, approved, _root) = build();
+        let result =
+            facade.run_action(approved, prepared).await.expect("the partly cached reveal runs");
+        let values = result["values"].as_array().expect("values");
+        assert_eq!(values.len(), 2);
+        assert_eq!(
+            std::fs::read(values[0]["path"].as_str().expect("password path")).expect("the file"),
+            b"hunter2",
+        );
+        assert_eq!(
+            std::fs::read(values[1]["path"].as_str().expect("notes path")).expect("the file"),
+            b"the safe word is swordfish",
+        );
+
+        // A write lands after the revalidation cleared the cached fields: the
+        // reveal refuses rather than writing the stale snapshot's secret.
+        session.reveal().clear();
+        seed();
+        let (prepared, approved, root) = build();
+        session.invalidate_item_write("item-1");
+        let error = facade
+            .run_action(approved, prepared)
+            .await
+            .expect_err("the invalidated cached fields refuse the reveal");
+        match error {
+            VaultToolError::Message(message) => assert_eq!(message, CACHED_INVALID),
+            other => panic!("the refusal is the cached-invalid message: {other:?}"),
+        }
+        assert!(
+            std::fs::read_dir(&root).expect("the reveal root").next().is_none(),
+            "nothing was written into the reveal root",
+        );
+
+        // A write lands and a lagging same-fact approval is re-seeded at the
+        // new epoch; the approved call still carries the pre-write epoch.
+        session.reveal().clear();
+        let (prepared, approved, root) = build();
+        session.invalidate_item_write("item-1");
+        seed();
+        let error = facade
+            .run_action(approved, prepared)
+            .await
+            .expect_err("the pre-write epoch refuses the re-seeded approval");
+        match error {
+            VaultToolError::Message(message) => assert_eq!(message, CACHED_INVALID),
+            other => panic!("the refusal is the cached-invalid message: {other:?}"),
+        }
+        assert!(
+            std::fs::read_dir(&root).expect("the reveal root").next().is_none(),
+            "nothing was written into the reveal root",
+        );
     }
 
     #[tokio::test]
