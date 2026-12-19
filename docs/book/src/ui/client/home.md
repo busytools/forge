@@ -69,7 +69,7 @@ notice sits beside the build it belongs to.
 **The band's server card is the way back to the connect screen** (the maintainer,
 2026-10-12): the card names the forge this client is on - `host:port`, as a
 reader recognises it - and the whole card is a link to `/connect`, the
-other door cards' own pattern. It is how the client is pointed at another
+other door card's own pattern. It is how the client is pointed at another
 forge - a scratch stack, a second machine - without a relaunch.
 
 **The row's tree cell is the project's own read.** It carries the branch
