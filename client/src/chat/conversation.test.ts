@@ -8,7 +8,7 @@ import { MORE_TURNS, subjectKey } from '../protocol';
 import { dropAsks, forgetAsk, forgetAsks, noteAsk } from '../ask-ledger';
 import { pendingAsksFor } from '../ask-ledger.testing';
 import { startPerfProbe, type PerfRecord } from '../perf';
-import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
+import type { ClientMessage, SeatFrame, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import * as fleet from '../wire/fleet';
@@ -11389,6 +11389,35 @@ describe('the conversation the chat draws', () => {
     });
     expect(words(chat), 'a seq-less answer lowered the record boundary').not.toContain(
       'below kept boundary',
+    );
+    stop();
+  });
+
+  it('keeps the record boundary exact at the first frame and for unnumbered repairs', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 1));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 1,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('first frame repair') } },
+        },
+        {
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('unnumbered repair') } },
+        } as unknown as SeatFrame,
+      ],
+    });
+    expect(words(chat), 'the first repair after a zero-coverage record was skipped').toContain(
+      'first frame repair',
+    );
+    expect(words(chat), 'an unnumbered repair was skipped by the boundary').toContain(
+      'unnumbered repair',
     );
     stop();
   });
