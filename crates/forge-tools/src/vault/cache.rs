@@ -1388,9 +1388,14 @@ mod tests {
         let search = search_key(&first, "bank");
         let folder = folder_key(&first);
         let item_scope = CacheScope::Item("item-1".to_owned());
+        cache.clear_item_and_searches("item-1");
+        cache.clear_folders();
         let item_epoch = cache.scope_epoch(&item_scope);
         let search_epoch = cache.scope_epoch(&CacheScope::Search);
         let folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+        assert_eq!(item_epoch, 1, "the item scope starts non-zero");
+        assert_eq!(search_epoch, 2, "the search scope starts non-zero");
+        assert_eq!(folder_epoch, 1, "the folder scope starts non-zero");
 
         cache.remember(item_key.clone(), item_fact("rev-1"), generation);
         cache.remember(search.clone(), ValidationFact::SyncFingerprint(1), generation);
@@ -1434,7 +1439,13 @@ mod tests {
             cache.contains_key_for_test(&item_key),
             "a post-lock seed at the unchanged scope epochs lands",
         );
-        let other = metadata_key(&first, "item-2");
+        // A distinct key in the same item scope: its non-zero scope epoch
+        // matches, so the pre-clear clear epoch alone rejects the seed.
+        let other = CacheKey::Field {
+            seat: first.clone(),
+            item_id: "item-1".to_owned(),
+            field: "password".to_owned(),
+        };
         cache.remember_for_seat(
             other.clone(),
             item_fact("rev-1"),
