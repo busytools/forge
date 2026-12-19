@@ -11243,6 +11243,43 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('keeps the record boundary when an answered snapshot is outrun', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'early line' } },
+      seq: 2,
+      span: 1,
+    });
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 5));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below earlier coverage') } },
+        },
+        {
+          seq: 10,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above earlier coverage') } },
+        },
+      ],
+    });
+    expect(words(chat), 'the outrun answer lowered the record boundary').not.toContain(
+      'below earlier coverage',
+    );
+    expect(words(chat), 'an above-boundary row was dropped').toContain('above earlier coverage');
+    stop();
+  });
+
   it('sets the record boundary when seeded from the seat store', () => {
     const server = fakeConnection(() => ({
       snapshot: () => ({
