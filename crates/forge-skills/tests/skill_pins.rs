@@ -2237,6 +2237,7 @@ fn add_slide_parses_presentation_by_namespace() {
         "PRESENTATION_NS",
         "RELATIONSHIP_NS",
         "events=(\"start-ns\",)",
+        "import defusedxml.ElementTree as ET",
         "if prefix else local",
         "{{{PRESENTATION_NS}}}sldIdLst",
         "{pres_path} not found - is this an unpacked PPTX?",
@@ -2343,6 +2344,31 @@ fn add_slide_parses_presentation_by_namespace() {
         "the <p:sldMasterIdLst> count is docstring and message wording only, not tag matching"
     );
     assert!(!add_slide.contains("lxml"), "forge-pptx/scripts/add_slide.py adds an lxml dependency");
+}
+
+#[test]
+fn add_slide_script_compiles_under_python3() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let add_slide =
+        skill_file("forge-pptx", "scripts/add_slide.py").expect("forge-pptx ships add_slide.py");
+    let mut child = Command::new("python3")
+        .args(["-c", "import sys; compile(sys.stdin.read(), 'add_slide.py', 'exec')"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("python3 is available to syntax-check shipped scripts");
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(add_slide.as_bytes()).expect("add_slide.py feeds python3");
+    }
+    let output = child.wait_with_output().expect("python3 exits");
+    assert!(
+        output.status.success(),
+        "forge-pptx/scripts/add_slide.py does not compile: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// **The D3 cross-links name the motion, UI-quality and research neighbours
