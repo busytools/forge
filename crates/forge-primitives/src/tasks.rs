@@ -736,9 +736,12 @@ pub enum ChaseRung {
 pub struct TaskChase {
     pub task_id: Option<TaskId>,
     /// The rung's subject where a row id does not identify it: the
-    /// thread a seat-level rung names, or the estimate a nudge fired
+    /// thread a seat-level rung names, the estimate a nudge fired
     /// against - so an estimate restated to a different duration arms the
-    /// nudge again. `default` reads a row written before the field.
+    /// nudge again - or the blocker id a dependency `WaitStall` fired on,
+    /// so each blocker keeps its own cadence. A `WaitStall` logged before
+    /// the blocker key existed, or by the resource and orchestrator rungs,
+    /// carries `None`. `default` reads a row written before the field.
     #[serde(default)]
     pub subject: Option<String>,
     pub project_name: String,

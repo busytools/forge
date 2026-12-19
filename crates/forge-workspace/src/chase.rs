@@ -189,12 +189,16 @@ fn due(
 /// the same as `due`, with the rung's subject part of its key so each
 /// blocker of a dependency wait fires on its own clock. A pre-upgrade
 /// dependency nudge logged no subject; it still counts for this row's
-/// cadence so an upgrade does not re-fire once.
+/// cadence when it is at or after the wait's own start (`since`), so an
+/// upgrade does not re-fire once while a subject-less firing from an
+/// earlier wait kind (whose restate moved `since` past it) cannot suppress
+/// the new wait's first nudge.
 fn due_on(
     fired: &[TaskChase],
     rung: ChaseRung,
     id: &TaskId,
     subject: &str,
+    since: Option<SystemTime>,
     cadence: u64,
     now: SystemTime,
 ) -> bool {
@@ -203,7 +207,8 @@ fn due_on(
         .filter(|chase| {
             chase.rung == rung
                 && chase.task_id.as_ref() == Some(id)
-                && (chase.subject.as_deref() == Some(subject) || chase.subject.is_none())
+                && (chase.subject.as_deref() == Some(subject)
+                    || (chase.subject.is_none() && since.is_none_or(|floor| chase.at >= floor)))
         })
         .map(|chase| chase.at)
         .max();
@@ -524,6 +529,7 @@ pub(crate) fn crossings(
                         ChaseRung::WaitStall,
                         id,
                         blocker_id.as_str(),
+                        wait.since,
                         CHASE_CADENCE_SECS,
                         now,
                     )
@@ -4951,6 +4957,67 @@ mod tests {
             seen[0].1.contains("on \"subject t-blocker\""),
             "naming the blocker: {}",
             seen[0].1
+        );
+    }
+
+    /// A subject-less `WaitStall` fired by an earlier resource wait does not
+    /// hold back the dependency nudge for a wait restated after that firing:
+    /// the legacy None match is scoped to firings at or after the wait's
+    /// own start, so the dependency chases at once rather than waiting out
+    /// the old resource firing's cadence.
+    #[test]
+    fn a_resource_wait_stall_does_not_suppress_a_restated_dependency_nudge() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let blocker_slot = SessionSlot::thread("TestOrg", PROJECT, "w-blocker");
+        let _blocker_rx = ws.install_testing_stub(&blocker_slot);
+        let resource_firing = 1_000;
+        let restated_at = 1_060;
+        let now = 1_120;
+        let mut blocker = task("t-blocker", TaskStatus::InProgress);
+        blocker.owner = Some(blocker_slot.clone());
+        blocker.updated_at = epoch(now);
+        ws.seed_test_task(blocker);
+        let mut waiter = task("t-w", TaskStatus::Waiting);
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from("t-blocker")],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(restated_at)),
+        });
+        waiter.created_at = epoch(0);
+        waiter.updated_at = epoch(restated_at);
+        ws.seed_test_task(waiter);
+        let rows = ws.board_rows(PROJECT, epoch(now), 30);
+        let fired = vec![chase(ChaseRung::WaitStall, "t-w", None, resource_firing)];
+        let crossings = crossings(&orchestrator, &rows, &[], &[], &fired, epoch(now));
+        let dependency: Vec<_> = crossings
+            .iter()
+            .filter(|crossing| {
+                crossing.rung == ChaseRung::WaitStall
+                    && crossing.subject.as_deref() == Some("t-blocker")
+            })
+            .collect();
+        assert_eq!(
+            dependency.len(),
+            1,
+            "the restated dependency wait is chased {now}s from the resource firing, under the \
+             {CHASE_CADENCE_SECS}s cadence: {crossings:?}",
+        );
+        assert_eq!(dependency[0].seat, Some(blocker_slot), "at the blocker's owner");
+        assert!(
+            dependency[0].text.contains("on \"subject t-blocker\""),
+            "naming the blocker: {}",
+            dependency[0].text,
         );
     }
 }
