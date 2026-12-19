@@ -18,7 +18,7 @@
   import type { SessionSlot } from '../wire/types';
   import { Boxes, COMPOSER_SURFACE, boxKey, type Box } from './box.svelte';
   import { noticeIdentity } from './landing';
-  import { modalOpen } from './modal';
+  import { modalOpen } from '../modal';
   import AttachmentChip from './AttachmentChip.svelte';
   import Autocomplete from './Autocomplete.svelte';
   import TakeCard from './TakeCard.svelte';

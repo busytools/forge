@@ -28,7 +28,7 @@
   import { platform } from '../platform';
   import type { Dictation, RowPhase } from './dictate.svelte';
   import type { Take } from './wire';
-  import { modalOpen } from './modal';
+  import { modalOpen } from '../modal';
 
   let {
     title,

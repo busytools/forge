@@ -2,6 +2,7 @@
   import type { Readable } from 'svelte/store';
 
   import { portal } from '../chat/strip-panel';
+  import { modalOpen } from '../modal';
   import { hrefFor } from '../routes';
   import type { AttentionRow } from '../wire/home';
   import { elapsedLabel } from './view';
@@ -83,8 +84,9 @@
       if (panelEl !== null && path.includes(panelEl)) return;
       open = false;
     };
+    // An open modal owns Escape, and a key another handler claimed stays claimed.
     const key = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented || modalOpen()) return;
       event.preventDefault();
       open = false;
       backToToggle();
