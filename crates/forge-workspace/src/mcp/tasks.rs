@@ -1494,9 +1494,10 @@ impl Tool for Wait {
          forge) is raised the same way: a `clarification` whose question states the step (record \
          their answer with `tasks__answer` and complete the row), or a `decision` with its \
          options - every ask on the person \
-         is a board row waiting on the user the moment it arises, never only chat or handoff \
-         prose; an ask you need answered now goes to the user directly and its row records \
-         the answer. A `due` \
+         is first minted with `tasks__wait` as a board row waiting on the user the moment it \
+         arises, never only chat or handoff prose; an ask you need answered now then goes \
+         to the user directly, and its row records the answer with `tasks__answer`, which \
+         accepts only a row waiting on a user ask. A `due` \
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
          deadline whose NAMED default runs when it passes; the two arrive together, there is no \
          approve default, and every other wait refuses the pair. A user wait that the \
@@ -1517,9 +1518,12 @@ impl Tool for Wait {
          and completes the row. \
          A user wait is the at-convenience channel: an orchestrator who can continue but wants the \
          person's answer puts the ask on a board row rather than in prose, because prose is not \
-         a surface. **Urgency picks the channel**: an ask needed now goes to the person \
-         directly, and an ask that is not immediate is raised here - a row waiting on the \
-         person is blocked on them, not annotated. A direct ask parks the whole session: \
+         a surface. **Urgency picks the channel**: every ask on the person is minted \
+         here with `tasks__wait` as a row waiting on them first, even one needed now; an ask \
+         needed now then goes to the person directly, and its row records the answer with \
+         `tasks__answer`, which accepts only a row waiting on a user ask; an ask that is not \
+         immediate is raised here - a row waiting on the person is blocked on them, not \
+         annotated. A direct ask parks the whole session: \
          crons, peer messages and thread reports queue behind it, so use a direct ask only \
          when the answer changes what this turn does and nothing else can run, or when the \
          wait's deadline default has run or an acknowledgement was forgotten, where the \
@@ -4134,10 +4138,17 @@ mod tests {
              release, restarting forge) is raised the same way",
             "a `clarification` whose question states the step (record their answer with \
              `tasks__answer` and complete the row), or a `decision` with its options",
-            "every ask on the person is a board row waiting on the user the moment it arises, \
-             never only chat or handoff prose",
-            "; an ask you need answered now goes to the user directly and its row records the \
-             answer",
+            "every ask on the person is first minted with `tasks__wait` as a board row \
+             waiting on the user the moment it arises, never only chat or handoff prose",
+            "an ask you need answered now then goes to the user directly, and its row \
+             records the answer with `tasks__answer`, which accepts only a row waiting on a \
+             user ask",
+            "**Urgency picks the channel**: every ask on the person is minted here with \
+             `tasks__wait` as a row waiting on them first, even one needed now; an ask needed \
+             now then goes to the person directly, and its row records the answer with \
+             `tasks__answer`, which accepts only a row waiting on a user ask; an ask that is \
+             not immediate is raised here - a row waiting on the person is blocked on them, \
+             not annotated",
         ] {
             assert!(
                 wait.description().contains(clause),
@@ -4218,8 +4229,9 @@ mod tests {
             "An ask whose answer is a manual step only the person can perform (running a \
              release, restarting forge) is raised the same way: a `clarification` whose \
              question states the step (record their answer with `tasks__answer` and complete \
-             the row), or a `decision` with its options - every ask on the person is a board \
-             row waiting on the user the moment it arises, never only chat or handoff prose",
+             the row), or a `decision` with its options - every ask on the person is first \
+             minted with `tasks__wait` as a board row waiting on the user the moment it \
+             arises, never only chat or handoff prose",
             "re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise` on the row until it is answered, withdrawn, parked \
              or snoozed",

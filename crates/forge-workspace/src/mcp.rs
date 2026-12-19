@@ -472,7 +472,7 @@ pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
 The board is for running work: a landed row with no children and no epic above it is \
 deleted, never left completed; a landed child of an epic - open or already terminal - is \
 completed and left terminal so the epic can read `to close` (a verify=user child waits). \
-Claim an unassigned row; one in progress per thread. Keep your row true: tasks__update \
+Claim an unassigned row; one in progress per thread. tasks__update \
 each change; attach the PR. Blocked: tasks__wait `kind`: user (a question for the user, \
 minted only by the orchestrator: a hold they asked for, something ambiguous after the \
 decision model, peers and your own review, or a review they should give when they return), \
@@ -484,15 +484,15 @@ review raises the same wait - prose is not a surface; the orchestrator puts ever
 person (manual steps too) on a board row; re-surface with `tasks__raise`, never report-line \
 prose; when the deadline default ran or an ack was forgotten, ask directly with `AskUserQuestion`; \
 record the answer on the row: `tasks__answer` for an ask, `tasks__approve` for a look, a \
-send-back on the row. **Urgency**: an ask \
-needed now goes to the person directly and its row records it; anything else waits - \
-blocked, not annotated. Findings: tasks__create under your epic, except a defect in the \
+send-back on the row. **Urgency**: mint `tasks__wait` \
+first for every ask, even one needed now; a needed-now ask then goes to the person \
+directly and its row records `tasks__answer`; anything else waits - blocked, not \
+annotated. Findings: tasks__create under your epic, except a defect in the \
 cut's own scope (its thread fixes it); other defects file as issues; nothing else is \
 deferred. A verify=user row's completion waits on the user's look: completing it parks it; \
 a move into waiting mints the same park; record the quoted look with tasks__approve (never \
 a decision); minted on the row, never inherited from an epic (whose gate is its own); \
-completing the ROOT row of an epic closes it and archives the tree. Chase an over-estimate \
-owner once; answer with an update.";
+completing the ROOT row of an epic closes it and archives the tree.";
 
 #[cfg(test)]
 mod tests {
@@ -695,8 +695,9 @@ mod tests {
              `AskUserQuestion`",
             "record the answer on the row: `tasks__answer` for an ask, `tasks__approve` for a \
              look, a send-back on the row",
-            "**Urgency**: an ask needed now goes to the person directly and its row records \
-             it; anything else waits - blocked, not annotated",
+            "**Urgency**: mint `tasks__wait` first for every ask, even one needed now; a \
+             needed-now ask then goes to the person directly and its row records \
+             `tasks__answer`; anything else waits - blocked, not annotated",
         ] {
             assert!(
                 TASK_BOARD_INSTRUCTIONS.contains(clause),

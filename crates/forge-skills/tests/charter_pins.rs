@@ -1688,6 +1688,15 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the mint-all-asks rule, manual steps included",
         ),
         (
+            "**The channel follows urgency**: every ask, even one needed now, is first \
+             minted with `tasks__wait` as a board row waiting on the user; an ask you need \
+             answered now then goes to the user directly and its row records the answer \
+             (`tasks__answer`, which accepts only a row waiting on a user ask); an ask that \
+             is not immediate is raised as a wait here - a row waiting on the user IS blocked \
+             on them, not annotated.",
+            "the mint-first channel rule before a direct ask",
+        ),
+        (
             "A hand-over wait shows its cut moving, never merely parked.",
             "a hand-over wait shows movement",
         ),
