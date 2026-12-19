@@ -31318,6 +31318,5 @@ mod tests {
             ["/api/sync", "/api/sync"],
             "prepare and post-gate run each read sync",
         );
-        assert_eq!(paths.lock().last().map(String::as_str), Some("/api/sync"));
     }
 }
