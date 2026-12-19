@@ -480,18 +480,22 @@ export function lookAsk(task: Task): string {
 
 /**
  * The ask a waiting row states, in its own words: an orchestrator wait's
- * question, a look's approve sentence, an ask's request question, else the
- * wait's own detail, else the row's. Empty when none, so the caller can fall
- * back to the state's sentence.
+ * question, a look's approve sentence, a user ask's request question, else
+ * the wait's own detail, else the row's. Only a wait on the user speaks its
+ * request question: an answered ask whose row now waits on something else
+ * still carries the old request on the record. Empty when none, so the caller
+ * can fall back to the state's sentence.
  */
 export function waitAskWords(task: Task): string {
   const wait = task.waiting_on;
   if (wait === null) return '';
   const question = wait.kind === 'orchestrator' ? (wait.question?.trim() ?? '') : '';
   if (question !== '') return question;
-  if (waitOnUser(task) && wait.verification) return lookAsk(task);
-  const asked = task.request?.question?.trim() ?? '';
-  if (asked !== '') return asked;
+  if (waitOnUser(task)) {
+    if (wait.verification) return lookAsk(task);
+    const asked = task.request?.question?.trim() ?? '';
+    if (asked !== '') return asked;
+  }
   const waitDetail = wait.detail?.trim() ?? '';
   if (waitDetail !== '') return waitDetail;
   return task.detail?.trim() ?? '';

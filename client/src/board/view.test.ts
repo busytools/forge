@@ -679,6 +679,83 @@ describe("one project's board", () => {
   });
 
   /**
+   * **An answered question is not the ask of a newer wait.** A decision ask
+   * whose row was answered still carries its old `request`; once the row
+   * waits on a dependency or a questionless orchestrator hand-over, the
+   * stale question must not lead its words.
+   */
+  it('never shows a stale answered question on a non-user wait', () => {
+    const answered: NonNullable<Task['request']> = {
+      kind: 'decision',
+      question: 'Ship the mock?',
+      options: [],
+    };
+    const dependency = task('dep', 'the row subject', 'waiting', {
+      detail: null,
+      request: answered,
+      waiting_on: {
+        kind: 'dependency',
+        detail: '  blocked on the parser  ',
+        on: ['parser'],
+        verification: false,
+      },
+    });
+    expect(waitAsk(dependency), 'a dependency wait led with the answered question').toBe(
+      'blocked on the parser',
+    );
+
+    const handover = task('handover', 'the row subject', 'waiting', {
+      detail: '  the row brief  ',
+      request: answered,
+      waiting_on: {
+        kind: 'orchestrator',
+        detail: null,
+        question: null,
+        on: [],
+        verification: false,
+      },
+    });
+    expect(waitAsk(handover), 'a hand-over wait led with the answered question').toBe(
+      'the row brief',
+    );
+
+    const bare = task('bare', 'the row subject', 'waiting', {
+      detail: null,
+      request: answered,
+      waiting_on: {
+        kind: 'dependency',
+        detail: null,
+        on: ['parser'],
+        verification: false,
+      },
+    });
+    expect(
+      waitAsk(bare),
+      'a wait with no detail led with the answered question instead of the state sentence',
+    ).toBe('Waiting on parser.');
+    const bareHandover = task('bare-handover', 'the row subject', 'waiting', {
+      detail: null,
+      request: answered,
+      waiting_on: {
+        kind: 'orchestrator',
+        detail: null,
+        question: null,
+        on: [],
+        verification: false,
+      },
+    });
+    expect(waitAsk(bareHandover), 'a bare hand-over led with the answered question').toBe(
+      'Handed over to the orchestrator, waiting on the cut to land.',
+    );
+
+    for (const stale of [dependency, handover, bare, bareHandover]) {
+      expect(waitAskWords(stale), 'the old question survived the wait change').not.toContain(
+        'Ship the mock?',
+      );
+    }
+  });
+
+  /**
    * **The ask words fall through in order**: a blank request question to the
    * wait's detail, a blank wait detail to the row's detail, and nothing at
    * all to the state's sentence.
