@@ -21738,8 +21738,11 @@ provider = "anthropic"
     }
 
     /// `/new` and `/resume` swap a seat's occupant through the replacement
-    /// path and never clear the seat's cached vault approvals; only a
-    /// despawn or close does.
+    /// path and keep the seat's cached vault approvals. Cached read
+    /// approvals clear whenever the seat's session is released at seat end -
+    /// despawn, close, cascade, a failed transition, or a failed spawn
+    /// before connect - while a crashed session task awaiting heal keeps
+    /// them until lock or despawn.
     #[test]
     fn new_and_resume_keep_the_seats_cached_approvals() {
         use forge_agent::Agent;
