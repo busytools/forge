@@ -1126,11 +1126,11 @@ always. What it asks, and on what clock, is a constant in the code:
   the person can answer, so neither the dependency ask nor the drive names
   the dependency row for it; the user wait it ends on is the drive's to
   name on its own account, unless the orchestrator parked it. The chase
-  asks each chaseable blocker's owner - one message per non-terminal
-  blocker whose own chain ends on neither the user nor the orchestrator,
-  falling back to the orchestrator when the blocker has no live owner - so
-  each blocker of a multi-blocker wait is chased on its own 30-minute
-  clock.
+  asks each chaseable blocker's owner - once the wait is past the 4-hour
+  window (and unparked), one message per non-terminal blocker whose own
+  chain ends on neither the user nor the orchestrator, falling back to the
+  orchestrator when the blocker has no live owner - so each blocker of a
+  multi-blocker wait is chased on its own 30-minute clock.
 - **An orchestrator wait asks the orchestrator directly, or hands the cut over.** A row waiting on the project
   orchestrator's own answer carries the question; a questionless one is the hand-over
   shape, custody of the cut held to its merge or close, chased to land the cut, or say
