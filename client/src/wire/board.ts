@@ -315,15 +315,21 @@ export function applyTasks(
   for (const entry of tasks) {
     const fresh = rowFrom({ task: entry });
     const prior = byId.get(fresh.task.id);
+    // **The frame carries the full task, the lanes carry window rows**: the
+    // bulk read strips the brief (`window_row`), so a lane row keeps the
+    // detail it already held and a row the frame introduces starts without
+    // one. Painting the frame's brief onto a history-less row would make it
+    // look like a whole copy the drawer holds.
+    const task = { ...fresh.task, detail: prior?.task.detail ?? null };
     byId.set(
       fresh.task.id,
       prior === undefined
         ? // **A row the frame introduces is anchored to this frame**: its
           // worked figure is empty as of now, not as of the last whole read.
-          { ...fresh, read_at: readAt }
+          { ...fresh, task, read_at: readAt }
         : {
             ...prior,
-            task: fresh.task,
+            task,
             // **A row this frame starts running is anchored here.** Its
             // worked figure has not been accruing at the read, so counting
             // from the read would credit it with time it never ran.
@@ -446,16 +452,22 @@ export function carryDetail(previous: BoardWire | null, next: BoardWire): BoardW
       const now = fresh.get(row.task.id);
       if (now !== undefined && (now.task.detail !== null || now.history_total > 0)) return;
       const at = detail.findIndex((entry) => entry.task.id === row.task.id);
-      if (at === -1) detail.push(row);
-      else detail[at] = row;
+      if (at === -1) {
+        detail.push(row);
+      } else {
+        // **A copy with history outranks one without**: the page's detail
+        // copy is carried before the lanes', and a history-bearing whole copy
+        // must not be replaced by a history-less one for the same row.
+        const was = detail[at];
+        if (was === undefined || row.history_total >= was.history_total) detail[at] = row;
+      }
     };
     for (const row of before.detail ?? []) carry(row);
     for (const row of before.rows) {
-      // **A row with no recorded history is not a whole copy**: a
-      // `tasks_changed` frame puts the task's own `detail` on a lane row
-      // without its moves, and that hybrid must not shadow the whole copy
-      // the drawer holds.
-      if (row.history_total > 0) carry(row);
+      // **A lane row carrying a brief or a move is a whole copy**: a
+      // `tasks_changed` frame no longer paints `detail` onto a history-less
+      // window row, so a pre-history row with a brief is real and carries.
+      if (row.task.detail !== null || row.history_total > 0) carry(row);
     }
     return { ...held, detail };
   });

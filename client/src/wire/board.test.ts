@@ -507,6 +507,40 @@ describe("the drawer's row", () => {
     expect(carried.projects[0]?.detail?.[0]?.history).toHaveLength(1);
   });
 
+  /**
+   * **A genuine whole copy with no recorded history still survives a read.**
+   * A row stored before the history trail existed carries a brief and zero
+   * moves; once a bulk read replaces the lanes with window rows, the drawer's
+   * copy must be carried into `detail` like any other whole row.
+   */
+  it('carries a detail-bearing zero-history whole row into the drawer set across a read', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const previous = narrowed({
+      projects: [
+        {
+          project,
+          rows: [row({ id: 't-1', status: 'waiting', detail: 'the brief' })],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    });
+    const next = narrowed({
+      projects: [
+        {
+          project,
+          rows: [row({ id: 't-1', status: 'waiting' })],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    });
+    const carried = carryDetail(previous, next);
+    expect(carried.projects[0]?.detail?.map((entry) => entry.task.id)).toEqual(['t-1']);
+    expect(carried.projects[0]?.detail?.[0]?.task.detail).toBe('the brief');
+    expect(carried.projects[0]?.detail?.[0]?.history_total).toBe(0);
+  });
+
   it('updates a drawer row in place rather than growing the set', () => {
     const first = applyDetail(
       wire(),
@@ -577,6 +611,63 @@ describe("the drawer's row", () => {
       ],
     });
     expect(patched.projects[0]?.rows[0]?.blocks, 'the patch refreshed the blocks').toEqual(['w-3']);
+  });
+
+  /**
+   * **A task frame's brief does not paint onto a window-shaped lane row.**
+   * The frame carries the full task, while the lanes' bulk read strips
+   * `detail` (`window_row`). A history-less lane row that gained the brief
+   * would look like a whole copy the drawer holds and shadow the real one.
+   */
+  it('keeps a lane row window-shaped when a task frame carries a brief', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const wire = narrowed({
+      projects: [
+        {
+          project,
+          rows: [
+            row({ id: 'w1', subject: 'the waiter', status: 'waiting' }),
+            row({ id: 'w2', subject: 'a whole row', status: 'waiting', detail: 'its brief' }),
+          ],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    });
+    const frameTask = (id: string, subject: string, detail: string | null) => ({
+      id,
+      project_name: 'proj',
+      subject,
+      status: 'waiting',
+      detail,
+      links: [],
+      created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      updated_at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
+    });
+    const applied = applyTasks(
+      wire,
+      project,
+      [
+        frameTask('w1', 'the waiter renamed', 'the brief the frame carries'),
+        frameTask('w2', 'a whole row renamed', 'a newer brief'),
+        frameTask('w3', 'a row the frame introduces', 'the brief the frame carries'),
+      ],
+      500,
+    );
+    const rows = applied?.projects[0]?.rows ?? [];
+    const byId = (id: string) => rows.find((entry) => entry.task.id === id);
+    expect(byId('w1')?.task.subject).toBe('the waiter renamed');
+    expect(
+      byId('w1')?.task.detail,
+      'the frame painted its brief onto a window-shaped lane row',
+    ).toBeNull();
+    expect(byId('w2')?.task.detail, 'a whole row keeps the brief it already held').toBe(
+      'its brief',
+    );
+    expect(
+      byId('w3')?.task.detail,
+      'a row the frame introduces is window-shaped, not a whole copy',
+    ).toBeNull();
   });
 
   /** **A project entry this build cannot draw is a record it cannot read.**
