@@ -6527,6 +6527,7 @@ mod patches {
                     parked: false,
                     replan: false,
                     since: None,
+                    raised_at: None,
                     due: None,
                     acknowledged_at: None,
                     snoozed: None,
@@ -6604,6 +6605,7 @@ mod patches {
                     parked: false,
                     replan: false,
                     since: None,
+                    raised_at: None,
                     due: None,
                     acknowledged_at: None,
                     snoozed: None,
@@ -9169,6 +9171,7 @@ provider = "anthropic"
                     since: Some(
                         std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5),
                     ),
+                    raised_at: None,
                     due: None,
                     acknowledged_at: None,
                     snoozed: None,

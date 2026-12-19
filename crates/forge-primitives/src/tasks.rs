@@ -138,6 +138,11 @@ pub struct Waiting {
     /// before the field existed, which reads back as its creation.
     #[serde(default)]
     pub since: Option<SystemTime>,
+    /// When the orchestrator last re-raised this wait to the person, so the
+    /// person's board notification fires again; `None` until re-raised. The
+    /// wait's own start stays `since`.
+    #[serde(default)]
+    pub raised_at: Option<SystemTime>,
     /// The default that runs if the item is ignored. **There is no approve
     /// default**: consent by inattention is not consent.
     #[serde(default)]
@@ -995,6 +1000,7 @@ mod tests {
                 parked: false,
                 replan: false,
                 since: None,
+                raised_at: None,
                 acknowledged_at: None,
                 due: None,
                 snoozed: None,
@@ -1024,6 +1030,7 @@ mod tests {
             parked: false,
             replan: false,
             since,
+            raised_at: None,
             acknowledged_at: None,
             due: None,
             snoozed: None,
@@ -1148,6 +1155,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             acknowledged_at: None,
             due: None,
             snoozed: None,
@@ -1169,6 +1177,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             acknowledged_at: None,
             due: None,
             snoozed: None,
@@ -1194,6 +1203,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             acknowledged_at: None,
             due: None,
             snoozed: None,
@@ -1233,6 +1243,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             acknowledged_at: None,
             due: None,
             snoozed: None,
@@ -1261,6 +1272,18 @@ mod tests {
         });
         let back: Waiting = serde_json::from_value(json).expect("deserialize");
         assert!(!back.replan, "an old wait is not a chase park");
+    }
+
+    #[test]
+    fn a_wait_stored_before_raised_at_reads_as_none() {
+        let old: Waiting = serde_json::from_value(serde_json::json!({
+            "kind": "user",
+            "detail": "sign this off",
+            "on": [],
+            "verification": false,
+        }))
+        .expect("a stored wait without the field reads");
+        assert_eq!(old.raised_at, None, "a pre-field wait was never re-raised");
     }
 
     #[test]

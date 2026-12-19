@@ -1456,6 +1456,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         row
     }
@@ -1602,6 +1603,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         };
         let user_ask = |id: &str| {
             let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
@@ -1800,6 +1802,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(waiter);
         let deliver = Recording::default();
@@ -1964,6 +1967,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -1999,6 +2003,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(hand_over);
         let mut asked = task("t-asked", TaskStatus::Waiting, Some(owner));
@@ -2015,6 +2020,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(asked);
         let deliver = Recording::default();
@@ -2085,6 +2091,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2116,6 +2123,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(waiter);
         let deliver = Recording::default();
@@ -2151,6 +2159,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(decision);
         let mut look = task("t-2", TaskStatus::Waiting, Some(orchestrator()));
@@ -2168,6 +2177,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(look);
         let deliver = Recording::default();
@@ -2231,6 +2241,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2258,6 +2269,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
     }
@@ -2285,6 +2297,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
     }
@@ -2372,6 +2385,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(resource);
         let deliver = Recording::default();
@@ -2456,6 +2470,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             });
             row
         };
@@ -2528,6 +2543,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2568,6 +2584,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2603,6 +2620,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2658,6 +2676,7 @@ mod tests {
             snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2694,6 +2713,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2728,6 +2748,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2764,6 +2785,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2796,6 +2818,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -2881,6 +2904,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         ws.domain_session_for(&thread).expect("domain").lock().commit_turn();
@@ -2913,6 +2937,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
@@ -3013,6 +3038,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(asked);
         let deliver = Recording::default();
@@ -4023,6 +4049,7 @@ mod tests {
             replan: false,
             question: None,
             since: Some(epoch(0)),
+            raised_at: None,
             due,
             acknowledged_at,
             snoozed,
@@ -4469,6 +4496,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(row);
     }
@@ -4595,6 +4623,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         row
     }

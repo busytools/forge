@@ -321,6 +321,7 @@ pub(crate) fn look_park(at: SystemTime) -> Waiting {
         snoozed: None,
         expired_at: None,
         since: Some(at),
+        raised_at: None,
     }
 }
 
@@ -3051,6 +3052,7 @@ impl Workspace {
                 snoozed: same.and_then(|wait| wait.snoozed),
                 expired_at: same.and_then(|wait| wait.expired_at),
                 since: Some(since),
+                raised_at: None,
             });
             if let Some(request) = request {
                 // A new ask replaces the last one: the record is the ask in
@@ -3924,6 +3926,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         };
         let mut first = sample_task("t-1", "proj");
         first.status = TaskStatus::Waiting;
@@ -3960,6 +3963,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         };
         let mut top = sample_task("t-1", "proj");
         top.status = TaskStatus::Waiting;
@@ -3982,6 +3986,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         let rows = [top, mid, end];
         let find = |id: &TaskId| rows.iter().find(|row| row.id == *id);
@@ -4484,6 +4489,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             }),
             ..sample_task("t-1", "proj")
         });
@@ -4618,6 +4624,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.push_task(waiting);
 
@@ -4660,6 +4667,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.push_task(held);
 
@@ -4827,6 +4835,7 @@ mod tests {
                 replan: false,
                 question: None,
                 since: Some(SystemTime::now()),
+                raised_at: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -6113,6 +6122,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             }),
             ..sample_task("t-1", "proj")
         });
@@ -6157,6 +6167,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             }),
             ..sample_task("t-1", "proj")
         });
@@ -6253,6 +6264,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             }),
             request: Some(ask()),
             created_at: created,
@@ -6317,6 +6329,7 @@ mod tests {
                 // the terminal-row and spent-wait tests pin.
                 expired_at: None,
                 since: Some(std::time::SystemTime::UNIX_EPOCH),
+                raised_at: None,
             }),
             request: Some(ask()),
             ..sample_task("t-1", "proj")
@@ -6398,6 +6411,7 @@ mod tests {
                 since: Some(
                     std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(500),
                 ),
+                raised_at: None,
             }),
             request: Some(ask()),
             ..sample_task("t-1", "proj")
@@ -6457,6 +6471,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(at(10)),
+            raised_at: None,
         });
         ws.seed_test_task(row);
         {
@@ -6651,6 +6666,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: Some(std::time::SystemTime::UNIX_EPOCH),
+                raised_at: None,
             }),
             request: Some(request()),
             ..sample_task("t-1", "proj")
@@ -6760,6 +6776,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: Some(std::time::SystemTime::UNIX_EPOCH),
+                raised_at: None,
             }),
             request: Some(request()),
             ..sample_task("t-legacy", "proj")
@@ -6828,6 +6845,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: Some(std::time::SystemTime::UNIX_EPOCH),
+                raised_at: None,
             }),
             request: Some(request()),
             ..sample_task("t-1", "proj")
@@ -6878,6 +6896,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         };
         assert_eq!(wait_words(None), "a wait", "no stored wait");
         assert_eq!(wait_words(Some(&wait(None, Vec::new()))), "a wait", "a legacy unstated wait");
@@ -6931,6 +6950,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         };
         assert_eq!(orchestrator_question(&with_question(None)), "no question stated");
         assert_eq!(orchestrator_question(&with_question(Some(""))), "no question stated");
@@ -7302,6 +7322,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             }),
             ..sample_task_with_parent("t-1", Some("epic"), "proj")
         });
@@ -7579,6 +7600,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             }),
             ..sample_task_with_parent("t-1", Some("epic"), "proj")
         });
@@ -9444,6 +9466,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -10056,6 +10079,7 @@ mod tests {
                 parked: false,
                 replan: false,
                 since: None,
+                raised_at: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -10391,6 +10415,7 @@ mod tests {
                     parked: false,
                     replan: false,
                     since: None,
+                    raised_at: None,
                     due: None,
                     acknowledged_at: None,
                     snoozed: None,
@@ -10691,6 +10716,7 @@ mod tests {
                 parked: false,
                 replan: false,
                 since: None,
+                raised_at: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -10915,6 +10941,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,

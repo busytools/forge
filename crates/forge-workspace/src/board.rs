@@ -1066,6 +1066,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(0)),
+            raised_at: None,
         });
         ws.seed_test_task(waiting);
 
@@ -1092,6 +1093,7 @@ mod tests {
             replan: false,
             question: None,
             since: Some(epoch(0)),
+            raised_at: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1252,6 +1254,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(held);
         ws.seed_test_task(task("t-plain", TaskStatus::Pending));
@@ -1351,6 +1354,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             });
             row
         };
@@ -1391,6 +1395,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(1_700_000_000)),
+            raised_at: None,
         });
         ws.seed_test_task(decision);
         let mut resource = task("t-resource", TaskStatus::Waiting);
@@ -1407,6 +1412,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(resource);
 
@@ -1445,6 +1451,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(1_700_000_000)),
+            raised_at: None,
         });
         ws.seed_test_task(decision);
 
@@ -1480,6 +1487,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(decision);
 
@@ -1512,6 +1520,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(blank);
 
@@ -1530,6 +1539,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(look);
 
@@ -1547,6 +1557,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(bare);
 
@@ -1567,6 +1578,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(nameless);
 
@@ -1733,6 +1745,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(held);
         let at = epoch(1_000 + STALLED_THREAD_SECS + 1);
@@ -2036,6 +2049,7 @@ provider = "anthropic"
             parked,
             replan: false,
             since: None,
+            raised_at: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,

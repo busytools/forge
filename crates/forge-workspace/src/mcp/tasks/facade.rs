@@ -2701,6 +2701,7 @@ mod prod_facade_tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             });
         })
         .expect("seed the legacy wait")
@@ -4669,6 +4670,7 @@ mod prod_facade_tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(waiting);
         ws.seed_test_task(seeded_task("plain", "a row with no wait"));

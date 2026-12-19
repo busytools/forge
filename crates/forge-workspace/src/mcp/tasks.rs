@@ -4544,6 +4544,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             }),
             attested: Some(Attestation {
                 evidence: "looks good".to_owned(),
@@ -4591,6 +4592,7 @@ mod tests {
                 replan: false,
                 question: None,
                 since: None,
+                raised_at: None,
                 due: Some(Deadline {
                     at: SystemTime::UNIX_EPOCH,
                     default: DefaultIfIgnored::Escalate,
@@ -5005,6 +5007,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -5025,6 +5028,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -6445,6 +6449,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             }),
             ..sample_task()
         });
