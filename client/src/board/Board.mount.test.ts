@@ -913,6 +913,22 @@ describe("the board's controls", () => {
     expect(asks, 'a wait with no detail and no subject keeps the state sentence').toContain(
       'A decision is waiting on you.',
     );
+    const bare = cards.find(
+      (card) => card.querySelector('.b-q')?.textContent?.trim() === 'a bare question',
+    );
+    const whys = [...(bare?.querySelectorAll('.b-why') ?? [])].map(
+      (el) => el.textContent?.trim() ?? '',
+    );
+    expect(whys, 'a subject-only wait does not repeat its subject under the ask').not.toContain(
+      'a bare question',
+    );
+    const blank = cards.find(
+      (card) => card.querySelector('.b-q')?.textContent?.trim() === 'A decision is waiting on you.',
+    );
+    expect(
+      blank?.querySelectorAll('.b-why').length,
+      'the blank-subject card keeps its subject and meta lines',
+    ).toBe(2);
     for (const card of cards) {
       expect(card.querySelector('a.b-door'), 'a decision has no artifact door').toBeNull();
     }
@@ -1375,6 +1391,39 @@ describe("the row's own page", () => {
       detailEl.compareDocumentPosition(askEl) & Node.DOCUMENT_POSITION_FOLLOWING,
       'the brief sits above the ask block',
     ).not.toBe(0);
+  });
+
+  /**
+   * **A subject-only user wait does not repeat its subject.** The row page
+   * already heads with the subject, so the ask block says the state's own
+   * sentence rather than echoing the header.
+   */
+  it('does not repeat a subject-only wait subject under the ask', () => {
+    summon(
+      wireWith([
+        row(
+          task('q1', 'a bare question', 'waiting', {
+            waiting_on: { kind: 'user', detail: null, on: [], verification: false },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="q1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    expect(
+      drawer?.querySelector('.dr-title .t')?.textContent?.trim(),
+      'the header names the subject',
+    ).toBe('a bare question');
+    expect(
+      drawer?.querySelector('.dr-ask .q')?.textContent?.trim(),
+      'the ask does not repeat the header subject',
+    ).toBe('A decision is waiting on you.');
+    expect(
+      drawer?.querySelector('.dr-ask')?.textContent,
+      'the subject is not said twice in the ask block',
+    ).not.toContain('a bare question');
   });
 
   /**

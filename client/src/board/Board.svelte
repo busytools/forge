@@ -1089,7 +1089,9 @@
                  detail, the row's detail, else the state's sentence. The
                  subject is the line under it, never the title. -->
               <div class="b-q" title={row.ask}>{row.ask}</div>
-              <div class="b-why"><span>{row.subject}</span></div>
+              {#if row.ask !== row.subject.trim()}
+                <div class="b-why"><span>{row.subject}</span></div>
+              {/if}
               <div class="b-why">
                 {#if row.owner !== null}<span>{row.owner}</span>{/if}
                 <span>{row.age}</span>

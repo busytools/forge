@@ -99,6 +99,12 @@
   /** The ask, worded once by the view's helper so no precedence drifts here. */
   const rowAsk = $derived(task.detail?.trim() ?? '');
   const ask = $derived(waitAskWords(task));
+  /**
+   * The ask unless it only repeats the header subject: the page already
+   * names the subject at the top, so a subject-only wait draws the state's
+   * own sentence instead of saying the subject twice.
+   */
+  const askWords = $derived(ask === task.subject.trim() ? '' : ask);
 
   /** The row's prose is the ask itself when the wait states none. */
   const detailIsAsk = $derived(
@@ -343,9 +349,9 @@
              detail, else the state's own sentence. A seeded or legacy wait
              with no detail keeps that sentence. -->
         <div class="q">
-          {ask !== '' ? ask : waitSentence(task)}
+          {askWords !== '' ? askWords : waitSentence(task)}
         </div>
-        {#if ask !== ''}
+        {#if askWords !== ''}
           <!-- What the ask is, in the state's own words, under the ask itself. -->
           <div class="from">
             {#if waitOnUser(task) && task.waiting_on.verification}
