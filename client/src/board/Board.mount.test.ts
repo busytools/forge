@@ -2124,6 +2124,72 @@ describe("the row's own page", () => {
   });
 
   /**
+   * **A pointer click that did not focus its button still returns the
+   * keyboard to the row's line when the drawer closes on the window face.**
+   * Escape and the close X both hand focus back to the control that opened
+   * the drawer, never to the body WebKit leaves active.
+   */
+  it('returns focus to the row line when a window-face pointer-opened drawer closes', async () => {
+    app = mount(Board, {
+      target: document.body,
+      props: {
+        wire: homeWire,
+        board: {
+          wire: wireWith([
+            row(task('b1', 'the board read', 'in_progress')),
+            row(
+              task('w1', 'a waiting row', 'waiting', {
+                waiting_on: {
+                  kind: 'dependency',
+                  detail: null,
+                  on: ['b1'],
+                  verification: false,
+                },
+              }),
+            ),
+          ]).board,
+          refused: null,
+        },
+        org: 'TestOrg',
+        project: 'proj',
+        onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+      },
+    });
+    flushSync();
+    const line = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+      (button) => button.getAttribute('title') === 'a waiting row',
+    );
+    if (line === undefined) throw new Error('the row line is not drawn in the window');
+    expect(document.activeElement, 'the fixture focused something before the click').toBe(
+      document.body,
+    );
+    line.click();
+    flushSync();
+    expect(document.querySelector('.dr'), 'the click opens the row page').not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+    expect(document.activeElement, 'Escape dropped focus on the page body').toBe(line);
+
+    // A fresh pointer click from an unfocused page: the trigger is the line
+    // itself, not the body activeElement a WebKit click leaves behind.
+    line.blur();
+    flushSync();
+    expect(document.activeElement, 'the line stayed focused before the second click').toBe(
+      document.body,
+    );
+    line.click();
+    flushSync();
+    expect(document.querySelector('.dr'), 'the click reopens the row page').not.toBeNull();
+    const close = document.querySelector<HTMLElement>('.dr .dr-x');
+    if (close === null) throw new Error('the row page drew no close button');
+    close.click();
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+    expect(document.activeElement, 'the close button dropped focus on the page body').toBe(line);
+  });
+
+  /**
    * **The drawer reads one row.** A whole read carries the drawer's copy
    * into `detail` and a later `tasks_changed` shrinks the wait in the lanes
    * only: the sentence, the note and the doors must move together.

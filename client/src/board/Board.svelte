@@ -442,7 +442,7 @@
     // Enter (or Space) on a focused card is the click: the row's own page.
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      openDrawer(row.id);
+      openDrawer(row.id, event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
       return;
     }
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -535,7 +535,7 @@
    * a seat is an assignment. A press that never passes the threshold is a
    * click, and the arrows on a focused card are the keyboard's half.
    */
-  let pending: { id: string; x0: number; y0: number } | null = null;
+  let pending: { id: string; x0: number; y0: number; trigger: HTMLElement | null } | null = null;
   let dragging: { id: string; subject: string; x: number; y: number } | null = $state(null);
   let dropLane: TaskStatus | null = $state(null);
   let dropSeat: string | null = $state(null);
@@ -624,15 +624,18 @@
   /**
    * Open the drawer on a row. The first opening takes a history entry, so
    * Android's Back closes what it opened; switching rows while open joins
-   * the entry rather than stacking a step per card.
+   * the entry rather than stacking a step per card. `trigger` is the control
+   * that opened it when a click handler hands one over: a pointer click does
+   * not focus its button on WebKit, so the active element alone cannot name
+   * the door that opened the drawer.
    */
-  function openDrawer(id: string): void {
+  function openDrawer(id: string, trigger: HTMLElement | null = null): void {
     if (opened === null) {
       // **The door that opened the drawer takes the keyboard back**: a window
       // card, a lane card or a shelf row, whichever was pressed. A click that
       // did not focus its button leaves the body active (WebKit does not
       // focus a button on mouse click), so that is no opener.
-      opener = focusableOpener(document.activeElement);
+      opener = focusableOpener(trigger) ?? focusableOpener(document.activeElement);
       history.pushState({ ...heldState(), [DRAWER_ENTRY]: true }, '', location.href);
     }
     opened = id;
@@ -687,11 +690,20 @@
     opened = null;
     if (id !== null && !jumping) {
       // The door it opened from takes the keyboard back, if it is still
-      // drawn; a lane card is the fallback for a door that is gone.
+      // drawn; with it gone, the lane card is the fallback, then the selected
+      // face's tab or the row's own window line - never the page body a
+      // pointer click leaves active.
       const usable = focusableOpener(opener);
       const from = usable !== null && usable.isConnected ? usable : null;
-      from?.focus();
-      if (from === null) boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`)?.focus();
+      if (from !== null) {
+        from.focus();
+      } else {
+        const back =
+          boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`) ??
+          boardEl?.querySelector<HTMLElement>('.w-tab[aria-selected="true"]') ??
+          boardEl?.querySelector<HTMLElement>(`.w-link[data-id="${id}"]`);
+        back?.focus();
+      }
     }
     opener = null;
     jumping = false;
@@ -764,7 +776,12 @@
     // And it takes the focus a press would have given the card with it, so
     // the arrows would only ever reach a card that Tab reached.
     if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
-    pending = { id: row.id, x0: event.clientX, y0: event.clientY };
+    pending = {
+      id: row.id,
+      x0: event.clientX,
+      y0: event.clientY,
+      trigger: event.currentTarget instanceof HTMLElement ? event.currentTarget : null,
+    };
   }
 
   function move(event: PointerEvent): void {
@@ -923,7 +940,7 @@
       }
     } else if (event.type === 'pointerup' && pending !== null) {
       // A press that never became a drag is the click: the row's own page.
-      openDrawer(pending.id);
+      openDrawer(pending.id, pending.trigger);
     }
     pending = null;
     dragging = null;
@@ -1023,8 +1040,11 @@
                       name="check"
                     />{:else if row.status === 'failed'}<Icon name="x" />{/if}
                 </span>
-                <button type="button" class="w-link" onclick={() => openDrawer(row.id)}
-                  >{row.subject}</button
+                <button
+                  type="button"
+                  class="w-link"
+                  data-id={row.id}
+                  onclick={(event) => openDrawer(row.id, event.currentTarget)}>{row.subject}</button
                 >
                 <span class="w-why">{row.status}</span>
                 {#if row.attested !== null && row.attested !== undefined}
