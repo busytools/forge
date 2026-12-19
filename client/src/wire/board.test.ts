@@ -7,6 +7,7 @@ import { repoPath } from '../repo';
 import {
   BOARD_VARIANTS,
   applyDetail,
+  applyTasks,
   boardFrom,
   carryDetail,
   coversBoard,
@@ -143,7 +144,7 @@ describe('the task fields the board marks', () => {
         at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
       },
       reserved: 'user',
-      waiting_on: { kind: 'user', detail: null, on: null, verification: false, parked: true },
+      waiting_on: { kind: 'user', detail: null, on: [], verification: false, parked: true },
     });
     const attested = task['attested'] as { evidence?: string } | null;
     expect(attested?.evidence, 'the quoted approval reached the row').toBe('Looks right - merge');
@@ -162,7 +163,7 @@ describe('the task fields the board marks', () => {
         kind: 'orchestrator',
         detail: null,
         question: 'ship the additive shape?',
-        on: null,
+        on: [],
         verification: false,
       },
     });
@@ -192,15 +193,36 @@ describe('the task fields the board marks', () => {
       kind?: string | null;
       detail?: string | null;
       question?: string | null;
-      on?: string | null;
+      on?: string[];
       verification?: boolean;
     } | null;
     expect(wait?.kind, 'an unknown kind reads as none').toBeNull();
     expect(wait?.detail, 'a non-string detail reads as none').toBeNull();
     expect(wait?.question, 'a non-string question reads as none').toBeNull();
-    // The blocked line words `on`; a non-string must never reach it.
-    expect(wait?.on, 'a non-string on reads as none').toBeNull();
+    // The blocked line words `on`; a non-array must never reach it.
+    expect(wait?.on, 'a non-array on reads as none').toEqual([]);
     expect(wait?.verification, 'a non-boolean verification reads as false').toBe(false);
+
+    // A legacy single id on the wire is not an array either: it reads as no
+    // blockers rather than becoming a list of one character.
+    const legacy = parsedTask({
+      id: 't-4b',
+      project_name: 'proj',
+      subject: 'a legacy wait',
+      status: 'waiting',
+      waiting_on: { kind: 'dependency', detail: null, on: 't-9', verification: false },
+    });
+    expect((legacy['waiting_on'] as { on?: string[] } | null)?.on).toEqual([]);
+
+    // The array keeps its string ids and drops anything else.
+    const listed = parsedTask({
+      id: 't-4c',
+      project_name: 'proj',
+      subject: 'a multi-blocker wait',
+      status: 'waiting',
+      waiting_on: { kind: 'dependency', detail: null, on: ['t-9', 7, 't-10'], verification: false },
+    });
+    expect((listed['waiting_on'] as { on?: string[] } | null)?.on).toEqual(['t-9', 't-10']);
   });
 
   it('reads a malformed deadline, deferral and stamp as absent instead of throwing', () => {
@@ -215,7 +237,7 @@ describe('the task fields the board marks', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: 'soon',
         due: { at: 5, default: 'explode' },
@@ -243,7 +265,7 @@ describe('the task fields the board marks', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         due: {
           at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
@@ -313,7 +335,7 @@ describe('the task fields the board marks', () => {
       project_name: 'proj',
       subject: 'an older row',
       status: 'waiting',
-      waiting_on: { kind: 'user', detail: null, on: null, verification: false },
+      waiting_on: { kind: 'user', detail: null, on: [], verification: false },
     });
     expect(task['attested']).toBeNull();
     expect(task['reserved']).toBeNull();
@@ -458,6 +480,63 @@ describe("the drawer's row", () => {
     );
     expect(next?.projects[0]?.detail, 'one entry per row').toHaveLength(1);
     expect(next?.projects[0]?.detail?.[0]?.task.detail).toBe('second');
+  });
+
+  it('apply_tasks_keeps_blocks_until_the_patch_lands', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const held = {
+      ...row({ id: 't-1', subject: 'the blocker', status: 'in_progress' }),
+      blocks: ['w-1', 'w-2'],
+    };
+    const wire = narrowed({
+      projects: [
+        {
+          project,
+          rows: [held],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    });
+    expect(wire.projects[0]?.rows[0]?.blocks, 'the whole read carried the blocks').toEqual([
+      'w-1',
+      'w-2',
+    ]);
+    // A task frame swaps the task in and keeps the board-derived fields until
+    // the board patch lands.
+    const applied = applyTasks(
+      wire,
+      project,
+      [
+        {
+          id: 't-1',
+          project_name: 'proj',
+          subject: 'the blocker renamed',
+          status: 'in_progress',
+          links: [],
+          created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+          updated_at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
+        },
+      ],
+      500,
+    );
+    expect(applied?.projects[0]?.rows[0]?.task.subject).toBe('the blocker renamed');
+    expect(applied?.projects[0]?.rows[0]?.blocks, 'the frame kept the prior blocks').toEqual([
+      'w-1',
+      'w-2',
+    ]);
+    // The board patch that follows carries the fresh blocks from rowFrom.
+    const patched = narrowed({
+      projects: [
+        {
+          project,
+          rows: [{ ...held, blocks: ['w-3'] }],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    });
+    expect(patched.projects[0]?.rows[0]?.blocks, 'the patch refreshed the blocks').toEqual(['w-3']);
   });
 
   /** **A project entry this build cannot draw is a record it cannot read.**

@@ -284,9 +284,9 @@ export function connectorsFrame(
  *
  * **The task facts come from the frame; the board's derived facts stay what
  * the last read said.** `worked_secs`, the marks, the rollup, the parent's
- * subject and the transition history are the server's own computation and no
- * frame carries them - so a row that was drawn keeps them, and a row that is
- * new draws with their empty values and a `read_at` of the frame that
+ * subject, the blocks and the transition history are the server's own
+ * computation and no frame carries them - so a row that was drawn keeps them,
+ * and a row that is new draws with their empty values and a `read_at` of the frame that
  * introduced it (`board/clock.ts`), so its worked time starts there rather
  * than at the last whole read. A row the frame does not name is DROPPED from
  * the drawn rows: the frame is the project's whole live set, so an omission

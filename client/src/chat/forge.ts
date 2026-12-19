@@ -2152,7 +2152,11 @@ function waitChip(input: unknown, record: TaskRecord): ForgeChip {
   const kind = str(held, 'kind');
   if (kind === 'user') return { text: 'waiting on you', tone: 'warn' };
   if (kind === 'dependency') {
-    return { text: `on ${str(held, 'on') ?? 'another row'}`, tone: 'warn' };
+    const on = Array.isArray(held.on)
+      ? held.on.filter((id): id is string => typeof id === 'string')
+      : [];
+    const label = on.length > 1 ? `on ${on.length} rows` : `on ${on[0] ?? 'another row'}`;
+    return { text: label, tone: 'warn' };
   }
   if (kind === 'resource') return { text: 'waiting on a resource', tone: 'warn' };
   if (kind === 'orchestrator') return { text: 'waiting on the orchestrator', tone: 'warn' };

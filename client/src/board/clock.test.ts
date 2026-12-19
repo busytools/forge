@@ -151,7 +151,7 @@ describe('the board clock', () => {
       {
         status: 'waiting',
         updated_at: { secs_since_epoch: nowSecs, nanos_since_epoch: 0 },
-        waiting_on: { kind: 'decision', detail: null, on: null, verification: false, parked: true },
+        waiting_on: { kind: 'decision', detail: null, on: [], verification: false, parked: true },
       },
     );
     const deferred = agedRow(parked, nowSecs + STALE_SECS + 1, encodedAt);

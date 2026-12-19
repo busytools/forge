@@ -79,6 +79,7 @@ function row(task: Task, over: Partial<BoardRow> = {}): BoardRow {
     marks: marks(),
     rollup: null,
     parent_subject: null,
+    blocks: [],
     history: [],
     history_total: 0,
     ...over,
@@ -197,7 +198,7 @@ describe("the board's controls", () => {
       row(
         task(id, `subject ${id}`, 'waiting', {
           verify: verification ? 'user' : null,
-          waiting_on: { kind: 'user', detail: 'the words', on: null, verification },
+          waiting_on: { kind: 'user', detail: 'the words', on: [], verification },
         }),
       );
     summon(wireWith([waiting('v1', true), waiting('q1', false)]));
@@ -253,7 +254,7 @@ describe("the board's controls", () => {
               options: [],
               class: null,
             },
-            waiting_on: { kind: 'user', detail: null, on: null, verification: false },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: false },
           }),
         ),
       ]),
@@ -732,7 +733,7 @@ describe("the board's controls", () => {
         row(
           task('epic', 'the epic', 'waiting', {
             verify: 'user',
-            waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: true },
           }),
           { rollup: [2, 4] },
         ),
@@ -764,7 +765,7 @@ describe("the board's controls", () => {
           task('kid', 'a child', 'waiting', {
             parent: 'root',
             verify: 'user',
-            waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: true },
           }),
           { rollup: [0, 1] },
         ),
@@ -801,7 +802,7 @@ describe("the board's controls", () => {
             waiting_on: {
               kind: 'user',
               detail: null,
-              on: null,
+              on: [],
               verification: true,
             },
             links: [mock, note],
@@ -850,7 +851,7 @@ describe("the board's controls", () => {
                 target: 'https://example.invalid/pull/2425',
               },
             ],
-            waiting_on: { kind: 'user', detail: null, on: null, verification: false },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: false },
           }),
         ),
       ]),
@@ -870,7 +871,7 @@ describe("the board's controls", () => {
         row(
           task('t1', 'a row', 'waiting', {
             verify: 'user',
-            waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: true },
           }),
         ),
       ]),
@@ -1102,7 +1103,7 @@ describe("the row's own page", () => {
             waiting_on: {
               kind: 'user',
               detail: null,
-              on: null,
+              on: [],
               verification: true,
             },
             links: [mock, note],
@@ -1156,7 +1157,7 @@ describe("the row's own page", () => {
               kind: 'orchestrator',
               detail: null,
               question: 'ship the additive shape?',
-              on: null,
+              on: [],
               verification: false,
             },
           }),
@@ -1195,7 +1196,7 @@ describe("the row's own page", () => {
                 target: 'https://example.invalid/pull/2425',
               },
             ],
-            waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: true },
           }),
         ),
       ]),
@@ -1402,7 +1403,7 @@ describe("the row's own page", () => {
       wireWith([
         row(
           task('w1', 'needs you', 'waiting', {
-            waiting_on: { kind: 'user', detail: 'the words', on: null, verification: false },
+            waiting_on: { kind: 'user', detail: 'the words', on: [], verification: false },
           }),
         ),
       ]),
@@ -1468,7 +1469,7 @@ describe("the row's own page", () => {
     row(
       task('e1', 'the epic', 'waiting', {
         verify: 'user',
-        waiting_on: { kind: 'user', detail: 'the words', on: null, verification: true },
+        waiting_on: { kind: 'user', detail: 'the words', on: [], verification: true },
       }),
     ),
     row(task('c1', 'a child', open, { parent: 'e1' })),
@@ -1507,7 +1508,7 @@ describe("the row's own page", () => {
   it('faces axe with the row page open', async () => {
     const held = row(
       task('a1', 'axe it', 'waiting', {
-        waiting_on: { kind: 'user', detail: 'pick one', on: null, verification: false },
+        waiting_on: { kind: 'user', detail: 'pick one', on: [], verification: false },
       }),
     );
     summon(wireWith([withHistory(held)]));
@@ -1747,7 +1748,7 @@ describe("the window's controls", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since,
         },
@@ -1774,7 +1775,7 @@ describe("the window's controls", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: true,
           since,
         },
@@ -2065,7 +2066,7 @@ describe("the window's ask kinds and its attention", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since,
         },
@@ -2157,7 +2158,7 @@ describe("the window's ask kinds and its attention", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: true,
           since,
           acknowledged_at: since,
@@ -2191,7 +2192,7 @@ describe("the window's ask kinds and its attention", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since,
           acknowledged_at: since,
@@ -2211,7 +2212,7 @@ describe("the window's ask kinds and its attention", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since,
           snoozed: {
@@ -2278,7 +2279,7 @@ describe("the window's ask kinds and its attention", () => {
           waiting_on: {
             kind: 'orchestrator',
             detail: null,
-            on: null,
+            on: [],
             verification: false,
             since,
           },
@@ -2306,7 +2307,7 @@ describe("the window's ask kinds and its attention", () => {
           waiting_on: {
             kind: 'orchestrator',
             detail: null,
-            on: null,
+            on: [],
             verification: false,
             since,
           },
@@ -2370,7 +2371,7 @@ describe("the window's ask kinds and its attention", () => {
           waiting_on: {
             kind: 'orchestrator',
             detail: null,
-            on: null,
+            on: [],
             verification: false,
             since,
           },

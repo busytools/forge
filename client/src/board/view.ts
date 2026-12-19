@@ -11,6 +11,14 @@ import { followable } from '../home/view';
 import type { BoardWire } from '../wire/board';
 import type { BoardRow, Disposition, HomeWire, Task, TaskStatus } from '../wire/home';
 
+/** One row a drawer's door opens: a blocker or a blocked waiter. */
+export interface RowDoor {
+  id: string;
+  label: string;
+  who: string | null;
+  opens: boolean;
+}
+
 /** One card on the board, resolved for the markup. */
 export interface BoardCardView {
   id: string;
@@ -27,6 +35,16 @@ export interface BoardCardView {
    * on its card.
    */
   children: { id: string; label: string }[];
+  /**
+   * The rows this row's dependency wait names, each a door onto its card; a
+   * blocker the board does not draw is a plain label with its raw id.
+   */
+  blockers: RowDoor[];
+  /**
+   * The live rows waiting directly on this row, each a door onto its card; a
+   * waiter the board does not draw is a plain label with its raw id.
+   */
+  blocks: RowDoor[];
   status: TaskStatus;
   owner: string | null;
   /** The owner picker's initial: `orchestrator` is one person here, so one
@@ -40,7 +58,7 @@ export interface BoardCardView {
   /** Past the estimate, or past 1.5x of it - the rule takes the tone. */
   tone: 'over' | 'bad' | null;
   /** What the row's marks say, in words: overdue, no movement, on you... */
-  chips: { label: string; tone: 'bad' | 'warn' | 'blue' | 'dim' }[];
+  chips: { label: string; tone: 'bad' | 'warn' | 'blue' | 'dim'; title?: string }[];
   /** The references it carries, as short labels with a href when followable. */
   links: { label: string; href: string | null }[];
   /** A parent's children: `done/total`. */
@@ -269,7 +287,9 @@ function chipsOf(row: BoardRow, nowSecs: number): BoardCardView['chips'] {
       waitOnUser(task)
         ? { label: 'waiting on you', tone: 'warn' }
         : wait.kind === 'dependency'
-          ? { label: `on ${wait.on ?? 'another row'}`, tone: 'warn' }
+          ? wait.on.length > 1
+            ? { label: `on ${wait.on.length} rows`, tone: 'warn' }
+            : { label: `on ${wait.on[0] ?? 'another row'}`, tone: 'warn' }
           : wait.kind === 'resource'
             ? { label: 'waiting on a resource', tone: 'warn' }
             : wait.kind === 'orchestrator'
@@ -295,6 +315,13 @@ function chipsOf(row: BoardRow, nowSecs: number): BoardCardView['chips'] {
         ? { label: `no change ${fmtSecs(row.updated_secs_ago)}`, tone: 'dim' }
         : { label: 'owner gone', tone: 'bad' },
     );
+  }
+  if (row.blocks.length > 0) {
+    chips.push({
+      label: `blocks ${row.blocks.length}`,
+      tone: 'blue',
+      title: `${row.blocks.length} ${row.blocks.length === 1 ? 'row waits' : 'rows wait'} on this one`,
+    });
   }
   if (marks.in_review) chips.push({ label: 'in review', tone: 'blue' });
   if ((task.attested ?? null) !== null)
@@ -328,7 +355,10 @@ export function waitSentence(task: Task): string {
         return 'A decision is waiting on you.';
     }
   }
-  if (wait.kind === 'dependency') return `Waiting on ${wait.on ?? 'another row'}.`;
+  if (wait.kind === 'dependency') {
+    if (wait.on.length > 1) return `Waiting on ${wait.on.length} tasks.`;
+    return `Waiting on ${wait.on[0] ?? 'another row'}.`;
+  }
   if (wait.kind === 'resource') return 'Waiting on a resource.';
   if (wait.kind === 'orchestrator') {
     // A question-bearing wait is the answer shape; a questionless one is the
@@ -339,6 +369,16 @@ export function waitSentence(task: Task): string {
       : 'Handed over to the orchestrator, waiting on the cut to land.';
   }
   return 'Waiting.';
+}
+
+/**
+ * How many blockers a multi-blocker dependency wait must see end, in words.
+ * Callers draw it only for a wait naming more than one blocker.
+ */
+export function blockerNote(count: number): string {
+  if (count === 2) return 'both must end before this row is released';
+  if (count === 3) return 'all three must end before this row is released';
+  return `all ${count} must end before this row is released`;
 }
 
 /**
@@ -400,6 +440,8 @@ function cardView(
   nowSecs: number,
   epic: string | null,
   children: { id: string; label: string }[],
+  blockers: RowDoor[],
+  blocks: RowDoor[],
 ): BoardCardView {
   const task = row.task;
   const estimate = task.estimate;
@@ -423,6 +465,8 @@ function cardView(
     epic,
     epicId: task.parent,
     children,
+    blockers,
+    blocks,
     status: task.status,
     owner: task.owner === null ? null : task.owner.label,
     initials: (task.owner === null || task.owner.label === '' ? '?' : task.owner.label)
@@ -498,6 +542,23 @@ export function boardView(
   const subjectOf = (parent: string | null): string | null =>
     parent === null ? null : (ordered.find((e) => e.task.id === parent)?.task.subject ?? null);
   const laneName = new Map<string, string>(lanes.map((lane) => [lane.key, lane.name]));
+  const drawn = ordered.filter(
+    (entry) =>
+      entry.task.status === 'pending' ||
+      entry.task.status === 'waiting' ||
+      entry.task.status === 'in_progress',
+  );
+  const doorOf = (entry: BoardRow): RowDoor => ({
+    id: entry.task.id,
+    label: `${laneName.get(entry.task.status) ?? entry.task.status} \u{b7} ${entry.task.subject}`,
+    who: entry.task.owner === null ? null : entry.task.owner.label,
+    opens: true,
+  });
+  const doorsFor = (ids: string[]): RowDoor[] =>
+    ids.map((id) => {
+      const entry = drawn.find((candidate) => candidate.task.id === id);
+      return entry === undefined ? { id, label: id, who: null, opens: false } : doorOf(entry);
+    });
   const childrenOf = (id: string): { id: string; label: string }[] =>
     ordered
       .filter((e) => e.task.parent === id)
@@ -509,7 +570,14 @@ export function boardView(
     const target = lanes.find((lane) => lane.key === entry.task.status);
     if (target === undefined) continue;
     target.cards.push(
-      cardView(entry, nowSecs, subjectOf(entry.task.parent), childrenOf(entry.task.id)),
+      cardView(
+        entry,
+        nowSecs,
+        subjectOf(entry.task.parent),
+        childrenOf(entry.task.id),
+        entry.task.waiting_on?.kind === 'dependency' ? doorsFor(entry.task.waiting_on.on) : [],
+        doorsFor(entry.blocks),
+      ),
     );
   }
   for (const lane of lanes) lane.count = lane.cards.length;
