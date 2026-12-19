@@ -1675,6 +1675,25 @@ impl Tool for Wait {
                     .to_owned(),
             );
         }
+        // **The raw-id cap is checked before any id resolves**, after a
+        // cheap dedupe of the stated strings, so an oversized array never
+        // reaches the engine's resolve loop.
+        if args.kind == WaitingKind::Dependency {
+            let distinct = blocks_on
+                .iter()
+                .map(String::as_str)
+                .collect::<std::collections::HashSet<_>>()
+                .len();
+            if distinct > crate::tasks::MAX_DEPENDENCY_BLOCKERS {
+                return tool_error(
+                    crate::tasks::MoveError::TooManyBlockers {
+                        count: distinct,
+                        max: crate::tasks::MAX_DEPENDENCY_BLOCKERS,
+                    }
+                    .to_string(),
+                );
+            }
+        }
         let on: Vec<TaskId> = blocks_on.into_iter().map(TaskId::from).collect();
         // **A orchestrator wait is answered, not timed or routed.** Its question is
         // the ask; the timer fields only ride an ask on the person, so a
@@ -2549,6 +2568,46 @@ mod tests {
             serde_json::json!(["t-9", "t-10"]),
             "the echo carries the whole blocker list as an array",
         );
+    }
+
+    /// An oversized `on` array is refused at the tool before the facade is
+    /// called, naming the deduplicated raw count and the limit; sixteen
+    /// unique ids plus a duplicate stay within the cap and reach the facade.
+    #[tokio::test]
+    async fn a_wait_refuses_an_oversized_on_array_before_the_facade() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let ghosts: Vec<String> = (0..17).map(|n| format!("ghost-{n:02}")).collect();
+        let out = Wait { facade: facade.clone(), slot: orchestrator_slot() }
+            .call(input(serde_json::json!({
+                "id": "t-1",
+                "kind": "dependency",
+                "on": ghosts,
+                "version": 0,
+            })))
+            .await;
+        assert!(out.is_error, "17 raw ids are refused");
+        assert_eq!(
+            text_of(&out),
+            crate::tasks::MoveError::TooManyBlockers { count: 17, max: 16 }.to_string(),
+            "the refusal names the deduplicated raw count and the limit",
+        );
+        assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
+
+        let mut with_duplicate: Vec<String> = (0..16).map(|n| format!("b-{n:02}")).collect();
+        with_duplicate.push("b-00".to_owned());
+        let accepted = Wait { facade: facade.clone(), slot: orchestrator_slot() }
+            .call(input(serde_json::json!({
+                "id": "t-1",
+                "kind": "dependency",
+                "on": with_duplicate,
+                "version": 0,
+            })))
+            .await;
+        assert!(
+            !accepted.is_error,
+            "sixteen unique ids plus a duplicate dedupe within the cap: {accepted:?}",
+        );
+        assert_eq!(facade.waited.lock().len(), 1, "the accepted wait reaches the facade once");
     }
 
     /// A non-dependency wait carrying `on` is refused at the tool with the

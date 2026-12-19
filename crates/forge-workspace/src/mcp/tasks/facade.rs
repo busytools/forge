@@ -1021,6 +1021,28 @@ impl TasksFacade for ProdTasksFacade {
         if kind != WaitingKind::Dependency && !on.is_empty() {
             return Err(TasksError::Refused(crate::tasks::blockers_need_a_dependency(kind)));
         }
+        // **The raw-id cap is checked before any id resolves**, after a
+        // cheap dedupe of the stated ids, so an oversized array never
+        // reaches the engine's resolve loop; the engine's post-resolve cap
+        // still catches prefixes collapsing to the same row.
+        if kind == WaitingKind::Dependency {
+            let mut seen = std::collections::HashSet::new();
+            let mut distinct = 0usize;
+            for id in on {
+                if seen.insert(id) {
+                    distinct += 1;
+                }
+            }
+            if distinct > crate::tasks::MAX_DEPENDENCY_BLOCKERS {
+                return Err(TasksError::Refused(
+                    MoveError::TooManyBlockers {
+                        count: distinct,
+                        max: crate::tasks::MAX_DEPENDENCY_BLOCKERS,
+                    }
+                    .to_string(),
+                ));
+            }
+        }
         // **An orchestrator wait is a thread's block on its orchestrator.** The
         // orchestrator cannot park a row on itself, and the kind names no row and carries no
         // timer: it is answered, not waited out - except a hand-over wait, which carries no
@@ -4532,6 +4554,58 @@ mod prod_facade_tests {
             ),
             Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
             "a missing blocker is absent, not another project's",
+        );
+    }
+
+    /// An oversized raw blocker list is refused at the facade before any id
+    /// is resolved, and sixteen unique ids plus a duplicate stay within the
+    /// cap and land as the deduplicated set.
+    #[test]
+    fn a_wait_refuses_an_oversized_raw_blocker_list() {
+        let (ws, facade, orchestrator, _thread) = fixture();
+        let row = facade
+            .create_task(&orchestrator, draft("a waiting row", Some("orchestrator"), None))
+            .expect("create");
+        let ghosts: Vec<TaskId> = (0..17).map(|n| TaskId::from(format!("ghost-{n:02}"))).collect();
+        assert_eq!(
+            facade.wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                &ghosts,
+                None,
+                row.version,
+            ),
+            Err(
+                TasksError::Refused(MoveError::TooManyBlockers { count: 17, max: 16 }.to_string(),)
+            ),
+            "17 raw ids exceed the cap before any id resolves",
+        );
+
+        let blockers: Vec<TaskId> = (0..16).map(|n| TaskId::from(format!("b-{n:02}"))).collect();
+        for blocker in &blockers {
+            ws.seed_test_task(seeded_task(blocker.as_str(), "a blocker"));
+        }
+        let mut with_duplicate = blockers.clone();
+        with_duplicate.push(TaskId::from("b-00"));
+        let waited = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                &with_duplicate,
+                None,
+                row.version,
+            )
+            .expect("sixteen unique ids plus a duplicate stays within the cap");
+        assert_eq!(
+            waited.waiting_on.as_ref().expect("the wait").on,
+            blockers,
+            "the accepted wait lands as the deduplicated set",
         );
     }
 

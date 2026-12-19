@@ -2853,8 +2853,28 @@ impl Workspace {
             if kind != WaitingKind::Dependency && !on.is_empty() {
                 return Err(MoveError::BlockersNeedADependency(kind));
             }
-            let mut blockers: Vec<TaskId> = Vec::with_capacity(on.len());
-            for stated in on {
+            // The raw-id cap is checked before any id resolves, after a
+            // cheap dedupe of the stated ids, so an oversized array cannot
+            // stall the tasks lock with one project scan per entry; the
+            // post-resolve cap below still catches prefixes collapsing to
+            // one row.
+            let mut stated_ids: Vec<&TaskId> = Vec::with_capacity(on.len());
+            if kind == WaitingKind::Dependency {
+                let mut seen: HashSet<&TaskId> = HashSet::new();
+                for id in on {
+                    if seen.insert(id) {
+                        stated_ids.push(id);
+                    }
+                }
+                if stated_ids.len() > MAX_DEPENDENCY_BLOCKERS {
+                    return Err(MoveError::TooManyBlockers {
+                        count: stated_ids.len(),
+                        max: MAX_DEPENDENCY_BLOCKERS,
+                    });
+                }
+            }
+            let mut blockers: Vec<TaskId> = Vec::with_capacity(stated_ids.len());
+            for stated in stated_ids {
                 let blocker_index = match find_task_index(tasks, project_name, stated) {
                     Ok(found) => found,
                     Err(IdError::NotFound) => {
@@ -9565,6 +9585,38 @@ mod tests {
             Some(sorted(0..16)),
             "the refused write left the sixteen-blocker wait intact",
         );
+
+        // Sixteen unique ids plus a duplicate entry dedupe to sixteen raw
+        // ids, so the wait is accepted.
+        let mut with_duplicate: Vec<&str> = ids[..16].iter().map(String::as_str).collect();
+        with_duplicate.push(ids[0].as_str());
+        let repeated = wait_task_on_set(&ws, "t-1", &seat, &with_duplicate)
+            .expect("sixteen unique ids plus a duplicate stays within the limit");
+        assert_eq!(
+            repeated.waiting_on.as_ref().expect("the wait").on,
+            sorted(0..16),
+            "and lands as the deduplicated set",
+        );
+    }
+
+    /// The raw-id cap is checked before any id is resolved: an oversized
+    /// array of ids naming nothing is refused as too many blockers rather
+    /// than paying one project scan per entry to report the first missing id.
+    #[test]
+    fn a_dependency_wait_refuses_an_oversized_raw_set_before_resolving() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-cap-raw");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let ghosts: Vec<String> = (0..17).map(|n| format!("ghost-{n:02}")).collect();
+        let stated: Vec<&str> = ghosts.iter().map(String::as_str).collect();
+
+        let refused =
+            wait_task_on_set(&ws, "t-1", &seat, &stated).expect_err("17 raw ids exceed the cap");
+        assert_eq!(refused, MoveError::TooManyBlockers { count: 17, max: 16 });
+        let row = ws.tasks_for_project("proj").into_iter().next().expect("the row");
+        assert_eq!(row.waiting_on, None, "the refused wait left the row unchanged");
     }
 
     #[test]
