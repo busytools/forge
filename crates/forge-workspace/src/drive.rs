@@ -51,7 +51,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use forge_primitives::tasks::{DefaultIfIgnored, TaskStatus, WaitingKind};
+use forge_primitives::tasks::{DefaultIfIgnored, TaskId, TaskStatus, WaitingKind};
 use tracing::Instrument;
 
 use crate::SessionSlot;
@@ -311,29 +311,67 @@ impl Claims {
             facts.push(format!("{} ready and unowned ({})", self.ready.len(), named(&self.ready)));
         }
         if !self.blocked_on_orchestrator.is_empty() {
-            let pairs: Vec<String> = self
-                .blocked_on_orchestrator
+            enum OrchestratorClaim<'a> {
+                Row { waiting: &'a str, blockers: Vec<&'a str> },
+                Answer { waiting: &'a str, question: &'a str },
+                HandOver { waiting: &'a str },
+            }
+            let mut grouped: Vec<OrchestratorClaim> = Vec::new();
+            for blocked in &self.blocked_on_orchestrator {
+                match blocked {
+                    BlockedOnOrchestrator::Row { waiting, blocker } => {
+                        if let Some(OrchestratorClaim::Row { waiting: held, blockers }) =
+                            grouped.last_mut()
+                            && *held == waiting.as_str()
+                        {
+                            blockers.push(blocker.as_str());
+                        } else {
+                            grouped.push(OrchestratorClaim::Row {
+                                waiting: waiting.as_str(),
+                                blockers: vec![blocker.as_str()],
+                            });
+                        }
+                    }
+                    BlockedOnOrchestrator::Answer { waiting, question } => {
+                        grouped.push(OrchestratorClaim::Answer {
+                            waiting: waiting.as_str(),
+                            question: question.as_str(),
+                        });
+                    }
+                    BlockedOnOrchestrator::HandOver { waiting } => {
+                        grouped.push(OrchestratorClaim::HandOver { waiting: waiting.as_str() });
+                    }
+                }
+            }
+            let pairs: Vec<String> = grouped
                 .iter()
                 .take(DRIVE_NAMES)
                 .map(|blocked| match blocked {
-                    BlockedOnOrchestrator::Row { waiting, blocker } => {
-                        format!("\"{waiting}\" on \"{blocker}\"")
+                    OrchestratorClaim::Row { waiting, blockers } => {
+                        format!(
+                            "\"{waiting}\" on {}",
+                            blockers
+                                .iter()
+                                .map(|b| format!("\"{b}\""))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
                     }
-                    BlockedOnOrchestrator::Answer { waiting, question } => {
+                    OrchestratorClaim::Answer { waiting, question } => {
                         format!("\"{waiting}\" on your answer (\"{question}\")")
                     }
-                    BlockedOnOrchestrator::HandOver { waiting } => {
+                    OrchestratorClaim::HandOver { waiting } => {
                         format!(
                             "\"{waiting}\" handed over to you, held for the cut's merge or close"
                         )
                     }
                 })
                 .collect();
-            let rest = self.blocked_on_orchestrator.len().saturating_sub(DRIVE_NAMES);
+            let rest = grouped.len().saturating_sub(DRIVE_NAMES);
             let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
             facts.push(format!(
                 "{} row(s) waiting on yours ({}{more})",
-                self.blocked_on_orchestrator.len(),
+                grouped.len(),
                 pairs.join(", ")
             ));
         }
@@ -372,25 +410,49 @@ impl Claims {
             ));
         }
         if !self.waiting_on_dependency.is_empty() {
-            let shown: Vec<String> = self
-                .waiting_on_dependency
+            struct DependencyClaim<'a> {
+                waiting: &'a str,
+                blockers: Vec<&'a str>,
+                holder: Option<&'a str>,
+            }
+            let mut grouped: Vec<DependencyClaim> = Vec::new();
+            for wait in &self.waiting_on_dependency {
+                if let Some(held) = grouped.last_mut()
+                    && held.waiting == wait.waiting.as_str()
+                    && held.holder == wait.holder.as_deref()
+                {
+                    held.blockers.push(wait.blocker.as_str());
+                } else {
+                    grouped.push(DependencyClaim {
+                        waiting: wait.waiting.as_str(),
+                        blockers: vec![wait.blocker.as_str()],
+                        holder: wait.holder.as_deref(),
+                    });
+                }
+            }
+            let shown: Vec<String> = grouped
                 .iter()
                 .take(DRIVE_NAMES)
-                .map(|wait| {
-                    let held_by = wait
+                .map(|claim| {
+                    let held_by = claim
                         .holder
-                        .as_deref()
                         .map(|label| format!(" (held by {label})"))
                         .unwrap_or_default();
-                    format!("\"{}\" on \"{}\"{held_by}", wait.waiting, wait.blocker)
+                    let blockers = claim
+                        .blockers
+                        .iter()
+                        .map(|blocker| format!("\"{blocker}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("\"{}\" on {blockers}{held_by}", claim.waiting)
                 })
                 .collect();
-            let rest = self.waiting_on_dependency.len().saturating_sub(DRIVE_NAMES);
+            let rest = grouped.len().saturating_sub(DRIVE_NAMES);
             let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
             facts.push(format!(
                 "{} row{} waiting on another row ({}{more})",
-                self.waiting_on_dependency.len(),
-                if self.waiting_on_dependency.len() == 1 { "" } else { "s" },
+                grouped.len(),
+                if grouped.len() == 1 { "" } else { "s" },
                 shown.join(", "),
             ));
         }
@@ -548,20 +610,22 @@ impl Workspace {
                         }
                     }
                     Some(WaitingKind::Dependency) => {
-                        if let Some(blocker_id) = wait.on.first()
-                            && let Some(blocker) =
-                                tasks.iter().find(|blocker| blocker.id == *blocker_id)
+                        let find = |id: &TaskId| tasks.iter().find(|candidate| candidate.id == *id);
+                        for blocker_id in &wait.on {
+                            let Some(blocker) = find(blocker_id) else { continue };
                             // A dependency on a live row the orchestrator owns is
                             // already named by the sharper blocked-on-yours claim.
-                            && (blocker.owner.as_ref() != Some(orchestrator)
-                                || blocker.status.is_terminal())
+                            if blocker.owner.as_ref() == Some(orchestrator)
+                                && !blocker.status.is_terminal()
+                            {
+                                continue;
+                            }
                             // A chain that ends on the user is not the
                             // orchestrator's to end; the user wait at its end is
                             // named on its own account.
-                            && !crate::tasks::chain_waits_on_user(task, |id| {
-                                tasks.iter().find(|candidate| candidate.id == *id)
-                            })
-                        {
+                            if crate::tasks::chain_waits_on_user(blocker, find) {
+                                continue;
+                            }
                             claims.waiting_on_dependency.push(DependencyWait {
                                 waiting: task.subject.clone(),
                                 blocker: blocker.subject.clone(),
@@ -582,22 +646,23 @@ impl Workspace {
             }
             if task.status == TaskStatus::Waiting
                 && let Some(wait) = task.waiting_on.as_ref()
+                && wait.kind == Some(WaitingKind::Dependency)
                 && !wait.parked
-                && let Some(blocker_id) = wait.on.first()
-                && let Some(blocker) = tasks.iter().find(|blocker| blocker.id == *blocker_id)
-                && blocker.owner.as_ref() == Some(orchestrator)
-                && !blocker.status.is_terminal()
-                // A chain that ends on the user is not the orchestrator's to end:
-                // the blocker is a question, or waits on one, and the
-                // answer is the person's to give.
-                && !crate::tasks::chain_waits_on_user(blocker, |id| {
-                    tasks.iter().find(|candidate| candidate.id == *id)
-                })
             {
-                claims.blocked_on_orchestrator.push(BlockedOnOrchestrator::Row {
-                    waiting: task.subject.clone(),
-                    blocker: blocker.subject.clone(),
-                });
+                let find = |id: &TaskId| tasks.iter().find(|candidate| candidate.id == *id);
+                for blocker_id in &wait.on {
+                    let Some(blocker) = find(blocker_id) else { continue };
+                    if blocker.owner.as_ref() != Some(orchestrator)
+                        || blocker.status.is_terminal()
+                        || crate::tasks::chain_waits_on_user(blocker, find)
+                    {
+                        continue;
+                    }
+                    claims.blocked_on_orchestrator.push(BlockedOnOrchestrator::Row {
+                        waiting: task.subject.clone(),
+                        blocker: blocker.subject.clone(),
+                    });
+                }
             }
         }
         claims.stopped_threads = self.unaccounted(orchestrator.project());
@@ -4190,5 +4255,131 @@ mod tests {
             .and_then(|wait| wait.due)
             .expect("a deadline");
         assert!(due.at > epoch(1_060), "and re-armed ahead of now");
+    }
+
+    /// A row waiting on a set of rows, `on`.
+    fn waiting_on_rows(
+        ws: &Workspace,
+        id: &str,
+        owner: Option<SessionSlot>,
+        on: &[&str],
+        parked: bool,
+    ) {
+        let mut row = task(id, TaskStatus::Waiting, owner);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: on.iter().map(|id| TaskId::from(*id)).collect(),
+            verification: false,
+            parked,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+    }
+
+    /// A dependency wait over a set drives each chaseable blocker: one pair
+    /// per thread-owned blocker, one pair per live orchestrator-owned row,
+    /// while a blocker whose chain ends on the user is named on the user's
+    /// own account instead.
+    #[test]
+    fn a_multi_blocker_wait_drives_each_chaseable_blocker() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        for (id, label) in [("b-1", "w-1"), ("b-2", "w-2")] {
+            live_thread(&ws, label);
+            let slot = SessionSlot::thread("TestOrg", PROJECT, label);
+            let _slot_rx = ws.install_testing_stub(&slot);
+            ws.seed_test_task(task(id, TaskStatus::InProgress, Some(slot)));
+        }
+        ws.seed_test_task(task("o-1", TaskStatus::InProgress, Some(orchestrator())));
+        ws.seed_test_task(task("o-2", TaskStatus::InProgress, Some(orchestrator())));
+        waiting_on_user(&ws, "u-1", false, None);
+        waiting_on_rows(&ws, "t-w", None, &["b-1", "b-2", "o-1", "o-2", "u-1"], false);
+
+        let claims = ws.claims_on(&orchestrator(), epoch(1_000));
+        let dependency_blockers: Vec<&str> =
+            claims.waiting_on_dependency.iter().map(|wait| wait.blocker.as_str()).collect();
+        assert_eq!(
+            dependency_blockers,
+            vec!["subject b-1", "subject b-2"],
+            "one dependency claim per chaseable non-orchestrator blocker",
+        );
+        let orchestrator_blockers: Vec<&str> = claims
+            .blocked_on_orchestrator
+            .iter()
+            .filter_map(|blocked| match blocked {
+                BlockedOnOrchestrator::Row { blocker, .. } => Some(blocker.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            orchestrator_blockers,
+            vec!["subject o-1", "subject o-2"],
+            "one blocked-on-yours claim per live orchestrator-owned blocker",
+        );
+        assert!(
+            !claims.blocked_on_orchestrator.iter().any(|blocked| matches!(
+                blocked,
+                BlockedOnOrchestrator::Row { blocker, .. } if blocker.contains("u-1")
+            )),
+            "the user-chained blocker is never the orchestrator's to end",
+        );
+
+        let deliver = Recording::default();
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(
+            text.contains(
+                "1 row waiting on another row (\"subject t-w\" on \"subject b-1\", \
+                 \"subject b-2\")"
+            ),
+            "both chaseable thread blockers are named on the one waiting row: {text}",
+        );
+        assert!(
+            text.contains(
+                "1 row(s) waiting on yours (\"subject t-w\" on \"subject o-1\", \
+                 \"subject o-2\")"
+            ),
+            "both orchestrator-owned blockers are grouped on the one waiting row: {text}",
+        );
+        assert!(
+            !text.contains("\"subject t-w\" on \"subject u-1\""),
+            "the user-chained blocker is not named as a dependency or orchestrator row: {text}",
+        );
+    }
+
+    /// A multi-blocker dependency row is named once with every blocker in
+    /// its phrase, and the count is rows rather than pairs.
+    #[test]
+    fn a_multi_blocker_dependency_nudge_names_every_blocker_and_counts_one_row() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _thread_rx = ws.install_testing_stub(&thread);
+        for id in ["b-1", "b-2", "b-3"] {
+            ws.seed_test_task(task(id, TaskStatus::Completed, None));
+        }
+        waiting_on_rows(&ws, "t-w", Some(thread), &["b-1", "b-2", "b-3"], false);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(
+            text.contains(
+                "1 row waiting on another row (\"subject t-w\" on \"subject b-1\", \
+                 \"subject b-2\", \"subject b-3\" (held by w-1))"
+            ),
+            "every blocker is named and the row is counted once: {text}",
+        );
+        assert!(!text.contains("3 rows waiting on another row"), "{text}");
     }
 }
