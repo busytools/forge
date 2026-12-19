@@ -757,10 +757,11 @@ describe("one project's board", () => {
 
   /**
    * **The ask words fall through in order**: a blank request question to the
-   * wait's detail, a blank wait detail to the row's detail, and nothing at
-   * all to the state's sentence.
+   * wait's detail, a blank wait detail to the row's detail, then the trimmed
+   * subject for a wait on the user, and nothing at all to the state's
+   * sentence.
    */
-  it('falls through request question, wait detail, task detail, then the state sentence', () => {
+  it('falls through request question, wait detail, task detail, subject, then the state sentence', () => {
     const wait = (detail: string | null) => ({
       kind: 'user' as const,
       detail,
@@ -780,7 +781,14 @@ describe("one project's board", () => {
       waiting_on: wait('   '),
     });
     expect(waitAsk(blankWaitDetail)).toBe('row detail');
-    const blankAll = task('q3', 'subject', 'waiting', {
+    const subjectOnly = task('q3', '  the parser  ', 'waiting', {
+      detail: '   ',
+      waiting_on: wait('   '),
+    });
+    expect(waitAsk(subjectOnly), 'a subject-only user wait falls to the subject').toBe(
+      'the parser',
+    );
+    const blankAll = task('q4', '   ', 'waiting', {
       detail: '   ',
       waiting_on: wait(null),
     });
@@ -794,7 +802,7 @@ describe("one project's board", () => {
    * `attention_words` example rows verbatim, so the ask mark and the board
    * strip cannot drift.
    */
-  it("the look sentence follows the server's example table", () => {
+  it("the ask words follow the server's example table", () => {
     const look = (
       id: string,
       subject: string,
@@ -901,6 +909,11 @@ describe("one project's board", () => {
         'blank-subject',
         ask('blank-subject', '', null, null, null),
         'A decision is waiting on you.',
+      ],
+      [
+        'subject-only',
+        ask('subject-only', 'the parser', null, null, null),
+        'the parser',
       ],
     ];
     for (const [name, row, expected] of cases) {

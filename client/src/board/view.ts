@@ -481,10 +481,11 @@ export function lookAsk(task: Task): string {
 /**
  * The ask a waiting row states, in its own words: an orchestrator wait's
  * question, a look's approve sentence, a user ask's request question, else
- * the wait's own detail, else the row's. Only a wait on the user speaks its
- * request question: an answered ask whose row now waits on something else
- * still carries the old request on the record. Empty when none, so the caller
- * can fall back to the state's sentence.
+ * the wait's own detail, else the row's detail, else the trimmed subject for
+ * a wait on the user. Only a wait on the user speaks its request question:
+ * an answered ask whose row now waits on something else still carries the
+ * old request on the record. Empty when none, so the caller can fall back to
+ * the state's sentence.
  */
 export function waitAskWords(task: Task): string {
   const wait = task.waiting_on;
@@ -498,7 +499,13 @@ export function waitAskWords(task: Task): string {
   }
   const waitDetail = wait.detail?.trim() ?? '';
   if (waitDetail !== '') return waitDetail;
-  return task.detail?.trim() ?? '';
+  const rowDetail = task.detail?.trim() ?? '';
+  if (rowDetail !== '') return rowDetail;
+  if (waitOnUser(task)) {
+    const subject = task.subject.trim();
+    if (subject !== '') return subject;
+  }
+  return '';
 }
 
 /** The ask as a card or a row page leads with it, sentence included. */
