@@ -155,6 +155,11 @@ struct CacheState {
     item_epochs: HashMap<String, u64>,
     search_epoch: u64,
     folder_epoch: u64,
+    /// Writes whose request flight is in progress, per scope; a read prepared
+    /// during the flight cannot seed or validate until the write settles.
+    in_flight_items: HashMap<String, u64>,
+    in_flight_search: u64,
+    in_flight_folder: u64,
 }
 
 impl CacheState {
@@ -168,6 +173,24 @@ impl CacheState {
         }
     }
 
+    /// Whether a write for `scope` is in flight: seeds and validations for
+    /// that scope are refused until it settles. Item and folder writes also
+    /// invalidate every search, so the search scope is unsettled while any of
+    /// those is in flight.
+    fn scope_in_flight(&self, scope: &CacheScope) -> bool {
+        match scope {
+            CacheScope::Item(item_id) => {
+                self.in_flight_items.get(item_id).copied().unwrap_or(0) > 0
+            }
+            CacheScope::Search => {
+                self.in_flight_search > 0
+                    || self.in_flight_folder > 0
+                    || self.in_flight_items.values().any(|count| *count > 0)
+            }
+            CacheScope::Folder => self.in_flight_folder > 0,
+        }
+    }
+
     fn bump_scope(&mut self, scope: &CacheScope) {
         match scope {
             CacheScope::Item(item_id) => {
@@ -177,6 +200,27 @@ impl CacheState {
             CacheScope::Search => self.search_epoch = self.search_epoch.wrapping_add(1),
             CacheScope::Folder => self.folder_epoch = self.folder_epoch.wrapping_add(1),
         }
+    }
+
+    /// Drop the item's entries across every seat and kind, and every search,
+    /// bumping both scopes' invalidation epochs.
+    fn clear_item_and_searches_locked(state: &mut Self, item_id: &str) {
+        state.entries.retain(|key, _| key.item_id() != Some(item_id) && !key.is_search());
+        state.bump_scope(&CacheScope::Item(item_id.to_owned()));
+        state.bump_scope(&CacheScope::Search);
+    }
+
+    /// Drop every search entry and bump the search scope's epoch.
+    fn clear_searches_locked(state: &mut Self) {
+        state.entries.retain(|key, _| !key.is_search());
+        state.bump_scope(&CacheScope::Search);
+    }
+
+    /// Drop searches and folder lists, bumping both scopes' epochs.
+    fn clear_folders_locked(state: &mut Self) {
+        state.entries.retain(|key, _| !key.is_search() && !key.is_folder_list());
+        state.bump_scope(&CacheScope::Search);
+        state.bump_scope(&CacheScope::Folder);
     }
 }
 
@@ -267,7 +311,9 @@ impl ApprovalCache {
     ) -> bool {
         let state = self.inner.lock();
         keys.iter().all(|key| {
-            state.scope_epoch(&key.scope()) == scope_epoch
+            let scope = key.scope();
+            !state.scope_in_flight(&scope)
+                && state.scope_epoch(&scope) == scope_epoch
                 && state
                     .entries
                     .get(key)
@@ -288,7 +334,8 @@ impl ApprovalCache {
     ) -> bool {
         let mut state = self.inner.lock();
         let Some(first) = keys.first() else { return true };
-        if state.scope_epoch(&first.scope()) != scope_epoch {
+        let first_scope = first.scope();
+        if state.scope_in_flight(&first_scope) || state.scope_epoch(&first_scope) != scope_epoch {
             return false;
         }
         keys.iter().all(|key| Self::lookup_locked(&mut state, key, generation, fact))
@@ -309,10 +356,12 @@ impl ApprovalCache {
         scope_epoch: u64,
     ) {
         let mut state = self.inner.lock();
+        let scope = key.scope();
         let current_epoch = state.seat_epochs.get(key.seat()).copied().unwrap_or(0);
         if current_epoch == seat_epoch
             && state.clear_epoch == clear_epoch
-            && state.scope_epoch(&key.scope()) == scope_epoch
+            && state.scope_epoch(&scope) == scope_epoch
+            && !state.scope_in_flight(&scope)
         {
             state.entries.insert(key, Entry { fact, generation });
         }
@@ -350,29 +399,83 @@ impl ApprovalCache {
         *epoch = epoch.wrapping_add(1);
     }
 
+    /// Mark an item write in flight and clear its scope, so reads prepared
+    /// during the request cannot seed or validate.
+    pub(crate) fn begin_item_write(&self, item_id: &str) {
+        let mut state = self.inner.lock();
+        let count = state.in_flight_items.entry(item_id.to_owned()).or_insert(0);
+        *count = count.saturating_add(1);
+        CacheState::clear_item_and_searches_locked(&mut state, item_id);
+    }
+
+    /// The item write settled: drop the in-flight marker and clear the scope
+    /// again, advancing both epochs past anything a read captured in flight.
+    pub(crate) fn end_item_write(&self, item_id: &str) {
+        let mut state = self.inner.lock();
+        let zero = match state.in_flight_items.get_mut(item_id) {
+            Some(count) => {
+                *count = count.saturating_sub(1);
+                *count == 0
+            }
+            None => false,
+        };
+        if zero {
+            state.in_flight_items.remove(item_id);
+        }
+        CacheState::clear_item_and_searches_locked(&mut state, item_id);
+    }
+
+    /// Mark a create write in flight and clear every search.
+    pub(crate) fn begin_create_write(&self) {
+        let mut state = self.inner.lock();
+        state.in_flight_search = state.in_flight_search.saturating_add(1);
+        CacheState::clear_searches_locked(&mut state);
+    }
+
+    /// The create write settled: drop the in-flight marker and clear every
+    /// search again.
+    pub(crate) fn end_create_write(&self) {
+        let mut state = self.inner.lock();
+        state.in_flight_search = state.in_flight_search.saturating_sub(1);
+        CacheState::clear_searches_locked(&mut state);
+    }
+
+    /// Mark a folder write in flight and clear searches and folder lists.
+    pub(crate) fn begin_folder_write(&self) {
+        let mut state = self.inner.lock();
+        state.in_flight_folder = state.in_flight_folder.saturating_add(1);
+        CacheState::clear_folders_locked(&mut state);
+    }
+
+    /// The folder write settled: drop the in-flight marker and clear searches
+    /// and folder lists again.
+    pub(crate) fn end_folder_write(&self) {
+        let mut state = self.inner.lock();
+        state.in_flight_folder = state.in_flight_folder.saturating_sub(1);
+        CacheState::clear_folders_locked(&mut state);
+    }
+
     /// Clearing for an item write: that item's entries across every seat and
     /// every search, under one lock; the item's and the search scope's
     /// invalidation epochs advance.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn clear_item_and_searches(&self, item_id: &str) {
         let mut state = self.inner.lock();
-        state.entries.retain(|key, _| key.item_id() != Some(item_id) && !key.is_search());
-        state.bump_scope(&CacheScope::Item(item_id.to_owned()));
-        state.bump_scope(&CacheScope::Search);
+        CacheState::clear_item_and_searches_locked(&mut state, item_id);
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn clear_searches(&self) {
         let mut state = self.inner.lock();
-        state.entries.retain(|key, _| !key.is_search());
-        state.bump_scope(&CacheScope::Search);
+        CacheState::clear_searches_locked(&mut state);
     }
 
     /// Clearing for a folder write: searches and folder lists, under one
     /// lock; the search and folder scope invalidation epochs advance.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn clear_folders(&self) {
         let mut state = self.inner.lock();
-        state.entries.retain(|key, _| !key.is_search() && !key.is_folder_list());
-        state.bump_scope(&CacheScope::Search);
-        state.bump_scope(&CacheScope::Folder);
+        CacheState::clear_folders_locked(&mut state);
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -1347,5 +1450,287 @@ mod tests {
         let current = cache.scope_epoch(&item_scope);
         assert!(cache.contains_all(keys, &fact, generation, current));
         assert!(cache.all_valid_in_scope(keys, &fact, generation, current));
+    }
+
+    #[test]
+    fn an_in_flight_write_fences_seeds_and_validations_until_it_settles() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let generation = 6;
+        let seat_epoch = cache.seat_epoch(&first);
+        let clear_epoch = cache.clear_epoch();
+
+        // An item write fences its item until the flight settles.
+        let item_scope = CacheScope::Item("item-1".to_owned());
+        let item = metadata_key(&first, "item-1");
+        let item_fact_value = item_fact("rev-1");
+        let pre_write_epoch = cache.scope_epoch(&item_scope);
+        cache.remember(item.clone(), item_fact_value.clone(), generation);
+        assert!(cache.contains_key_for_test(&item), "the pre-write seed lands");
+
+        cache.begin_item_write("item-1");
+        let in_flight_epoch = cache.scope_epoch(&item_scope);
+        assert_eq!(in_flight_epoch, pre_write_epoch + 1, "begin advances the item scope");
+        assert!(!cache.contains_key_for_test(&item), "begin clears the item's entries");
+        cache.remember_for_seat(
+            item.clone(),
+            item_fact_value.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            in_flight_epoch,
+        );
+        assert!(!cache.contains_key_for_test(&item), "a seed at the in-flight epoch is rejected");
+        // Even with a matching entry present, the read validators refuse while
+        // the write is in flight; plain lookup is not the fence.
+        cache
+            .inner
+            .lock()
+            .entries
+            .insert(item.clone(), Entry { fact: item_fact_value.clone(), generation });
+        assert!(
+            cache.lookup(&item, generation, &item_fact_value),
+            "lookup itself still sees the entry",
+        );
+        let keys = std::slice::from_ref(&item);
+        assert!(
+            !cache.contains_all(keys, &item_fact_value, generation, in_flight_epoch),
+            "contains_all refuses while the item write is in flight",
+        );
+        assert!(
+            !cache.all_valid_in_scope(keys, &item_fact_value, generation, in_flight_epoch),
+            "all_valid_in_scope refuses while the item write is in flight",
+        );
+
+        cache.end_item_write("item-1");
+        let settled_epoch = cache.scope_epoch(&item_scope);
+        assert_eq!(settled_epoch, in_flight_epoch + 1, "settling advances the item scope once more");
+        assert!(!cache.contains_key_for_test(&item), "settling clears the scope again");
+        cache.remember_for_seat(
+            item.clone(),
+            item_fact_value.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            in_flight_epoch,
+        );
+        assert!(
+            !cache.contains_key_for_test(&item),
+            "a seed captured at the in-flight epoch is rejected after the write settles",
+        );
+        cache.remember_for_seat(
+            item.clone(),
+            item_fact_value.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            settled_epoch,
+        );
+        assert!(cache.contains_key_for_test(&item), "a seed at the settled epoch lands");
+        assert!(cache.contains_all(keys, &item_fact_value, generation, settled_epoch));
+        assert!(cache.all_valid_in_scope(keys, &item_fact_value, generation, settled_epoch));
+
+        // A create write fences every search scope.
+        let search = search_key(&first, "bank");
+        let search_fact = ValidationFact::SyncFingerprint(11);
+        let pre_create_epoch = cache.scope_epoch(&CacheScope::Search);
+        cache.remember(search.clone(), search_fact.clone(), generation);
+        cache.begin_create_write();
+        let in_flight_search = cache.scope_epoch(&CacheScope::Search);
+        assert_eq!(in_flight_search, pre_create_epoch + 1, "begin advances the search scope");
+        assert!(!cache.contains_key_for_test(&search), "begin clears searches");
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            in_flight_search,
+        );
+        assert!(
+            !cache.contains_key_for_test(&search),
+            "a search seed at the in-flight epoch is rejected",
+        );
+        cache
+            .inner
+            .lock()
+            .entries
+            .insert(search.clone(), Entry { fact: search_fact.clone(), generation });
+        let search_keys = std::slice::from_ref(&search);
+        assert!(
+            !cache.contains_all(search_keys, &search_fact, generation, in_flight_search),
+            "contains_all refuses a search while a create is in flight",
+        );
+        assert!(
+            !cache.all_valid_in_scope(search_keys, &search_fact, generation, in_flight_search),
+            "all_valid_in_scope refuses a search while a create is in flight",
+        );
+        cache.end_create_write();
+        let settled_search = cache.scope_epoch(&CacheScope::Search);
+        assert_eq!(
+            settled_search,
+            in_flight_search + 1,
+            "settling advances the search scope once more",
+        );
+        assert!(!cache.contains_key_for_test(&search), "settling clears searches again");
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            in_flight_search,
+        );
+        assert!(
+            !cache.contains_key_for_test(&search),
+            "a search seed captured at the in-flight epoch is rejected after settle",
+        );
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            settled_search,
+        );
+        assert!(cache.contains_key_for_test(&search), "a search seed at the settled epoch lands");
+        assert!(cache.contains_all(search_keys, &search_fact, generation, settled_search));
+        assert!(cache.all_valid_in_scope(search_keys, &search_fact, generation, settled_search));
+
+        // A folder write fences folder lists and advances both the search and
+        // folder scopes.
+        let folder = folder_key(&first);
+        let folder_fact = ValidationFact::FolderFingerprint(7);
+        let pre_folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+        let pre_folder_search_epoch = cache.scope_epoch(&CacheScope::Search);
+        cache.remember(folder.clone(), folder_fact.clone(), generation);
+        cache.begin_folder_write();
+        let in_flight_folder = cache.scope_epoch(&CacheScope::Folder);
+        let in_flight_folder_search = cache.scope_epoch(&CacheScope::Search);
+        assert_eq!(in_flight_folder, pre_folder_epoch + 1, "begin advances the folder scope");
+        assert_eq!(
+            in_flight_folder_search,
+            pre_folder_search_epoch + 1,
+            "begin advances the search scope",
+        );
+        assert!(!cache.contains_key_for_test(&folder), "begin clears folder lists");
+        assert!(!cache.contains_key_for_test(&search), "begin clears searches");
+        cache.remember_for_seat(
+            folder.clone(),
+            folder_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            in_flight_folder,
+        );
+        assert!(
+            !cache.contains_key_for_test(&folder),
+            "a folder seed at the in-flight epoch is rejected",
+        );
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            in_flight_folder_search,
+        );
+        assert!(
+            !cache.contains_key_for_test(&search),
+            "a search seed at the folder-write in-flight epoch is rejected",
+        );
+        cache
+            .inner
+            .lock()
+            .entries
+            .insert(folder.clone(), Entry { fact: folder_fact.clone(), generation });
+        cache
+            .inner
+            .lock()
+            .entries
+            .insert(search.clone(), Entry { fact: search_fact.clone(), generation });
+        let folder_keys = std::slice::from_ref(&folder);
+        assert!(
+            !cache.contains_all(folder_keys, &folder_fact, generation, in_flight_folder),
+            "contains_all refuses a folder list while a folder write is in flight",
+        );
+        assert!(
+            !cache.all_valid_in_scope(folder_keys, &folder_fact, generation, in_flight_folder),
+            "all_valid_in_scope refuses a folder list while a folder write is in flight",
+        );
+        assert!(
+            !cache.contains_all(search_keys, &search_fact, generation, in_flight_folder_search),
+            "contains_all refuses a search while a folder write is in flight",
+        );
+        assert!(
+            !cache.all_valid_in_scope(search_keys, &search_fact, generation, in_flight_folder_search),
+            "all_valid_in_scope refuses a search while a folder write is in flight",
+        );
+        cache.end_folder_write();
+        let settled_folder = cache.scope_epoch(&CacheScope::Folder);
+        let settled_folder_search = cache.scope_epoch(&CacheScope::Search);
+        assert_eq!(
+            settled_folder,
+            in_flight_folder + 1,
+            "settling advances the folder scope once more",
+        );
+        assert_eq!(
+            settled_folder_search,
+            in_flight_folder_search + 1,
+            "settling advances the search scope once more",
+        );
+        assert!(!cache.contains_key_for_test(&folder), "settling clears folder lists again");
+        assert!(!cache.contains_key_for_test(&search), "settling clears searches again");
+        cache.remember_for_seat(
+            folder.clone(),
+            folder_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            in_flight_folder,
+        );
+        assert!(
+            !cache.contains_key_for_test(&folder),
+            "a folder seed captured at the in-flight epoch is rejected after settle",
+        );
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            in_flight_folder_search,
+        );
+        assert!(
+            !cache.contains_key_for_test(&search),
+            "a search seed captured at the folder-write in-flight epoch is rejected after settle",
+        );
+        cache.remember_for_seat(
+            folder.clone(),
+            folder_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            settled_folder,
+        );
+        assert!(cache.contains_key_for_test(&folder), "a folder seed at the settled epoch lands");
+        assert!(cache.contains_all(folder_keys, &folder_fact, generation, settled_folder));
+        assert!(cache.all_valid_in_scope(folder_keys, &folder_fact, generation, settled_folder));
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            settled_folder_search,
+        );
+        assert!(cache.contains_key_for_test(&search), "a search seed at the settled epoch lands");
+        assert!(cache.contains_all(search_keys, &search_fact, generation, settled_folder_search));
+        assert!(cache.all_valid_in_scope(
+            search_keys,
+            &search_fact,
+            generation,
+            settled_folder_search,
+        ));
     }
 }

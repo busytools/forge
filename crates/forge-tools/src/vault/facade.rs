@@ -48,6 +48,44 @@ use crate::vault::reveal::Prepared;
 use crate::vault::session::VaultSession;
 use crate::vault::session::reason_class;
 
+/// Which scope a write's request flight fences until its guard drops.
+enum WriteScope {
+    Item(String),
+    Create,
+    Folder,
+}
+
+/// An in-flight write's cache fence, held for the whole request flight. Its
+/// begin clears the write's scopes and marks them in flight, so a read that
+/// prepares during the request cannot seed or validate; its drop clears and
+/// advances the epochs again when the arm ends, whether it finishes, fails,
+/// returns early or its future is dropped.
+struct WriteFence {
+    session: Arc<VaultSession>,
+    scope: WriteScope,
+}
+
+impl WriteFence {
+    fn begin(session: &Arc<VaultSession>, scope: WriteScope) -> Self {
+        match &scope {
+            WriteScope::Item(item_id) => session.approvals().begin_item_write(item_id),
+            WriteScope::Create => session.approvals().begin_create_write(),
+            WriteScope::Folder => session.approvals().begin_folder_write(),
+        }
+        Self { session: Arc::clone(session), scope }
+    }
+}
+
+impl Drop for WriteFence {
+    fn drop(&mut self) {
+        match &self.scope {
+            WriteScope::Item(item_id) => self.session.approvals().end_item_write(item_id),
+            WriteScope::Create => self.session.approvals().end_create_write(),
+            WriteScope::Folder => self.session.approvals().end_folder_write(),
+        }
+    }
+}
+
 /// The server's attachment ceiling, mirrored so forge refuses before a read
 /// or write buffers more than the vault accepts.
 const MAX_ATTACHMENT_BYTES: u64 = 525 * 1024 * 1024;
@@ -3582,7 +3620,7 @@ impl ProdVaultFacade {
                     Ok(body) => body,
                     Err(error) => return approved.write_failed(error),
                 };
-                approved.session.invalidate_create_write();
+                let _write_fence = WriteFence::begin(&approved.session, WriteScope::Create);
                 let created = match approved.session.create_cipher(&body).await {
                     Ok(created) => created,
                     Err(error) => return approved.write_failed(VaultToolError::Vault(error)),
@@ -3650,7 +3688,7 @@ impl ProdVaultFacade {
                         None => decrypt_name(&keys, &fresh)?,
                     };
                     let body = apply_patch(&keys, &user_id, fresh, &patch)?;
-                    session.invalidate_item_write(&id);
+                    let _write_fence = WriteFence::begin(&session, WriteScope::Item(id.clone()));
                     session.update_cipher(&id, &body).await?;
                     Ok(json!({ "id": id, "name": name, "updated": true }))
                 }
@@ -3670,7 +3708,7 @@ impl ProdVaultFacade {
                 }
                 let session = Arc::clone(&approved.session);
                 let result = async move {
-                    session.invalidate_item_write(&id);
+                    let _write_fence = WriteFence::begin(&session, WriteScope::Item(id.clone()));
                     session.trash_cipher(&id).await?;
                     let name = name.or(draft.item_name).unwrap_or_else(|| id.clone());
                     Ok(json!({ "id": id, "name": name, "trashed": true }))
@@ -3689,7 +3727,7 @@ impl ProdVaultFacade {
                 }
                 let session = Arc::clone(&approved.session);
                 let result = async move {
-                    session.invalidate_item_write(&id);
+                    let _write_fence = WriteFence::begin(&session, WriteScope::Item(id.clone()));
                     session.restore_cipher(&id).await?;
                     let name = name.or(draft.item_name).unwrap_or_else(|| id.clone());
                     Ok(json!({ "id": id, "name": name, "restored": true }))
@@ -3957,7 +3995,8 @@ impl ProdVaultFacade {
                     "fileSize": blob.len() as u64,
                     "adminRequest": false,
                 });
-                approved.session.invalidate_item_write(&item_id);
+                let _write_fence =
+                    WriteFence::begin(&approved.session, WriteScope::Item(item_id.clone()));
                 let slot = match approved.session.create_attachment_slot(&item_id, &slot_body).await
                 {
                     Ok(slot) => slot,
@@ -4078,7 +4117,7 @@ impl ProdVaultFacade {
                     Ok(encrypted) => encrypted,
                     Err(error) => return approved.write_done(Err(VaultToolError::Crypto(error))),
                 };
-                approved.session.invalidate_folder_write();
+                let _write_fence = WriteFence::begin(&approved.session, WriteScope::Folder);
                 let created = match approved.session.create_folder(&encrypted).await {
                     Ok(created) => created,
                     Err(error) => return approved.write_failed(VaultToolError::Vault(error)),
@@ -4096,7 +4135,7 @@ impl ProdVaultFacade {
                 self.ensure_keys_current(&approved, Some(&id)).await.map_err(did_not_run)?;
                 let result = async {
                     let encrypted = approved.keys.encrypt_user_str(&name)?;
-                    approved.session.invalidate_folder_write();
+                    let _write_fence = WriteFence::begin(&approved.session, WriteScope::Folder);
                     approved.session.update_folder(&id, &encrypted).await?;
                     Ok(json!({ "id": id, "name": name }))
                 }
@@ -4105,7 +4144,7 @@ impl ProdVaultFacade {
             }
             PreparedState::FolderDelete { id, result_name } => {
                 let result = async {
-                    approved.session.invalidate_folder_write();
+                    let _write_fence = WriteFence::begin(&approved.session, WriteScope::Folder);
                     approved.session.delete_folder(&id).await?;
                     // The refilled draft names the folder the unlock made
                     // readable; the pre-gate snapshot is the fallback.
@@ -23219,6 +23258,65 @@ mod tests {
         (address, recorded)
     }
 
+    /// A server that handles connections concurrently and holds one write:
+    /// `GET /api/ciphers/item-1` returns `cipher`, `GET /api/sync` returns
+    /// `sync`, and `PUT /api/ciphers/item-1` signals `put_seen`, waits for
+    /// `put_release`, then answers `{}`. Every request path is recorded.
+    async fn serve_concurrent_update(
+        cipher: String,
+        sync: String,
+        put_seen: tokio::sync::oneshot::Sender<()>,
+        put_release: tokio::sync::oneshot::Receiver<()>,
+    ) -> (std::net::SocketAddr, Arc<parking_lot::Mutex<Vec<String>>>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let recorded = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let paths = Arc::clone(&recorded);
+        let cipher = Arc::new(cipher);
+        let sync = Arc::new(sync);
+        let put_seen = Arc::new(parking_lot::Mutex::new(Some(put_seen)));
+        let put_release = Arc::new(tokio::sync::Mutex::new(Some(put_release)));
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let cipher = Arc::clone(&cipher);
+                let sync = Arc::clone(&sync);
+                let paths = Arc::clone(&paths);
+                let put_seen = Arc::clone(&put_seen);
+                let put_release = Arc::clone(&put_release);
+                tokio::spawn(async move {
+                    let request = read_test_request(&mut socket).await;
+                    let mut parts = request.split_whitespace();
+                    let method = parts.next().unwrap_or_default();
+                    let path = parts.next().unwrap_or_default();
+                    paths.lock().push(path.to_owned());
+                    let body = match (method, path) {
+                        ("GET", "/api/ciphers/item-1") => cipher.as_ref().clone(),
+                        ("GET", "/api/sync") => sync.as_ref().clone(),
+                        ("PUT", "/api/ciphers/item-1") => {
+                            if let Some(seen) = put_seen.lock().take() {
+                                let _ = seen.send(());
+                            }
+                            let release = put_release.lock().await.take();
+                            if let Some(release) = release {
+                                let _ = release.await;
+                            }
+                            "{}".to_owned()
+                        }
+                        _ => "{}".to_owned(),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (address, recorded)
+    }
+
     /// Serve recorded steps in order, then one `/dl` download whose response
     /// head and first `half` bytes go out before `seen` fires, with the rest
     /// held until `release` arrives. Lets a test lock the session mid-body,
@@ -26069,6 +26167,72 @@ mod tests {
                 "the refusal cleared a folder list",
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_read_during_an_in_flight_write_cannot_seed_or_run_cached() {
+        use crate::vault::crypto::sha256_hex;
+
+        let keys = fixture_unlocked();
+        let rev1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish");
+        let sync = sync_json(Some("unlocked-key"), Vec::new(), vec![rev1.clone()]);
+        let (put_seen_tx, put_seen_rx) = tokio::sync::oneshot::channel();
+        let (put_release_tx, put_release_rx) = tokio::sync::oneshot::channel();
+        let (address, paths) =
+            serve_concurrent_update(rev1.to_string(), sync, put_seen_tx, put_release_rx).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let patch = PatchInput { username: Some("u".to_owned()), ..Default::default() };
+        let update = tokio::spawn(async move {
+            f.update(&c, "item-1", &patch, &WriteFiles::default()).await
+        });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::Update);
+        approve(&workspace, &caller, draft.id);
+        put_seen_rx.await.expect("the write PUT reached the server");
+
+        // While the write is in flight, a full reveal card runs against
+        // rev-1; its seed must be refused while the write is unsettled.
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let first = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned()]).await
+        });
+        let first_draft = parked_draft(&mut rx).await;
+        assert_eq!(first_draft.tool, VaultTool::Get);
+        approve(&workspace, &caller, first_draft.id);
+        first.await.expect("the first read finishes").expect("the approved read runs");
+
+        // The next read prepared in the same in-flight window must park a
+        // fresh card rather than run cached on the first read's seed.
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let mut second =
+            tokio::spawn(async move { f.get(&c, "item-1", &["password".to_owned()]).await });
+        let second_draft = tokio::select! {
+            draft = parked_draft(&mut rx) => draft,
+            result = &mut second => {
+                panic!(
+                    "the read during the in-flight write completed without a card (ran cached \
+                     on the first read's seed): {result:?}"
+                );
+            }
+        };
+        assert_eq!(second_draft.tool, VaultTool::Get);
+        decline(&workspace, &caller, second_draft.id);
+        let refused = second.await.expect("the second read finishes");
+        assert!(
+            matches!(refused, Err(VaultToolError::Rejected)),
+            "the declined card refuses the read: {refused:?}",
+        );
+
+        put_release_tx.send(()).expect("the held PUT is released");
+        let updated = update.await.expect("the update finishes").expect("the update succeeds");
+        assert_eq!(updated["id"], "item-1");
+        assert!(paths.lock().iter().any(|path| path == "/api/sync"), "{:?}", paths.lock());
     }
 
     #[tokio::test]

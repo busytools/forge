@@ -176,16 +176,19 @@ impl VaultSession {
 
     /// Clear what an item write can invalidate: that item's entries across
     /// every seat and every search.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn invalidate_item_write(&self, item_id: &str) {
         self.approval_cache.clear_item_and_searches(item_id);
     }
 
     /// Clear what a create can invalidate: every search.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn invalidate_create_write(&self) {
         self.approval_cache.clear_searches();
     }
 
     /// Clear what a folder write can invalidate: searches and folder lists.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn invalidate_folder_write(&self) {
         self.approval_cache.clear_folders();
     }
