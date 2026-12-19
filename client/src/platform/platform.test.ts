@@ -79,6 +79,13 @@ const PLATFORM_MEMBERS = [
 
 const OTHER = { org: 'Busytools', project: 'forge', label: 'thread' };
 
+/** A fresh `tauriPlatform` bound to a new module instance, so a test that
+ *  exercises the module-level cache does not share it with another. */
+async function freshTauriPlatform(): Promise<Platform> {
+  vi.resetModules();
+  return (await import('./tauri')).tauriPlatform;
+}
+
 beforeEach(() => {
   tauri.invoke.mockReset();
   tauri.invoke.mockImplementation(() => Promise.resolve(null));
@@ -180,10 +187,32 @@ describe('the Tauri platform', () => {
     expect(tauri.emit).toHaveBeenCalledWith('client://browser-keyboard', { active: false });
   });
 
-  it('asks the shell whether its key monitor installed the browser chords', async () => {
+  it('asks the shell whether its key monitor installed the browser chords, once', async () => {
+    const shell = await freshTauriPlatform();
     tauri.invoke.mockResolvedValueOnce(true);
-    await expect(tauriPlatform.shellBrowserChords()).resolves.toBe(true);
+    await expect(shell.shellBrowserChords()).resolves.toBe(true);
+    await expect(shell.shellBrowserChords(), 'the module caches the shell answer').resolves.toBe(
+      true,
+    );
+    expect(tauri.invoke, 'the shell is asked once, not on every read').toHaveBeenCalledTimes(1);
     expect(tauri.invoke).toHaveBeenCalledWith('client_browser_chords');
+  });
+
+  it('resolves false and warns when the shell command rejects', async () => {
+    const shell = await freshTauriPlatform();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      tauri.invoke.mockRejectedValueOnce(new Error('no key monitor'));
+      await expect(shell.shellBrowserChords()).resolves.toBe(false);
+      await expect(shell.shellBrowserChords(), 'the refusal is cached too').resolves.toBe(false);
+      expect(tauri.invoke, 'a failed read is not retried').toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        'whether the shell claims the browser chords could not be read',
+        expect.any(Error),
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('resolves the keyboard tell once the shell accepted it', async () => {
