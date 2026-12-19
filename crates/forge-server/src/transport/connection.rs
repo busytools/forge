@@ -2577,13 +2577,32 @@ fn spawn_read_within(
     }))
 }
 
+/// One pushed whole record finished off the loop: both the record read and
+/// the snapshot frame's serialise and gzip ran in the push's own task.
+struct EncodedPush {
+    /// The snapshot `ServerMessage::Snapshot` the task built; its record data,
+    /// subject and stream version are read back off it on the loop.
+    shared: Arc<ServerMessage>,
+    /// The wire `Message` already serialised and compressed off the loop.
+    frame: Message,
+    /// The encode's own cost, reported by `snapshot_push`.
+    prep_ms: f64,
+}
+
+/// How a push task failed: a refusal the client draws, or a fatal fault that
+/// finish_push returns as the connection loop's error.
+enum PushFailure {
+    Refused(ReadFailure),
+    Fatal(anyhow::Error),
+}
+
 /// One pushed whole record finished off the loop.
 struct PushAnswer {
     generation: u64,
     seat: SessionSlot,
     cause: SnapshotPush,
     peer: std::net::SocketAddr,
-    outcome: Result<(serde_json::Value, OpenTimings), ReadFailure>,
+    outcome: Result<EncodedPush, PushFailure>,
 }
 
 /// Answers the loop if the push task ends without doing so, mirroring
@@ -2595,12 +2614,11 @@ struct PushAnswerGuard {
     seat: SessionSlot,
     cause: SnapshotPush,
     peer: std::net::SocketAddr,
-    bound: Duration,
     answered: bool,
 }
 
 impl PushAnswerGuard {
-    fn answer(&mut self, outcome: Result<(serde_json::Value, OpenTimings), ReadFailure>) {
+    fn answer(&mut self, outcome: Result<EncodedPush, PushFailure>) {
         self.answered = true;
         let _ = self.reply.send(Answer::Push(Box::new(PushAnswer {
             generation: self.generation,
@@ -2619,37 +2637,38 @@ impl Drop for PushAnswerGuard {
         if self.answered || !std::thread::panicking() {
             return;
         }
-        self.answer(Err(ReadFailure::Other(anyhow::anyhow!("the read ended without an answer"))));
+        self.answer(Err(PushFailure::Refused(ReadFailure::Other(anyhow::anyhow!(
+            "the read ended without an answer"
+        )))));
     }
 }
 
-/// Spawn one pushed record's encode off the loop, with its answer guard
-/// armed INSIDE the task so a panic still answers the loop.
+/// One push task's work: its record read, its frame encode, and everything
+/// the task needs to build both off the loop.
+struct PushEncodeJob {
+    state: Arc<TransportState>,
+    subject: Subject,
+    slot: SessionSlot,
+    deadline: tokio::time::Instant,
+    cut: u64,
+    version: StreamVersion,
+    deflate: bool,
+    cause: SnapshotPush,
+    peer: std::net::SocketAddr,
+    bound: Duration,
+}
+
+/// Spawn one pushed record's off-loop encode, with its answer guard armed
+/// INSIDE the task so a panic still answers the loop. **The task owns both
+/// encode stages - the record read and the snapshot frame's serialise and
+/// gzip - and answers only once the frame is built, so the connection loop
+/// never awaits a blocking encode.**
 fn spawn_push(
     mut answer: PushAnswerGuard,
-    encode: impl std::future::Future<Output = Result<(serde_json::Value, OpenTimings), ReadFailure>>
-    + Send
-    + 'static,
+    encode: impl std::future::Future<Output = Result<EncodedPush, PushFailure>> + Send + 'static,
 ) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(async move {
-        let seat = answer.seat.display();
-        let bound = answer.bound;
-        let outcome = if let Ok(outcome) = tokio::time::timeout(bound, encode).await {
-            outcome
-        } else {
-            tracing::warn!(
-                target: "forge_server::transport",
-                event_name = "record_read_unfinished",
-                subject = %seat,
-                family = "snapshot_push",
-                bound_seconds = bound.as_secs(),
-                "a pushed snapshot's read did not finish inside its bound, so the push is \
-                 answered as a refusal",
-            );
-            Err(ReadFailure::Other(anyhow::anyhow!(
-                "the record read did not finish inside its bound"
-            )))
-        };
+        let outcome = encode.await;
         answer.answer(outcome);
     }))
 }
@@ -2815,6 +2834,7 @@ fn start_push(
     reads: &mut Reads,
     settles: &Settles,
     subject: &Subject,
+    deflate: bool,
 ) {
     let Subject::Session(slot) = subject else { return };
     if watching.reading.contains(subject) {
@@ -2846,21 +2866,34 @@ fn start_push(
     // replay after the snapshot is applied live; reading the counter off-loop
     // could mint a frame below `header.seq` that the client then drops.
     let cut = state.surface.seat_next_seq(slot);
+    // **The stream version is allocated on the loop as well**: the off-loop
+    // encode carries it into the frame, and a whole read that seeds the
+    // subject while the frame encodes moves `next_seed_version`, which
+    // `finish_push` detects and restarts the push at the next version.
+    let version = watching.next_seed_version(subject);
     watching.begin_encode(subject, generation);
-    let encode_state = Arc::clone(state);
-    let encode_subject = subject.clone();
-    let encode_slot = slot.clone();
+    let peer = reads.who.peer;
     let task = spawn_push(
         PushAnswerGuard {
             reply: reads.reply.clone(),
             generation,
             seat: slot.clone(),
             cause,
-            peer: reads.who.peer,
-            bound,
+            peer,
             answered: false,
         },
-        push_record(encode_state, encode_subject, encode_slot, deadline, cut),
+        push_encode(PushEncodeJob {
+            state: Arc::clone(state),
+            subject: subject.clone(),
+            slot: slot.clone(),
+            deadline,
+            cut,
+            version,
+            deflate,
+            cause,
+            peer,
+            bound,
+        }),
     );
     if let Some(push) = watching.pushes.get_mut(slot) {
         push.inflight = Some(generation);
@@ -3008,12 +3041,12 @@ where
             false,
         )
         .await?;
-        start_push(watching, state, reads, settles, &subject);
+        start_push(watching, state, reads, settles, &subject, socket.deflate);
         return Ok(());
     }
     let added = request_push(watching, slot, Some(occupant.clone()));
     if added || !watching.reading.contains(&subject) {
-        start_push(watching, state, reads, settles, &subject);
+        start_push(watching, state, reads, settles, &subject, socket.deflate);
     }
     Ok(())
 }
@@ -3954,13 +3987,14 @@ where
             // arrives.
             outcome = settle_outcomes.recv() => {
                 let Some(outcome) = outcome else { continue };
+                let seat = outcome.seat.clone();
                 if let Some(capture) = watching
                     .captures
-                    .get_mut(&Subject::Session(outcome.seat.clone()))
+                    .get_mut(&Subject::Session(seat.clone()))
                 {
                     tracing::debug!(
                         event_name = "settled_turns_deferred",
-                        slot = %outcome.seat.display(),
+                        slot = %seat.display(),
                         seq = outcome.seq,
                         "a settled-turn delta finished while a session read was in flight; it \
                          waits for the snapshot",
@@ -3978,6 +4012,17 @@ where
                         outcome,
                     )
                     .await?;
+                    // **A push deferred behind this delta can start now.** The
+                    // delta held the seat until it crossed; `start_push` is
+                    // idempotent and restarts only a push the settle blocked.
+                    start_push(
+                        watching,
+                        state,
+                        reads,
+                        &settles,
+                        &Subject::Session(seat),
+                        socket.deflate,
+                    );
                 }
             }
             // **A finished cycle's answer waits below the update lane, then
@@ -4620,55 +4665,112 @@ fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
     );
 }
 
-/// A test can park the pushed snapshot's blocking encode so the join's bound
-/// is driven without a stalled blocking pool. Test-only.
+/// A test can park the pushed snapshot's blocking encode (and optionally make
+/// it panic on release) so a test can drive the loop and the uncompressed
+/// frame fallback without a stalled blocking pool. **One-shot**: the first
+/// encode that reaches it takes the armed hold, so a restarted encode passes
+/// straight through. `entered` signals once when the blocking closure parks;
+/// the closure's completion is signalled after the frame is built through
+/// [`PUSH_ENCODE_DONE`]. Test-only.
 #[cfg(any(test, feature = "testing"))]
-static PUSH_ENCODE_HOLD: std::sync::Mutex<
-    Option<(tokio::sync::mpsc::UnboundedSender<()>, std::sync::mpsc::Receiver<()>)>,
-> = std::sync::Mutex::new(None);
+struct PushEncodeHold {
+    entered: tokio::sync::mpsc::UnboundedSender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+    panic: bool,
+}
 
-/// Park in the pushed snapshot's blocking encode while a test holds it.
+/// The armed hold, if any. Test-only.
 #[cfg(any(test, feature = "testing"))]
-fn hold_push_encode_if_armed() {
-    let hold = PUSH_ENCODE_HOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-    if let Some((entered, release)) = hold {
-        let _ = entered.send(());
-        let _ = release.recv();
+static PUSH_ENCODE_HOLD: std::sync::Mutex<Option<PushEncodeHold>> = std::sync::Mutex::new(None);
+
+/// The completion signal for the armed push encode's blocking closure, if
+/// any. Test-only.
+#[cfg(any(test, feature = "testing"))]
+static PUSH_ENCODE_DONE: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>> =
+    std::sync::Mutex::new(None);
+
+/// Signals the armed push encode's completion when the blocking closure
+/// ends: after the frame is built, and through a panic unwind. Test-only.
+#[cfg(any(test, feature = "testing"))]
+struct PushEncodeDone(Option<tokio::sync::mpsc::UnboundedSender<()>>);
+
+#[cfg(any(test, feature = "testing"))]
+impl Drop for PushEncodeDone {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            let _ = done.send(());
+        }
     }
 }
 
-/// Write one pushed whole record: the same promotion a subscribe answer
-/// makes (seed the base, advance the stream version), through a frame that
-/// carries `push` and no `ask`, with the push's own log records. Answers
-/// whether the snapshot frame was written: a push abandoned at its deadline
-/// or a failed or cancelled encode writes no frame and commits no base.
+/// Take the armed completion signal into a drop guard that fires when the
+/// blocking closure ends. Test-only.
+#[cfg(any(test, feature = "testing"))]
+fn push_encode_done_guard() -> PushEncodeDone {
+    PushEncodeDone(
+        PUSH_ENCODE_DONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+    )
+}
+
+/// Park in the pushed snapshot's blocking encode while a test holds it,
+/// unwinding on release when the test armed the panic action. One-shot: the
+/// hold is taken here, so a later encode does not park. `entered` signals once
+/// as the closure parks; the guard from [`push_encode_done_guard`] signals
+/// completion after the frame is built.
+#[cfg(any(test, feature = "testing"))]
+fn hold_push_encode_if_armed() {
+    let hold = PUSH_ENCODE_HOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some(hold) = hold {
+        let _ = hold.entered.send(());
+        let _ = hold.release.recv();
+        if hold.panic {
+            std::panic::resume_unwind(Box::new("test-injected push encode panic"));
+        }
+    }
+}
+
+/// Encode one pushed seat record and its whole snapshot frame off the
+/// connection loop, bounded by the push's single deadline.
 ///
-/// **The snapshot's serialise and gzip run on the blocking pool**, never on
-/// the connection's runtime worker; pending pushes such as a sessionless
-/// watch's record were the last whole-record encode still inline. The frame
-/// still crosses before the replayed capture because the encoding finishes
-/// before this returns to its caller. **The join is bounded by the push's own
-/// deadline**: a blocking encode that outlives it is abandoned for a visible
-/// `snapshot_push` refusal rather than parking the connection's loop.
-async fn write_push<S>(
-    socket: &mut ClientSocket<S>,
-    watching: &mut Watching,
-    seat: &SessionSlot,
-    data: serde_json::Value,
-    cause: SnapshotPush,
-    peer: std::net::SocketAddr,
-    deadline: tokio::time::Instant,
-) -> anyhow::Result<bool>
-where
-    S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
-{
-    let subject = Subject::Session(seat.clone());
-    let version = watching.next_seed_version(&subject);
+/// **Both encode stages run in the push's own task.** The record is read
+/// through [`push_record`] (its bound logs `record_read_unfinished`); then the
+/// frame's serialise and gzip run on the blocking pool (its bound logs
+/// `snapshot_push_encode_unfinished`). A panic in the blocking encode falls
+/// back to an uncompressed frame built here, never on the loop. The finished
+/// frame travels back through the answer lane, so the connection loop only
+/// enqueues it in `finish_push`.
+async fn push_encode(job: PushEncodeJob) -> Result<EncodedPush, PushFailure> {
+    let PushEncodeJob { state, subject, slot, deadline, cut, version, deflate, cause, peer, bound } =
+        job;
+    let record = match tokio::time::timeout_at(
+        deadline,
+        push_record(state, subject.clone(), slot.clone(), deadline, cut),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(_elapsed) => {
+            tracing::warn!(
+                target: "forge_server::transport",
+                event_name = "record_read_unfinished",
+                subject = %slot.display(),
+                family = "snapshot_push",
+                bound_seconds = bound.as_secs(),
+                "a pushed snapshot's read did not finish inside its bound, so the push is \
+                 answered as a refusal",
+            );
+            return Err(PushFailure::Refused(ReadFailure::Other(anyhow::anyhow!(
+                "the record read did not finish inside its bound"
+            ))));
+        }
+    };
+    let (data, _timings) = record.map_err(PushFailure::Refused)?;
     let shared =
         Arc::new(ServerMessage::Snapshot { subject, version, data, ask: None, push: Some(cause) });
     let body = Arc::clone(&shared);
-    let deflate = socket.deflate;
     let join = tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "testing"))]
+        let _done = push_encode_done_guard();
         #[cfg(any(test, feature = "testing"))]
         hold_push_encode_if_armed();
         let at = Instant::now();
@@ -4676,33 +4778,13 @@ where
         let frame = frame_for_flag(deflate, &text);
         Ok::<_, serde_json::Error>((frame, at.elapsed().as_secs_f64() * 1000.0))
     });
-    let joined = match tokio::time::timeout_at(deadline, join).await {
-        Ok(joined) => joined,
-        Err(_elapsed) => {
-            tracing::warn!(
-                target: "forge_server::transport",
-                event_name = "snapshot_push_encode_unfinished",
-                slot = %seat.display(),
-                peer = %peer,
-                push = push_label(cause),
-                "a pushed snapshot's encode did not finish inside its bound, so the join is \
-                 abandoned and the push is answered as a refusal",
-            );
-            send_push_error(
-                socket,
-                seat,
-                "the pushed snapshot did not finish encoding inside its bound",
-            )?;
-            return Ok(false);
-        }
-    };
-    let (frame, prep_ms) = match joined {
-        Ok(Ok((frame, prep_ms))) => (frame, prep_ms),
-        Ok(Err(error)) => return Err(error.into()),
-        Err(error) if error.is_panic() => {
+    let (frame, prep_ms) = match tokio::time::timeout_at(deadline, join).await {
+        Ok(Ok(Ok((frame, prep_ms)))) => (frame, prep_ms),
+        Ok(Ok(Err(error))) => return Err(PushFailure::Fatal(error.into())),
+        Ok(Err(error)) if error.is_panic() => {
             tracing::error!(
                 event_name = "snapshot_push_encode_panicked",
-                slot = %seat.display(),
+                slot = %slot.display(),
                 peer = %peer,
                 push = push_label(cause),
                 error = %error,
@@ -4710,36 +4792,40 @@ where
                  follows",
             );
             let at = Instant::now();
-            let text = serde_json::to_string(&*shared)?;
+            let text = serde_json::to_string(&*shared)
+                .map_err(|error| PushFailure::Fatal(error.into()))?;
             (frame_for_flag(false, &text), at.elapsed().as_secs_f64() * 1000.0)
         }
-        Err(error) => {
+        Ok(Err(error)) => {
             tracing::debug!(
                 event_name = "snapshot_push_encode_cancelled",
-                slot = %seat.display(),
+                slot = %slot.display(),
                 peer = %peer,
                 push = push_label(cause),
                 error = %error,
                 "a pushed snapshot's encode was cancelled, as at runtime shutdown; no frame \
                  follows",
             );
-            return Err(anyhow::anyhow!("the pushed snapshot's encode was cancelled: {error}"));
+            return Err(PushFailure::Fatal(anyhow::anyhow!(
+                "the pushed snapshot's encode was cancelled: {error}"
+            )));
+        }
+        Err(_elapsed) => {
+            tracing::warn!(
+                target: "forge_server::transport",
+                event_name = "snapshot_push_encode_unfinished",
+                slot = %slot.display(),
+                peer = %peer,
+                push = push_label(cause),
+                "a pushed snapshot's encode did not finish inside its bound, so the join is \
+                 abandoned and the push is answered as a refusal",
+            );
+            return Err(PushFailure::Refused(ReadFailure::Other(anyhow::anyhow!(
+                "the pushed snapshot did not finish encoding inside its bound"
+            ))));
         }
     };
-    let bytes = frame_bytes(&frame);
-    let waited = socket.writer.outstanding() > 0;
-    let at = Instant::now();
-    socket.write(frame);
-    // **The base is committed only once the frame crossed**: a push that
-    // timed out, failed to encode or was cancelled leaves no base for a
-    // record the client never received.
-    if let ServerMessage::Snapshot { subject, data, .. } = &*shared {
-        watching.commit_seed(subject, data, version);
-    }
-    let write_ms = at.elapsed().as_secs_f64() * 1000.0;
-    let write = FrameWrite { bytes, prep_ms, write_ms, waited };
-    log_push(seat, peer, &write, cause);
-    Ok(true)
+    Ok(EncodedPush { shared, frame, prep_ms })
 }
 
 /// A pushed record that could not finish: a visible error naming the seat,
@@ -4869,7 +4955,7 @@ where
         )?;
         // **A duplicate subscription may still watch the seat**: a push
         // queued while this wait held the encode starts now.
-        start_push(watching, state, reads, settles, &subject);
+        start_push(watching, state, reads, settles, &subject, socket.deflate);
         return Ok(());
     }
     let generation = reads.next_read();
@@ -5066,7 +5152,7 @@ where
                 true,
             )
             .await?;
-            start_push(watching, state, reads, settles, &done.subject);
+            start_push(watching, state, reads, settles, &done.subject, socket.deflate);
             Ok(())
         }
         Err(refusal) => {
@@ -5274,12 +5360,15 @@ where
             }
         }
     }
-    start_push(watching, state, reads, settles, subject);
+    start_push(watching, state, reads, settles, subject, socket.deflate);
     Ok(())
 }
 
 /// Answer one pushed record that finished off the loop: write it, replay what
-/// it held, or drop it when the seat's session went away first.
+/// it held, or drop it when the seat's session went away first. **The whole
+/// encode - the record read and the frame's serialise and gzip - already ran
+/// in the push task**, so this holds no blocking wait: it enqueues the frame,
+/// commits the base at the carried version and replays the capture.
 async fn finish_push<S>(
     socket: &mut ClientSocket<S>,
     state: &Arc<TransportState>,
@@ -5297,14 +5386,21 @@ where
     if push.inflight != Some(done.generation) {
         return Ok(());
     }
-    let push_deadline = push.deadline;
     let fault_on_sessionless = push.fault_on_sessionless;
     let subject = Subject::Session(done.seat.clone());
-    // The encode is over however it ended.
+    // **The encode is over however it ended.** Its whole lifetime - the
+    // record read and the frame encode - stayed inside `reading` and the
+    // capture, so no patch could overtake the push.
     let capture = watching.end_encode(&subject, done.generation).unwrap_or_default();
     match done.outcome {
-        Ok((data, _timings)) => {
-            let encoded = data
+        Ok(encoded) => {
+            let EncodedPush { shared, frame, prep_ms } = encoded;
+            let ServerMessage::Snapshot { subject: encoded_subject, version, data, .. } = &*shared
+            else {
+                anyhow::bail!("the pushed snapshot encode did not produce a snapshot frame");
+            };
+            let version = *version;
+            let occupant = data
                 .pointer("/header/session_id")
                 .and_then(serde_json::Value::as_str)
                 .map(forge_primitives::SessionId::from);
@@ -5312,11 +5408,14 @@ where
                 .pushes
                 .get(&done.seat)
                 .and_then(|push| push.occupant.as_ref())
-                .zip(encoded.as_ref())
+                .zip(occupant.as_ref())
                 .is_some_and(|(want, got)| want != got);
-            if superseded {
-                // A newer seal named another occupant while this record
-                // encoded: discard the stale record and encode the latest once.
+            // **A whole read that answered while the frame encoded seeded the
+            // subject first.** The carried version is now taken, so the frame
+            // is stale: discard it and encode the record again at the next
+            // version rather than write or commit a duplicate number.
+            let moved = watching.next_seed_version(encoded_subject) != version;
+            if superseded || moved {
                 if let Some(push) = watching.pushes.get_mut(&done.seat) {
                     push.inflight = None;
                     push.task = None;
@@ -5334,22 +5433,23 @@ where
                     true,
                 )
                 .await?;
-                start_push(watching, state, reads, settles, &subject);
+                start_push(watching, state, reads, settles, &subject, socket.deflate);
                 return Ok(());
             }
             // The push answers what was owed: the entry goes once it crosses.
             watching.pushes.remove(&done.seat);
-            let written = write_push(
-                socket,
-                watching,
-                &done.seat,
-                data,
-                done.cause,
-                done.peer,
-                push_deadline,
-            )
-            .await?;
-            if written && done.cause == SnapshotPush::Session {
+            let bytes = frame_bytes(&frame);
+            let waited = socket.writer.outstanding() > 0;
+            let at = Instant::now();
+            socket.write(frame);
+            // **The base is committed only once the frame crossed**: a push
+            // that timed out, failed to encode or was cancelled leaves no base
+            // for a record the client never received.
+            watching.commit_seed(encoded_subject, data, version);
+            let write_ms = at.elapsed().as_secs_f64() * 1000.0;
+            let write = FrameWrite { bytes, prep_ms, write_ms, waited };
+            log_push(&done.seat, done.peer, &write, done.cause);
+            if done.cause == SnapshotPush::Session {
                 // The sessionless subscriptions this connection refused are
                 // live now: the push carried their record. Cleared only once
                 // the frame crossed; an abandoned encode keeps the watch
@@ -5374,7 +5474,7 @@ where
             .await?;
             Ok(())
         }
-        Err(refusal @ ReadFailure::Sessionless(_)) => {
+        Err(PushFailure::Refused(refusal @ ReadFailure::Sessionless(_))) => {
             // **The session went away before the record encoded.** A push
             // awaited by an answered subscription or a read in flight answers
             // a visible `snapshot_push` fault so the page clears its wait and
@@ -5400,7 +5500,7 @@ where
             .await?;
             Ok(())
         }
-        Err(refusal) => {
+        Err(PushFailure::Refused(refusal)) => {
             // **A push that could not finish is drawn with no ask**; the
             // subscription keeps watching for the next state change.
             watching.pushes.remove(&done.seat);
@@ -5420,6 +5520,7 @@ where
             .await?;
             Ok(())
         }
+        Err(PushFailure::Fatal(error)) => Err(error),
     }
 }
 
@@ -6890,7 +6991,7 @@ where
                         }
                     }
                 }
-                start_push(watching, state, reads, settles, &what);
+                start_push(watching, state, reads, settles, &what, socket.deflate);
                 return Ok(());
             }
             if reads.one.as_ref().is_some_and(|read| read.subject == what) {
@@ -6969,7 +7070,7 @@ where
                         }
                     }
                 }
-                start_push(watching, state, reads, settles, &what);
+                start_push(watching, state, reads, settles, &what, socket.deflate);
                 return Ok(());
             }
             if release_admitted(watching, holds, &what) {
@@ -17686,31 +17787,204 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// Arm the one-shot push encode hold. The returned sender releases it; the
+    /// receiver carries the blocking closure's entry signal as it parks and,
+    /// once the closure ends after building its frame, its completion signal.
+    fn arm_push_encode_hold(
+        panic: bool,
+    ) -> (std::sync::mpsc::Sender<()>, tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let (entered_tx, entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *PUSH_ENCODE_DONE.lock().expect("the push encode done lock") = Some(entered_tx.clone());
+        *PUSH_ENCODE_HOLD.lock().expect("the push encode hold lock") =
+            Some(PushEncodeHold { entered: entered_tx, release: release_rx, panic });
+        (release_tx, entered_rx)
+    }
+
+    /// Wait until the armed push encode's next signal - its park entry, or its
+    /// completion after the frame is built - arrives, or fail the test.
+    async fn await_entered(entered: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let entered_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if entered.try_recv().is_ok() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < entered_deadline,
+                "the armed push encode signalled",
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Apply a CLI `compacting` status frame to the seat's live view so a
+    /// following patch whose base lacks the move is observable.
+    fn apply_compacting(state: &TransportState, seat: &SessionSlot) {
+        let compacting: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "session_id": "s1",
+            "subtype": "status",
+            "status": "compacting",
+        }))
+        .expect("a status frame");
+        Live::lock(&state.live).apply(&SessionUpdate::ChatAppended {
+            key: seat.clone(),
+            msg: compacting,
+            source: None,
+        });
+    }
+
+    /// The latest patch frame for `seat` in the frame log, if any.
+    fn seat_patch(
+        written: &Arc<Mutex<Vec<ServerMessage>>>,
+        seat: &SessionSlot,
+    ) -> Option<serde_json::Value> {
+        written.lock().expect("the frame log").iter().rev().find_map(|frame| match frame {
+            ServerMessage::Patch { subject: Subject::Session(slot), data, .. } if slot == seat => {
+                Some(data.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// **A fresh seal after a refused push pushes immediately at the next
+    /// version**, carrying the new occupant and its expected cause while the
+    /// refusal stays the only `snapshot_push` error: the refused entry is gone
+    /// and left no base behind.
+    async fn fresh_seal_after_refusal(
+        fleet: &crate::testing::Fleet,
+        written: &Arc<Mutex<Vec<ServerMessage>>>,
+        seat: &SessionSlot,
+        occupant: &str,
+        expected_version: StreamVersion,
+        expected_cause: SnapshotPush,
+    ) {
+        let pushes_before = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        push: Some(_),
+                        ..
+                    } if slot == seat
+                )
+            })
+            .count();
+        fleet
+            .workspace()
+            .set_session_id_in_domain(seat, Some(forge_primitives::SessionId::from(occupant)));
+        fleet.emit(a_session_replaced(seat, occupant));
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| {
+                        matches!(
+                            frame,
+                            ServerMessage::Snapshot {
+                                subject: Subject::Session(slot),
+                                push: Some(_),
+                                ..
+                            } if slot == seat
+                        )
+                    })
+                    .count()
+                    > pushes_before
+            },
+            "a fresh seal after the refusal pushes at the next version",
+        )
+        .await;
+        let frames = written.lock().expect("the frame log");
+        let (cause, version, data) = frames
+            .iter()
+            .rev()
+            .find_map(|frame| match frame {
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(cause),
+                    version,
+                    data,
+                    ..
+                } if slot == seat => Some((*cause, *version, data)),
+                _ => None,
+            })
+            .expect("the fresh seal pushed");
+        assert_eq!(
+            cause, expected_cause,
+            "the fresh push reports its expected cause: got {cause:?}, want {expected_cause:?}",
+        );
+        assert_eq!(
+            version, expected_version,
+            "the fresh push follows the surviving base at the next version",
+        );
+        assert_eq!(
+            data.pointer("/header/session_id").and_then(serde_json::Value::as_str),
+            Some(occupant),
+            "the fresh push carries the new occupant",
+        );
+        let errors = frames
+            .iter()
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    ServerMessage::Error { what, seat: Some(seen), .. }
+                        if what == "snapshot_push" && seen == seat
+                )
+            })
+            .count();
+        assert_eq!(errors, 1, "the refusal stays the only snapshot_push error");
+    }
+
     /// **A push whose blocking encode outlives the push's bound answers a
     /// visible refusal rather than parking the connection loop.** The loop
-    /// still answers a ping while the encode sits unfinished.
+    /// answers a ping sent while the encode sits parked, before the refusal.
     #[tokio::test(start_paused = true)]
     async fn a_parked_push_encode_is_bounded_and_refused_visibly() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj", "proj2"])])
+            .expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
         let seat = orchestrator();
+        let other = SessionSlot::orchestrator("TestOrg", "proj2");
         fleet.workspace().register_domain_session(seat.clone(), None);
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        state
+            .conversations
+            .insert(&other, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed(&to_server, &seat);
-        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(other.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the other subscribe encodes")
+                .into(),
+            ))
+            .expect("the other subscribe goes");
+        until(
+            || seat_snapshot_in(&written, &seat) && seat_snapshot_in(&written, &other),
+            "both subscribe answers crossed",
+        )
+        .await;
 
         let (captured, _guard) = catch_records();
         let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
         fleet
             .workspace()
             .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
-        // Park the push encode before the request's deadline arms, so the loop
-        // stays free for one ping whose pong stamps progress after the push's
-        // bound was taken.
+        // Hold the push's record read so its blocking encode can be parked
+        // deterministically once the read is released.
         let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_reads(Arc::clone(&read_hold));
         fleet.emit(a_session_replaced(&seat, occupant));
@@ -17718,6 +17992,18 @@ mod tests {
             .await
             .expect("the push encode reached its read hold");
         advance_and_settle(Duration::from_secs(1)).await;
+        // The undelivered push's record carries a moved composer slice, so a
+        // base left behind is observable in the patch that follows.
+        apply_compacting(&state, &seat);
+        // Park the push in its blocking encode.
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(false);
+        read_hold.release.add_permits(1);
+        await_entered(&mut entered_rx).await;
+        // The ping is sent and answered while the encode is still parked. Its pong
+        // is the last completed write before the 239.5 s advance, so the wedge
+        // watchdog (`Progress` / `WEDGE_DEAD`, 240 s since the last completed
+        // write) stays inside its bound, as it did when the ping sat before the
+        // hold.
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
@@ -17731,40 +18017,36 @@ mod tests {
                     .iter()
                     .any(|frame| matches!(frame, ServerMessage::Pong))
             },
-            "the progress ping was answered",
+            "the loop answered the ping while the push encode sat parked",
         )
         .await;
-        // The undelivered push's record carries a moved composer slice, so a
-        // base left behind is observable in the patch that follows.
-        let compacting: forge_primitives::Message = serde_json::from_value(serde_json::json!({
-            "type": "system",
-            "session_id": "s1",
-            "subtype": "status",
-            "status": "compacting",
-        }))
-        .expect("a status frame");
-        Live::lock(&state.live).apply(&SessionUpdate::ChatAppended {
-            key: seat.clone(),
-            msg: compacting,
-            source: None,
-        });
-        // Park the push in its blocking encode.
-        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        *PUSH_ENCODE_HOLD.lock().expect("the push encode hold lock") =
-            Some((entered_tx, release_rx));
-        read_hold.release.add_permits(1);
-        let entered_deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if entered_rx.try_recv().is_ok() {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < entered_deadline,
-                "the push encode reached its blocking hold",
-            );
-            tokio::task::yield_now().await;
-        }
+        // A frame emitted while the encode is parked is captured and must replay
+        // after the refusal, in order. A frame on the other seat fences the
+        // connection's update lane so the captured frame is known to be held
+        // before the deadline releases the refused encode.
+        fleet.emit(a_chat_update(&seat, a_said_row("after-timeout-encode", "fence")));
+        fleet.emit(a_chat_update(&other, a_said_row("other-fence", "fence")));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "other-fence"))
+                ))
+            },
+            "the update lane drained past the captured frame",
+        )
+        .await;
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Update { update, .. }
+                    if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                        if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "after-timeout-encode"))
+            )),
+            "the frame emitted while the encode was parked is held in its capture",
+        );
         // Past the push's deadline the join is abandoned for a visible error;
         // the watchdog is still short of its bound after the ping's stamp.
         advance_and_settle(READ_BOUND.saturating_sub(Duration::from_millis(500))).await;
@@ -17773,14 +18055,51 @@ mod tests {
                 written.lock().expect("the frame log").iter().any(|frame| {
                     matches!(
                         frame,
-                        ServerMessage::Error { what, seat: Some(seen), .. }
-                            if what == "snapshot_push" && seen == &seat
+                        ServerMessage::Error { what, why, seat: Some(seen), ask: None, .. }
+                            if what == "snapshot_push"
+                                && seen == &seat
+                                && why == "the pushed snapshot did not finish encoding inside its bound"
                     )
                 })
             },
             "the unfinished push encode answered a snapshot_push error",
         )
         .await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "after-timeout-encode"))
+                ))
+            },
+            "the captured frame replayed after the refusal",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let error_at = frames
+                .iter()
+                .position(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, seat: Some(seen), .. }
+                            if what == "snapshot_push" && seen == &seat
+                    )
+                })
+                .expect("the refusal crossed");
+            let captured_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "after-timeout-encode"))
+                ))
+                .expect("the captured frame replayed");
+            assert!(error_at < captured_at, "the refusal crosses before the replayed capture");
+        }
         // The loop is still alive: a fresh ping is answered while the encode
         // sits unfinished.
         let pongs_before = written
@@ -17807,6 +18126,167 @@ mod tests {
             "the connection loop still answers while the encode is unfinished",
         )
         .await;
+        // Release the abandoned blocking encode and fence with a ping: once
+        // its pong crossed, any late completion had its chance to land.
+        let _ = release_tx.send(());
+        let pongs_before_release = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| matches!(frame, ServerMessage::Pong))
+            .count();
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the release fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| matches!(frame, ServerMessage::Pong))
+                    .count()
+                    > pongs_before_release
+            },
+            "the release fence ping was answered",
+        )
+        .await;
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    data,
+                    ..
+                } if slot == &seat
+                    && data.pointer("/header/session_id").and_then(serde_json::Value::as_str)
+                        == Some(occupant)
+            )),
+            "the abandoned push wrote no snapshot for the refused occupant",
+        );
+        let line = record(&captured, "snapshot_push_encode_unfinished");
+        assert_eq!(line["level"], "WARN", "an unfinished encode is a forge warning: {line}");
+        assert_eq!(line["slot"], seat.display(), "the record names the seat: {line}");
+        assert_eq!(line["peer"], attached_from().to_string(), "the record names the peer: {line}");
+        assert_eq!(line["push"], "replacement", "the record names the push kind: {line}");
+        assert_eq!(
+            records(&captured, "snapshot_push_encode_unfinished").len(),
+            1,
+            "one unfinished-encode record",
+        );
+        let patches_before = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    ServerMessage::Patch { subject: Subject::Session(slot), .. }
+                        if slot == &seat
+                )
+            })
+            .count();
+        // **The abandoned push leaves no stream base**: the next seat patch
+        // diffs against the subscribe answer's base, not the undelivered
+        // record.
+        fleet.emit(SessionUpdate::MachineTurn {
+            key: seat.clone(),
+            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+        });
+        advance_until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| {
+                        matches!(
+                            frame,
+                            ServerMessage::Patch { subject: Subject::Session(slot), .. }
+                                if slot == &seat
+                        )
+                    })
+                    .count()
+                    > patches_before
+            },
+            "the seat patch after the timed-out push",
+        )
+        .await;
+        let patch = seat_patch(&written, &seat).expect("the seat patch crossed");
+        assert_eq!(
+            patch["composer"]["machine"], "compacting",
+            "the patch diffs against the previous base: {patch}",
+        );
+        // **The refused push entry is gone**: a new occupant's seal pushes
+        // immediately at the next version above the subscribe answer's base.
+        let next_occupant = "7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d";
+        fresh_seal_after_refusal(
+            &fleet,
+            &written,
+            &seat,
+            next_occupant,
+            StreamVersion(3),
+            SnapshotPush::Replacement,
+        )
+        .await;
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A ping sent while the pushed snapshot's blocking encode is held is
+    /// answered while the encode is still parked.** The loop must keep
+    /// reading the socket, answering commands and running the keepalive
+    /// until the encode finishes off the loop.
+    #[tokio::test(start_paused = true)]
+    async fn a_ping_during_a_parked_push_encode_is_answered() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        // Park the push in its blocking encode.
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(false);
+        read_hold.release.add_permits(1);
+        await_entered(&mut entered_rx).await;
+        // Ping while the blocking encode sits unfinished. The loop must read
+        // the ping and write its pong before the encode can finish.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the ping goes");
+        advance_and_settle(Duration::from_secs(1)).await;
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the loop answered a ping while the push encode sat parked",
+        )
+        .await;
         assert!(
             !written.lock().expect("the frame log").iter().any(|frame| matches!(
                 frame,
@@ -17816,39 +18296,962 @@ mod tests {
                     ..
                 } if slot == &seat
             )),
-            "the unfinished push wrote no snapshot",
+            "the push frame is still parked, not written",
         );
-        let line = record(&captured, "snapshot_push_encode_unfinished");
-        assert_eq!(line["level"], "WARN", "an unfinished encode is a forge warning: {line}");
-        assert_eq!(line["slot"], seat.display(), "the record names the seat: {line}");
-        assert_eq!(line["peer"], attached_from().to_string(), "the record names the peer: {line}");
-        assert_eq!(line["push"], "replacement", "the record names the push kind: {line}");
-        // **The abandoned push leaves no stream base**: the next seat patch
-        // diffs against the subscribe answer's base, not the undelivered
-        // record.
+        // Release the parked blocking thread and let the push finish.
+        let _ = release_tx.send(());
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the released push wrote its snapshot",
+        )
+        .await;
+        // A fence ping after the snapshot: the loop has answered, so any
+        // duplicate push would already have been written.
+        let pongs = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| matches!(frame, ServerMessage::Pong))
+            .count();
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| matches!(frame, ServerMessage::Pong))
+                    .count()
+                    > pongs
+            },
+            "the fence ping was answered",
+        )
+        .await;
+        let pushes = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        push: Some(SnapshotPush::Replacement),
+                        ..
+                    } if slot == &seat
+                )
+            })
+            .count();
+        assert_eq!(pushes, 1, "the push landed exactly once");
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A seal arriving while the push frame's blocking encode is parked is
+    /// handled on the free loop**: the parked task is aborted, the seal crosses
+    /// ahead of the push, exactly one replacement push carries the latest
+    /// occupant, and releasing the old hold writes nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_seal_during_a_parked_frame_encode_restarts_for_the_latest_occupant() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        let first = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        let latest = "7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(first)));
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.emit(a_session_replaced(&seat, first));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(false);
+        read_hold.release.add_permits(1);
+        await_entered(&mut entered_rx).await;
+        // A second occupant's seal lands while the frame encode is parked.
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(latest)));
+        fleet.emit(a_session_replaced(&seat, latest));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::SessionReplaced { key, session_id, .. }
+                            if key == &seat
+                                && session_id == &forge_primitives::SessionId::from(latest))
+                ))
+            },
+            "the second seal crossed while the old frame encode was still parked",
+        )
+        .await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the restarted push crossed",
+        )
+        .await;
+        // Release the abandoned frame encode: the abandoned task is aborted and
+        // any late answer is dropped by the push entry and generation checks in
+        // `finish_push`. The fresh subscribe after the completion signal proves
+        // the restarted push's base was committed: its answer seeds version 3.
+        let _ = release_tx.send(());
+        await_entered(&mut entered_rx).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 3,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the fence subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: Some(3),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the fresh subscribe answered after the abandoned encode finished",
+        )
+        .await;
+        let fence_version = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .rev()
+            .find_map(|frame| match frame {
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    ask: Some(3),
+                    version,
+                    ..
+                } if slot == &seat => Some(*version),
+                _ => None,
+            })
+            .expect("the fresh subscribe answered");
+        assert_eq!(
+            fence_version,
+            StreamVersion(3),
+            "the fresh subscribe seeds the next version after the restarted push's base",
+        );
+        {
+            let frames = written.lock().expect("the frame log");
+            let pushes: Vec<&ServerMessage> = frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+                .collect();
+            assert_eq!(pushes.len(), 1, "exactly one replacement push");
+            let ServerMessage::Snapshot { version, data, .. } = pushes[0] else {
+                unreachable!("filtered to snapshots")
+            };
+            assert_eq!(
+                *version,
+                StreamVersion(2),
+                "the restarted push carries version 2: one above the initial subscribe answer, \
+                 since the aborted encode and the abort path commit no base",
+            );
+            assert_eq!(
+                data.pointer("/header/session_id").and_then(serde_json::Value::as_str),
+                Some(latest),
+                "the push carries the latest occupant",
+            );
+            let seal_at = frames
+                .iter()
+                .position(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&**update, SessionUpdate::SessionReplaced { key, session_id, .. }
+                                if key == &seat
+                                    && session_id == &forge_primitives::SessionId::from(latest))
+                    )
+                })
+                .expect("the second seal crossed");
+            let push_at = frames
+                .iter()
+                .position(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+                .expect("the push crossed");
+            assert!(seal_at < push_at, "the seal crosses ahead of the push");
+        }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A push whose record read outlives the push deadline logs the read-stage
+    /// refusal and writes no snapshot.** The read is held past READ_BOUND so the
+    /// record stage, not the frame encode, is what times out.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_record_read_past_its_bound_logs_the_read_stage_refusal() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+        let (captured, _guard) = catch_records();
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        // Two hops with a ping between: the wedge watchdog would end a connection
+        // silent for the full bound before the push's own fault.
+        advance_and_settle(READ_BOUND / 2).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the ping reset the connection's wedge clock",
+        )
+        .await;
+        advance_and_settle(READ_BOUND / 2 + Duration::from_secs(1)).await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, why, seat: Some(seen), ask: None, .. }
+                            if what == "snapshot_push"
+                                && seen == &seat
+                                && why == "the record read did not finish inside its bound"
+                    )
+                })
+            },
+            "the record-read bound answered a snapshot_push error",
+        )
+        .await;
+        let lines = records(&captured, "record_read_unfinished");
+        assert_eq!(lines.len(), 1, "one read-stage timeout record");
+        assert_eq!(lines[0]["level"], "WARN", "the read timeout is a forge warning: {}", lines[0]);
+        assert_eq!(lines[0]["subject"], seat.display(), "the record names the seat: {}", lines[0]);
+        assert_eq!(
+            lines[0]["family"], "snapshot_push",
+            "the record names the push family: {}",
+            lines[0]
+        );
+        assert_eq!(
+            lines[0]["bound_seconds"].as_u64(),
+            Some(READ_BOUND.as_secs()),
+            "the record names the bound: {}",
+            lines[0]
+        );
+        // Release the abandoned record read and fence with a ping: once its
+        // pong crossed, any late completion had its chance to land.
+        read_hold.release.add_permits(1);
+        let pongs_before_release = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| matches!(frame, ServerMessage::Pong))
+            .count();
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the release fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| matches!(frame, ServerMessage::Pong))
+                    .count()
+                    > pongs_before_release
+            },
+            "the release fence ping was answered",
+        )
+        .await;
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    data,
+                    ..
+                } if slot == &seat
+                    && data.pointer("/header/session_id").and_then(serde_json::Value::as_str)
+                        == Some(occupant)
+            )),
+            "the abandoned read wrote no snapshot for the refused occupant",
+        );
+        // The push entry is gone and no base was seeded: a later patch diffs
+        // against the subscribe answer's base. The record moves (a compaction
+        // the CLI announced) so the diff is observable.
+        apply_compacting(&state, &seat);
         fleet.emit(SessionUpdate::MachineTurn {
             key: seat.clone(),
             machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
         });
-        let seat_patch = |written: &Arc<Mutex<Vec<ServerMessage>>>| -> Option<serde_json::Value> {
-            written.lock().expect("the frame log").iter().rev().find_map(|frame| match frame {
-                ServerMessage::Patch { subject: Subject::Session(slot), data, .. }
-                    if slot == &seat =>
-                {
-                    Some(data.clone())
-                }
-                _ => None,
-            })
-        };
-        advance_until(|| seat_patch(&written).is_some(), "the seat patch after the timed-out push")
-            .await;
-        let patch = seat_patch(&written).expect("the seat patch crossed");
+        advance_until(
+            || seat_patch(&written, &seat).is_some(),
+            "the seat patch after the timed-out read",
+        )
+        .await;
+        let patch = seat_patch(&written, &seat).expect("the seat patch crossed");
         assert_eq!(
             patch["composer"]["machine"], "compacting",
             "the patch diffs against the previous base: {patch}",
         );
-        // Release the parked blocking thread so the runtime can shut down.
+        // **The refused push entry is gone**: a new occupant's seal pushes
+        // immediately at the next version above the subscribe answer's base.
+        let next_occupant = "7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d";
+        fresh_seal_after_refusal(
+            &fleet,
+            &written,
+            &seat,
+            next_occupant,
+            StreamVersion(3),
+            SnapshotPush::Replacement,
+        )
+        .await;
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A re-subscribe answered while the push frame encodes seeds a new
+    /// version; the push discards its stale frame and restarts at the next one.**
+    /// Wire versions stay strictly increasing and never repeat.
+    #[tokio::test(start_paused = true)]
+    async fn a_resubscribe_during_a_parked_push_encode_does_not_reuse_its_seed_version() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let fold = crate::transport::spawn_fold_thread(
+            Arc::clone(&state),
+            state.surface.subscribe_mirror(),
+        )
+        .expect("the fold thread starts");
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(false);
+        read_hold.release.add_permits(1);
+        await_entered(&mut entered_rx).await;
+        // A turn ending while the encode is parked is captured; its replay
+        // after the stale push is discarded starts a settle delta that holds
+        // the restarted push until the delta has crossed.
+        fleet.emit(a_chat_update(&seat, turn_row(1)));
+        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
+        fleet.emit(a_chat_update(&seat, result_frame(1)));
+        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+        // A fresh subscribe is admitted and answered while the push frame is
+        // parked in its blocking encode.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the second subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: Some(2),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the second subscribe was answered while the push frame sat parked",
+        )
+        .await;
         let _ = release_tx.send(());
+        until(|| settled_turns_in(&written) == 1, "the captured turn end's settle delta crossed")
+            .await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the restarted push crossed after the settle outcome",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let versions: Vec<u64> = frames
+                .iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot), version, ..
+                    } if slot == &seat => Some(version.0),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                versions,
+                vec![1, 2, 3],
+                "wire versions are strictly increasing: {versions:?}"
+            );
+            let push_count = frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(_),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+                .count();
+            assert_eq!(push_count, 1, "the stale frame was discarded, not written");
+            let settled_at = frames
+                .iter()
+                .position(|frame| matches!(frame, ServerMessage::SettledTurns { .. }))
+                .expect("the captured turn end's settle delta crossed");
+            let push_at = frames
+                .iter()
+                .position(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(_),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+                .expect("the restarted push crossed");
+            assert!(settled_at < push_at, "the restarted push crosses after the settle outcome");
+        }
+        // The restarted push committed its base at its carried version: a
+        // fresh subscribe seeds the next version above it.
+        let push_version = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .find_map(|frame| match frame {
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    version,
+                    ..
+                } if slot == &seat => Some(*version),
+                _ => None,
+            })
+            .expect("the restarted push crossed");
+        assert_eq!(push_version, StreamVersion(3), "the restarted push carries version 3");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 3,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the fresh subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: Some(3),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the fresh subscribe answered after the restarted push",
+        )
+        .await;
+        let fresh_version = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .rev()
+            .find_map(|frame| match frame {
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    ask: Some(3),
+                    version,
+                    ..
+                } if slot == &seat => Some(*version),
+                _ => None,
+            })
+            .expect("the fresh subscribe answered");
+        assert_eq!(
+            fresh_version,
+            StreamVersion(push_version.0 + 1),
+            "a fresh subscribe seeds the next version after the restarted push's base",
+        );
+        // The following patch diffs against the restarted push's base. The
+        // record moves (a compaction the CLI announced) so the diff is
+        // observable.
+        apply_compacting(&state, &seat);
+        fleet.emit(SessionUpdate::MachineTurn {
+            key: seat.clone(),
+            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+        });
+        advance_until(
+            || seat_patch(&written, &seat).is_some(),
+            "the seat patch after the restarted push",
+        )
+        .await;
+        let patch = seat_patch(&written, &seat).expect("the seat patch crossed");
+        assert_eq!(
+            patch["composer"]["machine"], "compacting",
+            "the patch diffs against the pushed base: {patch}",
+        );
+        drop(to_server);
+        let _ = driven.await;
+        drop(fold);
+    }
+
+    /// **A stale push frame discarded for a newer seed commits no base.** A
+    /// re-subscribe answered while the frame encodes seeds a record read after
+    /// a compaction. Discarding the pre-compaction frame must leave that seed
+    /// as the base: the frame never crossed, so committing it would resurrect
+    /// the compacting-less projection and the next patch would draw the
+    /// compaction the client already holds.
+    #[tokio::test(start_paused = true)]
+    async fn a_discarded_stale_push_frame_commits_no_base() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(false);
+        read_hold.release.add_permits(1);
+        await_entered(&mut entered_rx).await;
+        // The parked frame's record was read before this compaction; a fresh
+        // read carries it, so the two projections differ.
+        apply_compacting(&state, &seat);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the second subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: Some(2),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the second subscribe was answered while the push frame sat parked",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let (version, data) = frames
+                .iter()
+                .rev()
+                .find_map(|frame| match frame {
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        ask: Some(2),
+                        version,
+                        data,
+                        ..
+                    } if slot == &seat => Some((*version, data)),
+                    _ => None,
+                })
+                .expect("the second subscribe answered");
+            assert_eq!(version, StreamVersion(2), "the re-subscribe seeds version 2");
+            assert_eq!(
+                data["composer"]["machine"], "compacting",
+                "the re-subscribe's record carries the compaction",
+            );
+        }
+        // Install the restarted push's read hold before releasing the parked
+        // frame: the stale frame is discarded and the restart parks here.
+        let restarted_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&restarted_hold));
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(10), restarted_hold.entered.notified())
+            .await
+            .expect("the restarted push reached its read hold");
+        // Past the push's deadline the restarted read refuses, leaving the
+        // re-subscribe's seed as the only base. A ping between the hops keeps
+        // the wedge watchdog inside its bound.
+        advance_and_settle(READ_BOUND / 2).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the progress ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the ping reset the connection's wedge clock",
+        )
+        .await;
+        advance_and_settle(READ_BOUND / 2 + Duration::from_secs(1)).await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, why, seat: Some(seen), ask: None, .. }
+                            if what == "snapshot_push"
+                                && seen == &seat
+                                && why == "the record read did not finish inside its bound"
+                    )
+                })
+            },
+            "the restarted read answered a snapshot_push error",
+        )
+        .await;
+        restarted_hold.release.add_permits(1);
+        // The seat is marked dirty again; the cycle reads the compacting
+        // record and diffs it against the surviving base. The patch cycle is
+        // single-flight, so a second mark cannot start its cycle until the
+        // first answer was applied and its frames sent; waiting for both
+        // cycle starts fences the patch off the off-loop encode completion.
+        let (captured, _guard) = catch_records();
+        let cycles_before = records(&captured, "patch_cycle_started").len();
+        fleet.emit(SessionUpdate::MachineTurn {
+            key: seat.clone(),
+            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+        });
+        advance_until(
+            || records(&captured, "patch_cycle_started").len() > cycles_before,
+            "the first patch cycle after the discarded stale frame",
+        )
+        .await;
+        fleet.emit(SessionUpdate::MachineTurn {
+            key: seat.clone(),
+            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+        });
+        advance_until(
+            || records(&captured, "patch_cycle_started").len() > cycles_before + 1,
+            "the second patch cycle after the discarded stale frame",
+        )
+        .await;
+        let pongs_before = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| matches!(frame, ServerMessage::Pong))
+            .count();
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the patch fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| matches!(frame, ServerMessage::Pong))
+                    .count()
+                    > pongs_before
+            },
+            "the patch fence ping was answered",
+        )
+        .await;
+        let patch = seat_patch(&written, &seat);
+        assert!(
+            patch.is_none(),
+            "the stale frame's base survived and the compaction was patched back: {patch:?}",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A panic in the push frame's blocking encode falls back to an
+    /// uncompressed frame in the task**: the push still lands, logs the error
+    /// record, commits its base, and the connection stays alive.
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_push_encode_falls_back_to_an_uncompressed_frame() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+        let (captured, _guard) = catch_records();
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(true);
+        fleet.emit(a_session_replaced(&seat, occupant));
+        await_entered(&mut entered_rx).await;
+        let _ = release_tx.send(());
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the panicking encode's fallback push crossed",
+        )
+        .await;
+        let lines = records(&captured, "snapshot_push_encode_panicked");
+        assert_eq!(lines.len(), 1, "one panicked-encode record");
+        assert_eq!(lines[0]["level"], "ERROR", "a panicked encode is a forge error: {}", lines[0]);
+        assert_eq!(lines[0]["slot"], seat.display(), "the record names the seat: {}", lines[0]);
+        assert_eq!(
+            lines[0]["peer"],
+            attached_from().to_string(),
+            "the record names the peer: {}",
+            lines[0]
+        );
+        assert_eq!(lines[0]["push"], "replacement", "the record names the push kind: {}", lines[0]);
+        assert!(
+            lines[0].get("error").is_some_and(serde_json::Value::is_string),
+            "the record carries the panic error: {}",
+            lines[0]
+        );
+        // The fallback frame committed its base at its carried version: a
+        // fresh subscribe seeds the next version above it.
+        let push_version = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .find_map(|frame| match frame {
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    version,
+                    ..
+                } if slot == &seat => Some(*version),
+                _ => None,
+            })
+            .expect("the fallback push crossed");
+        assert_eq!(push_version, StreamVersion(2), "the fallback push carries version 2");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the fresh subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: Some(2),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the fresh subscribe answered after the fallback push",
+        )
+        .await;
+        let fresh_version = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .rev()
+            .find_map(|frame| match frame {
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    ask: Some(2),
+                    version,
+                    ..
+                } if slot == &seat => Some(*version),
+                _ => None,
+            })
+            .expect("the fresh subscribe answered");
+        assert_eq!(
+            fresh_version,
+            StreamVersion(push_version.0 + 1),
+            "a fresh subscribe seeds the next version after the fallback push's base",
+        );
+        // The fallback frame committed its base: a following patch diffs against
+        // it. The record moves (a compaction the CLI announced) so the diff is
+        // observable.
+        apply_compacting(&state, &seat);
+        fleet.emit(SessionUpdate::MachineTurn {
+            key: seat.clone(),
+            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+        });
+        advance_until(
+            || seat_patch(&written, &seat).is_some(),
+            "the seat patch after the fallback push",
+        )
+        .await;
+        let patch = seat_patch(&written, &seat).expect("the seat patch crossed");
+        assert_eq!(
+            patch["composer"]["machine"], "compacting",
+            "the patch diffs against the pushed base: {patch}",
+        );
         drop(to_server);
         let _ = driven.await;
     }
@@ -17920,22 +19323,9 @@ mod tests {
             "the progress ping was answered",
         )
         .await;
-        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        *PUSH_ENCODE_HOLD.lock().expect("the push encode hold lock") =
-            Some((entered_tx, release_rx));
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(false);
         read_hold.release.add_permits(1);
-        let entered_deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if entered_rx.try_recv().is_ok() {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < entered_deadline,
-                "the push encode reached its blocking hold",
-            );
-            tokio::task::yield_now().await;
-        }
+        await_entered(&mut entered_rx).await;
         advance_and_settle(READ_BOUND.saturating_sub(Duration::from_millis(500))).await;
         until(
             || {
@@ -17945,7 +19335,7 @@ mod tests {
                         ServerMessage::Error { what, why, seat: Some(seen), ask: None, .. }
                             if what == "snapshot_push"
                                 && seen == &seat
-                                && why.contains("did not finish encoding inside its bound")
+                                && why == "the pushed snapshot did not finish encoding inside its bound"
                     )
                 })
             },
@@ -18013,6 +19403,18 @@ mod tests {
             })
             .expect("the following read answered");
         assert_eq!(version, StreamVersion(1), "the abandoned session push left no stream base");
+        // **The refused push entry is gone**: a new occupant's seal pushes
+        // immediately at the next version above the following read's base.
+        let next_occupant = "8e4f5a6b-7c81-4d93-ae4a-2f3a4b5c6d7e";
+        fresh_seal_after_refusal(
+            &fleet,
+            &written,
+            &seat,
+            next_occupant,
+            StreamVersion(2),
+            SnapshotPush::Session,
+        )
+        .await;
         let _ = release_tx.send(());
         drop(to_server);
         let _ = driven.await;
