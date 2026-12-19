@@ -469,7 +469,7 @@ pub fn build_forge_server(
 /// characters, so the critical half leads; the shipped-text gate (rule
 /// 17) covers the wording.
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
-It is for running \
+The board is for running \
 work: a landed row with no children and no epic above it is deleted in the same \
 pass, never left completed; a landed \
 child of an epic - open or already terminal - is completed and left terminal so \
@@ -770,8 +770,13 @@ mod tests {
     #[test]
     fn the_task_instructions_name_the_board_shape() {
         assert!(
+            TASK_BOARD_INSTRUCTIONS.starts_with("The board is for running work:"),
+            "the instructions open by naming the board, so no sentence hangs on an antecedent \
+             the trim dropped: {TASK_BOARD_INSTRUCTIONS}",
+        );
+        assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "It is for running work: a landed row with no children and no epic above it \
+                "The board is for running work: a landed row with no children and no epic above it \
                  is deleted in the same pass, never left completed; a landed child of an \
                  epic - open or already terminal - is completed and left terminal so the \
                  epic can read `to close` (a verify=user child parks in waiting on the user \
