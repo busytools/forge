@@ -2374,6 +2374,17 @@ fn add_slide_parses_presentation_by_namespace() {
         !add_slide.contains("\"<p:sldMasterIdLst>\" in"),
         "forge-pptx/scripts/add_slide.py matches the literal master open tag in a condition"
     );
+    for literal in [
+        "\"<p:sldIdLst\" in",
+        "'<p:sldIdLst' in",
+        "\"<p:sldMasterIdLst\" in",
+        "'<p:sldMasterIdLst' in",
+    ] {
+        assert!(
+            !add_slide.contains(literal),
+            "forge-pptx/scripts/add_slide.py matches the literal open tag in a condition: '{literal}'"
+        );
+    }
     assert_eq!(
         add_slide.matches("<p:sldIdLst>").count(),
         7,
