@@ -2239,6 +2239,7 @@ fn add_slide_parses_presentation_by_namespace() {
         "events=(\"start-ns\",)",
         "import defusedxml.ElementTree as ET",
         "def _qualify(prefix: str, local: str) -> str:",
+        "def _presentation_prefixes(xml: str) -> tuple[str, str]:",
         "{{{PRESENTATION_NS}}}sldIdLst",
         "{pres_path} not found - is this an unpacked PPTX?",
         "{layout_path} not found",
@@ -2302,6 +2303,7 @@ fn add_slide_parses_presentation_by_namespace() {
         ("findall(f\"{{{PRESENTATION_NS}}}sldId\")", 4),
         ("tag = _qualify(prefix, local)", 1),
         ("attr = _qualify(prefix, \"id\")", 1),
+        ("return presentation_prefix, relationship_prefix", 1),
     ] {
         assert_eq!(
             add_slide.matches(needle).count(),
