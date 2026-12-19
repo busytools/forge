@@ -414,16 +414,19 @@ over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
 network the config names.
 
-**A batch of vault calls parks as one card.** A `vault__batch` call whose
-every action is an already-cached read by the same seat while the shared
-session stays unlocked runs with no card and no `vault_batch_ask_pending`
-frame, audits every action `cached`, and returns the normal `{results:[...]}`
-- up to 50 actions, each one of the thirteen single tools; any other batch is
-validated and prepared whole before any card exists: every action's arguments are parsed against its
-own tool's closed schema, its secret file routes and attachment upload file
-are resolved and read, its reveal destination is resolved, and the create
+**A batch of vault calls parks as one card.** A `vault__batch` call takes up
+to 50 actions, each one of the thirteen single tools. Every batch is
+validated and prepared whole before any card exists, whether it ends up
+cardless or carded: every action's arguments are parsed against its own
+tool's closed schema, its secret file routes and attachment upload file are
+resolved and read, its reveal destination is resolved, and the create
 type-field check, reveal field validation and attachment checks run (a
-patch's item-type check runs only when the action runs, after approval). The
+patch's item-type check runs only when the action runs, after approval). A
+batch whose every action is an already-cached read by the same seat while the
+shared session stays unlocked runs with no card and no
+`vault_batch_ask_pending` frame, audits every action `cached`, and returns
+the normal `{results:[...]}`; a batch that is not all-cached parks as
+`vault_batch_ask_pending` on the seat (below). The
 first invalid action refuses the whole batch at prepare, naming
 its position and tool, with nothing parked and nothing audited. The attachment files an
 `attachment_put` action reads count against the single attachment cap across
@@ -456,7 +459,7 @@ its prepare (a card whose wait crossed a lock runs its reads but seeds
 nothing) and never a write, and audits every row
 `approve`; a decline or send-back runs nothing, caches nothing and audits
 every row `decline` or `send_back` with result `not run`. A
-valid batch parks as `vault_batch_ask_pending` on the seat, carrying one
+batch that is not all-cached parks as `vault_batch_ask_pending` on the seat, carrying one
 `VaultBatchDraft`: the `id` the answer is addressed by, the headline
 `summary` (the count line `N vault actions, applied in order`, or `1 vault
 action, applied in order` for one action; on the destination confirmation

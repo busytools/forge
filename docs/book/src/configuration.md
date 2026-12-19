@@ -974,7 +974,7 @@ The batch card lists every action in the agent's order, with the count line
 - `N vault actions, applied in order`, or `1 vault action, applied in order`
 for one action - as its headline. A batch whose every action is an
 already-cached read by the same seat while the session stays unlocked runs
-directly with no card and audits every row `cached`; any other valid batch
+directly with no card and audits every row `cached`; any other batch
 parks the card. When approved, the batch runs the actions in that order, one
 after another, caches each read action that ran and succeeded under the lock
 generation captured at its prepare (a card whose wait crossed a lock runs its
