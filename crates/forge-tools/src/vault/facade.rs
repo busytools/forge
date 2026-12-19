@@ -731,7 +731,9 @@ impl ProdVaultFacade {
         // frame and no pending note, audited `cached`.
         let cache_eligible = {
             let locked = session.is_locked();
-            !locked && session.approval_generation() == prepared.generation
+            !locked
+                && !prepared.force_full_card
+                && session.approval_generation() == prepared.generation
         };
         if cache_eligible
             && let Some(cache_keys) = Self::cache_keys(caller, prepared)
@@ -784,6 +786,15 @@ impl ProdVaultFacade {
                 _ => (String::new(), 0),
             };
             if !uncached.is_empty() && uncached.len() < fields_len {
+                let cached_fields: Vec<String> = match &prepared.state {
+                    PreparedState::Get { fields, .. } => {
+                        fields.iter().filter(|field| !uncached.contains(*field)).cloned().collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if let PreparedState::Get { cached_fields: slot, .. } = &mut prepared.state {
+                    *slot = cached_fields;
+                }
                 let fields_label = uncached.join(", ");
                 prepared.draft.field = Some(fields_label.clone());
                 prepared.draft.summary =
@@ -886,15 +897,76 @@ impl ProdVaultFacade {
             }
             _ => false,
         };
-        if partial_reveal
-            && (session.is_locked() || prepared.generation != session.approval_generation())
-        {
-            guard.armed = false;
-            self.asks.settle(id, caller, VaultAskEnding::Approved);
-            wipe_answer(&mut answer);
-            Self::widen_partial_reveal_draft(prepared)?;
-            prepared.generation = session.approval_generation();
-            return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
+        let cached_fields_present = matches!(
+            &prepared.state,
+            PreparedState::Get { cached_fields, .. } if !cached_fields.is_empty()
+        );
+        if partial_reveal || cached_fields_present {
+            if session.is_locked() || prepared.generation != session.approval_generation() {
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::Approved);
+                wipe_answer(&mut answer);
+                match Self::widen_partial_reveal_draft(prepared) {
+                    Ok(()) => {
+                        prepared.generation = session.approval_generation();
+                        return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if cached_fields_present {
+                let (item_id, cached_fields, prepared_revision) = match &prepared.state {
+                    PreparedState::Get { id, cached_fields, revision, .. } => {
+                        (id.clone(), cached_fields.clone(), revision.clone())
+                    }
+                    _ => (String::new(), Vec::new(), None),
+                };
+                let live = match session.get_cipher(&item_id).await {
+                    Ok(cipher) => cipher,
+                    Err(error) => {
+                        guard.armed = false;
+                        self.asks.settle(id, caller, VaultAskEnding::Approved);
+                        wipe_answer(&mut answer);
+                        session.audit(
+                            caller,
+                            tool,
+                            prepared.draft.item_id.as_deref(),
+                            prepared.draft.item_name.as_deref(),
+                            prepared.audit_field().as_deref(),
+                            "approve",
+                            &format!("failed: {}", reason_class(&error)),
+                            prepared.audit_query().as_deref(),
+                        );
+                        return Err(VaultToolError::Vault(error));
+                    }
+                };
+                let live_revision = ItemRevision::of(&live);
+                let revision_changed = prepared_revision.as_ref() != Some(&live_revision);
+                let generation = session.approval_generation();
+                let fact = ValidationFact::Item(live_revision);
+                let mut keys =
+                    vec![CacheKey::Metadata { seat: caller.clone(), item_id: item_id.clone() }];
+                for field in &cached_fields {
+                    keys.push(CacheKey::Field {
+                        seat: caller.clone(),
+                        item_id: item_id.clone(),
+                        field: field.clone(),
+                    });
+                }
+                let coverage_ok = session.approvals().contains_all(&keys, &fact, generation);
+                if revision_changed || !coverage_ok {
+                    guard.armed = false;
+                    self.asks.settle(id, caller, VaultAskEnding::Approved);
+                    wipe_answer(&mut answer);
+                    match Self::widen_partial_reveal_draft(prepared) {
+                        Ok(()) => {
+                            prepared.generation = session.approval_generation();
+                            return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
         }
 
         let mut retried = false;
@@ -2147,12 +2219,14 @@ impl ProdVaultFacade {
     /// summary. The recursion then parks it as a normal card.
     fn widen_partial_reveal_draft(prepared: &mut PreparedAction) -> Result<(), VaultToolError> {
         let session = Arc::clone(&prepared.session);
-        let PreparedState::Get { id, fields, prepared: slot, .. } = &mut prepared.state else {
+        let PreparedState::Get { id, fields, prepared: slot, group, cached_fields, .. } =
+            &mut prepared.state
+        else {
             return Ok(());
         };
         let item_id = id.clone();
         let fields_label = fields.join(", ");
-        let fresh = session.reveal().prepare()?;
+        let fresh = session.reveal().prepare_slot((*group).unwrap_or_else(uuid::Uuid::new_v4))?;
         prepared.draft.destination = Some(fresh.path.display().to_string());
         *slot = Some(SlotGuard::new(Arc::clone(&session), fresh, false));
         prepared.draft.field = Some(fields_label.clone());
@@ -2163,6 +2237,8 @@ impl ProdVaultFacade {
                 _ => prepared.draft.summary.clone(),
             };
         prepared.draft.id = uuid::Uuid::new_v4();
+        cached_fields.clear();
+        prepared.force_full_card = true;
         Ok(())
     }
 
@@ -2337,6 +2413,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::Search { query, limit, detail, items, sync },
                 })
             }
@@ -2397,7 +2474,16 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
-                    state: PreparedState::Get { id, fields, prepared, group, revision, cipher },
+                    force_full_card: false,
+                    state: PreparedState::Get {
+                        id,
+                        fields,
+                        prepared,
+                        group,
+                        revision,
+                        cipher,
+                        cached_fields: Vec::new(),
+                    },
                 })
             }
             VaultAction::Create(input) => {
@@ -2490,6 +2576,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::Create { input, kind },
                 })
             }
@@ -2588,6 +2675,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::Update { id, patch, changed },
                 })
             }
@@ -2619,6 +2707,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::Trash { id },
                 })
             }
@@ -2650,6 +2739,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::Restore { id },
                 })
             }
@@ -2712,6 +2802,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::Fill {
                         item_id,
                         field,
@@ -2779,6 +2870,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::AttachmentGet {
                         item_id,
                         attachment_id,
@@ -2889,6 +2981,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::AttachmentPut {
                         item_id,
                         data,
@@ -2915,6 +3008,7 @@ impl ProdVaultFacade {
                     draft: VaultDraft::new(VaultTool::FolderList, "list folders"),
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::FolderList { folders, fingerprint },
                 })
             }
@@ -2929,6 +3023,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::FolderCreate { name },
                 })
             }
@@ -2945,6 +3040,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::FolderUpdate { id, name },
                 })
             }
@@ -2986,6 +3082,7 @@ impl ProdVaultFacade {
                     draft,
                     generation: session.approval_generation(),
                     seat_epoch: session.approvals().seat_epoch(caller),
+                    force_full_card: false,
                     state: PreparedState::FolderDelete { id, result_name },
                 })
             }
@@ -3715,6 +3812,7 @@ struct PreparedAction {
     draft: VaultDraft,
     generation: u64,
     seat_epoch: u64,
+    force_full_card: bool,
     state: PreparedState,
 }
 
@@ -3736,6 +3834,10 @@ enum PreparedState {
         group: Option<uuid::Uuid>,
         revision: Option<ItemRevision>,
         cipher: Option<Value>,
+        /// For a partly cached reveal card: the requested fields whose
+        /// approvals were already cached when the card was drawn. Empty on a
+        /// fresh prepare or a widened full-field card.
+        cached_fields: Vec<String>,
     },
     Create {
         input: CreateInput,
@@ -22716,6 +22818,28 @@ mod tests {
         })
     }
 
+    /// A login cipher with both a password and notes, for partial-reveal tests
+    /// where each revision carries distinct live values.
+    fn encrypted_two_field_login(
+        keys: &Unlocked,
+        revision: &str,
+        password: &str,
+        notes: &str,
+    ) -> Value {
+        let mut cipher = encrypted_login(
+            keys,
+            "item-1",
+            "bank",
+            revision,
+            "https://bank.example/login",
+            password,
+        );
+        let base = serde_json::json!({});
+        cipher["notes"] =
+            serde_json::json!(keys.encrypt_item_str(&base, notes).expect("the notes"));
+        cipher
+    }
+
     fn sync_json(profile_key: Option<&str>, folders: Vec<Value>, ciphers: Vec<Value>) -> String {
         let mut value = serde_json::Map::new();
         value.insert("folders".to_owned(), Value::Array(folders));
@@ -23282,7 +23406,7 @@ mod tests {
             keys.encrypt_item_str(&base, "the safe word is swordfish").expect("the notes")
         );
         let cipher_text = cipher.to_string();
-        let steps = (0..5)
+        let steps = (0..6)
             .map(|_| Step {
                 path: "/api/ciphers/item-1",
                 reply: Reply::Json(cipher_text.clone()),
@@ -25354,6 +25478,159 @@ mod tests {
             .collect();
         assert_eq!(lines.last().expect("a line")["decision"], "decline");
         assert_eq!(lines.last().expect("a line")["field"], "password, notes");
+    }
+
+    #[tokio::test]
+    async fn a_partly_cached_reveal_reparks_when_a_write_invalidates_it_while_waiting() {
+        let keys = fixture_unlocked();
+        let v1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish")
+            .to_string();
+        let v2 = encrypted_two_field_login(&keys, "rev-2", "hunter2-new", "the new safe word")
+            .to_string();
+        let step = |body: &str| Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(body.to_owned()),
+            pause: None,
+        };
+        let address =
+            serve_recorded_steps(vec![step(&v1), step(&v1), step(&v1), step(&v2), step(&v2)])
+                .await
+                .0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let partial = parked_draft(&mut rx).await;
+        assert_eq!(partial.field.as_deref(), Some("notes"));
+        let spent_id = partial.id;
+        let spent_destination = partial.destination.clone();
+
+        // Another seat's write invalidates the item and the server now holds
+        // a new revision before the partial card is answered.
+        session.invalidate_item_write("item-1");
+        approve(&workspace, &caller, spent_id);
+        let fresh = parked_draft(&mut rx).await;
+        assert_ne!(fresh.id, spent_id, "the fresh card has a new id");
+        assert_eq!(fresh.field.as_deref(), Some("password, notes"));
+        assert_ne!(
+            fresh.destination, spent_destination,
+            "the fresh card names a fresh reveal slot",
+        );
+        approve(&workspace, &caller, fresh.id);
+        let result = call.await.expect("finishes").expect("the widened card runs");
+        let values = result["values"].as_array().expect("values");
+        assert_eq!(values.len(), 2);
+        assert_eq!(
+            std::fs::read(values[0]["path"].as_str().expect("password path")).expect("the file"),
+            b"hunter2-new",
+        );
+        assert_eq!(
+            std::fs::read(values[1]["path"].as_str().expect("notes path")).expect("the file"),
+            b"the new safe word",
+        );
+        let generation = session.approval_generation();
+        let rev2 = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-2".to_owned()),
+            deleted: false,
+        });
+        for key in [
+            CacheKey::Metadata { seat: caller.clone(), item_id: "item-1".to_owned() },
+            CacheKey::Field {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+            },
+            CacheKey::Field {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "notes".to_owned(),
+            },
+        ] {
+            assert!(
+                session.approvals().lookup(&key, generation, &rev2),
+                "the fresh approval seeds rev-2: {key:?}",
+            );
+        }
+        let lines = tool_audit_lines(&dir);
+        let last = lines.last().expect("a final audit line");
+        assert_eq!(last["decision"], "approve");
+        assert_eq!(last["field"], "password, notes");
+        assert_eq!(last["result"], "ok");
+    }
+
+    #[tokio::test]
+    async fn a_partly_cached_reveal_reparks_when_the_item_revision_changes_while_waiting() {
+        let keys = fixture_unlocked();
+        let v1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish")
+            .to_string();
+        let v2 = encrypted_two_field_login(&keys, "rev-2", "hunter2-new", "the new safe word")
+            .to_string();
+        let step = |body: &str| Step {
+            path: "/api/ciphers/item-1",
+            reply: Reply::Json(body.to_owned()),
+            pause: None,
+        };
+        let address =
+            serve_recorded_steps(vec![step(&v1), step(&v1), step(&v1), step(&v2), step(&v2)])
+                .await
+                .0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let partial = parked_draft(&mut rx).await;
+        assert_eq!(partial.field.as_deref(), Some("notes"));
+        let spent_id = partial.id;
+        let spent_destination = partial.destination.clone();
+
+        // No local invalidation: the live revision itself moved while the
+        // card waited, as an edit outside forge would move it.
+        approve(&workspace, &caller, spent_id);
+        let fresh = parked_draft(&mut rx).await;
+        assert_ne!(fresh.id, spent_id, "the fresh card has a new id");
+        assert_eq!(fresh.field.as_deref(), Some("password, notes"));
+        assert_ne!(
+            fresh.destination, spent_destination,
+            "the fresh card names a fresh reveal slot",
+        );
+        approve(&workspace, &caller, fresh.id);
+        let result = call.await.expect("finishes").expect("the widened card runs");
+        let values = result["values"].as_array().expect("values");
+        assert_eq!(values.len(), 2);
+        assert_eq!(
+            std::fs::read(values[0]["path"].as_str().expect("password path")).expect("the file"),
+            b"hunter2-new",
+        );
+        assert_eq!(
+            std::fs::read(values[1]["path"].as_str().expect("notes path")).expect("the file"),
+            b"the new safe word",
+        );
+        assert!(
+            session.test_has_item_approval(&caller, "item-1", Some("password"))
+                && session.test_has_item_approval(&caller, "item-1", Some("notes"))
+                && session.test_has_item_approval(&caller, "item-1", None),
+            "the fresh approval caches every requested field",
+        );
+        let last = tool_audit_lines(&dir).pop().expect("a final audit line");
+        assert_eq!(last["decision"], "approve");
+        assert_eq!(last["field"], "password, notes");
+        assert_eq!(last["result"], "ok");
     }
 
     #[tokio::test]
