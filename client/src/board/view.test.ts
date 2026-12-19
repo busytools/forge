@@ -748,7 +748,23 @@ describe("one project's board", () => {
       'Handed over to the orchestrator, waiting on the cut to land.',
     );
 
-    for (const stale of [dependency, handover, bare, bareHandover]) {
+    const orchestratorQuestion = task('orchestrator-question', 'the row subject', 'waiting', {
+      detail: null,
+      request: answered,
+      waiting_on: {
+        kind: 'orchestrator',
+        detail: null,
+        question: 'ship the additive shape?',
+        on: [],
+        verification: false,
+      },
+    });
+    expect(
+      waitAsk(orchestratorQuestion),
+      'a question-bearing orchestrator wait led with the retained request instead of its own question',
+    ).toBe('ship the additive shape?');
+
+    for (const stale of [dependency, handover, bare, bareHandover, orchestratorQuestion]) {
       expect(waitAskWords(stale), 'the old question survived the wait change').not.toContain(
         'Ship the mock?',
       );
@@ -808,6 +824,7 @@ describe("one project's board", () => {
       subject: string,
       detail: string | null,
       links: TaskLinkWire[],
+      request: NonNullable<Task['request']> | null = null,
     ): Task =>
       task(id, subject, 'waiting', {
         detail,
@@ -819,6 +836,7 @@ describe("one project's board", () => {
           on: [],
           verification: true,
         },
+        request,
       });
     const ask = (
       id: string,
@@ -1007,6 +1025,27 @@ describe("one project's board", () => {
         'legacy-row-detail-nel',
         ask('legacy-row-detail-nel', 'the row subject', '\u0085row detail\u0085', null, null),
         '\u0085row detail\u0085',
+      ],
+      [
+        'look-retained-request',
+        look(
+          'look-retained-request',
+          'board mock',
+          'ledger',
+          [
+            {
+              kind: 'pr',
+              label: 'PR #3475',
+              target: 'https://github.com/busytools/forge/pull/3475',
+            },
+          ],
+          {
+            kind: 'decision',
+            question: 'Ship the mock?',
+            options: [],
+          },
+        ),
+        'Approve PR #3475 or say what to change',
       ],
     ];
     for (const [name, row, expected] of cases) {

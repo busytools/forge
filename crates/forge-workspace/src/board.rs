@@ -759,8 +759,8 @@ mod tests {
     use super::*;
     use crate::SessionSlot;
     use forge_primitives::tasks::{
-        AskKind, By, Estimate, Evidence, LinkKind, Request, Task, TaskId, TaskKind, TaskLink,
-        TaskStatus, TaskTransition, Verify, Waiting, WaitingKind,
+        Answer, AnswerValue, AskKind, By, Estimate, Evidence, LinkKind, Request, Task, TaskId,
+        TaskKind, TaskLink, TaskStatus, TaskTransition, Verify, Waiting, WaitingKind,
     };
     use tempfile::tempdir;
 
@@ -2114,6 +2114,30 @@ mod tests {
         legacy_row_detail_nel.waiting_on = Some(user_wait(None));
         ws.seed_test_task(legacy_row_detail_nel);
 
+        let mut look_retained_request = look_task(
+            "look-retained-request",
+            "board mock",
+            vec![link(
+                LinkKind::Pr,
+                Some("PR #3475"),
+                "https://github.com/busytools/forge/pull/3475",
+            )],
+        );
+        look_retained_request.detail = Some("ledger".to_owned());
+        look_retained_request.request = Some(Request {
+            kind: AskKind::Decision,
+            question: "Ship the mock?".to_owned(),
+            options: Vec::new(),
+            class: None,
+            answer: Some(Answer {
+                value: AnswerValue::Choice("Ship it".to_owned()),
+                note: None,
+                lesson: None,
+                at: epoch(0),
+            }),
+        });
+        ws.seed_test_task(look_retained_request);
+
         for (id, expected) in [
             ("look-pr", "Approve PR #3475 or say what to change"),
             ("look-url", "Approve board.html or say what to change"),
@@ -2138,6 +2162,7 @@ mod tests {
             ("legacy-detail-nel", "\u{0085}sign this off\u{0085}"),
             ("legacy-row-detail-feff", "row detail"),
             ("legacy-row-detail-nel", "\u{0085}row detail\u{0085}"),
+            ("look-retained-request", "Approve PR #3475 or say what to change"),
         ] {
             assert_eq!(words_of(&ws, id), expected, "the words for {id} follow the shared table");
         }
