@@ -308,12 +308,16 @@ pub(crate) fn test_unlocked_vault_session() -> Result<Arc<VaultSession>, VaultEr
 }
 
 impl Workspace {
-    /// Drop the cached vault read approvals held for one seat; called on any
-    /// seat release - despawn, close, cascade, a failed transition, or a
-    /// spawn/heal attempt that fails before the seat connects (with or
-    /// without a session task). `/new` and `/resume` keep them. A connected
-    /// occupant's crash exit keeps them while it heals, and a heal attempt
-    /// that fails before connecting clears them.
+    /// Drop the cached vault read approvals held for one seat. Clears on
+    /// any seat release - a despawn, a close, a cascade or a failed
+    /// transition - and on a spawn or heal attempt that fails before the
+    /// seat connects, unless a live replacement already owns the slot. A
+    /// fresh-spawn registration clears as the new occupant starts, so a
+    /// task-less `/new` on a crashed seat clears; `/new` and `/resume` on a
+    /// live seat keep them, and a task-less `/resume` keeps them too. A
+    /// connected occupant's crash exit keeps them while a heal is pending;
+    /// a death forge will not heal (healing off, ineligible, attempts used
+    /// up, or the seat's project gone from config) clears them.
     pub(crate) fn clear_vault_seat_approvals(&self, seat: &SessionSlot) {
         self.failed_pre_connect_attempts.lock().remove(seat);
         if let Some(session) = self.session() {
