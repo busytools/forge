@@ -9,10 +9,13 @@
 //! one card is the whole gate: an approval on a locked session unlocks it
 //! (from the card's master password or the material a device released) and
 //! runs the operation, and only a refused unlock or a lock under the
-//! approval re-parks a retry card. The card draws only what the draft
-//! carries; no secret value is put on it.
+//! approval re-parks a retry card. A partly cached single `vault__get` whose
+//! cached fields lose their approval while its card waits discards the answer
+//! and re-parks a fresh full-field card. A batch whose every action is
+//! already a cached read runs with no card. The card draws only what the
+//! draft carries; no secret value is put on it.
 //!
-//! The one exception is a destination confirmation card: a batch `get` whose
+//! A destination confirmation card is a second card: a batch `get` whose
 //! refreshed reveal destination moved parks a second `vault_batch_ask_pending`
 //! under a fresh id naming the moved destination before any action runs, and
 //! its decline or send-back runs nothing. Retry cards from that confirmation
@@ -713,10 +716,12 @@ impl ProdVaultFacade {
     /// **One card is the whole gate**: an approval on a locked session
     /// unlocks it from the card's master password or the material a device
     /// released and runs the operation directly, with no second card. An
-    /// approval on an unlocked session runs the operation directly too.
-    /// Decline and send-back are audited here and returned as the tool's
-    /// refusal; an approval returns the session and its keys, and the caller
-    /// audits the outcome.
+    /// approval on an unlocked session runs the operation directly too. A
+    /// partly cached single `vault__get` whose cached fields lose their
+    /// approval while its card waits discards the answer and re-parks a fresh
+    /// full-field card. Decline and send-back are audited here and returned
+    /// as the tool's refusal; an approval returns the session and its keys,
+    /// and the caller audits the outcome.
     ///
     /// **A refused unlock does not end the call.** The card whose answer
     /// failed is settled and a retry card re-parks under a fresh id naming
@@ -1604,7 +1609,9 @@ impl ProdVaultFacade {
 
     /// Park the whole batch under one card and await its answer. **One card
     /// is the whole gate**: an approval on a locked batch unlocks the shared
-    /// session and runs the actions directly, with no second card. A refused
+    /// session and runs the actions directly, with no second card. A batch
+    /// whose every action is already a cached read runs with no card and
+    /// audits every action `cached`. A refused
     /// unlock or a relock re-parks a retry card whose unlock runs the
     /// already-approved actions. The one exception is a refreshed batch `get`
     /// destination that moved after a lock or cleared reveal root, during the
