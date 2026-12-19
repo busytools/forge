@@ -349,6 +349,10 @@ fn on_web_content_process_terminate_with(label: &str, reload: impl FnOnce() -> R
 /// exits through [`mobile_failure::exit`] instead.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> u8 {
+    // **The macOS notification delegate is installed before the app runs**,
+    // so a click that launched this process still reaches it.
+    #[cfg(target_os = "macos")]
+    notify::install_delegate();
     let context = tauri::generate_context!();
     let log_file = log_file(&context.config().identifier);
 
@@ -616,7 +620,10 @@ async fn client_mic_state(app: tauri::AppHandle) -> Result<Option<crate::mic::Mi
 /// that comes up. Every other launch, on every platform, answers `None`.
 #[tauri::command]
 async fn client_tap_seat(app: tauri::AppHandle) -> Option<crate::launch::TapTarget> {
-    crate::launch::take(&app).await
+    let target = crate::launch::take(&app).await;
+    #[cfg(target_os = "macos")]
+    crate::notify::page_ready();
+    target
 }
 
 /// Whether the shell's key monitor is installed and claims the three host

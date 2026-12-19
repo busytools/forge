@@ -24,6 +24,9 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter as _, Manager as _};
 use tauri_plugin_notification::{ActionPerformed, NotificationExt, PermissionState};
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 /// Whether the app is in front, as the platform reports it.
 ///
 /// **`window.is_focused()` is not that on Android**: tao's window answers
@@ -100,6 +103,7 @@ pub fn client_notify(
 }
 
 /// The channel Android delivers these on.
+#[cfg(not(target_os = "macos"))]
 const CHANNEL: &str = "asks";
 /// Where the notification carries the seat its click opens.
 const SEAT_EXTRA: &str = "seat";
@@ -266,24 +270,31 @@ impl Platform for Shell {
     }
 
     fn show(&self, seat: &SessionSlot, notice: &Notice) -> Result<(), String> {
-        let held = serde_json::to_value(seat).map_err(|why| why.to_string())?;
-        let builder = self
-            .app
-            .notification()
-            .builder()
-            .title(title(seat))
-            .body(notice.body())
-            .channel_id(CHANNEL)
-            .extra(SEAT_EXTRA, held)
-            .extra(BOARD_EXTRA, serde_json::json!(notice.board()));
-        // **A tap that launches the app names its seat by the id the launch
-        // intent carries**, and the plugin's own id is one the shell never
-        // sees, so the notification is raised under an id it is remembered by.
-        // The join below is Android-only, so no desktop test reaches it; it
-        // passes `board()`'s answer through, and `board()` is pinned directly.
-        #[cfg(target_os = "android")]
-        let builder = builder.id(crate::launch::remember(&self.app, seat, notice.board()));
-        builder.show().map_err(|why| why.to_string())
+        #[cfg(target_os = "macos")]
+        {
+            macos::deliver(&self.app, seat, notice)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let held = serde_json::to_value(seat).map_err(|why| why.to_string())?;
+            let builder = self
+                .app
+                .notification()
+                .builder()
+                .title(title(seat))
+                .body(notice.body())
+                .channel_id(CHANNEL)
+                .extra(SEAT_EXTRA, held)
+                .extra(BOARD_EXTRA, serde_json::json!(notice.board()));
+            // **A tap that launches the app names its seat by the id the launch
+            // intent carries**, and the plugin's own id is one the shell never
+            // sees, so the notification is raised under an id it is remembered by.
+            // The join below is Android-only, so no desktop test reaches it; it
+            // passes `board()`'s answer through, and `board()` is pinned directly.
+            #[cfg(target_os = "android")]
+            let builder = builder.id(crate::launch::remember(&self.app, seat, notice.board()));
+            builder.show().map_err(|why| why.to_string())
+        }
     }
 }
 
@@ -494,7 +505,28 @@ fn jobs(app: &AppHandle) -> &'static mpsc::Sender<Job> {
 /// Start the notification thread, which registers the channel and the click
 /// before its first raise.
 pub fn init(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    macos::record_app(app);
     let _ = jobs(app);
+}
+
+/// Install the macOS notification delegate before the app runs, so a click
+/// that launched this process still reaches it.
+#[cfg(target_os = "macos")]
+pub(crate) fn install_delegate() {
+    macos::install_delegate();
+}
+
+/// Note that the page has mounted and can receive notification routes.
+#[cfg(target_os = "macos")]
+pub(crate) fn page_ready() {
+    macos::page_ready();
+}
+
+/// The seat a macOS notification click named before the page asked for it.
+#[cfg(target_os = "macos")]
+pub(crate) fn take_activated(app: &AppHandle) -> Option<crate::launch::TapTarget> {
+    macos::take_activated(app)
 }
 
 /// Hand one notice to the notification thread, starting it on first use.

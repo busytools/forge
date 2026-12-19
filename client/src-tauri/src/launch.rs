@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 #[cfg(any(target_os = "android", test))]
 use std::sync::atomic::{AtomicI32, Ordering};
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "macos", test))]
 use std::time::{Duration, SystemTime};
 
 use forge_primitives::SessionSlot;
@@ -49,7 +49,7 @@ static ANSWERED: AtomicI32 = AtomicI32::new(0);
 ///
 /// Android drops the notifications themselves on a reboot, so this only
 /// bounds what a notification the person never tapped leaves behind.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "macos", test))]
 const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The seats of raised notifications, by the id a launch intent carries.
@@ -81,7 +81,7 @@ impl Seats {
 
     /// Remember the seat a raised notification opens, and drop what no
     /// notification can name any more.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "macos", test))]
     fn record(&self, id: i32, target: &TapTarget) {
         let held = match serde_json::to_string(target) {
             Ok(held) => held,
@@ -129,7 +129,7 @@ impl Seats {
         target
     }
 
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "macos", test))]
     fn prune(&self, now: SystemTime) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
@@ -147,11 +147,20 @@ impl Seats {
 
 /// The seat a notification tap launched the client on, taken once per launch.
 ///
-/// Every launch that no notification opened answers `None`, which is every
-/// launch on the desktop as well.
+/// Every launch that no notification opened answers `None`.
 pub(crate) async fn take(app: &tauri::AppHandle) -> Option<TapTarget> {
+    #[cfg(target_os = "macos")]
+    if let Some(target) = crate::notify::take_activated(app) {
+        return Some(target);
+    }
     let ask = tapped(app).await?;
     asked(&ask, Seats::open(app).as_ref())
+}
+
+/// The seat one notification names, taken once by the macOS click delegate.
+#[cfg(target_os = "macos")]
+pub(crate) fn take_remembered(app: &tauri::AppHandle, id: i32) -> Option<TapTarget> {
+    Seats::open(app)?.take(id)
 }
 
 /// What one ask answers, and what it leaves behind.
@@ -238,7 +247,7 @@ async fn tapped(_app: &tauri::AppHandle) -> Option<Ask> {
 /// **The plugin invents its own id**, which the shell never sees, so one is
 /// chosen here: the clock seeds it and a counter keeps one run's notifications
 /// apart, so an id a dead process used is not this run's.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "macos", test))]
 fn next_id() -> i32 {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicI32, Ordering};
@@ -255,7 +264,7 @@ fn next_id() -> i32 {
 
 /// Remember a notification's seat before it is raised, and answer the id the
 /// notification must carry for a tap on it to name the seat.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos"))]
 pub(crate) fn remember(app: &tauri::AppHandle, seat: &SessionSlot, board: bool) -> i32 {
     let id = next_id();
     let target = TapTarget { seat: seat.clone(), board };
