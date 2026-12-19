@@ -184,14 +184,16 @@ next judged by are the row's page's, one press away.
 The rows waiting on something that is not the reader: another row, a
 resource, or the orchestrator's answer. Each line names what it waits on
 and, where the wait is a row this board holds, who holds that row - the
-seat who clears it - as `waiting on <row> (<owner>)`. A dependency wait
-names every blocker as `waiting on <row> (<owner>), ...`, in the row's
-sorted blocker order; a single blocker keeps `waiting on <row> (<owner>)`. A
-blocker the board does not carry falls back to its id, an empty set to
-`another row`. The wait wraps rather than clipping, and at 430 it drops to
-its own line under the title and age. The wait's own age rides the line,
-counted from the wait's start, never the row's last edit. Zero is the
-goal, and an empty region says so rather than disappearing.
+seat who clears it - as `waiting on <row> (<owner>)`, with the owner in
+parentheses only when the blocker has one (an unowned blocker draws
+`waiting on <row>`). A dependency wait names every blocker as
+`waiting on <row> (<owner>), ...`, in the row's sorted blocker order; a
+single blocker keeps `waiting on <row> (<owner>)`. A blocker the board
+does not carry falls back to its id, an empty set to `another row`. The
+wait wraps rather than clipping, and at 430 it drops to its own line under
+the title and age. The wait's own age rides the line, counted from the
+wait's start, never the row's last edit. Zero is the goal, and an empty
+region says so rather than disappearing.
 
 A row waiting on the reader is not here: it is a card under needs you,
 because the ask is the reader's to answer.
