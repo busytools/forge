@@ -3096,24 +3096,6 @@ export class Chat {
   }
 
   /**
-   * Ask for the newest page now the seat is on screen, or owe it.
-   *
-   * Answers whether the read is committed: a shown seat answers what `ask`
-   * answered, false when a busy ask or a closed socket swallowed it, while a
-   * hidden seat commits the debt to the next `showing()`. A fresh empty
-   * record that is not an empty tail window above a floor takes this read:
-   * the record names no rows to keep reachable and no floor cursor to walk.
-   */
-  private askOrSettle(): boolean {
-    if (this.shown) {
-      this.deferredAsk = false;
-      return this.ask(null);
-    }
-    this.deferredAsk = true;
-    return true;
-  }
-
-  /**
    * Ask a refused conversation again from the reader's zero-turn retry
    * control or a reopen, answering whether the ask went out.
    *
@@ -4004,10 +3986,9 @@ export class Chat {
             if (validPage) {
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
               if (sameOccupant) this.armed(message.data);
-              // **A fresh record with no rows asks for its page unless it is
-              // an empty tail window above a floor**: that landing walks the
-              // below-floor read instead (`takePage`'s post-fold floor walk).
-              if (fresh && rows.length === 0 && !floorWaiting(this.held)) this.askOrSettle();
+              // A pushed record carries its own page and is authoritative even
+              // when empty; an empty tail window above a floor walks its
+              // below-floor read through `takePage`'s post-fold floor walk.
             } else {
               report('a seat snapshot carried no conversation cursor', message.data);
               this.noteAskingNewest(false);
@@ -4044,14 +4025,11 @@ export class Chat {
           if (fresh && sameOccupant) {
             // **An authoritative record loads the conversation even when its
             // page is empty** - otherwise a hidden seat sits unloaded while
-            // every turn end queues a delta behind it. The page is taken FIRST
-            // so the ask survives `takePage`'s in-flight clear. A record with
-            // no rows takes one newest-page read unless it is a floor-waiting
-            // empty tail window, whose landing walks the below-floor read
-            // through `takePage`'s post-fold floor walk instead.
+            // every turn end queues a delta behind it. An empty snapshot asks
+            // nothing; a floor-waiting empty tail window walks the below-floor
+            // read through `takePage`'s post-fold floor walk instead.
             if (validPage) {
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-              if (rows.length === 0 && !floorWaiting(this.held)) this.askOrSettle();
             } else {
               report('a seat snapshot carried no conversation cursor', message.data);
             }
@@ -4933,9 +4911,9 @@ export class Chat {
       // **`drawn` counts rows, so a page whose split rows joined reads as
       // one** and may ask for a page it did not strictly need - a read rather
       // than a wrong row, and the guard is what keeps the history reachable.
-      // **An empty snapshot is not walked by this fill**: the snapshot branch
-      // asks the newest page when it carries no floor cursor, and a
-      // floor-waiting landing sends the below-floor read.
+      // **An empty snapshot is not walked by this fill**: a floor-waiting
+      // landing sends the below-floor read, and any other empty snapshot is
+      // authoritative and asks nothing.
       walk.fill =
         !crossing &&
         direction === 'newest' &&

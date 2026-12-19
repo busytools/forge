@@ -5812,16 +5812,14 @@ describe('the conversation the chat draws', () => {
     expect(server.more(), 'and no ask went out').toEqual([]);
   });
 
-  it('asks the page when a fresh empty snapshot carries no floor cursor', () => {
+  it('a named-cursor empty snapshot asks no newest page', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     expect(server.more(), 'the switch asked nothing').toEqual([]);
     server.send(record([]));
 
-    expect(server.more(), 'an empty snapshot asks for the page').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
+    expect(server.more(), 'an empty named snapshot asked for the page').toEqual([]);
     expect(get(chat.value).loaded, 'the empty snapshot loaded the conversation').toBe(true);
   });
 
@@ -12464,7 +12462,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('asks nothing for a hidden snapshot with no page until the return', () => {
+  it('a hidden snapshot with no page asks nothing on the return', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -12473,9 +12471,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     expect(server.more(), 'the hidden snapshot asked nothing').toEqual([]);
     expect(get(chat.value).loaded, 'the named empty snapshot loaded').toBe(true);
     chat.showing();
-    expect(server.more(), 'the return asked once').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
+    expect(server.more(), 'the return asked a page').toEqual([]);
     stop();
   });
 
@@ -12708,9 +12704,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     expect(server.more(), 'the hidden deltas asked nothing').toEqual([]);
 
     chat.showing();
-    expect(server.more(), 'the return spends the deferred ask once').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
+    expect(server.more(), 'the return asked a page for the named empty snapshot').toEqual([]);
     stop();
   });
 
@@ -14560,7 +14554,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     }
   });
 
-  it('arms no cursor walk for an empty snapshot with a live turn held, and asks the newest page once', () => {
+  it('arms no cursor walk for an empty snapshot with a live turn held, and asks nothing', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -14571,8 +14565,8 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     expect(held.turns, 'the live turn stays held').toHaveLength(1);
     expect(
       server.more(),
-      'no cursor walk is armed; the snapshot asks the newest page once',
-    ).toEqual([{ kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS }]);
+      'no cursor walk is armed; the authoritative snapshot asks nothing',
+    ).toEqual([]);
     stop();
   });
 
@@ -15755,7 +15749,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('replaced shown asks no page and an empty pushed landing asks for the page once', () => {
+  it('replaced shown asks no page and an empty pushed landing asks nothing', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -15763,12 +15757,9 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
     expect(server.more(), 'the swap asked a newest page').toEqual([]);
     server.send(catchUp([], null));
-    expect(server.more(), 'the empty pushed landing asks the newest page').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
     chat.leaving();
     chat.showing();
-    expect(server.more(), 'the return asks nothing more').toHaveLength(1);
+    expect(server.more(), 'the empty pushed landing asked anything').toEqual([]);
     stop();
   });
 
