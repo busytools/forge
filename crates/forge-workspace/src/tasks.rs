@@ -6037,6 +6037,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-raise-moves-stamp");
+        install_db(&ws, dir.path());
         let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_699_000_000);
         let now = raise_now();
