@@ -51,9 +51,9 @@ pub(crate) enum ClaimError {
 /// fields in one sentence, so a reword moves them together instead of drifting
 /// apart.
 pub(crate) const ORCHESTRATOR_WAIT_TIMER_REFUSAL: &str = "an orchestrator wait carries no `ask`, `due` or `default`: it is the orchestrator's to answer (or, for a hand-over wait, held to the cut's merge or close), not a timer's";
-/// A dependency wait is ended by the row it names, never by a deadline.
+/// A dependency wait is ended by the rows it names, never by a deadline.
 pub(crate) const DEPENDENCY_WAIT_TIMER_REFUSAL: &str =
-    "a dependency wait carries no `due` or `default`: the row it names ends it, not a timer";
+    "a dependency wait carries no `due` or `default`: the tasks it names end it, not a timer";
 /// A resource wait is ended by what it waits on, never by a deadline.
 pub(crate) const RESOURCE_WAIT_TIMER_REFUSAL: &str =
     "a resource wait carries no `due` or `default`: what it waits on ends it, not a timer";
@@ -68,6 +68,25 @@ fn status_word(status: TaskStatus) -> &'static str {
         TaskStatus::Failed => "failed",
         TaskStatus::Canceled => "canceled",
     }
+}
+
+/// The wait kind as a refusal spells it.
+fn wait_kind_word(kind: WaitingKind) -> &'static str {
+    match kind {
+        WaitingKind::User => "user",
+        WaitingKind::Dependency => "dependency",
+        WaitingKind::Resource => "resource",
+        WaitingKind::Orchestrator => "orchestrator",
+    }
+}
+
+/// The refusal a non-dependency wait gets when it names blockers in `on`:
+/// the tool, the facade and the engine all state it in one sentence.
+pub(crate) fn blockers_need_a_dependency(kind: WaitingKind) -> String {
+    format!(
+        "a {} wait names no blockers in `on`: only a dependency wait names rows it waits on",
+        wait_kind_word(kind)
+    )
 }
 
 /// Why a move was refused.
@@ -227,6 +246,22 @@ pub(crate) enum MoveError {
     /// that parks on the user's look replaces the wait, so a timer stated
     /// beside either cannot ride it.
     TimerOffWait,
+    /// A dependency wait named no blocker: an all-of join over nothing has
+    /// nothing to end and would never release.
+    DependencyNeedsBlockers,
+    /// A non-dependency wait named a blocker: only a dependency wait names
+    /// rows in `on`.
+    BlockersNeedADependency(WaitingKind),
+    /// A dependency wait named the row itself as a blocker.
+    DependencyWaitOnItself(TaskId),
+    /// A dependency wait would close a cycle through stored dependency
+    /// edges; the path starts and ends at the waiting row.
+    DependencyCycle(Vec<TaskId>),
+    /// A dependency wait named a blocker that has already ended: it cannot
+    /// end again, so the row would wait forever.
+    BlockerEnded { id: TaskId, status: TaskStatus },
+    /// A dependency blocker id named no row in the project.
+    BlockerNotFound(TaskId),
 }
 
 /// How long a terminal tree stays in the live set before the retention
@@ -417,39 +452,42 @@ pub(crate) fn chain_waits_on_orchestrator<'a>(
     chain_ends_on(task, find, parked_on_orchestrator)
 }
 
-/// The walk both predicates share: follow `waiting.on` through dependency
-/// waits, however deep, until a row `ends` names ends the line. A row that
-/// is not waiting stops it without one, and so do a cycle, a missing row,
-/// or a wait of another kind.
+/// The walk both predicates share: follow every blocker in a dependency
+/// set, iterative over a visited set, until a row `ends` names ends one
+/// branch. A row that is not waiting stops it without one, and so do a
+/// cycle, a missing row, a terminal row or a wait of another kind.
 fn chain_ends_on<'a>(
     task: &'a Task,
     find: impl Fn(&TaskId) -> Option<&'a Task>,
     ends: impl Fn(&Task) -> bool,
 ) -> bool {
-    let mut seen: Vec<&TaskId> = Vec::new();
-    let mut current = task;
-    loop {
+    let mut stack: Vec<&'a Task> = vec![task];
+    let mut seen: HashSet<&TaskId> = HashSet::new();
+    while let Some(current) = stack.pop() {
         if current.status != TaskStatus::Waiting {
-            return false;
+            continue;
         }
         if ends(current) {
             return true;
         }
-        if seen.contains(&&current.id) {
-            return false;
+        if !seen.insert(&current.id) {
+            continue;
         }
-        seen.push(&current.id);
-        let Some(wait) = current.waiting_on.as_ref() else { return false };
+        let Some(wait) = current.waiting_on.as_ref() else { continue };
         if wait.kind != Some(WaitingKind::Dependency) {
-            return false;
+            continue;
         }
-        let Some(next) = wait.on.first().and_then(&find) else { return false };
-        current = next;
+        for id in &wait.on {
+            if let Some(next) = find(id) {
+                stack.push(next);
+            }
+        }
     }
+    false
 }
 
-/// The words a refusal names a wait by: its kind, and the row it waits on
-/// when the wait names one.
+/// The words a refusal names a wait by: its kind, and the row or rows it
+/// waits on when the wait names any.
 fn wait_words(wait: Option<&Waiting>) -> String {
     let Some(wait) = wait else { return "a wait".to_owned() };
     let what = match wait.kind {
@@ -459,10 +497,51 @@ fn wait_words(wait: Option<&Waiting>) -> String {
         Some(WaitingKind::Resource) => "a resource",
         None => "a wait",
     };
-    match wait.on.first() {
-        Some(id) => format!("{what} on {}", id.as_str()),
-        None => what.to_owned(),
+    match wait.on.as_slice() {
+        [] => what.to_owned(),
+        [id] => format!("{what} on {}", id.as_str()),
+        ids => {
+            format!("{what} on {}", ids.iter().map(TaskId::as_str).collect::<Vec<_>>().join(", "))
+        }
     }
+}
+
+/// The dependency path from `from` to `target` through stored blocker
+/// edges, or `None`. Iterative, visited-set bounded by the project's rows.
+fn dependency_path_from(
+    tasks: &[Task],
+    project_name: &str,
+    from: &TaskId,
+    target: &TaskId,
+) -> Option<Vec<TaskId>> {
+    let mut stack: Vec<(TaskId, Vec<TaskId>)> = vec![(from.clone(), vec![from.clone()])];
+    let mut seen: HashSet<TaskId> = HashSet::new();
+    while let Some((current, path)) = stack.pop() {
+        if current == *target {
+            return Some(path);
+        }
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let Some(task) =
+            tasks.iter().find(|task| task.project_name == project_name && task.id == current)
+        else {
+            continue;
+        };
+        if task.status != TaskStatus::Waiting {
+            continue;
+        }
+        let Some(wait) = task.waiting_on.as_ref() else { continue };
+        if wait.kind != Some(WaitingKind::Dependency) {
+            continue;
+        }
+        for next in wait.on.iter().rev() {
+            let mut next_path = path.clone();
+            next_path.push(next.clone());
+            stack.push((next.clone(), next_path));
+        }
+    }
+    None
 }
 
 /// Whether the person's deferral still holds: until its time passes, or -
@@ -774,7 +853,7 @@ impl std::fmt::Display for MoveError {
                 "a row in `waiting` holds a wait, and a status-only move states none: no \
                  approve or answer accepts it until a wait is stated; an edit or owner write \
                  lands, and its owner states the wait with `tasks__wait` - a dependency names \
-                 its row in `on`; a resource carries its kind and `detail`; an answer wait \
+                 its rows in `on`; a resource carries its kind and `detail`; an answer wait \
                  carries its `question`; a hand-over wait carries its `detail` and no \
                  question; an ask on the user carries `ask` and `question`. A \
                  row minted `verify: \"user\"` and holding no wait needs no wait stated: a \
@@ -793,7 +872,7 @@ impl std::fmt::Display for MoveError {
             }
             Self::QuestionNeedsAnOrchestratorWait => write!(
                 f,
-                "`question` is an orchestrator wait's ask; a dependency names its row in `on`, and a \
+                "`question` is an orchestrator wait's ask; a dependency names its rows in `on`, and a \
                  resource states what it waits for in `detail`"
             ),
             Self::ArchiveUnreadable(reason) => write!(
@@ -828,6 +907,32 @@ impl std::fmt::Display for MoveError {
                  look replaces the wait, so a stated timer cannot ride it. State the timer in \
                  a write that keeps the wait, or drop the timer and move the row"
             ),
+            Self::DependencyNeedsBlockers => write!(
+                f,
+                "a dependency wait names at least one blocker in `on`: a wait on nothing has \
+                 nothing to end"
+            ),
+            Self::BlockersNeedADependency(kind) => f.write_str(&blockers_need_a_dependency(*kind)),
+            Self::DependencyWaitOnItself(id) => write!(
+                f,
+                "a row cannot wait on itself: {} cannot be its own blocker",
+                id.as_str()
+            ),
+            Self::DependencyCycle(path) => {
+                let path = path.iter().map(TaskId::as_str).collect::<Vec<_>>().join(" -> ");
+                write!(
+                    f,
+                    "a dependency wait cannot close a cycle: {path}; the row would wait on \
+                     itself indefinitely"
+                )
+            }
+            Self::BlockerEnded { id, status } => write!(
+                f,
+                "blocker {} has already ended ({}); a dependency wait names open rows",
+                id.as_str(),
+                status_word(*status)
+            ),
+            Self::BlockerNotFound(id) => write!(f, "no such blocker row: {}", id.as_str()),
         }
     }
 }
@@ -1347,6 +1452,11 @@ impl Workspace {
             // ask as still standing.
             self.forget_estimate_chases(project_name, &task.id);
             self.resolve_wait_on(project_name, &task.id);
+            for held in &removed {
+                if held.id != task.id {
+                    self.resolve_wait_on(project_name, &held.id);
+                }
+            }
         }
         self.announce_tasks_changed(project_name);
         Ok(Some(task))
@@ -1838,6 +1948,7 @@ impl Workspace {
         // A deadline's cancel is a terminal move like any other: the row's
         // estimate asks ended with it, so a reopen asks again.
         self.forget_estimate_chases(project_name, &task.id);
+        self.resolve_wait_on(project_name, &task.id);
         self.announce_tasks_changed(project_name);
         Some(task)
     }
@@ -2464,7 +2575,19 @@ impl Workspace {
         detail: Option<String>,
         on: Option<&TaskId>,
     ) -> Result<Task, MoveError> {
-        self.wait_task_recording(project_name, id, slot, kind, detail, None, on, None, None, None)
+        let blockers: Vec<TaskId> = on.cloned().into_iter().collect();
+        self.wait_task_recording(
+            project_name,
+            id,
+            slot,
+            kind,
+            detail,
+            None,
+            &blockers,
+            None,
+            None,
+            None,
+        )
     }
 
     /// The unversioned orchestrator-wait door the tests drive: the question is the
@@ -2485,7 +2608,7 @@ impl Workspace {
             WaitingKind::Orchestrator,
             None,
             question.map(str::to_owned),
-            None,
+            &[],
             expected,
         )
     }
@@ -2499,7 +2622,7 @@ impl Workspace {
         kind: WaitingKind,
         detail: Option<String>,
         question: Option<String>,
-        on: Option<&TaskId>,
+        on: &[TaskId],
         expected: Option<u64>,
     ) -> Result<Task, MoveError> {
         self.wait_task_recording(
@@ -2566,7 +2689,7 @@ impl Workspace {
             WaitingKind::User,
             detail,
             None,
-            None,
+            &[],
             Some(request),
             due,
             expected,
@@ -2581,7 +2704,7 @@ impl Workspace {
         kind: WaitingKind,
         detail: Option<String>,
         question: Option<String>,
-        on: Option<&TaskId>,
+        on: &[TaskId],
         request: Option<Request>,
         due: Option<Deadline>,
         expected: Option<u64>,
@@ -2620,15 +2743,55 @@ impl Workspace {
             if owner.as_deref() != Some(slot.label()) {
                 return Err(MoveError::NotOwner);
             }
-            // The blocker resolves the same way, and after the ownership
-            // check: a caller waiting a row that is not its own hears
-            // that, not what its `on` says.
-            let on = match on {
-                Some(stated) => {
-                    Some(tasks[find_task_index(tasks, project_name, stated)?].id.clone())
+            // The kind is checked before any id resolves, so a
+            // non-dependency wait naming an unknown id still hears its own
+            // kind; then every stated id resolves, dedupes, sorts and is
+            // validated against self, terminal rows and dependency cycles,
+            // all under the lock so no blocker can end between check and
+            // write.
+            if kind != WaitingKind::Dependency && !on.is_empty() {
+                return Err(MoveError::BlockersNeedADependency(kind));
+            }
+            let mut blockers: Vec<TaskId> = Vec::with_capacity(on.len());
+            for stated in on {
+                let blocker_index = match find_task_index(tasks, project_name, stated) {
+                    Ok(found) => found,
+                    Err(IdError::NotFound) => {
+                        return Err(MoveError::BlockerNotFound(stated.clone()));
+                    }
+                    Err(error @ IdError::Ambiguous(_)) => return Err(error.into()),
+                };
+                blockers.push(tasks[blocker_index].id.clone());
+            }
+            blockers.sort();
+            blockers.dedup();
+            if kind == WaitingKind::Dependency {
+                if blockers.is_empty() {
+                    return Err(MoveError::DependencyNeedsBlockers);
                 }
-                None => None,
-            };
+                if blockers.contains(&tasks[index].id) {
+                    return Err(MoveError::DependencyWaitOnItself(tasks[index].id.clone()));
+                }
+                for blocker in &blockers {
+                    if let Some(held) = tasks.iter().find(|task| {
+                        task.project_name == project_name && task.id == *blocker
+                    }) && held.status.is_terminal()
+                    {
+                        return Err(MoveError::BlockerEnded {
+                            id: blocker.clone(),
+                            status: held.status,
+                        });
+                    }
+                }
+                for blocker in &blockers {
+                    if let Some(mut path) =
+                        dependency_path_from(tasks, project_name, blocker, &tasks[index].id)
+                    {
+                        path.insert(0, tasks[index].id.clone());
+                        return Err(MoveError::DependencyCycle(path));
+                    }
+                }
+            }
             // **Every park on the user is an ask or a look.** A bare `user`
             // wait has nothing to answer and no approve door; looks are
             // minted by their own park paths, never through this door.
@@ -2656,7 +2819,12 @@ impl Workspace {
                     && wait.kind == Some(kind)
                     && wait.detail.as_deref() == detail.as_deref()
                     && wait.question.as_deref() == question.as_deref()
-                    && wait.on.first() == on.as_ref()
+                    && {
+                        let mut held = wait.on.clone();
+                        held.sort();
+                        held.dedup();
+                        held == blockers
+                    }
                     && !wait.verification
                     && request.as_ref().map(|r| (r.kind, r.question.as_str(), &r.options, &r.class))
                         == tasks[index]
@@ -2691,7 +2859,7 @@ impl Workspace {
             tasks[index].waiting_on = Some(Waiting {
                 kind: Some(kind),
                 detail,
-                on: on.into_iter().collect(),
+                on: blockers,
                 verification: false,
                 // The same wait restated keeps its start and its markers: a
                 // re-plan park the owner re-states is still the chase's, and
@@ -2745,31 +2913,42 @@ impl Workspace {
         Ok(task)
     }
 
-    /// Clear every wait on `blocker` - any terminal end of it counts, and
-    /// so does its deletion - and hand the released rows back so the
-    /// caller can message their owners.
+    /// Remove `blocker` from every waiting dependency set in the project:
+    /// an empty remainder releases the row, while a non-empty one shrinks
+    /// the wait and keeps it. Returns the rows released, so the caller can
+    /// message their owners.
     pub(crate) fn resolve_wait_on(&self, project_name: &str, blocker: &TaskId) -> Vec<Task> {
-        let released = self.with_tasks_mut(|tasks| {
+        let (released, shrunk) = self.with_tasks_mut(|tasks| {
+            let now = SystemTime::now();
             let mut released: Vec<Task> = Vec::new();
+            let mut shrunk: Vec<Task> = Vec::new();
             for task in tasks.iter_mut() {
                 if task.project_name != project_name || task.status != TaskStatus::Waiting {
                     continue;
                 }
-                let waits_on_blocker =
-                    task.waiting_on.as_ref().is_some_and(|w| w.on.first() == Some(blocker));
-                if !waits_on_blocker {
-                    continue;
+                let emptied = task.waiting_on.as_mut().and_then(|wait| {
+                    if wait.kind != Some(WaitingKind::Dependency) {
+                        return None;
+                    }
+                    let before = wait.on.len();
+                    wait.on.retain(|id| id != blocker);
+                    (wait.on.len() != before).then(|| wait.on.is_empty())
+                });
+                let Some(emptied) = emptied else { continue };
+                if emptied {
+                    task.waiting_on = None;
+                    task.status = TaskStatus::Pending;
                 }
-                task.waiting_on = None;
-                task.status = TaskStatus::Pending;
                 task.version = task.version.saturating_add(1);
-                task.updated_at = SystemTime::now();
-                released.push(task.clone());
-            }
-            for task in &released {
+                task.updated_at = now;
+                if emptied {
+                    released.push(task.clone());
+                } else {
+                    shrunk.push(task.clone());
+                }
                 self.persist_task(task);
             }
-            released
+            (released, shrunk)
         });
         for task in &released {
             self.record_transition(
@@ -2780,7 +2959,7 @@ impl Workspace {
                 By::System,
             );
         }
-        if !released.is_empty() {
+        if !released.is_empty() || !shrunk.is_empty() {
             self.announce_tasks_changed(project_name);
         }
         released
@@ -3700,13 +3879,14 @@ mod tests {
         ws.claim_task("proj", &thread, &TaskId::from("created")).expect("the loaded row is free");
         still_seeded("a claim of a loaded row");
 
+        ws.push_task(sample_task("wait-blocker", "proj"));
         ws.wait_task(
             "proj",
             &TaskId::from("created"),
             &thread,
             WaitingKind::Dependency,
             None,
-            None,
+            Some(&TaskId::from("wait-blocker")),
         )
         .expect("the owner may wait its own row");
         still_seeded("a wait on a loaded row");
@@ -6489,7 +6669,7 @@ mod tests {
                 WaitingKind::Resource,
                 None,
                 Some("only an orchestrator wait asks this".to_owned()),
-                None,
+                &[],
                 None,
             )
             .expect_err("a question on another kind is refused");
@@ -8899,6 +9079,599 @@ mod tests {
         assert_eq!(
             (history[2].from, history[2].to, history[2].by.clone()),
             (Some(TaskStatus::InProgress), TaskStatus::Completed, By::Seat(thread)),
+        );
+    }
+
+    /// Put a row in the test project `proj` on a dependency wait naming
+    /// `blockers`.
+    fn wait_task_on_set(
+        ws: &Workspace,
+        id: &str,
+        slot: &SessionSlot,
+        blockers: &[&str],
+    ) -> Result<Task, MoveError> {
+        let blockers: Vec<TaskId> = blockers.iter().map(|id| TaskId::from(*id)).collect();
+        ws.wait_task_at_version(
+            "proj",
+            &TaskId::from(id),
+            slot,
+            WaitingKind::Dependency,
+            None,
+            None,
+            &blockers,
+            None,
+        )
+    }
+
+    /// A dependency wait naming `blockers`, for a row seeded straight into
+    /// the live set.
+    fn waiting_on_blockers(blockers: &[&str]) -> Waiting {
+        Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            question: None,
+            on: blockers.iter().map(|id| TaskId::from(*id)).collect(),
+            verification: false,
+            parked: false,
+            replan: false,
+            since: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+        }
+    }
+
+    #[test]
+    fn a_dependency_wait_refuses_the_row_itself() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-self");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+
+        let refused = wait_task_on_set(&ws, "t-1", &seat, &["t-1"])
+            .expect_err("a row cannot be its own blocker");
+        assert_eq!(refused, MoveError::DependencyWaitOnItself(TaskId::from("t-1")));
+        assert_eq!(
+            refused.to_string(),
+            "a row cannot wait on itself: t-1 cannot be its own blocker",
+            "the refusal names the row",
+        );
+        let row = ws.tasks_for_project("proj").into_iter().next().expect("the row");
+        assert_eq!(row.status, TaskStatus::Pending, "the refused wait moved nothing");
+        assert_eq!(row.waiting_on, None, "and left no wait behind");
+    }
+
+    #[test]
+    fn a_dependency_wait_refuses_a_terminal_blocker_naming_it() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-ended");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task {
+            status: TaskStatus::Completed,
+            ..sample_task("blocker", "proj")
+        });
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+
+        let refused = wait_task_on_set(&ws, "t-1", &seat, &["blocker"])
+            .expect_err("a terminal blocker cannot end again");
+        assert_eq!(
+            refused,
+            MoveError::BlockerEnded {
+                id: TaskId::from("blocker"),
+                status: TaskStatus::Completed,
+            }
+        );
+        assert_eq!(
+            refused.to_string(),
+            "blocker blocker has already ended (completed); a dependency wait names open rows",
+            "the refusal names the blocker and its state",
+        );
+    }
+
+    #[test]
+    fn a_dependency_wait_refuses_a_transitive_cycle_naming_the_path() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-cycle");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("a", "proj") });
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting_on_blockers(&["c"])),
+            ..sample_task("b", "proj")
+        });
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting_on_blockers(&["a"])),
+            ..sample_task("c", "proj")
+        });
+
+        let refused = wait_task_on_set(&ws, "a", &seat, &["b"])
+            .expect_err("b waits through c on a, so a waiting on b closes a cycle");
+        assert_eq!(
+            refused,
+            MoveError::DependencyCycle(vec![
+                TaskId::from("a"),
+                TaskId::from("b"),
+                TaskId::from("c"),
+                TaskId::from("a"),
+            ]),
+            "the refusal carries the path from the waiting row back to itself",
+        );
+        assert!(
+            refused.to_string().contains("a -> b -> c -> a"),
+            "and spells the path: {refused}",
+        );
+    }
+
+    #[test]
+    fn a_dependency_wait_collapses_duplicate_and_unordered_blockers() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-set");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("blocker-a", "proj"));
+        ws.push_task(sample_task("blocker-b", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+
+        let waited = wait_task_on_set(&ws, "t-1", &seat, &["blocker-b", "blocker-a", "blocker-b"])
+            .expect("the owner may wait on a set");
+        let wait = waited.waiting_on.as_ref().expect("the wait it holds");
+        assert_eq!(
+            wait.on,
+            vec![TaskId::from("blocker-a"), TaskId::from("blocker-b")],
+            "the set is sorted and deduplicated before it is stored",
+        );
+    }
+
+    #[test]
+    fn a_dependency_wait_needs_at_least_one_blocker() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-empty");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+
+        let refused = wait_task_on_set(&ws, "t-1", &seat, &[])
+            .expect_err("a dependency wait over nothing would never release");
+        assert_eq!(refused, MoveError::DependencyNeedsBlockers);
+        assert_eq!(
+            refused.to_string(),
+            "a dependency wait names at least one blocker in `on`: a wait on nothing has \
+             nothing to end",
+        );
+        assert_eq!(ws.tasks_for_project("proj")[0].waiting_on, None, "nothing was written");
+    }
+
+    #[test]
+    fn a_non_dependency_wait_takes_no_blockers() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-kind");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+
+        for kind in [WaitingKind::User, WaitingKind::Resource, WaitingKind::Orchestrator] {
+            let refused = ws
+                .wait_task_at_version(
+                    "proj",
+                    &TaskId::from("t-1"),
+                    &seat,
+                    kind,
+                    None,
+                    None,
+                    &[TaskId::from("ghost")],
+                    None,
+                )
+                .expect_err("only a dependency wait names blockers");
+            assert_eq!(refused, MoveError::BlockersNeedADependency(kind));
+            assert_eq!(
+                refused.to_string(),
+                blockers_need_a_dependency(kind),
+                "the engine states the one refusal sentence for {kind:?}",
+            );
+        }
+        assert_eq!(ws.tasks_for_project("proj")[0].waiting_on, None, "nothing was written");
+    }
+
+    #[test]
+    fn a_partial_blocker_end_shrinks_the_wait_without_release() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-shrink");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(sample_task("epic", "proj"));
+        ws.push_task(sample_task_with_parent("b-1", Some("epic"), "proj"));
+        ws.push_task(sample_task_with_parent("b-2", Some("epic"), "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let waited = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+            .expect("the owner may wait on both blockers");
+        let held = waited.waiting_on.clone().expect("the wait it holds");
+        let releases_for = |id: &str| {
+            history_of(&ws, "proj")
+                .into_iter()
+                .filter(|transition| {
+                    transition.task_id == TaskId::from(id)
+                        && transition.from == Some(TaskStatus::Waiting)
+                        && transition.to == TaskStatus::Pending
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(releases_for("t-1").is_empty());
+
+        ws.update_task("proj", &TaskId::from("b-1"), By::Seat(orchestrator.clone()), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+        let rows = ws.tasks_for_project("proj");
+        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
+        assert_eq!(waiter.status, TaskStatus::Waiting, "one blocker ending keeps the row waiting");
+        let shrunk = waiter.waiting_on.as_ref().expect("the shrunk wait stays");
+        assert_eq!(shrunk.on, vec![TaskId::from("b-2")], "only the ended blocker left the set");
+        assert_eq!(
+            *shrunk,
+            Waiting { on: vec![TaskId::from("b-2")], ..held.clone() },
+            "the shrink moves nothing but the set",
+        );
+        assert_eq!(waiter.version, waited.version + 1, "the shrink bumps the version");
+        assert!(
+            releases_for("t-1").is_empty(),
+            "the shrink records no Waiting to Pending transition, so no WaitResolved fires",
+        );
+
+        ws.update_task("proj", &TaskId::from("b-2"), By::Seat(orchestrator), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+        let rows = ws.tasks_for_project("proj");
+        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
+        assert_eq!(waiter.status, TaskStatus::Pending, "the last blocker ending releases the row");
+        assert_eq!(waiter.waiting_on, None, "and clears the wait");
+        assert_eq!(waiter.version, waited.version + 2, "the release bumps the version again");
+        let releases = releases_for("t-1");
+        assert_eq!(releases.len(), 1, "one Waiting to Pending release transition");
+        assert_eq!(releases[0].by, By::System, "driven by the core");
+    }
+
+    #[test]
+    fn removing_one_blocker_of_two_keeps_the_row_waiting() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-remove-one");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let waited = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+            .expect("the owner may wait on both blockers");
+        let held = waited.waiting_on.clone().expect("the wait it holds");
+
+        let released = ws.resolve_wait_on("proj", &TaskId::from("b-1"));
+        assert!(released.is_empty(), "one blocker leaving of two releases nobody");
+        let rows = ws.tasks_for_project("proj");
+        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
+        assert_eq!(waiter.status, TaskStatus::Waiting, "the row stays waiting");
+        let shrunk = waiter.waiting_on.as_ref().expect("a shrunk wait holds");
+        assert_eq!(shrunk.on, vec![TaskId::from("b-2")], "the remaining blocker stays named");
+        assert_eq!(
+            *shrunk,
+            Waiting { on: vec![TaskId::from("b-2")], ..held },
+            "and nothing else on the wait moves",
+        );
+
+        let released = ws.resolve_wait_on("proj", &TaskId::from("b-2"));
+        assert_eq!(released.len(), 1, "the last blocker leaving releases the row");
+        assert_eq!(released[0].id, TaskId::from("t-1"));
+        let rows = ws.tasks_for_project("proj");
+        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
+        assert_eq!(waiter.status, TaskStatus::Pending);
+        assert_eq!(waiter.waiting_on, None);
+    }
+
+    #[test]
+    fn deleting_one_blocker_shrinks_and_the_last_releases() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-delete");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+            .expect("the owner may wait on both blockers");
+
+        assert_eq!(
+            ws.remove_task_tree("proj", &TaskId::from("b-1")).expect("deleted").len(),
+            1,
+            "the first blocker is gone",
+        );
+        let rows = ws.tasks_for_project("proj");
+        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
+        assert_eq!(waiter.status, TaskStatus::Waiting, "one blocker deleted keeps the row waiting");
+        let wait = waiter.waiting_on.as_ref().expect("the shrunk wait stays");
+        assert_eq!(wait.on, vec![TaskId::from("b-2")], "no dangling id is left in the set");
+
+        assert_eq!(
+            ws.remove_task_tree("proj", &TaskId::from("b-2")).expect("deleted").len(),
+            1,
+            "the last blocker is gone",
+        );
+        let rows = ws.tasks_for_project("proj");
+        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
+        assert_eq!(waiter.status, TaskStatus::Pending, "the last deletion releases the row");
+        assert_eq!(waiter.waiting_on, None);
+        let releases: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| {
+                transition.task_id == TaskId::from("t-1")
+                    && transition.from == Some(TaskStatus::Waiting)
+                    && transition.to == TaskStatus::Pending
+            })
+            .collect();
+        assert_eq!(releases.len(), 1, "one release transition for the row");
+        assert_eq!(releases[0].by, By::System);
+    }
+
+    #[test]
+    fn canceling_a_blocker_completes_the_set_release() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-cancel");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+            .expect("the owner may wait on both blockers");
+
+        for id in ["b-1", "b-2"] {
+            ws.update_task("proj", &TaskId::from(id), By::System, |task| {
+                task.status = TaskStatus::Canceled;
+            })
+            .expect("no refusal")
+            .expect("the blocker is there");
+        }
+        let rows = ws.tasks_for_project("proj");
+        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
+        assert_eq!(waiter.status, TaskStatus::Pending, "canceling the last blocker releases the row");
+        assert_eq!(waiter.waiting_on, None, "with the wait cleared");
+        let releases: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| {
+                transition.task_id == TaskId::from("t-1")
+                    && transition.from == Some(TaskStatus::Waiting)
+                    && transition.to == TaskStatus::Pending
+            })
+            .collect();
+        assert_eq!(releases.len(), 1, "one release transition, not one per cancel");
+        assert_eq!(releases[0].by, By::System);
+    }
+
+    #[test]
+    fn expiry_cancels_a_blocker_and_releases_its_waiter() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-expire");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("which shape".to_owned()),
+                question: None,
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                since: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+            }),
+            ..sample_task("ask-blocker", "proj")
+        });
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        wait_task_on_set(&ws, "t-1", &seat, &["ask-blocker"])
+            .expect("the owner may wait on the ask row");
+
+        let expired = ws
+            .expire_ask("proj", &TaskId::from("ask-blocker"), SystemTime::now(), "the ask expired")
+            .expect("the ask row expires");
+        assert_eq!(expired.status, TaskStatus::Canceled, "the expiry cancels the blocker");
+        let rows = ws.tasks_for_project("proj");
+        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
+        assert_eq!(waiter.status, TaskStatus::Pending, "and releases its waiter");
+        assert_eq!(waiter.waiting_on, None, "with no dangling blocker left");
+        let releases: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| {
+                transition.task_id == TaskId::from("t-1")
+                    && transition.from == Some(TaskStatus::Waiting)
+                    && transition.to == TaskStatus::Pending
+            })
+            .collect();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].by, By::System);
+    }
+
+    #[test]
+    fn closing_a_tree_resolves_every_removed_row() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-close-tree");
+        install_db(&ws, dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(sample_task("epic", "proj"));
+        ws.push_task(Task {
+            status: TaskStatus::Completed,
+            parent: Some(TaskId::from("epic")),
+            ..sample_task("done", "proj")
+        });
+        ws.push_task(Task {
+            status: TaskStatus::Completed,
+            parent: Some(TaskId::from("done")),
+            ..sample_task("deep", "proj")
+        });
+        for (waiter, blocker) in [("w-root", "epic"), ("w-child", "done"), ("w-deep", "deep")] {
+            ws.push_task(Task {
+                status: TaskStatus::Waiting,
+                waiting_on: Some(waiting_on_blockers(&[blocker])),
+                ..sample_task(waiter, "proj")
+            });
+        }
+
+        ws.update_task("proj", &TaskId::from("epic"), By::Seat(orchestrator), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the root is there");
+        let rows = ws.tasks_for_project("proj");
+        assert_eq!(rows.len(), 3, "the tree is gone and only the waiters are left: {rows:?}");
+        for id in ["w-root", "w-child", "w-deep"] {
+            let waiter = rows.iter().find(|task| task.id == TaskId::from(id)).expect("the waiter");
+            assert_eq!(
+                waiter.status,
+                TaskStatus::Pending,
+                "{id} is released when the row it waited on is removed with the tree",
+            );
+            assert_eq!(waiter.waiting_on, None, "{id} keeps no dangling blocker");
+        }
+    }
+
+    #[test]
+    fn an_identical_restate_keeps_a_multi_blocker_set_whichever_order_it_names() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-restate");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let first = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+            .expect("the owner may wait on the set");
+        let since = first.waiting_on.as_ref().and_then(|wait| wait.since).expect("stamped");
+        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.parked = true;
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+
+        let again = wait_task_on_set(&ws, "t-1", &seat, &["b-2", "b-1"])
+            .expect("a repeated wait in another order is allowed");
+        let wait = again.waiting_on.as_ref().expect("a wait holds");
+        assert_eq!(
+            wait.on,
+            vec![TaskId::from("b-1"), TaskId::from("b-2")],
+            "the restated set lands sorted",
+        );
+        assert_eq!(wait.since, Some(since), "the same set in another order keeps its start");
+        assert!(wait.parked, "and the markers travel with it");
+    }
+
+    #[test]
+    fn adding_a_blocker_to_a_wait_starts_a_new_wait() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-grow");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let first = wait_task_on_set(&ws, "t-1", &seat, &["b-1"]).expect("the owner may wait");
+        let since = first.waiting_on.as_ref().and_then(|wait| wait.since).expect("stamped");
+        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.parked = true;
+                wait.replan = true;
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+
+        let second = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+            .expect("the owner may restate with another blocker");
+        let wait = second.waiting_on.as_ref().expect("a wait holds");
+        assert_eq!(wait.on, vec![TaskId::from("b-1"), TaskId::from("b-2")]);
+        assert!(!wait.parked, "a changed set is a new wait: the park clears");
+        assert!(!wait.replan, "and the chase marker clears");
+        assert!(
+            wait.since.is_some_and(|stamped| stamped >= since),
+            "and the wait is restamped",
+        );
+    }
+
+    #[test]
+    fn a_multi_blocker_chain_ends_on_the_user_when_any_branch_does() {
+        let mut top = sample_task("top", "proj");
+        top.status = TaskStatus::Waiting;
+        top.waiting_on = Some(waiting_on_blockers(&["branch-a", "branch-b"]));
+        let mut branch_a = sample_task("branch-a", "proj");
+        branch_a.status = TaskStatus::Waiting;
+        branch_a.waiting_on = Some(waiting_on_blockers(&["leaf"]));
+        let mut branch_b = sample_task("branch-b", "proj");
+        branch_b.status = TaskStatus::Waiting;
+        branch_b.waiting_on = Some(waiting_on_blockers(&["user"]));
+        let leaf = sample_task("leaf", "proj");
+        let mut user = sample_task("user", "proj");
+        user.status = TaskStatus::Waiting;
+        user.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("which shape".to_owned()),
+            question: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            since: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+        });
+        let rows = [top, branch_a, branch_b, leaf, user];
+        let find = |id: &TaskId| rows.iter().find(|row| row.id == *id);
+        assert!(
+            chain_waits_on_user(&rows[0], find),
+            "a user wait on any branch ends the chain on the user",
+        );
+    }
+
+    #[test]
+    fn a_legacy_cycle_stored_in_two_rows_does_not_hang_the_walk() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-legacy-cycle");
+        let mut first = sample_task("t-1", "proj");
+        first.status = TaskStatus::Waiting;
+        first.waiting_on = Some(waiting_on_blockers(&["t-2"]));
+        let mut second = sample_task("t-2", "proj");
+        second.status = TaskStatus::Waiting;
+        second.waiting_on = Some(waiting_on_blockers(&["t-1"]));
+        ws.push_task(first);
+        ws.push_task(second);
+        let rows = ws.tasks_for_project("proj");
+        let find = |id: &TaskId| rows.iter().find(|row| row.id == *id);
+        assert!(
+            !chain_waits_on_user(&rows[0], find),
+            "a stored two-row cycle terminates without a user wait",
+        );
+        assert!(
+            !chain_waits_on_orchestrator(&rows[0], find),
+            "and terminates without an orchestrator wait",
         );
     }
 }

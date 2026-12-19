@@ -594,9 +594,9 @@ impl Tool for Update {
          still holds: its spend and the person's quieting do not survive, its start is \
          restamped, its words and question stay, and a `due` stated with the move replaces the \
          old deadline (a spent one is cleared when the move states none). When the row you end \
-         is named by another row's \
-         dependency wait, move every waiter off that wait in the same pass - a wait left on an \
-         ended row reads that its target has ended indefinitely. `verify: \"user\"` \
+         is named by another row's dependency wait, the core removes it from that wait's \
+         blocker set in the same pass: a row whose last blocker went is released, and one with \
+         blockers left keeps waiting on the rest. `verify: \"user\"` \
          may be set here by the orchestrator, but not taken away: a row carrying `user` keeps that \
          gate until the user's approve, so clearing it is refused rather than taken as a way \
          around the look. Only the orchestrator mints this gate; a thread hands the ask to its orchestrator \
@@ -895,7 +895,7 @@ fn waiting_json(
 ) -> serde_json::Value {
     let mut waiting = serde_json::json!({
         "kind": wait.kind.map(waiting_kind_str),
-        "on": wait.on.first().map(TaskId::as_str),
+        "on": wait.on.iter().map(TaskId::as_str).collect::<Vec<_>>(),
         "verification": wait.verification,
         "parked": wait.parked,
     });
@@ -1053,8 +1053,9 @@ impl Tool for List {
          Each row is compact: id, subject, status, kind, owner, the wait it is on (when a \
          deadline is recorded: `due_at`, its named `default`, `ran_at` when a default's run \
          is recorded, and `expired_at` when an expiry spent it), the five \
-         marks (ready, in_review, overdue, stale, to_close), its estimate or cadence, and \
-         whether its evidence is `verified`, `failed` or `unchecked`. The default read \
+         marks (ready, in_review, overdue, stale, to_close), its estimate or cadence, \
+         `blocks` (the ids of rows waiting on it) when it blocks any, and whether its \
+         evidence is `verified`, `failed` or `unchecked`. The default read \
          carries pending, in_progress, waiting and failed rows - a completed or canceled row \
          is history and is left out, and the read ends with a line counting what was withheld \
          by status and naming `status` as the door. A `status` filter overrides that default, \
@@ -1208,7 +1209,8 @@ impl Tool for Get {
         "Read ONE task of YOUR project whole: its identity and state, the `detail` brief, the \
          links, the parent and its subject, the wait it is on with its words and, when a \
          deadline is recorded, its `due_at`, named `default`, `ran_at` when a default's run \
-         is recorded, and `expired_at` when an expiry spent it, its evidence and \
+         is recorded, and `expired_at` when an expiry spent it, `blocks` (the ids of rows \
+         waiting on it, empty when none), its evidence and \
          the gate's check of it, what the board derives (the marks, the worked time, the touch \
          age, the rollup) and its history - the newest transitions, with `history_total` \
          saying how many there are when the tail is capped. A row that has left the live board \
@@ -1284,10 +1286,11 @@ impl Tool for Delete {
          is archived. A row waiting on the user is not a delete's to \
          take - the board's answer or approve settles it, and deleting it (or a tree holding \
          it) is refused rather than taken as a way around the ask. A dependency wait is not \
-         such an ask: the row waits on the task it names, not on the user, even when the epic \
-         is `verify: user`. When the row you delete is named by another row's dependency wait, \
-         move every waiter off that wait in the same pass - a wait left on a deleted row reads \
-         that its target has ended indefinitely. \
+         such an ask: the row waits on the task or tasks it names, not on the user, even when \
+         the epic is `verify: user`. When the row you delete is named by another row's \
+         dependency wait, the core removes it from that wait's blocker set in the same pass: \
+         a row whose last blocker went is released, and one with blockers left keeps waiting \
+         on the rest. \
          An ask that has gone moot is withdrawn, not removed: `tasks__update` cancels it with \
          the reason it goes away, and the row records why. The task is named by its \
          full id or any unique \
@@ -1415,7 +1418,7 @@ struct WaitArgs {
     #[serde(default)]
     detail: Option<String>,
     #[serde(default)]
-    on: Option<String>,
+    on: Option<Vec<String>>,
     /// The ask's kind when it is on the person: decision, clarification,
     /// exception or teaching. A look needs no `ask` (it is the gate's).
     #[serde(default)]
@@ -1448,7 +1451,9 @@ impl Tool for Wait {
 
     fn description(&self) -> &'static str {
         "Put one of YOUR rows into waiting and state what it waits on. `kind` is user (the \
-         person), dependency (another task: put its id in `on`), resource (an account, a CI \
+         person), dependency (one or more other tasks: put their ids in the `on` array; the \
+         row waits for all of them and the last to end or be removed releases it), resource \
+         (an account, a CI \
          run, a machine), or orchestrator (the project orchestrator's answer, for a thread's block, or a hand-over wait held to the cut's merge or close). An ask \
          on the person also carries `ask`, its kind: decision (a choice \
          among `options`, which are required), clarification (a fact only the person has, \
@@ -1489,27 +1494,33 @@ impl Tool for Wait {
          them to park work the decision model, your peers or the review can settle. A thread \
          whose next step is blocked on its orchestrator's answer parks the row with `kind: orchestrator` and \
          its `question`, and messages its orchestrator about the wait in the same turn - a waiting \
-         state is never a resting state; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A dependency wait is on the task it names, not on the user. A blocker parked on \
+         state is never a resting state; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A dependency wait is on the task or tasks it names, not on the user. A blocker parked on \
          the user's look has not ended, so the chain keeps waiting until the user approves it. \
          The waiting row is not itself waiting on the user: a row's `verify: user` gates its own \
-         completion, not its dependency wait, so the row stays movable and deletable. A blocked \
+         completion, not its dependency wait, so the row stays movable and deletable. A \
+         dependency wait names one task or several in `on`: every blocker must end or be \
+         removed before the row is released; when one blocker ends while others remain, the \
+         wait shrinks to what remains and keeps its start, parked marker and deadline. A \
+         blocker that already ended, the row itself, and a cycle through dependency edges are \
+         refused; `on` is refused on any other wait kind. A blocked \
          row is never a parking spot: put it in waiting here and take up ready work; a \
          thread holds exactly one row it is actively acting on. (`parked: true` is the \
          orchestrator's recorded deferral, not this move.) Only the \
          orchestrator raises a user ask: a thread that believes the call is the person's hands it to its \
          orchestrator. A wait on the user that has gone moot is withdrawn, not stranded: a orchestrator cancels \
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
-         why. Re-stating the same wait - the same kind, detail, question, blocker, ask and \
-         deadline (its period and default, not the instant each restate mints) - is the same \
+         why. Re-stating the same wait - the same kind, detail, question, blocker set (in any \
+         order), ask and deadline (its period and default, not the instant each restate mints) - is the same \
          wait only on a row that has not ended: it keeps its start, the chase's re-plan marker \
          if the chase parked it, and the orchestrator's `parked` deferral if one was set. A wait whose \
          words, ask or deadline changed is a new wait, and a restate on a row that has ended \
-         starts a fresh ask: both carry none of them. The row and the `on` \
-         blocker are each named by a full id or any unique prefix of \
+         starts a fresh ask: both carry none of them. The row and every `on` \
+         blocker are named by a full id or any unique prefix of \
          one; an exact id wins over any longer id that starts with it, and a prefix matching \
          more than one row is refused with the matching rows named. The row must be yours. \
-         Refused for a row you do not hold, or one that is not there. Returns the record in \
-         waiting."
+         Refused for a row you do not hold, or one that is not there, and for a dependency \
+         wait naming no blocker, a blocker that already ended, the row itself, or a cycle. \
+         Returns the record in waiting."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1542,9 +1553,13 @@ impl Tool for Wait {
                                     the answer resume this one, unless the user asked for a stop.",
                 },
                 "on": {
-                    "type": "string",
-                    "description": "For a dependency: the task id it waits on, or any unique \
-                                    prefix of one.",
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string" },
+                    "description": "For a dependency: the task ids it waits on, one or more, \
+                                    each a full id or any unique prefix of one. The row waits \
+                                    for all of them; the last to end or be removed releases \
+                                    it. Refused on any other kind.",
                 },
                 "ask": {
                     "type": "string",
@@ -1607,17 +1622,21 @@ impl Tool for Wait {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
-        if args.kind == WaitingKind::Dependency && args.on.is_none() {
+        let blocks_on = args.on.unwrap_or_default();
+        if args.kind != WaitingKind::Dependency && !blocks_on.is_empty() {
+            return tool_error(crate::tasks::blockers_need_a_dependency(args.kind));
+        }
+        if args.kind == WaitingKind::Dependency && blocks_on.is_empty() {
             return tool_error(
-                "a dependency wait needs `on`, the task it waits on. If you stated it, this \
-                 call arrived without it: re-issue the call, and if it keeps vanishing, have \
-                 the user respawn the session - a seat resumed across a tool-list change keeps \
-                 the catalogue it was spawned with, and a field that catalogue does not offer \
-                 is dropped before forge reads it"
+                "a dependency wait needs `on`, one or more task ids it waits on. If you stated \
+                 it, this call arrived without it: re-issue the call, and if it keeps \
+                 vanishing, have the user respawn the session - a seat resumed across a \
+                 tool-list change keeps the catalogue it was spawned with, and a field that \
+                 catalogue does not offer is dropped before forge reads it"
                     .to_owned(),
             );
         }
-        let on = args.on.as_deref().map(TaskId::from);
+        let on: Vec<TaskId> = blocks_on.into_iter().map(TaskId::from).collect();
         // **A orchestrator wait is answered, not timed or routed.** Its question is
         // the ask; the timer fields only ride an ask on the person, so a
         // orchestrator wait naming one is refused rather than silently dropped.
@@ -1696,7 +1715,7 @@ impl Tool for Wait {
             args.kind,
             args.detail,
             question,
-            on.as_ref(),
+            &on,
             ask,
             args.version,
         ) {
@@ -2458,6 +2477,116 @@ mod tests {
             serde_json::from_str(text_of(&out)).expect("the result is the task record");
         assert_eq!(json["waiting"]["kind"], "dependency", "the wait rides the echo: {json}");
         assert_eq!(json["waiting"]["on"], serde_json::json!(["t-9"]), "with the blocker the call named");
+    }
+
+    #[tokio::test]
+    async fn a_dependency_wait_emits_its_blocker_list_in_the_echo() {
+        let facade = Arc::new(MockTasksFacade::default());
+        *facade.wait_result.lock() = Some(Ok(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                on: vec![TaskId::from("t-9"), TaskId::from("t-10")],
+                ..dependency_wait()
+            }),
+            ..sample_task()
+        }));
+        let out = Wait { facade, slot: orchestrator_slot() }
+            .call(input(serde_json::json!({
+                "id": "t-1",
+                "kind": "dependency",
+                "on": ["t-9", "t-10"],
+                "version": 0,
+            })))
+            .await;
+        assert!(!out.is_error, "wait succeeds: {out:?}");
+        let json: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the result is the task record");
+        assert_eq!(
+            json["waiting"]["on"],
+            serde_json::json!(["t-9", "t-10"]),
+            "the echo carries the whole blocker list as an array",
+        );
+    }
+
+    /// A non-dependency wait carrying `on` is refused at the tool with the
+    /// one sentence naming its kind, before anything reaches the facade.
+    #[tokio::test]
+    async fn a_non_dependency_wait_refuses_on() {
+        for (kind, extra) in [
+            (
+                "user",
+                serde_json::json!({
+                    "ask": "clarification",
+                    "question": "Which way?",
+                    "on": ["t-2"],
+                }),
+            ),
+            ("resource", serde_json::json!({ "on": ["t-2"] })),
+            ("orchestrator", serde_json::json!({ "question": "ship it?", "on": ["t-2"] })),
+        ] {
+            let facade = Arc::new(MockTasksFacade::default());
+            let mut payload = serde_json::json!({ "id": "t-1", "kind": kind, "version": 0 });
+            for (key, value) in extra.as_object().expect("the kind's own fields") {
+                payload[key.as_str()] = value.clone();
+            }
+            let out = Wait { facade: facade.clone(), slot: orchestrator_slot() }
+                .call(input(payload))
+                .await;
+            assert!(out.is_error, "a {kind} wait names no blockers");
+            let expected = match kind {
+                "user" => crate::tasks::blockers_need_a_dependency(WaitingKind::User),
+                "resource" => crate::tasks::blockers_need_a_dependency(WaitingKind::Resource),
+                _ => crate::tasks::blockers_need_a_dependency(WaitingKind::Orchestrator),
+            };
+            assert_eq!(text_of(&out), expected, "the refusal names the kind ({kind})");
+            assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
+        }
+    }
+
+    #[test]
+    fn a_wait_schema_declares_on_as_an_array_of_ids() {
+        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
+        let schema = wait.input_schema();
+        let on = &schema["properties"]["on"];
+        assert_eq!(on["type"], "array", "on is an array: {on}");
+        assert_eq!(on["minItems"], 1, "with at least one id: {on}");
+        assert_eq!(on["items"]["type"], "string", "of task id strings: {on}");
+        let description = on["description"].as_str().unwrap_or_default();
+        for clause in [
+            "the task ids it waits on, one or more",
+            "each a full id or any unique prefix of one",
+            "The row waits for all of them; the last to end or be removed releases it",
+            "Refused on any other kind",
+        ] {
+            assert!(description.contains(clause), "the on schema owes {clause:?}: {description}");
+        }
+    }
+
+    #[test]
+    fn the_wait_description_states_multi_blocker_sets_and_refusals() {
+        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
+        let description = wait.description();
+        for clause in [
+            "dependency (one or more other tasks: put their ids in the `on` array; the row waits \
+             for all of them and the last to end or be removed releases it)",
+            "A dependency wait names one task or several in `on`",
+            "every blocker must end or be removed before the row is released",
+            "when one blocker ends while others remain, the wait shrinks to what remains and \
+             keeps its start, parked marker and deadline",
+            "A blocker that already ended, the row itself, and a cycle through dependency edges \
+             are refused",
+            "`on` is refused on any other wait kind",
+            "A dependency wait is on the task or tasks it names, not on the user",
+            "blocker set (in any order)",
+            "The row and every `on` blocker are named by a full id or any unique prefix of one",
+            "Refused for a row you do not hold, or one that is not there, and for a dependency \
+             wait naming no blocker, a blocker that already ended, the row itself, or a cycle",
+        ] {
+            assert!(
+                description.contains(clause),
+                "tasks__wait does not state multi-blocker waits ({clause}): {description}",
+            );
+        }
     }
 
     /// Every write names the version it read, so an update that names none
@@ -3584,7 +3713,7 @@ mod tests {
         let wait = Wait { facade: facade.clone(), slot: slot.clone() };
         let delete = Delete { facade, slot };
         for clause in [
-            "A dependency wait is on the task it names, not on the user",
+            "A dependency wait is on the task or tasks it names, not on the user",
             "A blocker parked on the user's look has not ended, so the chain keeps waiting \
              until the user approves it",
             "a row's `verify: user` gates its own completion, not its dependency wait",
@@ -3714,10 +3843,9 @@ mod tests {
         }
     }
 
-    /// A wait left on an ended row reads that its target has ended
-    /// forever, so the verb that ends the row owns moving every waiter
-    /// off that wait in the same pass. Pinned on both doors, because
-    /// either one can strand the chain.
+    /// The core removes an ended or deleted row from every dependent wait
+    /// in the same pass and releases a row whose last blocker went, so the
+    /// verb that ends the row moves nobody itself. Pinned on both doors.
     #[test]
     fn the_update_and_delete_descriptions_state_the_waiter_release() {
         let facade = MockTasksFacade::new().into_arc();
@@ -3728,16 +3856,16 @@ mod tests {
             (
                 "tasks__update",
                 update.description(),
-                "When the row you end is named by another row's dependency wait, move every \
-                 waiter off that wait in the same pass - a wait left on an ended row reads \
-                 that its target has ended indefinitely",
+                "When the row you end is named by another row's dependency wait, the core \
+                 removes it from that wait's blocker set in the same pass: a row whose last \
+                 blocker went is released, and one with blockers left keeps waiting on the rest",
             ),
             (
                 "tasks__delete",
                 delete.description(),
-                "When the row you delete is named by another row's dependency wait, move every \
-                 waiter off that wait in the same pass - a wait left on a deleted row reads \
-                 that its target has ended indefinitely",
+                "When the row you delete is named by another row's dependency wait, the core \
+                 removes it from that wait's blocker set in the same pass: a row whose last \
+                 blocker went is released, and one with blockers left keeps waiting on the rest",
             ),
         ] {
             assert!(
@@ -4724,7 +4852,7 @@ mod tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(AskDraft {
                     kind: AskKind::Clarification,
                     question: "Which vault?".to_owned(),
@@ -5047,7 +5175,7 @@ mod tests {
                 WaitingKind::User,
                 None,
                 None,
-                None,
+                &[],
                 Some(AskDraft {
                     kind: AskKind::Clarification,
                     question: "which vault?".to_owned(),
@@ -5135,7 +5263,7 @@ mod tests {
                 WaitingKind::User,
                 Some("sign this off".to_owned()),
                 None,
-                None,
+                &[],
                 Some(ask()),
                 row.version,
             )
@@ -5164,7 +5292,7 @@ mod tests {
                 WaitingKind::User,
                 Some("sign this off".to_owned()),
                 None,
-                None,
+                &[],
                 Some(ask()),
                 parked.version,
             )
@@ -5182,7 +5310,7 @@ mod tests {
                 WaitingKind::User,
                 Some("sign this off".to_owned()),
                 None,
-                None,
+                &[],
                 Some(AskDraft { default: Some(DefaultIfIgnored::Expire), ..ask() }),
                 restated.version,
             )
@@ -5220,7 +5348,7 @@ mod tests {
                 WaitingKind::User,
                 Some("sign this off".to_owned()),
                 None,
-                None,
+                &[],
                 Some(AskDraft {
                     due: Some("45m".to_owned()),
                     default: Some(DefaultIfIgnored::Reask),
@@ -5246,7 +5374,7 @@ mod tests {
                 WaitingKind::User,
                 Some("sign this off".to_owned()),
                 None,
-                None,
+                &[],
                 Some(AskDraft { due: None, default: None, ..ask() }),
                 untimed.version,
             )
@@ -5262,7 +5390,7 @@ mod tests {
                 WaitingKind::User,
                 Some("sign this off".to_owned()),
                 None,
-                None,
+                &[],
                 Some(AskDraft {
                     due: Some("1d".to_owned()),
                     default: Some(DefaultIfIgnored::Escalate),
@@ -5306,7 +5434,7 @@ mod tests {
                 WaitingKind::Resource,
                 chase_wait.detail.clone(),
                 None,
-                None,
+                &[],
                 None,
                 parked_row.version,
             )
@@ -6021,7 +6149,7 @@ mod tests {
         let calls = facade.waited.lock();
         assert_eq!(calls[0].2, WaitingKind::Dependency);
         assert_eq!(calls[0].3.as_deref(), Some("the board read has to land first"));
-        assert_eq!(calls[0].4, Some(TaskId::from("t-9")));
+        assert_eq!(calls[0].4, vec![TaskId::from("t-9")]);
     }
 
     /// The orchestrator answers from the tool read: a orchestrator wait's question rides
@@ -6054,20 +6182,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_dependency_wait_without_on_is_refused() {
-        let facade = Arc::new(MockTasksFacade::default());
-        let out = Wait { facade: facade.clone(), slot: orchestrator_slot() }
-            .call(input(serde_json::json!({ "id": "t-1", "kind": "dependency", "version": 0 })))
-            .await;
-        assert!(out.is_error, "a dependency wait names its blocker");
-        let said = text_of(&out);
-        for clause in [
-            "If you stated it, this call arrived without it",
-            "keeps the catalogue it was spawned with",
-            "dropped before forge reads it",
+        for payload in [
+            serde_json::json!({ "id": "t-1", "kind": "dependency", "version": 0 }),
+            serde_json::json!({ "id": "t-1", "kind": "dependency", "on": [], "version": 0 }),
         ] {
-            assert!(said.contains(clause), "the refusal owes {clause:?}: {said}");
+            let facade = Arc::new(MockTasksFacade::default());
+            let out = Wait { facade: facade.clone(), slot: orchestrator_slot() }
+                .call(input(payload))
+                .await;
+            assert!(out.is_error, "a dependency wait names at least one blocker");
+            let said = text_of(&out);
+            for clause in [
+                "a dependency wait needs `on`, one or more task ids it waits on",
+                "If you stated it, this call arrived without it",
+                "keeps the catalogue it was spawned with",
+                "dropped before forge reads it",
+            ] {
+                assert!(said.contains(clause), "the refusal owes {clause:?}: {said}");
+            }
+            assert!(facade.waited.lock().is_empty(), "invalid input never reaches the facade");
         }
-        assert!(facade.waited.lock().is_empty(), "invalid input never reaches the facade");
     }
 
     /// The orchestrator wait is stated where a thread reaches for the verb: the
