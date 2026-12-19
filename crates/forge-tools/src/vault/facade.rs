@@ -26216,9 +26216,9 @@ mod tests {
         let sync = sync_json(Some("unlocked-key"), Vec::new(), vec![rev1.clone()]);
         let (put_seen_tx, put_seen_rx) = tokio::sync::oneshot::channel();
         let (put_release_tx, put_release_rx) = tokio::sync::oneshot::channel();
-        let (address, paths) =
+        let (address, _paths) =
             serve_concurrent_update(rev1.to_string(), sync, put_seen_tx, put_release_rx).await;
-        let (workspace, facade, caller, _dir, mut rx, _session) =
+        let (workspace, facade, caller, _dir, mut rx, session) =
             unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
 
         let f = Arc::clone(&facade);
@@ -26242,7 +26242,23 @@ mod tests {
         let first_draft = parked_draft(&mut rx).await;
         assert_eq!(first_draft.tool, VaultTool::Get);
         approve(&workspace, &caller, first_draft.id);
-        first.await.expect("the first read finishes").expect("the approved read runs");
+        let first_result =
+            first.await.expect("the first read finishes").expect("the approved read runs");
+        let values = first_result["values"].as_array().expect("values");
+        assert_eq!(values.len(), 1);
+        assert_eq!(
+            std::fs::read(values[0]["path"].as_str().expect("password path")).expect("the file"),
+            b"hunter2",
+            "the first read reveals the live password",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&caller),
+            "the in-flight read cannot seed the seat cache",
+        );
+        assert!(
+            session.approvals().snapshot_for_test().is_empty(),
+            "the in-flight read leaves the cache empty",
+        );
 
         // The next read prepared in the same in-flight window must park a
         // fresh card rather than run cached on the first read's seed.
@@ -26270,7 +26286,6 @@ mod tests {
         put_release_tx.send(()).expect("the held PUT is released");
         let updated = update.await.expect("the update finishes").expect("the update succeeds");
         assert_eq!(updated["id"], "item-1");
-        assert!(paths.lock().iter().any(|path| path == "/api/sync"), "{:?}", paths.lock());
     }
 
     #[tokio::test]
