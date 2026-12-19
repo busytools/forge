@@ -187,6 +187,15 @@ struct DependencyClaim<'a> {
     holder: Option<&'a str>,
 }
 
+/// One waiting row's orchestrator-side claims, with the blocker pairs of one
+/// waiting row grouped adjacent: the nudge renders one entry per row, and
+/// the debug log counts the same entries.
+enum OrchestratorClaim<'a> {
+    Row { waiting_id: &'a TaskId, waiting: &'a str, blockers: Vec<&'a str> },
+    Answer { waiting: &'a str, question: &'a str },
+    HandOver { waiting: &'a str },
+}
+
 /// One row waiting on a resource: its subject and the thread holding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResourceWait {
@@ -321,6 +330,41 @@ impl Claims {
         grouped
     }
 
+    /// The orchestrator-side claims grouped per waiting row, in the order
+    /// the rows first appear: the nudge's entries and the debug log's
+    /// blocked-on-yours row count both read this one grouping.
+    fn grouped_orchestrator(&self) -> Vec<OrchestratorClaim<'_>> {
+        let mut grouped: Vec<OrchestratorClaim<'_>> = Vec::new();
+        for blocked in &self.blocked_on_orchestrator {
+            match blocked {
+                BlockedOnOrchestrator::Row { waiting_id, waiting, blocker } => {
+                    if let Some(OrchestratorClaim::Row { waiting_id: held_id, blockers, .. }) =
+                        grouped.last_mut()
+                        && *held_id == waiting_id
+                    {
+                        blockers.push(blocker.as_str());
+                    } else {
+                        grouped.push(OrchestratorClaim::Row {
+                            waiting_id,
+                            waiting: waiting.as_str(),
+                            blockers: vec![blocker.as_str()],
+                        });
+                    }
+                }
+                BlockedOnOrchestrator::Answer { waiting, question } => {
+                    grouped.push(OrchestratorClaim::Answer {
+                        waiting: waiting.as_str(),
+                        question: question.as_str(),
+                    });
+                }
+                BlockedOnOrchestrator::HandOver { waiting } => {
+                    grouped.push(OrchestratorClaim::HandOver { waiting: waiting.as_str() });
+                }
+            }
+        }
+        grouped
+    }
+
     /// The nudge: the board's facts over [`DRIVE_NAMES`] named each, one
     /// ask, and the ending the orchestrator owes.
     fn nudge(&self, project: &str) -> String {
@@ -347,40 +391,7 @@ impl Claims {
             facts.push(format!("{} ready and unowned ({})", self.ready.len(), named(&self.ready)));
         }
         if !self.blocked_on_orchestrator.is_empty() {
-            enum OrchestratorClaim<'a> {
-                Row { waiting_id: &'a TaskId, waiting: &'a str, blockers: Vec<&'a str> },
-                Answer { waiting: &'a str, question: &'a str },
-                HandOver { waiting: &'a str },
-            }
-            let mut grouped: Vec<OrchestratorClaim> = Vec::new();
-            for blocked in &self.blocked_on_orchestrator {
-                match blocked {
-                    BlockedOnOrchestrator::Row { waiting_id, waiting, blocker } => {
-                        if let Some(OrchestratorClaim::Row {
-                            waiting_id: held_id, blockers, ..
-                        }) = grouped.last_mut()
-                            && *held_id == waiting_id
-                        {
-                            blockers.push(blocker.as_str());
-                        } else {
-                            grouped.push(OrchestratorClaim::Row {
-                                waiting_id,
-                                waiting: waiting.as_str(),
-                                blockers: vec![blocker.as_str()],
-                            });
-                        }
-                    }
-                    BlockedOnOrchestrator::Answer { waiting, question } => {
-                        grouped.push(OrchestratorClaim::Answer {
-                            waiting: waiting.as_str(),
-                            question: question.as_str(),
-                        });
-                    }
-                    BlockedOnOrchestrator::HandOver { waiting } => {
-                        grouped.push(OrchestratorClaim::HandOver { waiting: waiting.as_str() });
-                    }
-                }
-            }
+            let grouped = self.grouped_orchestrator();
             let pairs: Vec<String> = grouped
                 .iter()
                 .take(DRIVE_NAMES)
@@ -1225,7 +1236,7 @@ impl Workspace {
                     slot = %orchestrator.display(),
                     owned_running = claims.owned_running.len(),
                     ready = claims.ready.len(),
-                    blocked_on_orchestrator = claims.blocked_on_orchestrator.len(),
+                    blocked_on_orchestrator = claims.grouped_orchestrator().len(),
                     waiting_on_user = claims.waiting_on_user.len(),
                     waiting_on_dependency = claims.grouped_dependencies().len(),
                     waiting_on_resource = claims.waiting_on_resource.len(),
@@ -4733,6 +4744,46 @@ mod tests {
         assert!(
             nudged[0].2.contains("waiting_on_dependency=1"),
             "the log counts the grouped row, not the blocker pairs: {}",
+            nudged[0].2,
+        );
+    }
+
+    /// The `drive_nudged` debug record counts grouped blocked-on-yours rows
+    /// like the nudge text, not orchestrator blocker pairs.
+    #[test]
+    fn a_single_row_multi_orchestrator_blocker_wait_logs_one_blocked_row() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        for id in ["o-1", "o-2"] {
+            ws.seed_test_task(task(id, TaskStatus::InProgress, Some(orchestrator())));
+        }
+        waiting_on_rows(&ws, "t-w", None, &["o-1", "o-2"], false);
+        let deliver = Recording::default();
+        let caught = Caught::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::Registry::default(),
+            caught.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        });
+        let nudged: Vec<_> = caught
+            .0
+            .lock()
+            .expect("capture")
+            .iter()
+            .filter(|(level, target, fields)| {
+                *level == tracing::Level::DEBUG
+                    && target == "forge_workspace::drive"
+                    && fields.contains("nudged a stopped orchestrator")
+            })
+            .cloned()
+            .collect();
+        assert_eq!(nudged.len(), 1, "one drive_nudged record: {nudged:?}");
+        assert!(
+            nudged[0].2.contains("blocked_on_orchestrator=1"),
+            "the log counts the grouped row, not the orchestrator blocker pairs: {}",
             nudged[0].2,
         );
     }
