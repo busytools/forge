@@ -415,6 +415,101 @@ fn zip_dir(office: &Office, src: &Path, out: &Path, cwd: &Path) -> TestResult<()
     assert_ok(&output, "zip fixture")
 }
 
+fn evil_name() -> &'static str {
+    "slideLayout2.xml\"/><Evil a=\"b.xml"
+}
+
+#[test]
+fn add_slide_refuses_traversal_and_nonconforming_sources() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("i2_traversal")?;
+    let outside = base.join("outside");
+    fs::create_dir_all(&outside)?;
+    write_file(&outside, "secret.txt", "SECRET-TOKEN")?;
+    write_file(&outside, "secret.xml", "<x>SECRET-LAYOUT</x>")?;
+    let abs_secret = path_str(&outside.join("secret.txt"))?;
+    let cases = {
+        vec![
+            ("abs", abs_secret.clone()),
+            ("rel", "../../../outside/secret.txt".to_owned()),
+            ("layout", "slideLayout/../../../../outside/secret.xml".to_owned()),
+            ("dotdot", "../slides/slide1.xml".to_owned()),
+            ("backslash", "..\\slide1.xml".to_owned()),
+            ("drive", "C:\\slide1.xml".to_owned()),
+            ("unc", "//server/share/slide1.xml".to_owned()),
+            ("txt", "slide1.txt".to_owned()),
+            ("bak", "slideLayout1.xml.bak".to_owned()),
+            ("quote", evil_name().to_owned()),
+        ]
+    };
+    let presentation =
+        presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
+    for (index, (case, source)) in cases.iter().enumerate() {
+        let deck = base.join(format!("deck-{index}"));
+        write_deck(&deck, &presentation, true)?;
+        fs::create_dir_all(deck.join("ppt/slideLayouts/slideLayout"))?;
+        write_file(&deck, &format!("ppt/slideLayouts/{}", evil_name()), LAYOUT)?;
+        let before_deck = snapshot(&deck)?;
+        let before_outside = snapshot(&outside)?;
+        let deck_s = path_str(&deck)?;
+        let output = o.script(&o.pptx_script("add_slide.py"), &[&deck_s, source], &deck)?;
+        assert_refused(&output, case, &["Error:"])?;
+        if snapshot(&deck)? != before_deck {
+            return Err(format!("case {case} mutated the package").into());
+        }
+        if deck.join("ppt/slides/slide2.xml").exists() {
+            return Err(format!("case {case} wrote slide2.xml").into());
+        }
+        if snapshot(&outside)? != before_outside {
+            return Err(format!("case {case} mutated outside files").into());
+        }
+        for bytes in snapshot(&deck)?.values() {
+            if bytes.windows(5).any(|window| window == b"<Evil") {
+                return Err(format!("case {case} injected an element").into());
+            }
+        }
+    }
+    let deck = base.join("deck-pptx");
+    write_deck(&deck, &presentation, true)?;
+    let deck_zip = base.join("deck.pptx");
+    zip_dir(&o, &deck, &deck_zip, &base)?;
+    let out_zip = base.join("out.pptx");
+    let before_zip = fs::read(&deck_zip)?;
+    let deck_zip_s = path_str(&deck_zip)?;
+    let out_zip_s = path_str(&out_zip)?;
+    let output = o.script(
+        &o.pptx_script("add_slide.py"),
+        &[&deck_zip_s, abs_secret.as_str(), "-o", out_zip_s.as_str()],
+        &base,
+    )?;
+    assert_refused(&output, "pptx target", &["Error:"])?;
+    if out_zip.exists() {
+        return Err("pptx target wrote an output file".into());
+    }
+    if fs::read(&deck_zip)? != before_zip {
+        return Err("pptx target mutated its input".into());
+    }
+    let deck_potx = base.join("deck.potx");
+    fs::copy(&deck_zip, &deck_potx)?;
+    let potx_s = path_str(&deck_potx)?;
+    let out_potx = base.join("out-potx.pptx");
+    let out_potx_s = path_str(&out_potx)?;
+    let before_potx = fs::read(&deck_potx)?;
+    let output = o.script(
+        &o.pptx_script("add_slide.py"),
+        &[&potx_s, abs_secret.as_str(), "-o", out_potx_s.as_str()],
+        &base,
+    )?;
+    assert_refused(&output, "potx target", &["Error:"])?;
+    if out_potx.exists() {
+        return Err("potx target wrote an output file".into());
+    }
+    if fs::read(&deck_potx)? != before_potx {
+        return Err("potx target mutated its input".into());
+    }
+    Ok(())
+}
+
 #[test]
 fn add_slide_refuses_unreadable_slide_lists_for_slides_on_disk() -> TestResult<()> {
     let o = Office::new()?;
