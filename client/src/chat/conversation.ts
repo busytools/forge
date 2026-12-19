@@ -3959,13 +3959,6 @@ export class Chat {
               : null;
           const sameOccupant =
             occupant === null || this.held.sessionId === null || occupant === this.held.sessionId;
-          // **A same-occupant record whose count fell below the pre-ask
-          // high-water signals a restarted run.** Decided before the page
-          // branches so it holds while an ask is in flight and even when no
-          // page is taken; an answer merely outrun by frames folded after the
-          // ask stays above the pre-ask high-water and leaves the dedupe set
-          // alone.
-          const rewound = sameOccupant && this.rewindFolded(headerSeq);
           const data = (message.data ?? {}) as { conversation?: unknown };
           const conversation = (data.conversation ?? {}) as {
             turns?: unknown;
@@ -3981,6 +3974,14 @@ export class Chat {
             Object.hasOwn(conversation, 'cursor');
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
           const named = validPage;
+          // **A same-occupant record whose count fell below the pre-ask
+          // high-water signals a restarted run.** Decided before the page
+          // branches so it holds while an ask is in flight and even when no
+          // page is taken; an answer merely outrun by frames folded after the
+          // ask stays above the pre-ask high-water and leaves the dedupe set
+          // alone. A malformed record carries no page to stand for the covered
+          // stretch, so it gates both the rewind and the boundary update.
+          const rewound = sameOccupant && validPage && this.rewindFolded(headerSeq);
           if (pushed) {
             if (occupant !== null && !sameOccupant) {
               if (!validPage) {
@@ -4091,7 +4092,7 @@ export class Chat {
             }
           }
           if (sameOccupant) {
-            if (!rewound && headerSeq !== null) {
+            if (!rewound && validPage && headerSeq !== null) {
               this.recordSeq = Math.max(this.recordSeq ?? -1, headerSeq - 1);
             }
             this.snapshotExpected = false;

@@ -11037,6 +11037,35 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('keeps the record boundary when a snapshot answer carries no valid page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 4));
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: { session_id: 'occ', seq: 9 }, conversation: { turns: [] } },
+    });
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 6,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above the old boundary') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a malformed answer raised the record boundary').toContain(
+      'above the old boundary',
+    );
+    stop();
+  });
+
   it('sets the record boundary from a pushed snapshot record', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
