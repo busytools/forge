@@ -5020,4 +5020,63 @@ mod tests {
             dependency[0].text,
         );
     }
+
+    /// A mixed blocker set chases only the blocker an agent can end: the
+    /// branch whose chain ends on the user is skipped while the open
+    /// blocker's owner still hears its nudge.
+    #[test]
+    fn a_mixed_blocker_set_chases_only_the_chaseable_blocker() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let open_slot = SessionSlot::thread("TestOrg", PROJECT, "w-open");
+        let _open_rx = ws.install_testing_stub(&open_slot);
+        let mut open = task("t-open", TaskStatus::InProgress);
+        open.owner = Some(open_slot.clone());
+        open.updated_at = epoch(WINDOW + CHASE_CADENCE_SECS);
+        ws.seed_test_task(open);
+        let mut user_chain = task("t-user", TaskStatus::Waiting);
+        user_chain.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("which shape".to_owned()),
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(user_chain);
+        dependency_wait_on_set(&ws, "t-w", None, &["t-user", "t-open"], false);
+        let deliver = Recording::default();
+
+        sweep(&ws, &deliver, WINDOW + CHASE_CADENCE_SECS);
+        let dependency: Vec<_> = deliver
+            .seen
+            .lock()
+            .iter()
+            .filter(|(_, text)| text.contains("\"subject t-w\"") && text.contains("has waited"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            dependency.len(),
+            1,
+            "only the open blocker is chased, not the user-chained branch: {dependency:?}",
+        );
+        assert_eq!(dependency[0].0, open_slot, "the open blocker's owner hears it");
+        assert!(
+            dependency[0].1.contains("on \"subject t-open\""),
+            "naming the open blocker: {}",
+            dependency[0].1,
+        );
+        assert!(
+            !dependency[0].1.contains("subject t-user"),
+            "the user-chained blocker is not named: {}",
+            dependency[0].1,
+        );
+    }
 }

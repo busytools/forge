@@ -6782,6 +6782,19 @@ mod tests {
             "a dependency on blocker",
             "a dependency names its blocker",
         );
+        assert_eq!(
+            wait_words(Some(&wait(
+                Some(WaitingKind::Dependency),
+                vec![TaskId::from("a"), TaskId::from("b")],
+            ))),
+            "a dependency on a, b",
+            "a multi-blocker dependency names every blocker",
+        );
+        assert_eq!(
+            wait_words(Some(&wait(Some(WaitingKind::Dependency), Vec::new()))),
+            "a dependency",
+            "a legacy empty blocker set reads as a bare dependency",
+        );
     }
 
     /// **A missing or blank question reads as missing, never as an empty
@@ -9417,6 +9430,50 @@ mod tests {
             vec![TaskId::from("blocker-a"), TaskId::from("blocker-b")],
             "the set is sorted and deduplicated before it is stored",
         );
+    }
+
+    /// Validation checks every blocker in the set, not only the first: a
+    /// terminal blocker or a cycle found on a later id still refuses the wait.
+    #[test]
+    fn a_multi_blocker_wait_validates_every_blocker_past_the_first() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-past-first");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("open", "proj"));
+        ws.push_task(Task { status: TaskStatus::Completed, ..sample_task("done", "proj") });
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("a", "proj") });
+        let refused = wait_task_on_set(&ws, "a", &seat, &["open", "done"])
+            .expect_err("the second blocker has ended");
+        assert_eq!(
+            refused,
+            MoveError::BlockerEnded { id: TaskId::from("done"), status: TaskStatus::Completed },
+            "a terminal blocker found second refuses the wait",
+        );
+
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting_on_blockers(&["a"])),
+            ..sample_task("b", "proj")
+        });
+        let refused = wait_task_on_set(&ws, "a", &seat, &["open", "b"])
+            .expect_err("the second blocker closes a cycle through b");
+        assert_eq!(
+            refused,
+            MoveError::DependencyCycle(vec![
+                TaskId::from("a"),
+                TaskId::from("b"),
+                TaskId::from("a"),
+            ]),
+            "a cycle found on the second blocker is refused with its path",
+        );
+        assert!(refused.to_string().contains("a -> b -> a"), "and spells the path: {refused}");
+        let row = ws
+            .tasks_for_project("proj")
+            .into_iter()
+            .find(|task| task.id == TaskId::from("a"))
+            .expect("the row");
+        assert_eq!(row.waiting_on, None, "neither refused wait moved the row");
     }
 
     /// The blocker set is bounded: 16 blockers land, and 17 is refused with

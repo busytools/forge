@@ -2130,4 +2130,24 @@ provider = "anthropic"
         );
         assert_eq!(row(&rows, "w-legacy").blocks, Vec::new(), "and the waiter blocks nobody");
     }
+
+    /// A legacy non-dependency wait that stored blockers in `on` derives no
+    /// `blocks`: the reverse edge is dependency-only.
+    #[test]
+    fn blocks_ignore_a_legacy_non_dependency_wait_with_on() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        ws.seed_test_task(task("b-1", TaskStatus::Pending));
+        let mut legacy = task("w-legacy", TaskStatus::Waiting);
+        legacy.waiting_on =
+            Some(Waiting { kind: Some(WaitingKind::Resource), ..dependency_wait(&["b-1"], false) });
+        ws.seed_test_task(legacy);
+
+        let rows = ws.board_rows(PROJECT, epoch(10), WINDOW);
+        assert!(
+            row(&rows, "b-1").blocks.is_empty(),
+            "a legacy non-dependency wait with `on` does not block the row: {:?}",
+            row(&rows, "b-1").blocks,
+        );
+    }
 }
