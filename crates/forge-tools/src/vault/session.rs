@@ -159,12 +159,13 @@ impl VaultSession {
         self.lock_generation.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Clear the seat's cached read approvals on any seat release (despawn,
-    /// close, cascade, a failed transition, or a spawn or heal attempt that
-    /// fails with `ConnectionFailed` before the seat connects); `/new` and
-    /// `/resume` keep them. A connected occupant's crash exit keeps them while
-    /// it heals, and a heal attempt that fails before connecting clears them
-    /// like any failed spawn before connect.
+    /// Clear the seat's cached read approvals on any seat release: a despawn,
+    /// a close, a cascade, a failed transition, or a spawn or heal attempt
+    /// that fails before the seat connects (with or without a session task).
+    /// `/new` and `/resume` keep them. A connected occupant's crash exit keeps
+    /// them while it heals, unless the death will not be healed or a fresh
+    /// same-label spawn is admitted; a heal attempt that fails before
+    /// connecting clears them like any failed spawn before connect.
     pub fn clear_seat_approvals(&self, seat: &SessionSlot) {
         self.approval_cache.clear_seat(seat);
     }
