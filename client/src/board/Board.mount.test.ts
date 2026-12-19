@@ -2314,7 +2314,10 @@ describe("the row's own page", () => {
     const moved = applyTasks(
       carried,
       project,
-      [blocker.task, task('w1', 'wire the blocker set', 'in_progress', { owner: fleet })],
+      [
+        blocker.task,
+        task('w1', 'wire the blocker set', 'in_progress', { owner: fleet, detail: 'the brief' }),
+      ],
       Date.now(),
     );
     if (moved === null) throw new Error('the task frame did not apply');
@@ -2337,6 +2340,119 @@ describe("the row's own page", () => {
     expect(document.querySelector('.dr-hist')?.textContent, 'the history was lost').toContain(
       'moved to waiting by you',
     );
+  });
+
+  const briefTask = (detail: string | null) =>
+    task('w1', 'a running row', 'in_progress', { detail });
+  const briefStep = {
+    from: 'pending' as const,
+    to: 'in_progress' as const,
+    at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+    by: 'user' as const,
+  };
+  const wholeBlock = (detail: string) =>
+    row(briefTask(detail), { history: [briefStep], history_total: 1 });
+
+  /**
+   * **A task frame's brief reaches the open drawer.** The detail answer lands
+   * "old"; a `tasks_changed` frame edits it to "new", then clears it to
+   * null. The drawer follows both and keeps its history, and a whole read
+   * never resurrects the old words.
+   */
+  it('follows a task frame that edits and then clears the open drawer brief', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const seed = row(briefTask(null));
+    const initial = wireWith([seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const asked = applyDetail(initial.board, project, wholeBlock('the old brief'));
+    if (asked === null) throw new Error('the detail answer did not apply');
+    frame.set({ home: initial.home, board: asked });
+    flushSync();
+    expect(document.querySelector('.dr-detail')?.textContent).toBe('the old brief');
+
+    const edited = applyTasks(asked, project, [briefTask('the new brief')], Date.now());
+    if (edited === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: edited });
+    flushSync();
+    expect(document.querySelector('.dr-detail')?.textContent, 'the drawer kept the old brief').toBe(
+      'the new brief',
+    );
+
+    // A whole read strips the lane row and carries the whole copy into detail.
+    const reread = carryDetail(edited, wireWith([seed]).board);
+    frame.set({ home: initial.home, board: reread });
+    flushSync();
+    expect(
+      document.querySelector('.dr-detail')?.textContent,
+      'the new brief did not survive a whole read',
+    ).toBe('the new brief');
+
+    const cleared = applyTasks(reread, project, [briefTask(null)], Date.now());
+    if (cleared === null) throw new Error('the clearing frame did not apply');
+    frame.set({ home: initial.home, board: cleared });
+    flushSync();
+    expect(document.querySelector('.dr-detail'), 'a cleared brief stayed drawn').toBeNull();
+    expect(document.querySelector('.dr-hist')?.textContent, 'the history was lost').toContain(
+      'moved to in progress by you',
+    );
+
+    // The cleared words stay cleared across another whole read.
+    const again = carryDetail(cleared, wireWith([seed]).board);
+    frame.set({ home: initial.home, board: again });
+    flushSync();
+    expect(document.querySelector('.dr-detail'), 'the old brief came back on a read').toBeNull();
+  });
+
+  /**
+   * **The intervening-patch variant.** When a whole read has already moved
+   * the whole copy into `detail`, the lane row is window-shaped: a brief
+   * edit must still reach the drawer, and a clear must refresh the `detail`
+   * copy so a following whole read does not bring the old words back.
+   */
+  it('clears the drawer brief when the frame clears it after the whole copy moved into detail', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const seed = row(briefTask(null));
+    const initial = wireWith([seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const asked = applyDetail(initial.board, project, wholeBlock('the old brief'));
+    if (asked === null) throw new Error('the detail answer did not apply');
+    const carried = carryDetail(asked, wireWith([seed]).board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+    expect(document.querySelector('.dr-detail')?.textContent).toBe('the old brief');
+
+    const edited = applyTasks(carried, project, [briefTask('the new brief')], Date.now());
+    if (edited === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: edited });
+    flushSync();
+    expect(
+      document.querySelector('.dr-detail')?.textContent,
+      'the drawer did not take the frame new brief from the detail copy',
+    ).toBe('the new brief');
+    expect(document.querySelector('.dr-hist')?.textContent, 'the history was lost').toContain(
+      'moved to in progress by you',
+    );
+
+    const cleared = applyTasks(edited, project, [briefTask(null)], Date.now());
+    if (cleared === null) throw new Error('the clearing frame did not apply');
+    frame.set({ home: initial.home, board: cleared });
+    flushSync();
+    expect(document.querySelector('.dr-detail'), 'the cleared brief stayed drawn').toBeNull();
+
+    const again = carryDetail(cleared, wireWith([seed]).board);
+    frame.set({ home: initial.home, board: again });
+    flushSync();
+    expect(document.querySelector('.dr-detail'), 'the old brief came back on a read').toBeNull();
+    expect(
+      again.projects[0]?.detail?.[0]?.task.detail,
+      'the detail copy kept the old words',
+    ).toBeNull();
   });
 
   /**

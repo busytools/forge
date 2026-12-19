@@ -311,16 +311,29 @@ export function applyTasks(
   const held = wire.projects[at];
   if (held === undefined) return null;
   const byId = new Map(held.rows.map((row) => [row.task.id, row] as const));
+  const detail = new Map((held.detail ?? []).map((entry) => [entry.task.id, entry] as const));
   const order: string[] = [];
   for (const entry of tasks) {
     const fresh = rowFrom({ task: entry });
     const prior = byId.get(fresh.task.id);
-    // **The frame carries the full task, the lanes carry window rows**: the
-    // bulk read strips the brief (`window_row`), so a lane row keeps the
-    // detail it already held and a row the frame introduces starts without
-    // one. Painting the frame's brief onto a history-less row would make it
-    // look like a whole copy the drawer holds.
-    const task = { ...fresh.task, detail: prior?.task.detail ?? null };
+    const heldWhole = detail.get(fresh.task.id);
+    // **The frame carries the full task, the lanes carry window rows.** A row
+    // the page holds whole - a lane row with a brief or a move, or a copy in
+    // the drawer set - takes the frame's fresh brief (a cleared one, null,
+    // included) and the drawer copy's task is refreshed too, so a later read
+    // cannot resurrect the old words. A history-less window row stays
+    // brief-free: painting a brief onto it would make it look like a whole
+    // copy the drawer holds.
+    const whole =
+      heldWhole !== undefined ||
+      (prior !== undefined && (prior.task.detail !== null || prior.history_total > 0));
+    const task = whole ? fresh.task : { ...fresh.task, detail: null };
+    if (heldWhole !== undefined) {
+      detail.set(fresh.task.id, {
+        ...heldWhole,
+        task: { ...heldWhole.task, ...fresh.task },
+      });
+    }
     byId.set(
       fresh.task.id,
       prior === undefined
@@ -359,7 +372,7 @@ export function applyTasks(
     }
   }
   const projects = [...wire.projects];
-  projects[at] = { ...held, rows };
+  projects[at] = { ...held, rows, detail: [...detail.values()] };
   return { projects };
 }
 

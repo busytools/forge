@@ -618,6 +618,7 @@ describe("the drawer's row", () => {
    * The frame carries the full task, while the lanes' bulk read strips
    * `detail` (`window_row`). A history-less lane row that gained the brief
    * would look like a whole copy the drawer holds and shadow the real one.
+   * A row that already holds a whole copy takes the frame's fresh brief.
    */
   it('keeps a lane row window-shaped when a task frame carries a brief', () => {
     const project = { org: 'TestOrg', name: 'proj' };
@@ -661,13 +662,121 @@ describe("the drawer's row", () => {
       byId('w1')?.task.detail,
       'the frame painted its brief onto a window-shaped lane row',
     ).toBeNull();
-    expect(byId('w2')?.task.detail, 'a whole row keeps the brief it already held').toBe(
-      'its brief',
+    expect(byId('w2')?.task.detail, 'a whole row takes the frame fresh brief').toBe(
+      'a newer brief',
     );
     expect(
       byId('w3')?.task.detail,
       'a row the frame introduces is window-shaped, not a whole copy',
     ).toBeNull();
+  });
+
+  it('clears a whole lane row brief when a task frame clears it', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const wire = narrowed({
+      projects: [
+        {
+          project,
+          rows: [row({ id: 'w1', subject: 'a whole row', status: 'waiting', detail: 'its brief' })],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    });
+    const applied = applyTasks(
+      wire,
+      project,
+      [
+        {
+          id: 'w1',
+          project_name: 'proj',
+          subject: 'a whole row',
+          status: 'waiting',
+          detail: null,
+          links: [],
+          created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+          updated_at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
+        },
+      ],
+      500,
+    );
+    expect(
+      applied?.projects[0]?.rows[0]?.task.detail,
+      'a cleared brief stayed on the lane row',
+    ).toBeNull();
+  });
+
+  /**
+   * **The drawer's copy follows the frame too.** When the page holds a whole
+   * copy in `detail` - the lanes hold a window row - a later `tasks_changed`
+   * frame's brief edit or clear must refresh that copy, so a following whole
+   * read cannot resurrect the old words.
+   */
+  it('refreshes the drawer copy when a task frame edits and clears the brief', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const step = {
+      from: 'pending',
+      to: 'waiting',
+      at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
+      by: 'user',
+    };
+    const asked = applyDetail(
+      wire(),
+      project,
+      row({ id: 't-1', status: 'waiting', detail: 'the old brief' }, [step]),
+    );
+    if (asked === null) throw new Error('the detail answer did not apply');
+    const stripped = narrowed({
+      projects: [
+        {
+          project,
+          rows: [row({ id: 't-1', status: 'waiting' })],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    });
+    const carried = carryDetail(asked, stripped);
+    expect(
+      carried.projects[0]?.detail?.[0]?.task.detail,
+      'the whole copy did not land in detail',
+    ).toBe('the old brief');
+    const frameTask = (detail: string | null) => ({
+      id: 't-1',
+      project_name: 'proj',
+      subject: 'the row',
+      status: 'waiting',
+      detail,
+      links: [],
+      created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      updated_at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
+    });
+    const edited = applyTasks(carried, project, [frameTask('the new brief')], 500);
+    expect(edited?.projects[0]?.rows[0]?.task.detail, 'the lane row kept the old brief').toBe(
+      'the new brief',
+    );
+    expect(
+      edited?.projects[0]?.detail?.[0]?.task.detail,
+      'the drawer copy kept the old brief',
+    ).toBe('the new brief');
+    expect(
+      edited?.projects[0]?.detail?.[0]?.history_total,
+      'the drawer copy lost its history',
+    ).toBe(1);
+
+    const cleared = applyTasks(edited, project, [frameTask(null)], 600);
+    expect(cleared?.projects[0]?.rows[0]?.task.detail, 'the lane brief was not cleared').toBeNull();
+    expect(
+      cleared?.projects[0]?.detail?.[0]?.task.detail,
+      'the drawer copy brief was not cleared',
+    ).toBeNull();
+
+    const after = carryDetail(cleared, stripped);
+    expect(
+      after.projects[0]?.detail?.[0]?.task.detail,
+      'a following read resurrected the old brief',
+    ).toBeNull();
+    expect(after.projects[0]?.rows[0]?.task.detail).toBeNull();
   });
 
   /** **A project entry this build cannot draw is a record it cannot read.**
