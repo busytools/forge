@@ -29109,4 +29109,198 @@ mod tests {
             "a non-candidate prepare failure writes no cached line",
         );
     }
+
+    #[tokio::test]
+    async fn a_get_candidate_prepare_fetch_failure_is_audited_cached() {
+        let keys = fixture_unlocked();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+
+        // A field-only cached key is a candidate: the prepare-time cipher
+        // fetch fails and leaves one cached failure line.
+        let address = serve_recorded_steps(vec![step(
+            "/api/ciphers/item-1",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let generation = session.approval_generation();
+        session.approvals().remember(
+            CacheKey::Field {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+            },
+            ValidationFact::Item(ItemRevision {
+                revision_date: Some("rev-1".to_owned()),
+                deleted: false,
+            }),
+            generation,
+        );
+        let error = facade
+            .get(&caller, "item-1", &["password".to_owned()])
+            .await
+            .expect_err("the candidate fetch fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__get");
+        assert_eq!(lines[0]["decision"], "cached");
+        assert_eq!(lines[0]["item_id"], "item-1");
+        assert_eq!(lines[0]["field"], "password");
+        assert_eq!(lines[0]["result"], "failed: api");
+
+        // Without a candidate the first-time prepare failure stays unaudited.
+        let address = serve_recorded_steps(vec![step(
+            "/api/ciphers/item-1",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let error = facade
+            .get(&caller, "item-1", &["password".to_owned()])
+            .await
+            .expect_err("the fetch fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        assert!(
+            tool_audit_lines(&dir).is_empty(),
+            "a non-candidate prepare failure writes no cached line",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fill_candidate_prepare_fetch_failure_is_audited_cached() {
+        let keys = fixture_unlocked();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+
+        // A cached fill key at the tab's origin is a candidate: the
+        // prepare-time cipher fetch fails and leaves one cached failure line.
+        let address = serve_recorded_steps(vec![step(
+            "/api/ciphers/item-1",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let generation = session.approval_generation();
+        let tab = workspace.origin.lock().clone();
+        session.approvals().remember(
+            CacheKey::Fill {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+                origin: tab,
+            },
+            ValidationFact::Item(ItemRevision {
+                revision_date: Some("rev-1".to_owned()),
+                deleted: false,
+            }),
+            generation,
+        );
+        let error =
+            facade.fill(&caller, "item-1", "password", None).await.expect_err("the fetch fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__fill");
+        assert_eq!(lines[0]["decision"], "cached");
+        assert_eq!(lines[0]["item_id"], "item-1");
+        assert_eq!(lines[0]["field"], "password");
+        assert_eq!(lines[0]["result"], "failed: api");
+
+        // Without a candidate the first-time prepare failure stays unaudited.
+        let address = serve_recorded_steps(vec![step(
+            "/api/ciphers/item-1",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let error =
+            facade.fill(&caller, "item-1", "password", None).await.expect_err("the fetch fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        assert!(
+            tool_audit_lines(&dir).is_empty(),
+            "a non-candidate prepare failure writes no cached line",
+        );
+    }
+
+    #[tokio::test]
+    async fn an_attachment_get_candidate_prepare_fetch_failure_is_audited_cached() {
+        let keys = fixture_unlocked();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+
+        // A cached attachment key with the resolved destination path is a
+        // candidate: the prepare-time cipher fetch fails and leaves one
+        // cached failure line.
+        let address = serve_recorded_steps(vec![step(
+            "/api/ciphers/item-1",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let generation = session.approval_generation();
+        let resolved = std::fs::canonicalize(dir.path())
+            .expect("the canonical cwd")
+            .join("out.bin")
+            .display()
+            .to_string();
+        session.approvals().remember(
+            CacheKey::Attachment {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                attachment_id: "att-1".to_owned(),
+                destination: "out.bin".to_owned(),
+                resolved_path: resolved,
+            },
+            ValidationFact::Item(ItemRevision {
+                revision_date: Some("rev-1".to_owned()),
+                deleted: false,
+            }),
+            generation,
+        );
+        let error = facade
+            .attachment_get(&caller, "item-1", "att-1", "out.bin")
+            .await
+            .expect_err("the candidate fetch fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__attachment_get");
+        assert_eq!(lines[0]["decision"], "cached");
+        assert_eq!(lines[0]["item_id"], "item-1");
+        assert_eq!(lines[0]["result"], "failed: api");
+
+        // Without a candidate the first-time prepare failure stays unaudited.
+        let address = serve_recorded_steps(vec![step(
+            "/api/ciphers/item-1",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let error = facade
+            .attachment_get(&caller, "item-1", "att-1", "out.bin")
+            .await
+            .expect_err("the fetch fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        assert!(
+            tool_audit_lines(&dir).is_empty(),
+            "a non-candidate prepare failure writes no cached line",
+        );
+    }
 }
