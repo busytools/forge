@@ -1894,6 +1894,192 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_in_flight_writes_keep_the_scope_fenced_until_the_last_settles() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let generation = 6;
+        let seat_epoch = cache.seat_epoch(&first);
+        let clear_epoch = cache.clear_epoch();
+
+        // Two overlapping item writes: the first settle leaves the item
+        // scope fenced until the second write settles.
+        let item_scope = CacheScope::Item("item-1".to_owned());
+        let item = metadata_key(&first, "item-1");
+        let item_fact_value = item_fact("rev-1");
+        cache.begin_item_write("item-1");
+        cache.begin_item_write("item-1");
+        cache.end_item_write("item-1");
+        let first_settle = cache.scope_epoch(&item_scope);
+        cache.remember_for_seat(
+            item.clone(),
+            item_fact_value.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            first_settle,
+        );
+        assert!(
+            !cache.contains_key_for_test(&item),
+            "a seed at the first settle epoch is refused while the second write is in flight",
+        );
+        cache
+            .inner
+            .lock()
+            .entries
+            .insert(item.clone(), Entry { fact: item_fact_value.clone(), generation });
+        let keys = std::slice::from_ref(&item);
+        assert!(
+            !cache.contains_all(keys, &item_fact_value, generation, first_settle),
+            "contains_all refuses while an overlapping item write remains in flight",
+        );
+        assert!(
+            !cache.all_valid_in_scope(keys, &item_fact_value, generation, first_settle),
+            "all_valid_in_scope refuses while an overlapping item write remains in flight",
+        );
+        assert!(
+            !cache.lookup_in_scope(&item, generation, &item_fact_value, first_settle),
+            "lookup_in_scope refuses while an overlapping item write remains in flight",
+        );
+        cache.end_item_write("item-1");
+        let final_settle = cache.scope_epoch(&item_scope);
+        assert_eq!(
+            final_settle,
+            first_settle + 1,
+            "the last settle advances the item scope once more",
+        );
+        assert!(!cache.contains_key_for_test(&item), "the last settle clears the scope again");
+        cache.remember_for_seat(
+            item.clone(),
+            item_fact_value.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            first_settle,
+        );
+        assert!(
+            !cache.contains_key_for_test(&item),
+            "a seed captured at the first settle epoch is rejected after the last write settles",
+        );
+        cache.remember_for_seat(
+            item.clone(),
+            item_fact_value.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            final_settle,
+        );
+        assert!(cache.contains_key_for_test(&item), "a seed at the final settled epoch lands");
+        assert!(cache.contains_all(keys, &item_fact_value, generation, final_settle));
+        assert!(cache.all_valid_in_scope(keys, &item_fact_value, generation, final_settle));
+        assert!(cache.lookup_in_scope(&item, generation, &item_fact_value, final_settle));
+
+        // Two overlapping create writes: one settle leaves searches fenced.
+        let search = search_key(&first, "bank");
+        let search_fact = ValidationFact::SyncFingerprint(11);
+        cache.begin_create_write();
+        cache.begin_create_write();
+        cache.end_create_write();
+        let first_search_settle = cache.scope_epoch(&CacheScope::Search);
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            first_search_settle,
+        );
+        assert!(
+            !cache.contains_key_for_test(&search),
+            "a search seed is refused while an overlapping create write remains in flight",
+        );
+        cache.end_create_write();
+        let final_search_settle = cache.scope_epoch(&CacheScope::Search);
+        assert_eq!(
+            final_search_settle,
+            first_search_settle + 1,
+            "the last create settle advances the search scope once more",
+        );
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            first_search_settle,
+        );
+        assert!(
+            !cache.contains_key_for_test(&search),
+            "a search seed captured at the first create settle epoch is rejected after the last \
+             settles",
+        );
+        cache.remember_for_seat(
+            search.clone(),
+            search_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            final_search_settle,
+        );
+        assert!(
+            cache.contains_key_for_test(&search),
+            "a search seed at the final settled epoch lands",
+        );
+
+        // Two overlapping folder writes: one settle leaves folder lists
+        // fenced.
+        let folder = folder_key(&first);
+        let folder_fact = ValidationFact::FolderFingerprint(7);
+        cache.begin_folder_write();
+        cache.begin_folder_write();
+        cache.end_folder_write();
+        let first_folder_settle = cache.scope_epoch(&CacheScope::Folder);
+        cache.remember_for_seat(
+            folder.clone(),
+            folder_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            first_folder_settle,
+        );
+        assert!(
+            !cache.contains_key_for_test(&folder),
+            "a folder seed is refused while an overlapping folder write remains in flight",
+        );
+        cache.end_folder_write();
+        let final_folder_settle = cache.scope_epoch(&CacheScope::Folder);
+        assert_eq!(
+            final_folder_settle,
+            first_folder_settle + 1,
+            "the last folder settle advances the folder scope once more",
+        );
+        cache.remember_for_seat(
+            folder.clone(),
+            folder_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            first_folder_settle,
+        );
+        assert!(
+            !cache.contains_key_for_test(&folder),
+            "a folder seed captured at the first folder settle epoch is rejected after the last \
+             settles",
+        );
+        cache.remember_for_seat(
+            folder.clone(),
+            folder_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            final_folder_settle,
+        );
+        assert!(
+            cache.contains_key_for_test(&folder),
+            "a folder seed at the final settled epoch lands",
+        );
+    }
+
+    #[test]
     fn cache_keys_map_to_their_invalidation_scope() {
         let first = seat("first");
         let item_scope = CacheScope::Item("item-1".to_owned());
