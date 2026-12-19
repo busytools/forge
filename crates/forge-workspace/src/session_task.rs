@@ -64,6 +64,35 @@ pub(crate) struct SessionTask {
 }
 
 impl SessionTask {
+    /// Whether this task still owns its seat: its teardown signal is the
+    /// slot's current one, or its handle is still the pooled one.
+    fn owns_seat(&self, workspace: &crate::Workspace) -> bool {
+        workspace.is_current_task(&self.key, self.teardown_done.as_ref())
+            || workspace.pooled_handle_matches(&self.key, &self.handle)
+    }
+
+    /// Release the seat on a pre-connect exit. The failed attempt is recorded
+    /// while this task owns the seat and before the slot is released, so a
+    /// spawn that registers before the fenced clear consumes the record and
+    /// clears at registration. The record is an idempotent set insert shared
+    /// with Drop; the clear itself stays fenced on a live successor.
+    fn release_pre_connect_exit(&self, workspace: &crate::Workspace) {
+        if !self.connected_once && self.owns_seat(workspace) {
+            workspace.record_failed_pre_connect_attempt(&self.key);
+        }
+        let released = workspace.release_session_if_current(&self.key, &self.handle);
+        #[cfg(any(test, feature = "testing"))]
+        if released
+            && !self.connected_once
+            && let Some(probe) = workspace.pre_connect_release_probe.lock().clone()
+        {
+            probe();
+        }
+        if released && !self.connected_once {
+            workspace.clear_vault_seat_approvals_after_failed_attempt(&self.key);
+        }
+    }
+
     pub(crate) async fn run(mut self) {
         tracing::debug!(
             target: "forge_workspace::session_task",
@@ -84,14 +113,11 @@ impl SessionTask {
                 message: "agent event receiver unavailable".to_owned(),
             });
             // The task never reached a connect, so the seat's attempt ends
-            // here: release what this task owns and clear its cached vault
-            // approvals, fenced on the same handle identity as the
-            // ConnectionFailed arm.
+            // here: record the failed attempt, release what this task owns
+            // and clear its cached vault approvals, fenced on the same handle
+            // identity as the ConnectionFailed arm.
             if let Some(workspace) = self.workspace.upgrade() {
-                let released = workspace.release_session_if_current(&self.key, &self.handle);
-                if released && !self.connected_once {
-                    workspace.clear_vault_seat_approvals_after_failed_attempt(&self.key);
-                }
+                self.release_pre_connect_exit(&workspace);
             }
             return;
         };
@@ -133,15 +159,13 @@ impl SessionTask {
         // a superseded task (its session re-spawned under the same key)
         // doesn't wipe its successor's live entries.
         if let Some(workspace) = self.workspace.upgrade() {
-            let released = workspace.release_session_if_current(&self.key, &self.handle);
             // A channel that closes before the seat ever connected ends the
-            // seat's attempt the way a failed spawn does: its cached vault
-            // approvals go with it. A deliberate release already cleared them
-            // and took the pool entry, so `released` is false there; a
-            // connected occupant's exit keeps them for heal.
-            if released && !self.connected_once {
-                workspace.clear_vault_seat_approvals_after_failed_attempt(&self.key);
-            }
+            // seat's attempt the way a failed spawn does: the failed attempt
+            // is recorded before the release, and its cached vault approvals
+            // go with it (fenced on a live successor). A deliberate release
+            // already cleared them and took the pool entry, so nothing is
+            // released there; a connected occupant's exit keeps them for heal.
+            self.release_pre_connect_exit(&workspace);
         }
         // Take the bridge's client slot and run the SDK's graceful
         // shutdown. Without this, release / despawn / reader-death left
@@ -1016,19 +1040,19 @@ impl SessionTask {
                 // on an absent key. The run loop then exits, so Drop's
                 // expiry backstop fires too.
                 if let Some(workspace) = self.workspace.upgrade() {
-                    let released = workspace.release_session_if_current(&self.key, &self.handle);
                     // A spawn or heal attempt that fails before the seat
                     // connects clears its cached vault read approvals, with
                     // or without a session task: this task's ending covers
                     // the attempt that reached a task, and the pre-task spawn
-                    // failure doors clear theirs. A later spawn under the
-                    // same label cannot inherit them. A connected occupant
-                    // that died keeps them for crash-and-heal; the heal
-                    // attempt is a fresh task with `connected_once` false, so
-                    // failing before connect clears them.
-                    if released && !self.connected_once {
-                        workspace.clear_vault_seat_approvals_after_failed_attempt(&self.key);
-                    }
+                    // failure doors clear theirs. The failed attempt is
+                    // recorded before the release so a successor registering
+                    // before this task's fenced clear still clears at
+                    // registration. A later spawn under the same label cannot
+                    // inherit them. A connected occupant that died keeps them
+                    // for crash-and-heal; the heal attempt is a fresh task
+                    // with `connected_once` false, so failing before connect
+                    // clears them.
+                    self.release_pre_connect_exit(&workspace);
                 }
                 return false;
             }
@@ -3921,12 +3945,14 @@ impl Drop for SessionTask {
         let seat_is_current = workspace.as_ref().is_some_and(|workspace| {
             workspace.is_current_task(&self.key, self.teardown_done.as_ref())
         });
-        // **A pre-connect failure travels with the seat.** Record it before
-        // the teardown answer so a spawn that reaps this pooled entry and
-        // registers a successor cannot miss it: registration consumes the
-        // record and clears the seat's cached approvals under the pool lock,
-        // whatever order the two tasks run. Only the failed task's own Drop
-        // records one; a connected occupant's crash keeps its approvals.
+        // **A pre-connect failure travels with the seat.** The exit arms
+        // record it before releasing the slot; Drop records the same
+        // idempotent entry before answering the teardown, covering an exit
+        // that bypassed them (a panic, a dropped runtime), so a spawn that
+        // reaps this pooled entry and registers a successor cannot miss it:
+        // registration consumes the record and clears the seat's cached
+        // approvals under the pool lock, whatever order the two tasks run.
+        // A connected occupant's crash keeps its approvals.
         if !self.connected_once
             && let Some(workspace) = workspace.as_ref()
             && (seat_is_current || workspace.pooled_handle_matches(&self.key, &self.handle))

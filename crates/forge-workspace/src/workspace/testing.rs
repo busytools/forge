@@ -606,6 +606,7 @@ impl Workspace {
             spawn_lookup_probe: Mutex::new(None),
             spawn_rebuild_probe: Mutex::new(None),
             session_drop_probe: Mutex::new(None),
+            pre_connect_release_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),

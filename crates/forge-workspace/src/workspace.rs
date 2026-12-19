@@ -1013,6 +1013,11 @@ pub struct Workspace {
     /// successor in that window.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) session_drop_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run by a pre-connect exit after it releases the seat's
+    /// pooled entry and before its fenced clear, so a test can register a
+    /// successor in the gap a resume spawn would land in.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) pre_connect_release_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The runtime's progress stamp, which the boot's watchdog samples from
     /// an OS thread outside the runtime. Created with the workspace so the
     /// clock a reported elapsed is measured on starts at construction.
@@ -2993,6 +2998,8 @@ impl Workspace {
             spawn_rebuild_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             session_drop_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            pre_connect_release_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),

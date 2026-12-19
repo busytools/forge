@@ -9036,7 +9036,307 @@ provider = "anthropic"
         forge_agent::set_test_sdk_binary(None);
     }
 
-    /// **A task-less `/new` on a crashed orchestrator starts a fresh
+    struct PreConnectReleaseFixture {
+        workspace: Arc<Workspace>,
+        project: ProjectKey,
+        slot: SessionSlot,
+        other: SessionSlot,
+        session: Arc<forge_tools::vault::VaultSession>,
+    }
+
+    fn pre_connect_release_fixture(
+        config_dir: &std::path::Path,
+        project_path: &std::path::Path,
+    ) -> PreConnectReleaseFixture {
+        write_forge_toml_with_long_heal_backoff(config_dir, &project_path.to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(config_dir.to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "racer");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        PreConnectReleaseFixture { workspace, project, slot, other, session }
+    }
+
+    /// A task that owns `slot` without having connected: pooled handle,
+    /// domain, command sender and an unanswered teardown signal.
+    fn pre_connect_task(
+        workspace: &Arc<Workspace>,
+        slot: &SessionSlot,
+        session_id: &str,
+    ) -> crate::session_task::SessionTask {
+        let (handle, _agent_cmds) = forge_agent::Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: session_id.to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (cmd_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(slot.clone(), cmd_tx);
+        let teardown = workspace.mint_session_teardown(slot).expect("a task's teardown signal");
+        crate::session_task::SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: Some(teardown),
+        }
+    }
+
+    /// Install a resume spawn of `label` to run in the dying pre-connect
+    /// task's exit gap, after its release and before its fenced clear.
+    fn resume_spawn_in_exit_gap(
+        workspace: &Arc<Workspace>,
+        project: &ProjectKey,
+        label: &str,
+        resumed_id: &str,
+    ) -> (
+        Arc<std::sync::atomic::AtomicBool>,
+        tokio::sync::oneshot::Receiver<Result<ThreadSpawnReply, String>>,
+    ) {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        let probe_tx = Arc::new(parking_lot::Mutex::new(Some(reply_tx)));
+        let probe_workspace = Arc::clone(workspace);
+        let probe_project = project.clone();
+        let label = label.to_owned();
+        let resumed_id = resumed_id.to_owned();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let probe_ran = Arc::clone(&ran);
+        *workspace.pre_connect_release_probe.lock() = Some(Arc::new(move || {
+            let Some(tx) = probe_tx.lock().take() else { return };
+            handle_spawn_thread(
+                &probe_workspace,
+                probe_project.clone(),
+                ThreadSpawnArgs {
+                    label: label.clone(),
+                    charter: "charter".to_owned(),
+                    kick: None,
+                    resume_kick: None,
+                    interactive: false,
+                    mcp_families: None,
+                    cwd: None,
+                    engine: None,
+                },
+                SessionSlot::from_str_for_test("orchestrator"),
+                Some(resumed_id.as_str()),
+                false,
+                tx,
+            );
+            probe_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        (ran, reply_rx)
+    }
+
+    /// **A resume spawn registering right after a pre-connect task's
+    /// `ConnectionFailed` release still clears the seat's cached approvals
+    /// at registration.** The dying task records the failed attempt before
+    /// releasing the slot, so the successor wears the record and clears
+    /// under the pool lock; the dying task's fenced clear then sees a live
+    /// successor and skips without leaving the failed attempt's cache behind.
+    #[tokio::test]
+    async fn a_resume_spawn_registered_after_a_connection_failed_pre_connect_release_clears_cached_approvals()
+     {
+        use std::sync::atomic::Ordering;
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        let fixture = pre_connect_release_fixture(dir.path(), project_dir.path());
+        let workspace = &fixture.workspace;
+        let mut task = pre_connect_task(workspace, &fixture.slot, "failed-attempt-session");
+        let (ran, reply_rx) = resume_spawn_in_exit_gap(
+            workspace,
+            &fixture.project,
+            "racer",
+            "11111111-2222-3333-4444-555555555555",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let continues = task.translate_event(forge_agent::client::AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: forge_agent::client::SpawnFailureKind::Unclassified,
+        });
+        assert!(!continues, "the pre-connect ConnectionFailed ends the task");
+        assert!(ran.load(Ordering::SeqCst), "the resume spawn ran in the exit gap");
+        drop(task);
+        let reply =
+            reply_rx.await.expect("reply channel").expect("the resume spawn rebuilds the seat");
+        await_slot_connected(&mut updates, &fixture.slot).await;
+        *workspace.pre_connect_release_probe.lock() = None;
+
+        assert!(
+            !fixture.session.test_has_seat_approvals(&fixture.slot),
+            "the failed attempt's approvals are gone even though the successor registered first",
+        );
+        assert!(
+            !fixture.session.test_has_item_approval(&fixture.slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(
+            fixture.session.test_has_seat_approvals(&fixture.other),
+            "another seat keeps its entries",
+        );
+        assert_eq!(
+            workspace.running_session_id_for(&fixture.slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the resume spawn registered its successor",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(workspace, &fixture.project, "racer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the rebuilt thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A resume spawn registering right after a pre-connect task's run-tail
+    /// release still clears the seat's cached approvals at registration.**
+    /// The event channel closes before any connect, so `run` hands the
+    /// failed attempt to the seat before releasing it; the successor's
+    /// registration consumes the record while the dying task is still
+    /// awaiting its disconnect.
+    #[tokio::test]
+    async fn a_resume_spawn_registered_after_a_run_tail_pre_connect_release_clears_cached_approvals()
+     {
+        use std::sync::atomic::Ordering;
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        let fixture = pre_connect_release_fixture(dir.path(), project_dir.path());
+        let workspace = &fixture.workspace;
+        let task = pre_connect_task(workspace, &fixture.slot, "failed-attempt-session");
+        let (ran, reply_rx) = resume_spawn_in_exit_gap(
+            workspace,
+            &fixture.project,
+            "racer",
+            "11111111-2222-3333-4444-555555555555",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        task.run().await;
+        assert!(ran.load(Ordering::SeqCst), "the resume spawn ran in the exit gap");
+        let reply =
+            reply_rx.await.expect("reply channel").expect("the resume spawn rebuilds the seat");
+        await_slot_connected(&mut updates, &fixture.slot).await;
+        *workspace.pre_connect_release_probe.lock() = None;
+
+        assert!(
+            !fixture.session.test_has_seat_approvals(&fixture.slot),
+            "the failed attempt's approvals are gone even though the successor registered first",
+        );
+        assert!(
+            !fixture.session.test_has_item_approval(&fixture.slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(
+            fixture.session.test_has_seat_approvals(&fixture.other),
+            "another seat keeps its entries",
+        );
+        assert_eq!(
+            workspace.running_session_id_for(&fixture.slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the resume spawn registered its successor",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(workspace, &fixture.project, "racer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the rebuilt thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A resume spawn registering right after a pre-connect task exits on
+    /// an already-taken event receiver still clears the seat's cached
+    /// approvals at registration.** That exit releases the slot before the
+    /// dying task's Drop runs, so the failure must travel with the seat just
+    /// as the ConnectionFailed and run-tail exits do.
+    #[tokio::test]
+    async fn a_resume_spawn_registered_after_a_taken_receiver_release_clears_cached_approvals() {
+        use std::sync::atomic::Ordering;
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        let fixture = pre_connect_release_fixture(dir.path(), project_dir.path());
+        let workspace = &fixture.workspace;
+        let task = pre_connect_task(workspace, &fixture.slot, "failed-attempt-session");
+        let _taken = task.handle.take_events().expect("the first take");
+        let (ran, reply_rx) = resume_spawn_in_exit_gap(
+            workspace,
+            &fixture.project,
+            "racer",
+            "11111111-2222-3333-4444-555555555555",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        task.run().await;
+        assert!(ran.load(Ordering::SeqCst), "the resume spawn ran in the exit gap");
+        let reply =
+            reply_rx.await.expect("reply channel").expect("the resume spawn rebuilds the seat");
+        await_slot_connected(&mut updates, &fixture.slot).await;
+        *workspace.pre_connect_release_probe.lock() = None;
+
+        assert!(
+            !fixture.session.test_has_seat_approvals(&fixture.slot),
+            "the failed attempt's approvals are gone even though the successor registered first",
+        );
+        assert!(
+            !fixture.session.test_has_item_approval(&fixture.slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(
+            fixture.session.test_has_seat_approvals(&fixture.other),
+            "another seat keeps its entries",
+        );
+        assert_eq!(
+            workspace.running_session_id_for(&fixture.slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the resume spawn registered its successor",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(workspace, &fixture.project, "racer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the rebuilt thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
     /// occupant and clears the crashed seat's cached vault approvals.** The
     /// connected crash keeps them for a heal resume; a fresh `/new` on the
     /// dead seat is a replacement occupant, not that resume, so it must not

@@ -325,11 +325,13 @@ impl Workspace {
         }
     }
 
-    /// Record a failed pre-connect attempt on `seat`, before the dying task
-    /// answers its teardown. The next registration consumes the record and
-    /// clears the seat's cached approvals under the pool lock, so the clear
-    /// is independent of whether the dying task's Drop or the successor's
-    /// registration gets there first.
+    /// Record a failed pre-connect attempt on `seat`. Every pre-connect exit
+    /// records one before releasing the slot, and Drop records one before
+    /// answering its teardown as the backstop; the insert is idempotent. The
+    /// next registration consumes the record and clears the seat's cached
+    /// approvals under the pool lock, so the clear is independent of whether
+    /// the dying task's clear or the successor's registration gets there
+    /// first.
     pub(crate) fn record_failed_pre_connect_attempt(&self, seat: &SessionSlot) {
         self.failed_pre_connect_attempts.lock().insert(seat.clone());
     }
