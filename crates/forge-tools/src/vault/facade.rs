@@ -27131,7 +27131,7 @@ mod tests {
                 assert_eq!(line["decision"], ending);
                 assert_eq!(line["result"], "not run");
             }
-            assert!(!session.test_has_seat_approvals(&caller), "{ending}: nothing is cached",);
+            assert!(!session.test_has_seat_approvals(&caller), "{ending}: nothing is cached");
         }
     }
 
