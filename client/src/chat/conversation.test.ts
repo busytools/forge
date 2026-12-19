@@ -11081,6 +11081,50 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('keeps the folded set and boundary when a malformed snapshot lowers the count', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'early line' } },
+      seq: 2,
+      span: 1,
+    });
+    server.reach('closed');
+    server.reach('open');
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: { session_id: 'occ', seq: 1 }, conversation: { turns: [] } },
+    });
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 2,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('refolded old line') } },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below the old boundary') } },
+        },
+      ],
+    });
+    expect(words(chat), 'the malformed answer rewound the folded set').not.toContain(
+      'refolded old line',
+    );
+    expect(words(chat), 'the malformed answer lowered the record boundary').not.toContain(
+      'below the old boundary',
+    );
+    stop();
+  });
+
   it('sets the record boundary from a pushed snapshot record', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
