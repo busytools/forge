@@ -949,6 +949,13 @@ pub struct Workspace {
     /// reaps the stale pooled entry clears the failed attempt's cached
     /// approvals at registration regardless of which task gets there first.
     pub(crate) failed_pre_connect_attempts: Mutex<HashSet<SessionSlot>>,
+    /// The task-less fresh thread starts currently dispatching, keyed by
+    /// project and label and holding the explicit session id they name.
+    /// `handle_spawn_thread` consumes the entry so a handoff's fresh
+    /// successor is treated as a fresh occupant even though
+    /// `resume_existing` carries its id; set only across the synchronous
+    /// dispatch and cleared after it.
+    fresh_thread_starts: Mutex<HashMap<(ProjectKey, String), String>>,
     /// The occupant that died on a slot, keyed by slot, held until a
     /// reader has been shown the seat again or a new turn commits there.
     /// [`Self::spawn_failures`] says an attempt failed; this says the seat
@@ -2968,6 +2975,7 @@ impl Workspace {
             despawn_cleanups: Mutex::new(HashSet::new()),
             spawn_failures: Mutex::new(HashMap::new()),
             failed_pre_connect_attempts: Mutex::new(HashSet::new()),
+            fresh_thread_starts: Mutex::new(HashMap::new()),
             deaths: Mutex::new(HashMap::new()),
             heal_progress: Mutex::new(HashMap::new()),
             healing: std::sync::OnceLock::new(),
@@ -6070,6 +6078,44 @@ impl Workspace {
         self.pool.lock().get(slot).is_some_and(|pooled| Arc::ptr_eq(&pooled.handle, handle))
     }
 
+    /// Mark the task-less fresh thread start about to dispatch for
+    /// `project_key`/`label`, naming the explicit session id it starts
+    /// under. `handle_spawn_thread` consumes it so the fresh occupant is not
+    /// mistaken for a resume of the stored conversation.
+    pub(crate) fn mark_fresh_thread_start(
+        &self,
+        project_key: &ProjectKey,
+        label: &str,
+        session_id: &str,
+    ) {
+        self.fresh_thread_starts
+            .lock()
+            .insert((project_key.clone(), label.to_owned()), session_id.to_owned());
+    }
+
+    /// Drop the fresh thread start marker for `project_key`/`label` when
+    /// the dispatch did not reach its spawn handler.
+    pub(crate) fn clear_fresh_thread_start(&self, project_key: &ProjectKey, label: &str) {
+        self.fresh_thread_starts.lock().remove(&(project_key.clone(), label.to_owned()));
+    }
+
+    /// Consume the fresh thread start marker when it names `session_id`,
+    /// answering whether this spawn is the fresh task-less start it recorded.
+    pub(crate) fn take_fresh_thread_start(
+        &self,
+        project_key: &ProjectKey,
+        label: &str,
+        session_id: &str,
+    ) -> bool {
+        let mut starts = self.fresh_thread_starts.lock();
+        let key = (project_key.clone(), label.to_owned());
+        let matches = starts.get(&key).is_some_and(|id| id == session_id);
+        if matches {
+            starts.remove(&key);
+        }
+        matches
+    }
+
     /// When the transcript of the session at `slot` was last written,
     /// read from the catalog row naming the id it currently runs under.
     /// `None` for a slot with no live session, or one whose transcript
@@ -7308,7 +7354,7 @@ impl Workspace {
         };
         // A resumed thread's window names the id it is resuming; a fresh one
         // waits for whichever occupant the spawn starts.
-        let resuming = session_id.is_some();
+        let resuming = !fresh && session_id.is_some();
         if let Some(session_id) = session_id.as_deref() {
             self.set_successor(key, attempt, session_id);
         }
@@ -7317,9 +7363,15 @@ impl Workspace {
         // the insert below would append a second entry for the slot and the
         // by-slot reads would move the tombstone instead of the new entry.
         self.clear_failed_thread(&view.key, key.label());
+        // A fresh start that names its successor's id explicitly (a
+        // task-less handoff's `NewSession`) still has to reach the handler
+        // as a fresh occupant, not a resume of the stored conversation.
+        if fresh && let Some(session_id) = session_id.as_deref() {
+            self.mark_fresh_thread_start(&view.key, key.label(), session_id);
+        }
         let (return_to, mut reply) = tokio::sync::oneshot::channel();
         let outcome = self.dispatch(Command::SpawnThread {
-            project_key: view.key,
+            project_key: view.key.clone(),
             label: key.label().to_owned(),
             charter: row.charter.unwrap_or_default(),
             spawned_by: SessionSlot::orchestrator(key.org(), key.project()),
@@ -7344,6 +7396,7 @@ impl Workspace {
             from_boot_respawn: true,
             return_to: Some(return_to),
         });
+        self.clear_fresh_thread_start(&view.key, key.label());
         // The handler answers before it returns, so a restore that was
         // refused says why instead of echoing as accepted.
         let refused = match reply.try_recv() {
