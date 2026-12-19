@@ -481,12 +481,12 @@ merge or close); a user ask's `ask` is decision, clarification, exception or tea
 Acknowledge and snooze are the person's acts: no tool writes them. An orchestrator who can \
 continue but wants the person's review raises the same wait - prose is not a surface; the \
 orchestrator puts every ask on the person (manual steps too) on a board row; re-surface with \
-`tasks__raise`, never report-line prose; when the deadline default (escalate or reask) ran or \
+`tasks__raise`, never report-line prose; when a deadline default (escalate or reask) ran or \
 an ack was forgotten, ask directly with `AskUserQuestion`; record `tasks__answer` an ask, \
 `tasks__approve` a look; send-back: `tasks__update` detail+in_progress, \
 `agents__send_message` the owner. **Urgency**: mint `tasks__wait` first for every ask; a \
-needed-now ask goes directly (record `tasks__answer`); the rest waits - blocked, not \
-annotated. File tasks__create, except a defect in the cut's own scope (its thread fixes it); \
+needed-now ask goes directly (record `tasks__answer`); others wait - blocked, not \
+annotated. Findings: tasks__create, except a defect in the cut's own scope (its thread fixes it); \
 other defects file as issues; nothing else is deferred. A verify=user row's completion waits \
 on the user's look: completing it parks it; a move into waiting mints the same park; record \
 the quoted look with tasks__approve (never a decision); minted on the row, never inherited \
@@ -690,12 +690,12 @@ mod tests {
         for clause in [
             "the orchestrator puts every ask on the person (manual steps too) on a board row",
             "re-surface with `tasks__raise`, never report-line prose",
-            "when the deadline default (escalate or reask) ran or an ack was forgotten, ask \
+            "when a deadline default (escalate or reask) ran or an ack was forgotten, ask \
              directly with `AskUserQuestion`",
             "record `tasks__answer` an ask, `tasks__approve` a look; send-back: \
              `tasks__update` detail+in_progress, `agents__send_message` the owner",
             "**Urgency**: mint `tasks__wait` first for every ask; a needed-now ask goes \
-             directly (record `tasks__answer`); the rest waits - blocked, not annotated",
+             directly (record `tasks__answer`); others wait - blocked, not annotated",
         ] {
             assert!(
                 TASK_BOARD_INSTRUCTIONS.contains(clause),
