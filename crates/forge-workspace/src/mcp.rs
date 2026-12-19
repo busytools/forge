@@ -471,28 +471,27 @@ pub fn build_forge_server(
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
 The board is for running work: a landed row with no children and no epic above it is \
 deleted, never left completed; a landed child of an epic - open or already terminal - is \
-completed and left terminal so the epic can read `to close` (a verify=user child parks \
-in waiting). Claim an unassigned row; one in progress per thread. Keep your row true: \
-tasks__update each change; attach the PR. Blocked/handing over: tasks__wait `kind`: user \
-(a question for the user, minted only by the orchestrator: a hold they asked for, \
-something ambiguous after the decision model, peers and your own review, or a review \
-they should give when they return), dependency (other tasks - ids in `on`), resource \
-(account, CI, machine), or orchestrator (a thread's block on its orchestrator, or a \
-hand-over wait held to the cut's merge or close); a user ask's `ask` is decision, \
-clarification, exception or teaching. Acknowledge and snooze are the person's acts: no \
-tool writes them. An orchestrator who can continue but wants the person's review raises \
-the same wait - prose is not a surface; every ask on the person, manual steps too, is a \
-board row when it arises; re-surface it with `tasks__raise`, never report-line prose; \
-when overdue (deadline default ran, or ack forgotten) ask directly with \
-`AskUserQuestion`; record the answer on the row (`tasks__answer`, `tasks__approve`). \
-**Urgency**: an ask needed now goes to the person; anything else waits - blocked, not \
-annotated. File findings with tasks__create under your epic, except a defect in the \
-cut's own scope (its thread fixes it); pre-existing/out-of-scope defects file as issues; \
-nothing else is deferred. A verify=user row's completion waits on the user's look: \
-completing it parks it; a move into waiting mints the same park; record the quoted look \
-with tasks__approve (never a decision); minted on the row, never inherited from an epic \
-(whose gate governs only its completion); completing the ROOT row of an epic closes it \
-and archives the tree. Chase an over-estimate owner once; answer with an update.";
+completed and left terminal so the epic can read `to close` (a verify=user child waits). \
+Claim an unassigned row; one in progress per thread. Keep your row true: tasks__update \
+each change; attach the PR. Blocked: tasks__wait `kind`: user (a question for the user, \
+minted only by the orchestrator: a hold they asked for, something ambiguous after the \
+decision model, peers and your own review, or a review they should give when they return), \
+dependency (other tasks - ids in `on`), resource (account, CI, machine), or orchestrator \
+(a thread's block, or a hand-over wait held to the cut's merge or close); a user ask's \
+`ask` is decision, clarification, exception or teaching. Acknowledge and snooze are the \
+person's acts: no tool writes them. An orchestrator who can continue but wants the person's \
+review raises the same wait - prose is not a surface; every ask on the person, manual steps \
+too, is a board row when it arises; re-surface with `tasks__raise`, never report-line prose; \
+when overdue (deadline default ran, or ack forgotten) ask directly with `AskUserQuestion`; \
+record the answer on the row (`tasks__answer`, `tasks__approve`). **Urgency**: an ask \
+needed now goes to the person directly and its row records it; anything else waits - \
+blocked, not annotated. Findings: tasks__create under your epic, except a defect in the \
+cut's own scope (its thread fixes it); other defects file as issues; nothing else is \
+deferred. A verify=user row's completion waits on the user's look: completing it parks it; \
+a move into waiting mints the same park; record the quoted look with tasks__approve (never \
+a decision); minted on the row, never inherited from an epic (whose gate is its own); \
+completing the ROOT row of an epic closes it and archives the tree. Chase an over-estimate \
+owner once; answer with an update.";
 
 #[cfg(test)]
 mod tests {
@@ -682,7 +681,7 @@ mod tests {
         );
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "orchestrator (a thread's block on its orchestrator, or a hand-over wait held \
+                "orchestrator (a thread's block, or a hand-over wait held \
                  to the cut's merge or close)"
             ),
             "the wait-kind list names every kind, the hand-over wait included: \
@@ -690,12 +689,12 @@ mod tests {
         );
         for clause in [
             "every ask on the person, manual steps too, is a board row when it arises",
-            "re-surface it with `tasks__raise`, never report-line prose",
+            "re-surface with `tasks__raise`, never report-line prose",
             "when overdue (deadline default ran, or ack forgotten) ask directly with \
              `AskUserQuestion`",
             "record the answer on the row (`tasks__answer`, `tasks__approve`)",
-            "**Urgency**: an ask needed now goes to the person; anything else waits - blocked, \
-             not annotated",
+            "**Urgency**: an ask needed now goes to the person directly and its row records \
+             it; anything else waits - blocked, not annotated",
         ] {
             assert!(
                 TASK_BOARD_INSTRUCTIONS.contains(clause),
@@ -750,7 +749,7 @@ mod tests {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
                 "except a defect in the cut's own scope (its thread fixes it); \
-                 pre-existing/out-of-scope defects file as issues"
+                 other defects file as issues"
             ),
             "the filing clause carries the authoring-thread carve-out: {TASK_BOARD_INSTRUCTIONS}",
         );
@@ -780,7 +779,7 @@ mod tests {
                 "The board is for running work: a landed row with no children and no epic above it \
                  is deleted, never left completed; a landed child of an epic - open or already \
                  terminal - is completed and left terminal so the epic can read `to close` (a \
-                 verify=user child parks in waiting)"
+                 verify=user child waits)"
             ),
             "the instructions name the board's shape: {TASK_BOARD_INSTRUCTIONS}",
         );
@@ -802,8 +801,7 @@ mod tests {
     fn the_task_instructions_state_the_minted_gate() {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "minted on the row, never inherited from an epic (whose gate governs only its \
-                 completion)"
+                "minted on the row, never inherited from an epic (whose gate is its own)"
             ),
             "the instructions state where the gate lives: {TASK_BOARD_INSTRUCTIONS}",
         );

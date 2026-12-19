@@ -1494,7 +1494,8 @@ impl Tool for Wait {
          forge) is raised the same way: a `clarification` whose question states the step and \
          whose answer marks it done, or a `decision` with its options - every ask on the person \
          is a board row waiting on the user the moment it arises, never only chat or handoff \
-         prose. A `due` \
+         prose; an ask you need answered now goes to the user directly and its row records \
+         the answer. A `due` \
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
          deadline whose NAMED default runs when it passes; the two arrive together, there is no \
          approve default, and every other wait refuses the pair. A user wait that the \
@@ -4130,6 +4131,8 @@ mod tests {
              or a `decision` with its options",
             "every ask on the person is a board row waiting on the user the moment it arises, \
              never only chat or handoff prose",
+            "; an ask you need answered now goes to the user directly and its row records the \
+             answer",
         ] {
             assert!(
                 wait.description().contains(clause),

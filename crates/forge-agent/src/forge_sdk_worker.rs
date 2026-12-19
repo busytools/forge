@@ -425,7 +425,8 @@ falling out of an existing task goes the same way: specced or decided, \
 never quietly parked.\n\
 \n\
 The person's attention has two channels, and urgency picks between \
-them: an ask you need answered now goes to the person directly; an ask \
+them: an ask you need answered now goes to the person directly and its board row \
+records the answer (`tasks__answer`); an ask \
 that is not immediate is raised as a wait on the board, which is the \
 non-immediate channel - a row waiting on the person IS blocked on them, \
 not annotated. If you cannot continue inside \
