@@ -98,10 +98,16 @@ struct Entry {
     generation: u64,
 }
 
+#[derive(Default)]
+struct CacheState {
+    entries: HashMap<CacheKey, Entry>,
+    seat_epochs: HashMap<SessionSlot, u64>,
+}
+
 /// The in-memory cache; one per `VaultSession`.
 #[derive(Default)]
 pub(crate) struct ApprovalCache {
-    inner: parking_lot::Mutex<HashMap<CacheKey, Entry>>,
+    inner: parking_lot::Mutex<CacheState>,
 }
 
 impl ApprovalCache {
@@ -111,8 +117,8 @@ impl ApprovalCache {
     /// generation: the scope is every search, every folder-list entry, or
     /// every entry for that item across seats and kinds.
     pub(crate) fn lookup(&self, key: &CacheKey, generation: u64, fact: &ValidationFact) -> bool {
-        let mut map = self.inner.lock();
-        let Some(entry) = map.get(key) else {
+        let mut state = self.inner.lock();
+        let Some(entry) = state.entries.get(key) else {
             return false;
         };
         if entry.generation == generation && &entry.fact == fact {
@@ -121,56 +127,95 @@ impl ApprovalCache {
         let current = |entry: &Entry| entry.generation == generation && &entry.fact == fact;
         match key {
             CacheKey::Search { .. } => {
-                map.retain(|candidate, entry| !candidate.is_search() || current(entry));
+                state.entries.retain(|candidate, entry| !candidate.is_search() || current(entry));
             }
             CacheKey::FolderList { .. } => {
-                map.retain(|candidate, entry| !candidate.is_folder_list() || current(entry));
+                state
+                    .entries
+                    .retain(|candidate, entry| !candidate.is_folder_list() || current(entry));
             }
             _ => match key.item_id() {
-                Some(item) => map
+                Some(item) => state
+                    .entries
                     .retain(|candidate, entry| candidate.item_id() != Some(item) || current(entry)),
                 None => {
-                    map.remove(key);
+                    state.entries.remove(key);
                 }
             },
         }
         false
     }
 
-    /// Record an approval with the generation it was validated under. The
-    /// caller checks the current generation first; a later lookup compares the
-    /// stored generation with the session's current one.
-    pub(crate) fn remember(&self, key: CacheKey, fact: ValidationFact, generation: u64) {
-        self.inner.lock().insert(key, Entry { fact, generation });
+    /// The current clear epoch for `seat`: 0 until the seat is cleared.
+    pub(crate) fn seat_epoch(&self, seat: &SessionSlot) -> u64 {
+        self.inner.lock().seat_epochs.get(seat).copied().unwrap_or(0)
     }
 
+    /// Record an approval with the generation it was validated under and the
+    /// seat epoch captured when the card was prepared. The insert lands only
+    /// when the seat has not been cleared since; a clear that landed while the
+    /// call ran makes this a no-op.
+    pub(crate) fn remember_for_seat(
+        &self,
+        key: CacheKey,
+        fact: ValidationFact,
+        generation: u64,
+        seat_epoch: u64,
+    ) {
+        let mut state = self.inner.lock();
+        let current_epoch = state.seat_epochs.get(key.seat()).copied().unwrap_or(0);
+        if current_epoch == seat_epoch {
+            state.entries.insert(key, Entry { fact, generation });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remember(&self, key: CacheKey, fact: ValidationFact, generation: u64) {
+        let seat_epoch = self.seat_epoch(key.seat());
+        self.remember_for_seat(key, fact, generation, seat_epoch);
+    }
+
+    /// Remove every entry and advance every recorded seat epoch so a call
+    /// prepared before the clear cannot seed afterwards. Seats never cleared
+    /// keep the default epoch 0.
     pub(crate) fn clear_all(&self) {
-        self.inner.lock().clear();
+        let mut state = self.inner.lock();
+        state.entries.clear();
+        for epoch in state.seat_epochs.values_mut() {
+            *epoch = epoch.wrapping_add(1);
+        }
     }
 
     pub(crate) fn clear_seat(&self, seat: &SessionSlot) {
-        self.inner.lock().retain(|key, _| key.seat() != seat);
+        let mut state = self.inner.lock();
+        state.entries.retain(|key, _| key.seat() != seat);
+        let epoch = state.seat_epochs.entry(seat.clone()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
     }
 
     /// Clearing for an item write: that item's entries across every seat and
     /// every search, under one lock.
     pub(crate) fn clear_item_and_searches(&self, item_id: &str) {
-        self.inner.lock().retain(|key, _| key.item_id() != Some(item_id) && !key.is_search());
+        self.inner
+            .lock()
+            .entries
+            .retain(|key, _| key.item_id() != Some(item_id) && !key.is_search());
     }
 
     pub(crate) fn clear_searches(&self) {
-        self.inner.lock().retain(|key, _| !key.is_search());
+        self.inner.lock().entries.retain(|key, _| !key.is_search());
     }
 
     /// Clearing for a folder write: searches and folder lists, under one lock.
     pub(crate) fn clear_folders(&self) {
-        self.inner.lock().retain(|key, _| !key.is_search() && !key.is_folder_list());
+        self.inner.lock().entries.retain(|key, _| !key.is_search() && !key.is_folder_list());
     }
 
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn snapshot_for_test(&self) -> Vec<(CacheKey, ValidationFact, u64)> {
         self.inner
             .lock()
+            .entries
             .iter()
             .map(|(key, entry)| (key.clone(), entry.fact.clone(), entry.generation))
             .collect()
@@ -178,19 +223,19 @@ impl ApprovalCache {
 
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn contains_key_for_test(&self, key: &CacheKey) -> bool {
-        self.inner.lock().contains_key(key)
+        self.inner.lock().entries.contains_key(key)
     }
 
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn any_for_seat_for_test(&self, seat: &SessionSlot) -> bool {
-        self.inner.lock().keys().any(|key| key.seat() == seat)
+        self.inner.lock().entries.keys().any(|key| key.seat() == seat)
     }
 
     /// Whether this seat has a cached folder_list approval (a cached-check
     /// candidate). Used by the prepare path to decide whether to fetch the
     /// folder list for a fingerprint before the gate.
     pub(crate) fn has_folder_list_for(&self, seat: &SessionSlot) -> bool {
-        self.inner.lock().keys().any(|key| key.is_folder_list() && key.seat() == seat)
+        self.inner.lock().entries.keys().any(|key| key.is_folder_list() && key.seat() == seat)
     }
 }
 
@@ -575,6 +620,52 @@ mod tests {
             "a search entry at the live fingerprint survives another seat's mismatch",
         );
         assert!(cache.lookup(&search_b, generation, &live_sync));
+    }
+
+    #[test]
+    fn clear_seat_bumps_the_epoch_and_rejects_stale_seeds() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let second = seat("second");
+        let generation = 5;
+        let fact = item_fact("rev-1");
+        let key = CacheKey::Metadata { seat: first.clone(), item_id: "item-1".to_owned() };
+
+        assert_eq!(cache.seat_epoch(&first), 0, "a fresh seat defaults to epoch 0");
+        assert_eq!(cache.seat_epoch(&second), 0);
+        let old_epoch = cache.seat_epoch(&first);
+        cache.remember_for_seat(key.clone(), fact.clone(), generation, old_epoch);
+        assert!(cache.contains_key_for_test(&key));
+
+        cache.clear_seat(&first);
+        let new_epoch = cache.seat_epoch(&first);
+        assert_eq!(new_epoch, old_epoch + 1, "clearing a seat advances its epoch");
+        assert!(!cache.contains_key_for_test(&key), "the cleared seat loses its entries");
+        assert_eq!(cache.seat_epoch(&second), 0, "another seat's epoch does not move");
+
+        cache.remember_for_seat(key.clone(), fact.clone(), generation, old_epoch);
+        assert!(
+            !cache.contains_key_for_test(&key),
+            "a seed carrying the pre-clear epoch is rejected",
+        );
+        cache.remember_for_seat(key.clone(), fact.clone(), generation, new_epoch);
+        assert!(cache.contains_key_for_test(&key), "a seed at the current epoch lands");
+
+        cache.clear_all();
+        assert!(!cache.contains_key_for_test(&key));
+        assert!(cache.seat_epoch(&first) > new_epoch, "clear_all bumps every recorded seat epoch");
+        assert_eq!(cache.seat_epoch(&second), 0, "an unrecorded seat stays at 0");
+        cache.remember_for_seat(key.clone(), fact.clone(), generation, new_epoch);
+        assert!(
+            !cache.contains_key_for_test(&key),
+            "a late seed for a recorded seat is rejected after clear_all",
+        );
+        let second_key = CacheKey::Metadata { seat: second.clone(), item_id: "item-2".to_owned() };
+        cache.remember_for_seat(second_key.clone(), fact.clone(), generation, 0);
+        assert!(
+            cache.contains_key_for_test(&second_key),
+            "a seat never cleared still seeds at the default epoch",
+        );
     }
 
     #[test]

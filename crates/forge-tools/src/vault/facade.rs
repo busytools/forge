@@ -766,6 +766,7 @@ impl ProdVaultFacade {
                 query: prepared.audit_query(),
                 decision: Decision::Cached,
                 generation: prepared.generation,
+                seat_epoch: prepared.seat_epoch,
                 cache_keys: Vec::new(),
                 cache_fact: None,
             };
@@ -2134,6 +2135,7 @@ impl ProdVaultFacade {
             query,
             decision: Decision::Approve,
             generation,
+            seat_epoch: prepared.seat_epoch,
             cache_keys,
             cache_fact: None,
         })
@@ -2334,6 +2336,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::Search,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::Search { query, limit, detail, items, sync },
                 })
             }
@@ -2393,6 +2396,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::Get,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::Get { id, fields, prepared, group, revision, cipher },
                 })
             }
@@ -2485,6 +2489,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::Create,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::Create { input, kind },
                 })
             }
@@ -2582,6 +2587,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::Update,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::Update { id, patch, changed },
                 })
             }
@@ -2612,6 +2618,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::Trash,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::Trash { id },
                 })
             }
@@ -2642,6 +2649,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::Restore,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::Restore { id },
                 })
             }
@@ -2703,6 +2711,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::Fill,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::Fill {
                         item_id,
                         field,
@@ -2769,6 +2778,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::AttachmentGet,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::AttachmentGet {
                         item_id,
                         attachment_id,
@@ -2878,6 +2888,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::AttachmentPut,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::AttachmentPut {
                         item_id,
                         data,
@@ -2903,6 +2914,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::FolderList,
                     draft: VaultDraft::new(VaultTool::FolderList, "list folders"),
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::FolderList { folders, fingerprint },
                 })
             }
@@ -2916,6 +2928,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::FolderCreate,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::FolderCreate { name },
                 })
             }
@@ -2931,6 +2944,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::FolderUpdate,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::FolderUpdate { id, name },
                 })
             }
@@ -2971,6 +2985,7 @@ impl ProdVaultFacade {
                     tool: VaultTool::FolderDelete,
                     draft,
                     generation: session.approval_generation(),
+                    seat_epoch: session.approvals().seat_epoch(caller),
                     state: PreparedState::FolderDelete { id, result_name },
                 })
             }
@@ -3646,6 +3661,7 @@ struct PreparedAction {
     tool: VaultTool,
     draft: VaultDraft,
     generation: u64,
+    seat_epoch: u64,
     state: PreparedState,
 }
 
@@ -4081,6 +4097,7 @@ struct Approved {
     query: Option<String>,
     decision: Decision,
     generation: u64,
+    seat_epoch: u64,
     cache_keys: Vec<CacheKey>,
     cache_fact: Option<ValidationFact>,
 }
@@ -4112,7 +4129,12 @@ impl Approved {
             && let Some(fact) = self.cache_fact.as_ref()
         {
             for key in &self.cache_keys {
-                self.session.approvals().remember(key.clone(), fact.clone(), self.generation);
+                self.session.approvals().remember_for_seat(
+                    key.clone(),
+                    fact.clone(),
+                    self.generation,
+                    self.seat_epoch,
+                );
             }
         }
         let outcome = match &result {
@@ -4435,6 +4457,7 @@ impl ProdVaultFacade {
                 query,
                 decision: approval.decision,
                 generation,
+                seat_epoch: item.seat_epoch,
                 cache_keys,
                 cache_fact: None,
             };
@@ -7164,6 +7187,7 @@ mod tests {
             query: None,
             decision: Decision::Approve,
             generation: 0,
+            seat_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -7209,6 +7233,7 @@ mod tests {
             query: None,
             decision: Decision::Approve,
             generation: 0,
+            seat_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -8128,6 +8153,7 @@ mod tests {
             query: None,
             decision: Decision::Approve,
             generation: 0,
+            seat_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -13358,6 +13384,7 @@ mod tests {
             query: None,
             decision: Decision::Approve,
             generation: 0,
+            seat_epoch: 0,
             cache_keys: Vec::new(),
             cache_fact: None,
         };
@@ -25549,5 +25576,89 @@ mod tests {
         let results: Vec<&str> = lines.iter().filter_map(|line| line["result"].as_str()).collect();
         assert_eq!(decisions, ["approve", "cached", "decline", "send_back"], "{lines:?}");
         assert_eq!(results, ["ok", "ok", "not run", "not run"], "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn a_seat_clear_while_a_card_runs_does_not_reseed_the_cache() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let sync = sync_json(None, Vec::new(), vec![cipher]);
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+
+        // Carded single get: the run's post-gate cipher read is paused while
+        // the seat is cleared, then released and the call finishes ok.
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: Some((seen_tx, release_rx)),
+            },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.get(&c, "item-1", &[]).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("the run's cipher read paused");
+        session.clear_seat_approvals(&caller);
+        release_tx.send(()).expect("the paused cipher read is released");
+        let result = call.await.expect("the call finishes").expect("the read succeeds");
+        assert_eq!(result["name"], "bank");
+        assert!(
+            !session.test_has_seat_approvals(&caller),
+            "the clear during the run wins over the seed at done",
+        );
+
+        // Carded batch: the get row's run read is paused while the seat is
+        // cleared; neither the get row nor the later search row seeds.
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
+            step("/api/sync", Reply::Json(sync)),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text),
+                pause: Some((seen_tx, release_rx)),
+            },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let actions = vec![
+            VaultAction::Get { id: "item-1".to_owned(), fields: Vec::new() },
+            VaultAction::Search { query: "bank".to_owned(), limit: None, detail: false },
+        ];
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.batch(&c, actions).await });
+        let draft = parked_batch(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("the batch row's run read paused");
+        session.clear_seat_approvals(&caller);
+        release_tx.send(()).expect("the paused cipher read is released");
+        let outcome = call.await.expect("the batch finishes").expect("the batch runs");
+        assert_eq!(outcome.results.len(), 2);
+        assert!(outcome.results.iter().all(|row| row.result.is_ok()), "{outcome:?}");
+        assert!(
+            !session.test_has_seat_approvals(&caller),
+            "no batch row re-seeds after the seat was cleared during the run",
+        );
     }
 }

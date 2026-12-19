@@ -1038,6 +1038,7 @@ impl VaultSession {
         revision_date: &str,
     ) {
         let generation = self.approval_generation();
+        let seat_epoch = self.approval_cache.seat_epoch(seat);
         let fact = ValidationFact::Item(ItemRevision {
             revision_date: Some(revision_date.to_owned()),
             deleted: false,
@@ -1051,7 +1052,7 @@ impl VaultSession {
             });
         }
         for key in keys {
-            self.approval_cache.remember(key, fact.clone(), generation);
+            self.approval_cache.remember_for_seat(key, fact.clone(), generation, seat_epoch);
         }
     }
 
