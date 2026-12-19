@@ -260,7 +260,54 @@ describe('the window', () => {
     const asked = viewOf([row(look), row(older), row(newer)]);
     expect(asked.needs.map((card) => card.id)).toEqual(['t1', 't2', 't3']);
     expect(asked.needs[0]?.kind).toBe('look');
-    expect(asked.needs[0]?.question).toContain('Approve');
+    expect(asked.needs[0]?.question).toBe('Approve subject t1 or say what to change');
+  });
+
+  it('pins the look sentence to the artifact, the trimmed subject or this row', () => {
+    const look = (id: string, subject: string, over: Partial<Task> = {}): Task =>
+      task(id, 'waiting', {
+        subject,
+        verify: 'user',
+        waiting_on: {
+          kind: 'user',
+          detail: null,
+          on: [],
+          verification: true,
+          since: { secs_since_epoch: NOW - 10, nanos_since_epoch: 0 },
+        },
+        ...over,
+      });
+    const withPr = look('t1', 'task board waits', {
+      links: [
+        {
+          kind: 'pr',
+          label: 'PR #3475',
+          target: 'https://github.com/busytools/forge/pull/3475',
+        },
+      ],
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: [],
+        verification: true,
+        since: { secs_since_epoch: NOW - 30, nanos_since_epoch: 0 },
+      },
+    });
+    const padded = look('t2', '  board mock  ', {
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: [],
+        verification: true,
+        since: { secs_since_epoch: NOW - 20, nanos_since_epoch: 0 },
+      },
+    });
+    const asked = viewOf([row(withPr), row(padded), row(look('t3', ''))]);
+    expect(asked.needs.map((card) => [card.id, card.question])).toEqual([
+      ['t1', 'Approve PR #3475 or say what to change'],
+      ['t2', 'Approve board mock or say what to change'],
+      ['t3', 'Approve this row or say what to change'],
+    ]);
   });
 
   it('never draws a wait on the user as blocked', () => {
