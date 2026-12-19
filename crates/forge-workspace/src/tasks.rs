@@ -6129,21 +6129,15 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-raise-reopen");
         install_db(&ws, dir.path());
-        ws.push_task(sample_task("epic", "proj"));
-        ws.push_task(Task {
-            verify: Some(Verify::User),
-            parent: Some(TaskId::from("epic")),
-            ..sample_task("t-1", "proj")
-        });
-        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
-            task.status = TaskStatus::Completed;
-        })
-        .expect("no refusal")
-        .expect("the row is there");
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
-        ws.attest_task("proj", &TaskId::from("t-1"), &orchestrator, "looks good")
-            .expect("no refusal")
-            .expect("the row is there");
+        let stamp = raise_now();
+        let mut held = look_park(stamp);
+        held.raised_at = Some(stamp);
+        let mut completed = sample_task("t-1", "proj");
+        completed.status = TaskStatus::Completed;
+        completed.verify = Some(Verify::User);
+        completed.attested = Some(Attestation { evidence: "looks good".to_owned(), at: stamp });
+        completed.waiting_on = Some(held);
+        ws.push_task(completed);
 
         let reopened = ws
             .reopen_task("proj", &TaskId::from("t-1"))
@@ -6151,7 +6145,7 @@ mod tests {
             .expect("the row is there");
         let wait = reopened.waiting_on.as_ref().expect("the fresh look park");
         assert!(wait.verification, "reopened on the look: {:?}", reopened.waiting_on);
-        assert_eq!(wait.raised_at, None, "the reopened look is a fresh park with no raise stamp");
+        assert_eq!(wait.raised_at, None, "the reopened look is a fresh park with no raise stamp",);
     }
 
     #[test]
