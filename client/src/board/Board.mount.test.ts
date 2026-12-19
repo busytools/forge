@@ -2072,6 +2072,35 @@ describe("the row's own page", () => {
   });
 
   /**
+   * **A missed epic-pill jump keeps focus on the pill.** The card's epic pill
+   * calls the same jump with the pill as its fallback: a parent that ended
+   * (or a fold holdback) draws no target card, and the keyboard must stay on
+   * the control that was pressed rather than move to the face tab.
+   */
+  it('keeps focus on a card epic pill when its jump has no target card', async () => {
+    summon(
+      wireWith([
+        row(task('e1', 'the finished epic', 'completed')),
+        row(task('c1', 'a child row', 'pending', { parent: 'e1' })),
+      ]),
+    );
+    const pill = [...document.querySelectorAll<HTMLElement>('.b-epic-pill')].find(
+      (button) => button.getAttribute('aria-label') === 'jump to the finished epic',
+    );
+    if (pill === undefined) throw new Error('the card drew no epic pill');
+    expect(document.activeElement, 'the fixture focused something before the click').toBe(
+      document.body,
+    );
+    pill.click();
+    flushSync();
+    await vi.waitFor(() => expect(document.activeElement).toBe(pill));
+    expect(
+      document.querySelector('.w-tab[aria-selected="true"]')?.textContent?.trim(),
+      'the board did not stay on its full face',
+    ).toBe('full board');
+  });
+
+  /**
    * **Closing a drawer opened by a pointer click returns to the card**, not
    * to the body the click left active.
    */

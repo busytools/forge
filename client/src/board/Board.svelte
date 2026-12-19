@@ -1325,8 +1325,8 @@
                       type="button"
                       class="b-chip blue b-epic-pill"
                       aria-label="jump to {row.epic}"
-                      onclick={() => {
-                        if (row.epicId !== null) void jumpTo(row.epicId);
+                      onclick={(event) => {
+                        if (row.epicId !== null) void jumpTo(row.epicId, event.currentTarget);
                       }}>&#8627; {row.epic}</button
                     >
                   {/if}
