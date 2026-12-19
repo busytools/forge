@@ -367,7 +367,7 @@ function stub() {
       send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
-        push: 'session',
+        push: 'replacement',
         data: {
           header: { session_id: occupant },
           conversation: { turns, cursor, compaction_count: 0 },
