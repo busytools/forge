@@ -9548,6 +9548,53 @@ mod tests {
         assert_eq!(row.waiting_on, None, "neither refused wait moved the row");
     }
 
+    /// Every stated id resolves, not just the first: a missing or ambiguous
+    /// later id refuses the wait and leaves the row alone, and a unique
+    /// later prefix lands as the full blocker id.
+    #[test]
+    fn a_multi_blocker_wait_resolves_every_stated_id_past_the_first() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-resolve-past-first");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(sample_task("open", "proj"));
+        ws.push_task(sample_task("beta", "proj"));
+        ws.push_task(sample_task("amb-1", "proj"));
+        ws.push_task(sample_task("amb-2", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("a", "proj") });
+
+        let refused = wait_task_on_set(&ws, "a", &seat, &["open", "ghost"])
+            .expect_err("the second blocker names no row");
+        assert_eq!(refused, MoveError::BlockerNotFound(TaskId::from("ghost")));
+        let row = ws
+            .tasks_for_project("proj")
+            .into_iter()
+            .find(|task| task.id == TaskId::from("a"))
+            .expect("the row");
+        assert_eq!(row.waiting_on, None, "the refused wait left the row unchanged");
+
+        let refused = wait_task_on_set(&ws, "a", &seat, &["open", "amb"])
+            .expect_err("the second blocker matches two rows");
+        assert!(
+            matches!(refused, MoveError::Ambiguous(ref candidates) if candidates.len() == 2),
+            "an ambiguous second prefix is refused with its candidates: {refused:?}",
+        );
+        let row = ws
+            .tasks_for_project("proj")
+            .into_iter()
+            .find(|task| task.id == TaskId::from("a"))
+            .expect("the row");
+        assert_eq!(row.waiting_on, None, "the ambiguous wait left the row unchanged");
+
+        let waited = wait_task_on_set(&ws, "a", &seat, &["op", "be"])
+            .expect("unique prefixes for both blockers resolve");
+        assert_eq!(
+            waited.waiting_on.as_ref().expect("the wait").on,
+            vec![TaskId::from("beta"), TaskId::from("open")],
+            "unique prefixes land as the sorted full ids",
+        );
+    }
+
     /// The blocker set is bounded: 16 blockers land, and 17 is refused with
     /// the limit named.
     #[test]

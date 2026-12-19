@@ -4555,6 +4555,20 @@ mod prod_facade_tests {
             Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
             "a missing blocker is absent, not another project's",
         );
+        assert_eq!(
+            facade.wait_task(
+                &orchestrator,
+                &own.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                &[own.id.clone(), TaskId::from("nope")],
+                None,
+                0,
+            ),
+            Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
+            "a missing second blocker is absent too",
+        );
     }
 
     /// An oversized raw blocker list is refused at the facade before any id
