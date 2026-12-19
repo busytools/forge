@@ -23,6 +23,7 @@
     HISTORY_WINDOW_BYTES,
     NOTHING,
     beingWritten,
+    floorWaiting,
     inFlight,
     headMoved,
     type Conversation,
@@ -96,8 +97,11 @@
     /** The waiting prompts, drawn above the pinned row: the page owns the
      *  queue's data, and its place is the column's foot. */
     queue?: Snippet | undefined;
-    /** Report of the column's own `loaded` flag, which the band's read wait
-     *  is drawn from. */
+    /** Report of whether the column's read wait is over: false while the
+     *  first page has not loaded, or while a zero-turn window above a floor
+     *  has its below-floor read still owed and not refused; true once rows
+     *  land, the floor ends empty, or the read is refused. The band draws its
+     *  wait from it. */
     onloaded?: (loaded: boolean) => void;
   } = $props();
 
@@ -169,11 +173,12 @@
    */
   let held = $state.raw<Conversation>(NOTHING);
 
-  // **The column reports its own `loaded` flag.** The band draws the read
-  // wait from it, and this column is the only thing that knows when the first
-  // page landed.
+  // **The column reports whether its read wait is over.** The band draws the
+  // read wait from it, and this column is the only thing that knows when the
+  // first page landed. An empty window above a floor is still a read wait:
+  // its history is below the floor and the floor walk has not landed it yet.
   $effect(() => {
-    onloaded(held.loaded);
+    onloaded(held.loaded && !floorWaiting(held));
   });
   /**
    * The element that scrolls, which is the list's own viewport.
@@ -2540,6 +2545,9 @@
     if (held.turns.length === 0 && (waking || spawning)) return 'waking';
     if (held.refused !== null && rows.length === 0) return 'refused';
     if (!held.loaded) return null;
+    // **A zero-turn window above a floor is still a read wait**: its history
+    // is below the floor and the below-floor read has not landed yet.
+    if (floorWaiting(held)) return null;
     if (rows.length > 0) return 'conversation';
     // **No item is only the settled empty state once nothing is owed.** While
     // an older page can still land, or a running turn's report is held in the
@@ -4070,6 +4078,11 @@
        wait** - every narrative state speaks there - so the column draws no
        line of its own. A send still on its way draws in the pile above the
        box, which is the one home it has until the core answers. -->
+  <div class="conv" {@attach holdBoxAttach}></div>
+{:else if floorWaiting(held)}
+  <!-- A window above a floor, not an empty seat: the below-floor read is on
+       its way and the band draws the read wait. The settled empty branches
+       below are for an empty seat or turns that draw no rows. -->
   <div class="conv" {@attach holdBoxAttach}></div>
 {:else if rows.length === 0}
   <div class="conv" {@attach holdBoxAttach}>

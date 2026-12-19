@@ -668,6 +668,56 @@ describe('the chat column as it draws', () => {
     );
   });
 
+  /**
+   * **A seat whose subscribe answer is an empty tail window still draws its
+   * conversation, and a switch back keeps drawing it.** The column sends the
+   * below-floor read, draws the transcript's newest page, and holds it across
+   * a switch away and back with no further ask.
+   */
+  it('walks the floor cursor of an empty subscribe answer and keeps the rows on a switch back', () => {
+    const server = stub();
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: W1 },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+
+    // The subscribe's snapshot for a seat whose answer is an empty tail window.
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    const floorAsk = server.asks.filter(
+      (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+    );
+    expect(floorAsk, 'the empty tail window sends the below-floor read').toHaveLength(1);
+    expect(floorAsk[0]).toEqual(
+      expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '1' }),
+    );
+    expect(floorAsk[0]?.turns).toBeGreaterThan(0);
+    expect(drawn(), 'the column does not claim the seat has no history').not.toContain(
+      'Nothing said yet',
+    );
+
+    // The below-floor read answers from the transcript.
+    server.answer([{ key: 't1', messages: [saidWord('the whole conversation')] }], null);
+    expect(drawn(), 'the transcript page draws').toContain('the whole conversation');
+    const asks = server.asks.length;
+
+    // Away and back: the held conversation draws with no new ask.
+    column.flip();
+    flushSync();
+    column.flip();
+    flushSync();
+    expect(drawn(), 'the switch back keeps drawing the conversation').toContain(
+      'the whole conversation',
+    );
+    expect(server.asks.length, 'the held return asks nothing').toBe(asks);
+  });
+
   it('says a seat has no history rather than drawing a blank column', () => {
     const server = stub();
     draw({}, server);
@@ -756,6 +806,255 @@ describe('the chat column as it draws', () => {
     server.answer([{ key: 't1', messages: [{ type: 'assistant', uuid: 'a1' }] }]);
     flushSync();
     expect(reports.at(-1), 'the column did not report the page landing').toBe(true);
+  });
+
+  it('keeps reporting the read wait for an empty tail window above a floor until the below-floor page lands', async () => {
+    // **A floor-waiting window is not a landed conversation.** The column
+    // sends the below-floor read while the band's wait stays up and the empty
+    // copy makes no claim about a seat that has a history.
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'the empty tail window above a floor is still a read wait').toBe(false);
+    expect(drawn(), 'the empty copy is not drawn for a floor-waiting window').not.toContain(
+      'Nothing said yet',
+    );
+    expect(document.querySelector('.conv'), 'the loading column is mounted').not.toBeNull();
+    expect(drawnMark, 'a wait is not the empty answer').not.toHaveBeenCalled();
+
+    server.answer([{ key: 't1', messages: [saidWord('the history below the floor')] }], null);
+    await painted();
+    expect(reports.at(-1), 'the transcript page is the landing').toBe(true);
+    expect(drawn()).toContain('the history below the floor');
+    expect(drawnMark, 'the transcript page drew the conversation').toHaveBeenCalledWith(
+      'conversation',
+      expect.any(Function),
+    );
+  });
+
+  it('draws the empty copy when the below-floor read answers nothing', async () => {
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.answer([], null);
+    await painted();
+    expect(drawn(), 'the ended floor draws the empty copy').toContain('Nothing said yet');
+    expect(reports.at(-1), 'the ended floor ends the read wait').toBe(true);
+    expect(drawnMark, 'the empty state is the mark').toHaveBeenCalledWith('empty', undefined);
+  });
+
+  it('draws the empty copy when the below-floor read repeats its cursor', async () => {
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.answer([], '1');
+    await painted();
+    expect(drawn(), 'the repeated cursor draws the empty copy').toContain('Nothing said yet');
+    expect(reports.at(-1), 'the stopped floor ends the read wait').toBe(true);
+    expect(drawnMark, 'the empty state is the mark').toHaveBeenCalledWith('empty', undefined);
+  });
+
+  it('keeps the floor read wait when a repeated-cursor page carries only the held prompt row', async () => {
+    // A repeated-cursor page whose only row is held back by the queue leaves
+    // the window floor-waiting with askedFor on the cursor and the read
+    // settled. With every other guard cleared, only the floor-waiting branch
+    // keeps the open unmarked and the column off the empty copy.
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    const queued = 'u-prompt';
+    server.send({
+      kind: 'update',
+      update: {
+        prompt_queued: { key: ORCHESTRATOR, uuid: queued, source: 'you', text: 'queued' },
+      },
+    });
+    await painted();
+
+    server.answer(
+      [
+        {
+          key: null,
+          messages: [
+            {
+              type: 'user',
+              uuid: queued,
+              message: { role: 'user', content: [{ type: 'text', text: 'queued' }] },
+            },
+          ],
+        },
+      ],
+      '1',
+    );
+    await painted();
+
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    if (held === undefined) throw new Error('the column opened no conversation');
+    let value: Conversation | undefined;
+    const stopReading = held.chat.value.subscribe((next) => {
+      value = next;
+    });
+    stopReading();
+    if (value === undefined) throw new Error('the conversation published no record');
+    expect(value.turns, 'precondition: the held-back row leaves no turns').toEqual([]);
+    expect(value.cursor, 'precondition: the repeated cursor keeps the floor').toBe('1');
+    expect(value.askedFor, 'precondition: the repeated cursor is marked asked').toBe('1');
+    expect(held.chat.readOwed(), 'precondition: the repeated-cursor read is settled').toBe(false);
+
+    expect(drawnMark, 'the floor wait is not the empty answer').not.toHaveBeenCalled();
+    expect(reports.at(-1), 'the band keeps its read wait').toBe(false);
+    expect(drawn(), 'the empty copy is not drawn').not.toContain('Nothing said yet');
+  });
+
+  it('leaves the floor read wait when the below-floor page lands turns that draw no rows', async () => {
+    // A below-floor page whose turns all belong to a sub-agent leaves the
+    // window floor-waiting no longer: the turns landed, the cursor moved on,
+    // and the column draws the zero-row hold line instead of staying in the
+    // band's read wait.
+    const server = stub();
+    const reports: boolean[] = [];
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    await painted();
+
+    expect(drawn(), 'the zero-row below-floor page draws the hold line').toContain(
+      'Nothing to show here',
+    );
+    expect(drawn(), 'not the empty-seat copy').not.toContain('Nothing said yet');
+    expect(reports.at(-1), 'the column leaves the read wait').toBe(true);
+    expect(
+      document.querySelector('.conv .hold'),
+      'the hold line stands in the column',
+    ).not.toBeNull();
+  });
+
+  it('draws the refusal when the below-floor read is refused', () => {
+    const server = stub();
+    const reports: boolean[] = [];
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.send({
+      kind: 'error',
+      what: 'more',
+      why: 'the conversation is not held yet; asking again may find it',
+      seat: ORCHESTRATOR,
+    });
+    flushSync();
+    expect(drawn(), 'the refusal line takes the column').toContain(
+      'the conversation is not held yet',
+    );
+    expect(reports.at(-1), 'a refused floor is no longer a read wait').toBe(true);
+  });
+
+  it('retries a refused below-floor read at its floor cursor without leaving the refusal', async () => {
+    vi.useFakeTimers();
+    try {
+      const server = stub();
+      const reports: boolean[] = [];
+      draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+      server.send({
+        kind: 'snapshot',
+        subject: { session: ORCHESTRATOR },
+        ask: 0,
+        data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+      });
+      flushSync();
+      expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+      server.send({
+        kind: 'error',
+        what: 'more',
+        why: 'the conversation is not held yet; asking again may find it',
+        seat: ORCHESTRATOR,
+      });
+      flushSync();
+      expect(drawn(), 'the refusal line takes the column').toContain(
+        'the conversation is not held yet',
+      );
+      expect(reports.at(-1), 'a refused floor is no longer a read wait').toBe(true);
+      const asked = server.asks.filter((ask) => ask.kind === 'more').length;
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      flushSync();
+      const more = server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+      expect(more, 'the retry sends one read').toHaveLength(asked + 1);
+      expect(more.at(-1), 'and it walks the floor cursor, not the newest page').toEqual(
+        expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '1' }),
+      );
+      expect(drawn(), 'the refusal line stays while the retry is out').toContain(
+        'the conversation is not held yet',
+      );
+      expect(reports.at(-1), 'the band keeps its read finished').toBe(true);
+      expect(drawn(), 'the column does not flip back to a wait').not.toContain('Nothing said yet');
+
+      server.answer([{ key: 't1', messages: [saidWord('the history below the floor')] }], null);
+      await painted();
+      expect(drawn(), 'the retried below-floor page draws').toContain(
+        'the history below the floor',
+      );
+      expect(reports.at(-1), 'the transcript page is loaded').toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('hands back the words the server turned the conversation down with', () => {

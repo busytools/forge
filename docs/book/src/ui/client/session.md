@@ -506,7 +506,7 @@ no item to list - its held turns all fold to no rows, or its newest turn's
 only row is the running report held on the composer's live row - the column
 draws the hold line `Nothing to show here` in place of the list rather than a
 blank pane, and still asks for the page above while one exists; a seat with no
-turns keeps its own `Nothing said yet` line. The held row is the one
+turns and no floor cursor keeps its own `Nothing said yet` line. The held row is the one
 exception: while the queue holds a queued prompt, the prompt's emptied row
 stays as an item at the height it measured (#1890) so the list keeps the
 row's height on the send and does not flash when the queue drain hands the
@@ -558,9 +558,37 @@ current - header, strip and file index - and starts from the newest
 conversation page the client already holds. It asks one newest-page read to
 catch up what arrived while it was not folding; when that starting page
 carries at most one drawn row (whatever its state) and a cursor for older
-history, the column first asks for the page above it. A return to such a seat
-may show rows a moment later than a held seat, and scrolling pages the history
-above. Its saved place is kept while a read that may carry its row is in
+history, the column first asks for the page above it. A loaded page with no
+drawn row, holding no turns and carrying a cursor for older history, is not an
+empty seat. That page is the server's tail window: the server's held copy of the seat, either rebuilt from a window
+whose front is a cut, served from the server's bounded recent-frame ring kept
+per seat, after memory eviction over the budget, after the server discarded a
+held copy whose update fold panicked while keeping its recent-frame ring, or
+because the copy fell behind that window's reach, needing frames the window no
+longer holds - or never rebuilt, the copy's own retained window having shed its
+front over the server's window cap; either way
+the page carries a floor cursor, and a handoff, catch-up or evicted return
+delivers that cursor-bearing page to the column. It holds only frames from that
+point on, and a page reaching its front carries a cursor naming the history
+below instead of the `null` that marks the conversation's first page. That
+cursor names the server floor, the tail window's oldest edge. History older
+than the floor lives only in the session transcript and draws above the tail
+window in the column; the server calls the read below the floor because its
+frame numbering increases with time. The column walks that cursor - a
+below-floor read, the client's `more` with `before=<floor cursor>`, answered by
+the server from the transcript's newest rows. While the client holds a loaded
+zero-turn window with a non-null cursor and no refusal - floor-waiting - the
+column draws the loading column, its state mark is not `empty`, and the
+composer band draws the read wait, `Reading the conversation...`. The read wait
+ends when rows land, the read is refused, or the floor ends - an empty
+below-floor read (no rows) answers no cursor or repeats the cursor it was asked
+with. A repeated-cursor page that carries rows does not end the floor, even
+when its rows draw nothing and the window stays at zero turns. Only a loaded
+page with no turns and no cursor draws the empty copy, `Nothing said yet`: a
+page whose turns all fold to no rows draws `Nothing to show here` instead, and
+a floor-waiting window draws the loading column rather than either. A
+return to such a seat may show rows a moment later than a held seat, and
+scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
 flight, owed, or refused and retried, or while older pages remain loadable,
 and restored once the pages carrying its row land; a later entry whose
 window carries the row restores the place and clears any give-up mark. It is
@@ -751,7 +779,8 @@ with no cursor returns the newest page again (bounded by `more_page_cap_kb`
 like any page), so the dropped turns come back in place, and the cursor walk
 above the page reaches the rest. The first page left carries the cursor that
 re-fetches the stretch above it - the one its page was asked with, or, when
-the kept top is a page's floor, that page's own handle. A cut inside the
+the kept top is the page floor (the top of a rendered page, not the server
+floor defined above), that page's own handle. A cut inside the
 newest page is different: the kept top's handle names the place above the
 whole page, so the cursor walk cannot reach the cut rows - the no-cursor ask
 above is what re-fetches them, and a failed one is paced by the empty-page
@@ -907,12 +936,13 @@ loading; a later version gap draws it beside the catching-up line.
   again.
 
 **The band is where every narrative state speaks.** A seat coming up, the
-first page still out, a command in flight, a compaction, a handoff and a
-thread's `not running` all draw one line in the composer's band, with the same
-sweep and only the text changing; the column draws none of them, and the
-composer's own page describes that draw. The column keeps one thing for the
-read wait: a send made before the page arrived is drawn there as the reader's
-own row, so words already on their way are never invisible.
+first page still out (or an empty tail window's history below its floor still
+to land), a command in flight, a compaction, a handoff and a thread's `not
+running` all draw one line in the composer's band, with the same sweep and
+only the text changing; the column draws none of them, and the composer's own
+page describes that draw. The column keeps one thing for the read wait: a
+send made before the page arrived is drawn there as the reader's own row, so
+words already on their way are never invisible.
 
 ## The two widths
 
