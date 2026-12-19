@@ -984,7 +984,12 @@ function createSeat(
    * them instead of applying live**: the pushed record replaces the wire, so
    * a moment applied onto the old record would be lost. A push landing, a
    * `snapshot_push` fault, or a fresh answer clears it, and the record that
-   * lands replays the held entries tagged with its epoch.
+   * lands replays the held entries tagged with its epoch. **Armed only for a
+   * seat the connection still holds with a record behind it**: a refused
+   * seat's sessionless watch may drop its push silently (the session vanished
+   * before the record encoded), and a seat the connection does not hold is
+   * never pushed to, so arming either would strand held moments behind a push
+   * that cannot come.
    */
   let awaitingPush = false;
 
@@ -2019,7 +2024,13 @@ function createSeat(
       }
       if ((name === 'connected' || name === 'session_replaced') && typeof frame.seq === 'number') {
         resetRun(occupant, 1);
-        awaitingPush = true;
+        // **Only a watched seat with a record behind it gets a push.** A
+        // refused sessionless watch can be answered with silence (its session
+        // vanished before the record encoded), and a seat the connection does
+        // not hold is never pushed to; arming the wait there would hold
+        // moments behind a push that cannot come.
+        awaitingPush =
+          connection.holds(subject) && seat.held !== null && seat.held.state().kind !== 'refused';
       }
       // **A replacement frame asks no read.** The server pushes the new
       // occupant's current full record on the same subscription, and that

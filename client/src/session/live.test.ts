@@ -10333,6 +10333,92 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **A numbered seal on a refused seat does not arm the push wait.** The
+   * sessionless watch's push can be dropped silently when its session
+   * vanishes before the record encodes, so a wait armed on the seal would
+   * hold moments behind a record that never comes.
+   */
+  it('does not hold a moment behind a numbered seal on a refused seat', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    refuseSeat(connection);
+    expect(page.read().refused, 'precondition: the seat was refused').toBe(NO_SESSION);
+    expect(page.read().wire, 'precondition: no record has landed').toBeNull();
+
+    page.land(frameOf(occupant('A'), 1));
+    page.land(
+      frameOf(
+        {
+          mcp_operation_error: {
+            key: ORCHESTRATOR,
+            error: { server_name: 'github', operation: 'mcp_status', message: 'refused moment' },
+          },
+        },
+        1,
+      ),
+    );
+    connection.ready();
+    rereadSeat(connection, ORCHESTRATOR);
+    const ask = connection.asks.at(-1)?.ask;
+    expect(ask, 'precondition: the fresh read asked').toBeDefined();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 5 },
+        { ask },
+      ),
+    );
+    paint();
+
+    expect(page.read().wire?.work.branch, 'the answer did not land').toBe('A');
+    expect(
+      page.read().wire?.mcp_operation_error,
+      'a moment was held behind the seal and replayed onto the answer',
+    ).toBeNull();
+    page.stop();
+  });
+
+  /**
+   * **A numbered seal on a seat the connection does not hold applies live.**
+   * No push follows a seat the connection no longer watches, so a moment
+   * after the seal lands on the record rather than waiting on one.
+   */
+  it('applies a moment live after a numbered seal on a seat the connection does not hold', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    connection.loseWants();
+    page.land(frameOf(occupant('A'), 5));
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'unheld moment' },
+        },
+      }),
+    );
+    paint();
+
+    expect(page.read().wire?.work.branch, 'precondition: the old record still draws').toBe('A');
+    expect(
+      page.read().wire?.mcp_operation_error,
+      'the moment was held behind a push that cannot come',
+    ).toEqual({
+      server_name: 'github',
+      operation: 'mcp_status',
+      message: 'unheld moment',
+    });
+    page.stop();
+  });
+
   it('clears unanchored pre-seal holds at a numbered seal before the push replays', () => {
     const connection = drivable();
     const page = watch(connection);
