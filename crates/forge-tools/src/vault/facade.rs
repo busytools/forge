@@ -31174,4 +31174,103 @@ mod tests {
         decline(&workspace, &caller, draft.id);
         assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
     }
+
+    #[tokio::test]
+    async fn a_partly_cached_reveal_card_that_locks_and_crosses_a_write_reparks_and_seeds() {
+        let keys = fixture_unlocked();
+        let v1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish")
+            .to_string();
+        let steps = (0..5)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(v1.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let partial = parked_draft(&mut rx).await;
+        assert_eq!(partial.field.as_deref(), Some("notes"));
+        let spent_id = partial.id;
+        let spent_destination = partial.destination.clone();
+        session.lock();
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: keys.user_key.clone(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        // The card waits across a write as well as the lock, moving the item
+        // scope epoch the re-parked card must capture afresh.
+        session.invalidate_item_write("item-1");
+        approve(&workspace, &caller, spent_id);
+        let fresh = parked_draft(&mut rx).await;
+        assert_ne!(fresh.id, spent_id, "the fresh card has a new id");
+        assert_eq!(fresh.field.as_deref(), Some("password, notes"));
+        assert_eq!(fresh.summary, "read password, notes for 'bank'");
+        let root = session.reveal().prepare().expect("the root").path.display().to_string();
+        assert_eq!(
+            fresh.destination.as_deref(),
+            Some(root.as_str()),
+            "the fresh card names the session root destination",
+        );
+        assert_ne!(
+            fresh.destination, spent_destination,
+            "the lock cleared the old root, so the fresh root differs",
+        );
+        approve(&workspace, &caller, fresh.id);
+        let result = call.await.expect("finishes").expect("the fresh card runs");
+        let values = result["values"].as_array().expect("values");
+        assert_eq!(values.len(), 2);
+        assert_eq!(
+            std::fs::read(values[0]["path"].as_str().expect("password path")).expect("the file"),
+            b"hunter2",
+        );
+        assert_eq!(
+            std::fs::read(values[1]["path"].as_str().expect("notes path")).expect("the file"),
+            b"the safe word is swordfish",
+        );
+        let generation = session.approval_generation();
+        let rev1 = ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-1".to_owned()),
+            deleted: false,
+        });
+        for key in [
+            CacheKey::Metadata { seat: caller.clone(), item_id: "item-1".to_owned() },
+            CacheKey::Field {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "password".to_owned(),
+            },
+            CacheKey::Field {
+                seat: caller.clone(),
+                item_id: "item-1".to_owned(),
+                field: "notes".to_owned(),
+            },
+        ] {
+            assert!(
+                session.approvals().lookup(&key, generation, &rev1),
+                "the fresh approval seeds rev-1 at the refreshed scope epoch: {key:?}",
+            );
+        }
+        assert!(
+            session.test_has_seat_approvals(&caller),
+            "the fresh approval lands in the seat cache",
+        );
+    }
 }
