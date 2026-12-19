@@ -2259,6 +2259,7 @@ fn add_slide_parses_presentation_by_namespace() {
         "run clean.py first",
         "no slide id available in [256, 2147483647] - the deck is full",
         "presentation.xml already references {rid}; refusing to add a duplicate",
+        "presentation.xml does not list the new slide after insertion - refusing to write it",
         "{slide_name} has no relationship in presentation.xml.rels",
         "Wrote {out} - the new slide is ppt/slides/{dest} inside it (unpack to edit its content)",
         "{target} is neither a directory nor a .pptx/.potx file",

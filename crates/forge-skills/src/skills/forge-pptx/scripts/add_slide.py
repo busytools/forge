@@ -210,6 +210,10 @@ def _parse_presentation(xml: str):
         )
 
 
+def _mask_xml_comments(xml: str) -> str:
+    return re.sub(r"<!--.*?-->", lambda match: " " * len(match.group(0)), xml, flags=re.DOTALL)
+
+
 def _presentation_prefixes(xml: str) -> tuple[str, str]:
     presentation_candidates: list[str] = []
     relationship_candidates: list[str] = []
@@ -219,12 +223,13 @@ def _presentation_prefixes(xml: str) -> tuple[str, str]:
         elif uri == RELATIONSHIP_NS and prefix and prefix not in relationship_candidates:
             relationship_candidates.append(prefix)
 
+    searchable = _mask_xml_comments(xml)
     presentation_prefix = None
     for local in ("sldIdLst", "sldMasterIdLst", "presentation"):
         opening = []
         for prefix in presentation_candidates:
             tag = _qualify(prefix, local)
-            if re.search(rf"<{re.escape(tag)}(?=[\s/>])", xml):
+            if re.search(rf"<{re.escape(tag)}(?=[\s/>])", searchable):
                 opening.append(prefix)
         if opening:
             if len(opening) == 1:
@@ -234,7 +239,7 @@ def _presentation_prefixes(xml: str) -> tuple[str, str]:
     relationship_used = []
     for prefix in relationship_candidates:
         attr = _qualify(prefix, "id")
-        if re.search(rf"\b{re.escape(attr)}\s*=", xml):
+        if re.search(rf"\b{re.escape(attr)}\s*=", searchable):
             relationship_used.append(prefix)
     relationship_prefix = None
     if len(relationship_used) == 1:
@@ -263,9 +268,10 @@ def _listed_slide_rids(root) -> list[str] | None:
 
 
 def _sld_id_open_tag(xml: str, sld_id_tag: str, rel_id_attr: str, rid: str):
+    searchable = _mask_xml_comments(xml)
     return re.search(
         rf'<{re.escape(sld_id_tag)}\b[^>]*{re.escape(rel_id_attr)}="{re.escape(rid)}"[^>]*>',
-        xml,
+        searchable,
     )
 
 
@@ -288,10 +294,11 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
     pres_prefix, rel_prefix = _presentation_prefixes(xml)
     sld_id_lst_tag = _qualify(pres_prefix, "sldIdLst")
     sld_master_id_lst_tag = _qualify(pres_prefix, "sldMasterIdLst")
+    searchable = _mask_xml_comments(xml)
     has_slot = (
-        f"</{sld_id_lst_tag}>" in xml
-        or re.search(rf"<{re.escape(sld_id_lst_tag)}\s*/>", xml)
-        or f"</{sld_master_id_lst_tag}>" in xml
+        f"</{sld_id_lst_tag}>" in searchable
+        or re.search(rf"<{re.escape(sld_id_lst_tag)}\s*/>", searchable)
+        or f"</{sld_master_id_lst_tag}>" in searchable
     )
     if not has_slot:
         _die("presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)")
@@ -466,7 +473,8 @@ def _insert_into_sld_id_lst(
     rel_id_attr = _qualify(rel_prefix, "id")
     entry = f'<{sld_id_tag} id="{slide_id}" {rel_id_attr}="{rid}"/>'
 
-    if f'{rel_id_attr}="{rid}"' in xml:
+    searchable = _mask_xml_comments(xml)
+    if f'{rel_id_attr}="{rid}"' in searchable:
         _die(f"presentation.xml already references {rid}; refusing to add a duplicate")
 
     if after_rid:
@@ -475,35 +483,39 @@ def _insert_into_sld_id_lst(
             _die(f"{after_rid} is not listed in <p:sldIdLst>")
         end = open_tag.end()
         if not open_tag.group(0).endswith("/>"):
-            close = xml.find(f"</{sld_id_tag}>", end)
+            close = searchable.find(f"</{sld_id_tag}>", end)
             if close == -1:
                 _die(f"unclosed <p:sldId> for {after_rid} in presentation.xml")
             end = close + len(f"</{sld_id_tag}>")
         xml = xml[:end] + entry + xml[end:]
-    elif f"</{sld_id_lst_tag}>" in xml:
-        xml = xml.replace(f"</{sld_id_lst_tag}>", f"{entry}</{sld_id_lst_tag}>", 1)
-    elif re.search(rf"<{re.escape(sld_id_lst_tag)}\s*/>", xml):
-        xml = re.sub(
-            rf"<{re.escape(sld_id_lst_tag)}\s*/>",
-            f"<{sld_id_lst_tag}>{entry}</{sld_id_lst_tag}>",
-            xml,
-            count=1,
-        )
-    elif f"</{sld_master_id_lst_tag}>" in xml:
-        xml = xml.replace(
-            f"</{sld_master_id_lst_tag}>",
-            f"</{sld_master_id_lst_tag}><{sld_id_lst_tag}>{entry}</{sld_id_lst_tag}>",
-            1,
-        )
     else:
-        _die("presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)")
+        close = searchable.find(f"</{sld_id_lst_tag}>")
+        if close != -1:
+            xml = xml[:close] + entry + xml[close:]
+        else:
+            self_closing = re.search(rf"<{re.escape(sld_id_lst_tag)}\s*/>", searchable)
+            if self_closing:
+                replacement = f"<{sld_id_lst_tag}>{entry}</{sld_id_lst_tag}>"
+                xml = xml[: self_closing.start()] + replacement + xml[self_closing.end() :]
+            else:
+                closing = f"</{sld_master_id_lst_tag}>"
+                master_close = searchable.find(closing)
+                if master_close != -1:
+                    inserted = f"{closing}<{sld_id_lst_tag}>{entry}</{sld_id_lst_tag}>"
+                    xml = xml[:master_close] + inserted + xml[master_close + len(closing) :]
+                else:
+                    _die(
+                        "presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)"
+                    )
 
     updated = _parse_presentation(xml)
     updated_lst = _sld_id_lst(updated)
     entries = updated_lst.findall(f"{{{PRESENTATION_NS}}}sldId") if updated_lst is not None else []
     position = next(
-        (i for i, e in enumerate(entries, 1) if e.get(RELATIONSHIP_ID_ATTR) == rid), len(entries)
+        (i for i, e in enumerate(entries, 1) if e.get(RELATIONSHIP_ID_ATTR) == rid), None
     )
+    if position is None:
+        _die("presentation.xml does not list the new slide after insertion - refusing to write it")
     pres_path.write_text(xml, encoding="utf-8")
     return position, len(entries)
 
