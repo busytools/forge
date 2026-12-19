@@ -1655,8 +1655,8 @@ describe("the row's own page", () => {
         'steward',
       ]);
       expect(doors.map((door) => door.getAttribute('aria-label'))).toEqual([
-        'jump to In progress \u{b7} the board read',
-        'jump to Backlog \u{b7} the store split',
+        'jump to In progress \u{b7} the board read (fleet)',
+        'jump to Backlog \u{b7} the store split (steward)',
       ]);
       expect(doors[0]?.tagName, 'an opening blocker is a button').toBe('BUTTON');
 
@@ -1711,7 +1711,7 @@ describe("the row's own page", () => {
     ]);
     expect(doors.map((door) => door.querySelector('.who')?.textContent)).toEqual(['steward']);
     expect(doors[0]?.getAttribute('aria-label')).toBe(
-      'jump to Waiting \u{b7} publish the board snapshot',
+      'jump to Waiting \u{b7} publish the board snapshot (steward)',
     );
 
     document.querySelector<HTMLElement>('.dr-x')?.click();
@@ -1826,6 +1826,10 @@ describe("the row's own page", () => {
       'the wait states that every blocker must end',
     ).toEqual(['all three must end before this row is released']);
     expect(box?.querySelectorAll('.dr-asks .dr-kid')).toHaveLength(3);
+    expect(
+      box?.querySelector('.dr-asks .dr-kid')?.getAttribute('aria-label'),
+      'a door with no owner keeps the name without a parenthetical',
+    ).toBe('jump to In progress \u{b7} the board read');
 
     document.querySelector<HTMLElement>('.dr-x')?.click();
     flushSync();

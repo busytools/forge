@@ -206,7 +206,9 @@
       type="button"
       class="dr-kid"
       onclick={() => onjump?.(door.id)}
-      aria-label="jump to {door.label}"
+      aria-label={door.who === null
+        ? `jump to ${door.label}`
+        : `jump to ${door.label} (${door.who})`}
     >
       <span class="l">{door.label}</span>
       {#if door.who !== null}<span class="who">{door.who}</span>{/if}
