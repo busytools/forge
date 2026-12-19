@@ -23,13 +23,15 @@
 //!   stall).
 //!
 //! The nudge carries those facts and one ask: move each now - continue it, hand
-//! it to a thread, answer, advance, re-surface, withdraw or park a wait, or
-//! raise a blocked row as a user ask - and say why for any that stays. Every
-//! unparked, unsnoozed waiting row is answered, advanced, re-surfaced or raised
-//! as a user ask, never merely annotated; a hand-over wait is held only to its
-//! cut's merge or close. A wait on the user is a claim like
-//! any other: the drive names it so the orchestrator re-surfaces it at its next
-//! sweep or says why it stays.
+//! it to a thread, answer, advance, re-raise (`tasks__raise`), withdraw or park
+//! a wait, or raise a blocked row as a user ask - and say why for any that
+//! stays. Every unparked, unsnoozed waiting row is answered, advanced,
+//! re-raised or raised as a user ask, never merely annotated - a re-surface is
+//! `tasks__raise` on the row, never a report line alone, and an overdue wait is
+//! put to the user directly with `AskUserQuestion`; a hand-over wait is held
+//! only to its cut's merge or close. A wait on the user is a claim like any
+//! other: the drive names it so the orchestrator re-raises it at its next sweep
+//! or says why it stays.
 //!
 //! A live thread holding a wait on the orchestrator's answer or on the user is
 //! nudged directly, in a turn of its own, to message its orchestrator rather
@@ -554,12 +556,14 @@ impl Claims {
         format!(
             "task board: \"{project}\" is stopped with work on the board. Facts: {}. One ask: \
              move every one of these now - continue it, hand it to a thread, answer an \
-             orchestrator wait, advance a dependency or resource wait, re-surface, withdraw or \
-             park a user wait, or raise a blocked row as a user ask with `tasks__wait` \
-             `kind: user` - and say why for any that stays. Every unparked, unsnoozed \
-             waiting row is answered, advanced, re-surfaced or raised as a user ask, never \
-             merely annotated; a hand-over wait is held only to its cut's merge or close. Run \
-             forge-board-sweep to work the board.",
+             orchestrator wait, advance a dependency or resource wait, re-raise a user wait \
+             with `tasks__raise`, withdraw or park it, or raise a blocked row as a user ask \
+             with `tasks__wait` `kind: user` - and say why for any that stays. Every \
+             unparked, unsnoozed waiting row is answered, advanced, re-raised or raised as a \
+             user ask, never merely annotated - a re-surface is `tasks__raise` on the row, \
+             never a report line alone, and an overdue user wait is put to the user directly \
+             with `AskUserQuestion`; a hand-over wait is held only to its cut's merge or \
+             close. Run forge-board-sweep to work the board.",
             facts.join("; ")
         )
     }
@@ -835,16 +839,16 @@ impl Workspace {
                     ),
                     ReachOutKind::UserAsk => format!(
                         "task board: \"{}\" waits on the user. Message your orchestrator \
-                         with `agents__send_message` so it re-surfaces the ask to the user \
-                         - a waiting state is never a resting state - rather than sitting \
-                         idle. Run forge-board-sweep to work the board.",
+                         with `agents__send_message` so it re-raises the ask to the user \
+                         through the row - a waiting state is never a resting state - rather \
+                         than sitting idle. Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::UserLook => format!(
                         "task board: \"{}\" waits on the user's look. Message your \
-                         orchestrator with `agents__send_message` so it re-surfaces the look \
-                         to the user - a waiting state is never a resting state - rather than \
-                         sitting idle. Run forge-board-sweep to work the board.",
+                         orchestrator with `agents__send_message` so it re-raises the look to \
+                         the user through the row - a waiting state is never a resting state \
+                         - rather than sitting idle. Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::StalePark => format!(
@@ -995,8 +999,12 @@ impl Workspace {
                     DefaultIfIgnored::Escalate => {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its deadline; the default is \
-                             escalate, so it stays waiting for the user. Raise it again or withdraw \
-                             it with the reason. Run forge-board-sweep to work the board.",
+                             escalate, so it stays waiting for the user. Put the question to the \
+                             user directly with `AskUserQuestion` now (the row's question and \
+                             options; for a look, approve or send back) and record the answer on \
+                             the row (`tasks__answer` or `tasks__approve`), or withdraw it with \
+                             the reason - never a report line alone. Run forge-board-sweep to \
+                             work the board.",
                             task.subject,
                         );
                         // **Only a delivered default is spent.** An orchestrator with
@@ -1010,8 +1018,11 @@ impl Workspace {
                     DefaultIfIgnored::Reask => {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its deadline; the default is \
-                             reask, so ask the user again. Run forge-board-sweep to work the \
-                             board.",
+                             reask, so ask the user again: put the question to the user directly \
+                             with `AskUserQuestion` now (the row's question and options; for a \
+                             look, approve or send back) and record the answer on the row \
+                             (`tasks__answer` or `tasks__approve`) - never a report line alone. \
+                             Run forge-board-sweep to work the board.",
                             task.subject,
                         );
                         if deliver.to_seat(&orchestrator, &text).accepted() {
@@ -1059,8 +1070,11 @@ impl Workspace {
                 && self.ack_named(&view.name, &task.id) != Some(acknowledged)
             {
                 let text = format!(
-                    "task board: \"{}\" was acknowledged {} ago and is still unanswered; \
-                     answer it, withdraw it with a reason, or leave it and say why. Run \
+                    "task board: \"{}\" was acknowledged {} ago and is still unanswered; put the \
+                     question to the user directly with `AskUserQuestion` (the row's question \
+                     and options; for a look, approve or send back) and record the answer on \
+                     the row (`tasks__answer` or `tasks__approve`), withdraw it with a reason, \
+                     or leave it and say why - never a report line alone. Run \
                      forge-board-sweep to work the board.",
                     task.subject,
                     fmt_secs(age_secs(acknowledged, now)),
@@ -1743,18 +1757,35 @@ mod tests {
         assert!(
             text.contains(
                 "answer an orchestrator wait, advance a dependency or resource wait, \
-                 re-surface, withdraw or park a user wait"
+                 re-raise a user wait with `tasks__raise`, withdraw or park it"
             ),
             "the ask names each wait's door: {text}",
         );
         assert!(text.contains("raised as a user ask"), "and the raise into an ask: {text}");
         assert!(
             text.contains(
-                "Every unparked, unsnoozed waiting row is answered, advanced, re-surfaced or \
-                 raised as a user ask, never merely annotated; a hand-over wait is held only \
-                 to its cut's merge or close"
+                "Every unparked, unsnoozed waiting row is answered, advanced, re-raised or \
+                 raised as a user ask, never merely annotated"
             ),
             "the nudge states the standing obligation: {text}",
+        );
+        assert!(
+            text.contains("a re-surface is `tasks__raise` on the row, never a report line alone"),
+            "the nudge names the re-surface door: {text}",
+        );
+        assert!(
+            text.contains(
+                "an overdue user wait is put to the user directly with `AskUserQuestion`"
+            ),
+            "the nudge names the overdue direct ask: {text}",
+        );
+        assert!(
+            text.contains("a hand-over wait is held only to its cut's merge or close"),
+            "the nudge keeps the hand-over hold: {text}",
+        );
+        assert!(
+            text.contains("Run forge-board-sweep to work the board."),
+            "the nudge names the board-sweep skill: {text}",
         );
         assert!(
             !text.contains("in flight and not moving"),
@@ -2592,7 +2623,7 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
         let text = &deliver.seen.lock()[0].1;
         assert!(text.contains("waits on the user"), "{text}");
-        assert!(text.contains("so it re-surfaces the ask to the user"), "{text}");
+        assert!(text.contains("so it re-raises the ask to the user"), "{text}");
     }
 
     /// **A live thread holding a parked user wait is not nudged.** The
@@ -2756,7 +2787,7 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
         let text = &deliver.seen.lock()[0].1;
         assert!(text.contains("waits on the user's look"), "{text}");
-        assert!(text.contains("so it re-surfaces the look to the user"), "{text}");
+        assert!(text.contains("so it re-raises the look to the user"), "{text}");
     }
 
     /// **A live thread holding a stale park is nudged to clear it.** A
@@ -4114,6 +4145,14 @@ mod tests {
         let seen = deliver.seen.lock();
         assert_eq!(seen[0].0, orchestrator());
         assert!(seen[0].1.contains("went unanswered"), "{}", seen[0].1);
+        for clause in [
+            "AskUserQuestion",
+            "(the row's question and options; for a look, approve or send back)",
+            "record the answer on the row",
+            "never a report line alone",
+        ] {
+            assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
+        }
         drop(seen);
         let rows = ws.tasks_for_project(PROJECT);
         assert_eq!(rows[0].status, TaskStatus::Waiting, "escalate keeps the ask waiting");
@@ -4142,6 +4181,17 @@ mod tests {
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 2, "the reask lands, and the drive names the wait");
+        let seen = deliver.seen.lock();
+        for clause in [
+            "ask the user again",
+            "AskUserQuestion",
+            "(the row's question and options; for a look, approve or send back)",
+            "record the answer on the row",
+            "never a report line alone",
+        ] {
+            assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
+        }
+        drop(seen);
         let rows = ws.tasks_for_project(PROJECT);
         assert_eq!(rows[0].status, TaskStatus::Waiting, "the ask stays");
         let due = rows[0].waiting_on.as_ref().and_then(|wait| wait.due).expect("a deadline");
@@ -4240,6 +4290,14 @@ mod tests {
         );
         let seen = deliver.seen.lock();
         assert!(seen[0].1.contains("acknowledged"), "{}", seen[0].1);
+        for clause in [
+            "AskUserQuestion",
+            "(the row's question and options; for a look, approve or send back)",
+            "record the answer on the row",
+            "never a report line alone",
+        ] {
+            assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
+        }
         drop(seen);
         assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 60), 0, "and not every pass");
     }

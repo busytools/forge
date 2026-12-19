@@ -890,7 +890,8 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // resource, its own blockers (up to three subjects per fact; the holder
     // shown for a user, dependency or resource row a thread owns), an in-flight
     // row no live owner is moving - and one ask: continue, hand off, answer,
-    // advance, re-surface, or raise as a user ask, never merely annotated. A
+    // advance, re-raise (`tasks__raise`), or raise as a user ask, never merely
+    // annotated; an overdue user wait is put to the user directly. A
     // live thread holding an unparked, unsnoozed user wait or an unparked
     // orchestrator answer wait is nudged to message its orchestrator once that
     // orchestrator's session is running; a sleeping session is never woken. At
