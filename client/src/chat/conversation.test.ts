@@ -3065,6 +3065,84 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A malformed snapshot naming another occupant is reported and changes
+   * nothing.** A swap record without a conversation cursor cannot be taken;
+   * resetting the chat on it would wipe the held conversation for nothing.
+   */
+  it('reports a malformed swap snapshot and keeps the held conversation', () => {
+    for (const push of [undefined, 'replacement'] as const) {
+      const label = push ?? 'ask';
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+      server.send(page([], 'c0'));
+      expect(words(chat), 'precondition: the old occupant draws').toContain('old words');
+      const newest = newestReads(server);
+      const asked = server.more().length;
+
+      server.send({
+        kind: 'snapshot',
+        subject: { session: ORCHESTRATOR },
+        ...(push === undefined ? { ask: 0 } : { push }),
+        data: {
+          header: { session_id: 'occupant-B' },
+          conversation: { turns: [turn('t2', 'new words')] },
+        },
+      });
+
+      expect(warn, `${label} swap: the malformed record was not reported`).toHaveBeenCalled();
+      expect(get(chat.value).sessionId, `${label} swap: the occupant stays`).toBe('occupant-A');
+      expect(get(chat.value).loaded, `${label} swap: the held window stays loaded`).toBe(true);
+      expect(words(chat), `${label} swap: the held conversation stays`).toContain('old words');
+      expect(words(chat), `${label} swap: the malformed page is not folded`).not.toContain(
+        'new words',
+      );
+      expect(server.more().length, `${label} swap: no read is asked`).toBe(asked);
+      expect(newestReads(server), `${label} swap: no newest read is asked`).toBe(newest);
+      warn.mockRestore();
+      stop();
+    }
+  });
+
+  /**
+   * **A valid swapped empty page replaces and seeds with no re-ask.** An empty
+   * conversation carrying a cursor is authoritative and asks no newest page.
+   */
+  it('replaces on a valid swapped empty page and seeds it without a re-ask', () => {
+    for (const push of [undefined, 'replacement'] as const) {
+      const label = push ?? 'ask';
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+      server.send(page([], 'c0'));
+      const asked = server.more().length;
+
+      server.send({
+        kind: 'snapshot',
+        subject: { session: ORCHESTRATOR },
+        ...(push === undefined ? { ask: 0 } : { push }),
+        data: {
+          header: { session_id: 'occupant-B' },
+          conversation: { turns: [], cursor: null, compaction_count: 0, handoff: null },
+        },
+      });
+
+      expect(get(chat.value).sessionId, `${label} swap: the successor is adopted`).toBe(
+        'occupant-B',
+      );
+      expect(get(chat.value).loaded, `${label} swap: the empty page loaded the successor`).toBe(
+        true,
+      );
+      expect(words(chat), `${label} swap: the old conversation is gone`).not.toContain('old words');
+      expect(server.more().length, `${label} swap: the empty page asks nothing`).toBe(asked);
+      stop();
+    }
+  });
+
+  /**
    * **A pushed record naming another occupant is the swap**, with its running
    * state noted and its own page folded with no read.
    */

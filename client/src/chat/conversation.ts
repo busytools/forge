@@ -3948,6 +3948,10 @@ export class Chat {
           const named = validPage;
           if (pushed) {
             if (occupant !== null && !sameOccupant) {
+              if (!validPage) {
+                report('a seat snapshot carried no conversation cursor', message.data);
+                return;
+              }
               // **A pushed record naming another occupant is the swap the
               // page missed**, the server's current record replacing a
               // `session_replaced` frame the wire lost. The swap resets the
@@ -3955,11 +3959,7 @@ export class Chat {
               this.replaced(occupant);
               this.noteSession(occupant);
               this.heard(runningOf(message.data));
-              if (validPage) {
-                this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-              } else {
-                report('a seat snapshot carried no conversation cursor', message.data);
-              }
+              this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
               this.snapshotExpected = false;
               return;
             }
@@ -4007,14 +4007,14 @@ export class Chat {
           const leftAt = occupant === null ? undefined : this.leftOccupants.get(occupant);
           const staleLeft = leftAt !== undefined && leftAt === this.connectionEpoch;
           if (occupant !== null && !sameOccupant && !staleLeft) {
+            if (!validPage) {
+              report('a seat snapshot carried no conversation cursor', message.data);
+              return;
+            }
             this.replaced(occupant);
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
-            if (validPage) {
-              this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-            } else {
-              report('a seat snapshot carried no conversation cursor', message.data);
-            }
+            this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             this.snapshotExpected = false;
             return;
           }
