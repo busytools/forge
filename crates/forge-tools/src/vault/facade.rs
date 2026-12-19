@@ -2469,7 +2469,29 @@ impl ProdVaultFacade {
                 let (items, hits, sync) = if session.is_locked() {
                     (None, None, None)
                 } else {
-                    let sync = session.sync().await?;
+                    let candidate = session.approvals().has_key(&CacheKey::Search {
+                        seat: caller.clone(),
+                        query: normalized_query(&query),
+                        limit: effective_search_limit(Some(limit)),
+                        detail,
+                    });
+                    let sync = match session.sync().await {
+                        Ok(sync) => sync,
+                        Err(error) => {
+                            if candidate {
+                                audit_prepare_candidate_failure(
+                                    session.as_ref(),
+                                    caller,
+                                    VaultTool::Search,
+                                    None,
+                                    None,
+                                    Some(&query),
+                                    &error,
+                                );
+                            }
+                            return Err(VaultToolError::Vault(error));
+                        }
+                    };
                     let keys = session.keys()?;
                     let items = self.search_items(
                         session.as_ref(),
@@ -2533,7 +2555,33 @@ impl ProdVaultFacade {
                 let (name, cipher, revision) = if session.is_locked() {
                     (None, None, None)
                 } else {
-                    let cipher = session.get_cipher(&id).await?;
+                    let candidate = session
+                        .approvals()
+                        .has_key(&CacheKey::Metadata { seat: caller.clone(), item_id: id.clone() })
+                        || fields.iter().any(|field| {
+                            session.approvals().has_key(&CacheKey::Field {
+                                seat: caller.clone(),
+                                item_id: id.clone(),
+                                field: field.clone(),
+                            })
+                        });
+                    let cipher = match session.get_cipher(&id).await {
+                        Ok(cipher) => cipher,
+                        Err(error) => {
+                            if candidate {
+                                audit_prepare_candidate_failure(
+                                    session.as_ref(),
+                                    caller,
+                                    VaultTool::Get,
+                                    Some(id.as_str()),
+                                    fields_label.as_deref(),
+                                    None,
+                                    &error,
+                                );
+                            }
+                            return Err(VaultToolError::Vault(error));
+                        }
+                    };
                     let keys = session.keys()?;
                     let name = self.fallback_or_lock(
                         session.as_ref(),
@@ -2855,7 +2903,29 @@ impl ProdVaultFacade {
                 } else {
                     // **The item's own origins are read before the card**, so the
                     // person sees both sides and a mismatch never parks a card at all.
-                    let cipher = session.get_cipher(&item_id).await?;
+                    let candidate = session.approvals().has_key(&CacheKey::Fill {
+                        seat: caller.clone(),
+                        item_id: item_id.clone(),
+                        field: field.clone(),
+                        origin: tab.clone(),
+                    });
+                    let cipher = match session.get_cipher(&item_id).await {
+                        Ok(cipher) => cipher,
+                        Err(error) => {
+                            if candidate {
+                                audit_prepare_candidate_failure(
+                                    session.as_ref(),
+                                    caller,
+                                    VaultTool::Fill,
+                                    Some(item_id.as_str()),
+                                    Some(field.as_str()),
+                                    None,
+                                    &error,
+                                );
+                            }
+                            return Err(VaultToolError::Vault(error));
+                        }
+                    };
                     let keys = session.keys()?;
                     let name = self.fallback_or_lock(
                         session.as_ref(),
@@ -2920,7 +2990,30 @@ impl ProdVaultFacade {
                 let (name, file_name, size, cipher, revision) = if session.is_locked() {
                     (None, None, None, None, None)
                 } else {
-                    let cipher = session.get_cipher(&item_id).await?;
+                    let candidate = session.approvals().has_key(&CacheKey::Attachment {
+                        seat: caller.clone(),
+                        item_id: item_id.clone(),
+                        attachment_id: attachment_id.clone(),
+                        destination: destination.clone(),
+                        resolved_path: path.display().to_string(),
+                    });
+                    let cipher = match session.get_cipher(&item_id).await {
+                        Ok(cipher) => cipher,
+                        Err(error) => {
+                            if candidate {
+                                audit_prepare_candidate_failure(
+                                    session.as_ref(),
+                                    caller,
+                                    VaultTool::AttachmentGet,
+                                    Some(item_id.as_str()),
+                                    None,
+                                    None,
+                                    &error,
+                                );
+                            }
+                            return Err(VaultToolError::Vault(error));
+                        }
+                    };
                     let keys = session.keys()?;
                     let name = decrypt_name(&keys, &cipher).map_err(|error| {
                         self.decrypt_failed(session.as_ref(), caller, Some(item_id.as_str()), error)
@@ -3098,7 +3191,21 @@ impl ProdVaultFacade {
                 let _ = session.is_locked();
                 let (folders, fingerprint) =
                     if !session.is_locked() && session.approvals().has_folder_list_for(caller) {
-                        let folders = session.list_folders().await?;
+                        let folders = match session.list_folders().await {
+                            Ok(folders) => folders,
+                            Err(error) => {
+                                audit_prepare_candidate_failure(
+                                    session.as_ref(),
+                                    caller,
+                                    VaultTool::FolderList,
+                                    None,
+                                    None,
+                                    None,
+                                    &error,
+                                );
+                                return Err(VaultToolError::Vault(error));
+                            }
+                        };
                         let fingerprint = folder_fingerprint(&folders);
                         (Some(folders), Some(fingerprint))
                     } else {
@@ -4304,6 +4411,30 @@ fn audit_outcome(error: &VaultToolError) -> String {
         }
         other => format!("failed: {other}"),
     }
+}
+
+/// Audit one prepare-time vault fetch failure for a seat holding a cache
+/// candidate for the read: had the fetch succeeded the call would have been
+/// checked against that candidate, so the failure is recorded as `cached`.
+fn audit_prepare_candidate_failure(
+    session: &VaultSession,
+    caller: &SessionSlot,
+    tool: VaultTool,
+    item_id: Option<&str>,
+    field: Option<&str>,
+    query: Option<&str>,
+    error: &VaultError,
+) {
+    session.audit(
+        caller,
+        tool,
+        item_id,
+        None,
+        field,
+        Decision::Cached.as_str(),
+        &format!("failed: {}", reason_class(error)),
+        query,
+    );
 }
 
 /// The headline a destination confirmation card carries: a refreshed batch
@@ -28432,5 +28563,72 @@ mod tests {
         assert_eq!(repeat.tool, VaultTool::AttachmentGet, "the repeat download parks again");
         decline(&workspace, &caller, repeat.id);
         assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
+    }
+
+    #[tokio::test]
+    async fn a_folder_list_candidate_prepare_fetch_failure_is_audited_cached() {
+        let keys = fixture_unlocked();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+
+        // A candidate exists: the prepare-time folder fetch fails before any
+        // card and leaves one cached failure line.
+        let address = serve_recorded_steps(vec![step(
+            "/api/folders",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        seed_folder_list_entry(&session, &caller);
+        let error = facade.folder_list(&caller).await.expect_err("the candidate fetch fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__folder_list");
+        assert_eq!(lines[0]["decision"], "cached");
+        assert_eq!(lines[0]["result"], "failed: api");
+    }
+
+    #[tokio::test]
+    async fn a_search_candidate_prepare_fetch_failure_is_audited_cached() {
+        let keys = fixture_unlocked();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_recorded_steps(vec![step(
+            "/api/sync",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        seed_search_entry(&session, &caller, "bank", false, 20);
+        let error = facade.search(&caller, "bank", None, false).await.expect_err("the sync fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__search");
+        assert_eq!(lines[0]["decision"], "cached");
+        assert_eq!(lines[0]["query"], "bank");
+        assert_eq!(lines[0]["result"], "failed: api");
+
+        // Without a candidate the first-time prepare failure stays unaudited.
+        let address = serve_recorded_steps(vec![step(
+            "/api/sync",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let error = facade.search(&caller, "bank", None, false).await.expect_err("the sync fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        assert!(
+            tool_audit_lines(&dir).is_empty(),
+            "a non-candidate prepare failure writes no cached line",
+        );
     }
 }

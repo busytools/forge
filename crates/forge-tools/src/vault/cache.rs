@@ -296,6 +296,13 @@ impl ApprovalCache {
     pub(crate) fn has_folder_list_for(&self, seat: &SessionSlot) -> bool {
         self.inner.lock().entries.keys().any(|key| key.is_folder_list() && key.seat() == seat)
     }
+
+    /// Whether `key` currently has any entry, regardless of its generation or
+    /// validation fact. Used by the prepare path to tell that a seat holds a
+    /// cache candidate for a read whose prepare-time fetch failed.
+    pub(crate) fn has_key(&self, key: &CacheKey) -> bool {
+        self.inner.lock().entries.contains_key(key)
+    }
 }
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
