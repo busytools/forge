@@ -939,7 +939,7 @@ fn waiting_json(
     // as marks, and none is a field a caller writes. The re-raise stamp
     // (`raised_at`), written through `tasks__raise`, is echoed below, and so
     // is the person's `snoozed`: an orchestrator reading the row can tell a
-    // re-raised, quiet ask from one never raised or active.
+    // re-raised or snoozed ask from one never raised or active.
     if let Some(expired_at) = wait.expired_at
         && let Some(object) = waiting.as_object_mut()
     {
