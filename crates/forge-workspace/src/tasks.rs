@@ -2954,6 +2954,11 @@ impl Workspace {
     /// remainder clears the wait and sets the row Pending with version + 1
     /// and updated_at = now. Each changed row is persisted here, in the same
     /// critical section as the write that ended or removed the blocker.
+    ///
+    /// Every waiting row whose `on` contains a blocker is matched whatever
+    /// its kind: a wait stored before the kind split could carry `on` on
+    /// another kind, and its blocker ending must release it as it did
+    /// before. `blocks` derivation stays dependency-only.
     fn resolve_waiters_in(
         &self,
         tasks: &mut [Task],
@@ -2970,9 +2975,6 @@ impl Workspace {
                 continue;
             }
             let Some(wait) = task.waiting_on.as_mut() else { continue };
-            if wait.kind != Some(WaitingKind::Dependency) {
-                continue;
-            }
             let removed: Vec<TaskId> =
                 wait.on.iter().filter(|id| blockers.contains(id)).cloned().collect();
             if removed.is_empty() {
@@ -9696,6 +9698,43 @@ mod tests {
             extra.is_err(),
             "closing a tree releases its waiters with one TasksChanged frame: {extra:?}",
         );
+    }
+
+    /// A legacy wait stored before the kind split could carry `on` on any
+    /// kind; its blocker ending releases it exactly as it did before the
+    /// blocker-set cut, so no stored row is stranded on a row that is gone.
+    #[test]
+    fn a_legacy_non_dependency_wait_releases_on_its_blockers_end() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-legacy-kind");
+        install_db(&ws, dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(sample_task("blocker", "proj"));
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::Resource),
+                detail: Some("a legacy wait that stored its blocker".to_owned()),
+                ..waiting_on_blockers(&["blocker"])
+            }),
+            ..sample_task("t-1", "proj")
+        });
+
+        ws.update_task("proj", &TaskId::from("blocker"), By::Seat(orchestrator), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+
+        let rows = ws.tasks_for_project("proj");
+        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
+        assert_eq!(
+            waiter.status,
+            TaskStatus::Pending,
+            "a legacy non-dependency wait with `on` releases on its blocker's end",
+        );
+        assert_eq!(waiter.waiting_on, None, "and its wait clears");
     }
 
     #[test]
