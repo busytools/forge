@@ -572,6 +572,46 @@ mod tests {
         );
     }
 
+    /// Every field of a stored `Waiting` round-trips through the record
+    /// seam: a field missing from `RecordWaiting` would be silently dropped
+    /// on load, so a populated wait must read back equal to what was written.
+    #[test]
+    fn every_wait_field_round_trips_through_the_store() {
+        use forge_primitives::tasks::{
+            Deadline, DefaultIfIgnored, Snooze, SnoozeUntil, WaitingKind,
+        };
+        let dir = tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700);
+        let mut task = sample_task("t-full", "forge");
+        task.status = TaskStatus::Waiting;
+        task.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: Some("waiting on the two blockers".to_owned()),
+            question: Some("is this the shape?".to_owned()),
+            on: vec![TaskId::from("b-1"), TaskId::from("b-2")],
+            verification: true,
+            parked: true,
+            replan: true,
+            since: Some(at + std::time::Duration::from_secs(10)),
+            due: Some(Deadline {
+                at: at + std::time::Duration::from_secs(20),
+                default: DefaultIfIgnored::Escalate,
+                ran_at: Some(at + std::time::Duration::from_secs(30)),
+                period_secs: Some(1_800),
+            }),
+            acknowledged_at: Some(at + std::time::Duration::from_secs(40)),
+            snoozed: Some(Snooze {
+                until: SnoozeUntil::At(at + std::time::Duration::from_secs(50)),
+                since: at + std::time::Duration::from_secs(45),
+            }),
+            expired_at: Some(at + std::time::Duration::from_secs(60)),
+        });
+        upsert(&db, &task).expect("write");
+        let read = list(&db).expect("list");
+        assert_eq!(read, vec![task], "every Waiting field survives the record seam");
+    }
+
     /// A fresh row round-trips through the record shape unchanged.
     #[test]
     fn a_current_row_round_trips_through_the_store() {
@@ -593,7 +633,7 @@ mod tests {
 
     /// A dependency wait stored before blocker sets: the old single id, a
     /// null, and an absent key all decode; a two-blocker set round-trips
-    /// sorted.
+    /// sorted, and an unsorted duplicated array decodes sorted and deduped.
     #[test]
     fn legacy_wait_records_decode_their_single_blocker_into_a_set() {
         let dir = tempdir().expect("tempdir");
@@ -631,8 +671,19 @@ mod tests {
                 "updated_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0}
             }"#,
         );
+        write_raw(
+            &db,
+            "forge\u{0}t-5",
+            r#"{
+                "id": "t-5", "project_name": "forge", "subject": "legacy unsorted",
+                "status": "waiting",
+                "waiting_on": {"kind": "dependency", "on": ["b", "a", "a"]},
+                "created_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0},
+                "updated_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0}
+            }"#,
+        );
         let read = list(&db).expect("list");
-        assert_eq!(read.len(), 3, "all three legacy records decode: {read:?}");
+        assert_eq!(read.len(), 4, "all four legacy records decode: {read:?}");
         let on_of = |id: &str| {
             read.iter()
                 .find(|task| task.id == TaskId::from(id))
@@ -647,6 +698,11 @@ mod tests {
         );
         assert!(on_of("t-2").is_empty(), "a null decodes as an empty set");
         assert!(on_of("t-3").is_empty(), "an absent key decodes as an empty set");
+        assert_eq!(
+            on_of("t-5"),
+            vec![TaskId::from("a"), TaskId::from("b")],
+            "an unsorted duplicated array decodes sorted and deduped",
+        );
 
         let mut two = sample_task("t-4", "forge");
         two.waiting_on = Some(Waiting {
