@@ -343,7 +343,8 @@ of the cut held to its merge or close, and the row page says `Handed over to
 the orchestrator, waiting on the cut to land.` A dependency wait says
 `Waiting on <id>.` for one blocker, `Waiting on N tasks.` for more than
 one, and `Waiting on another row.` for an empty blocker set (a wait
-stored before the blocker-set shape; new writes refuse it).
+stored before the blocker-set shape; new writes refuse it). A resource
+wait says `Waiting on a resource.`
 
 **A dependency wait names its blockers as doors.** Every blocker is a door
 in the drawer's own row grammar - `State · subject`, the owner at the
