@@ -100,11 +100,12 @@
   const rowAsk = $derived(task.detail?.trim() ?? '');
   const ask = $derived(waitAskWords(task));
   /**
-   * The ask unless it only repeats the header subject: the page already
-   * names the subject at the top, so a subject-only wait draws the state's
-   * own sentence instead of saying the subject twice.
+   * The ask unless it only repeats the header subject on a wait on the
+   * user: the page already names the subject at the top, so a subject-only
+   * user wait draws the state's own sentence instead of saying the subject
+   * twice. A non-user wait keeps its ask even when it matches the subject.
    */
-  const askWords = $derived(ask === task.subject.trim() ? '' : ask);
+  const askWords = $derived(waitOnUser(task) && ask === task.subject.trim() ? '' : ask);
 
   /** The row's prose is the ask itself when the wait states none. */
   const detailIsAsk = $derived(

@@ -1426,6 +1426,42 @@ describe("the row's own page", () => {
   });
 
   /**
+   * **Only a wait on the user drops an ask that repeats the header
+   * subject.** A non-user wait whose detail equals the subject keeps its
+   * ask block and the state line under it: the subject-repeat rule belongs
+   * to the user ask that falls back to the subject, not to a wait that
+   * states its own ask.
+   */
+  it('keeps a non-user wait ask when it matches the subject', () => {
+    summon(
+      wireWith([
+        row(
+          task('d2', 'blocked on the parser', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: 'blocked on the parser',
+              on: ['parser'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="d2"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    expect(
+      drawer?.querySelector('.dr-ask .q')?.textContent?.trim(),
+      'the dependency wait keeps its detail as the ask',
+    ).toBe('blocked on the parser');
+    expect(
+      drawer?.querySelector('.dr-ask .from')?.textContent?.trim(),
+      'the state line under the ask names the blocker',
+    ).toBe('Waiting on parser.');
+  });
+
+  /**
    * An inherited park is not the reader's (#2423/A): its page says a plain
    * "Waiting." and offers no approve, never the look's sentence with no
    * control behind it.
