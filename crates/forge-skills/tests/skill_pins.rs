@@ -2375,6 +2375,10 @@ fn add_slide_parses_presentation_by_namespace() {
         parse_root < slide_list_check,
         "add_slide parses presentation.xml before checking the on-disk slide list"
     );
+    assert!(
+        add_slide.contains("if sld_id_lst is None:\n        return None"),
+        "_listed_slide_rids returns None when sldIdLst is missing"
+    );
     let prefix_resolution = add_slide
         .find("pres_prefix, rel_prefix = _presentation_prefixes(xml)")
         .expect("add_slide resolves presentation prefixes after parsing presentation.xml");
