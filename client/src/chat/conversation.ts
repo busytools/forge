@@ -1656,6 +1656,24 @@ function variantOf(update: SessionUpdate): string | null {
   return name ?? null;
 }
 
+/**
+ * Record-backed variants Chat still folds below the answered record's coverage.
+ *
+ * A whole record rebuilds them for the seat store, but Chat draws them from the
+ * frame itself into client-only state no snapshot page restores: the failure
+ * line, a plan-limit turn error's notice, and the queue announcements whose
+ * words can be the only copy of a trigger row. A below-boundary repair must
+ * still fold them (rule 25); every other record-backed variant is carried by
+ * the snapshot.
+ */
+const CHAT_FROM_FRAME: ReadonlySet<string> = new Set([
+  'connection_failed',
+  'prompt_queued',
+  'prompt_lifecycle',
+  'prompt_cancel_resolved',
+  'turn_error',
+]);
+
 /** One string field off an externally tagged update's payload. */
 function textIn(update: SessionUpdate, variant: string, field: string): string | null {
   if (typeof update === 'string') return null;
@@ -4164,12 +4182,15 @@ export class Chat {
           // folds once below.
           if (frameSeq !== null && this.foldedFrame(frameSeq, frameSeq + frameSpan - 1)) continue;
           // **Below the answered record's coverage a numbered repair frame is
-          // already in the snapshot record.** Skip the variants the record rebuilds
-          // (and unknown ones, which live.ts's store rule skips too); a momentary
-          // frame in the same stretch still folds.
+          // already in the snapshot record.** Skip the variants the record
+          // rebuilds and the snapshot carries (and unknown ones, which live.ts's
+          // store rule skips too); a momentary frame in the same stretch still
+          // folds, and so does a CHAT_FROM_FRAME variant - the record rebuilds it
+          // for the seat store, but Chat draws it into client-only state no
+          // snapshot page restores.
           if (frameSeq !== null && this.recordSeq !== null && frameSeq <= this.recordSeq) {
             const variant = variantOf(frame.update);
-            if (variant === null || RECORD_BACKED.has(variant)) {
+            if (variant === null || (RECORD_BACKED.has(variant) && !CHAT_FROM_FRAME.has(variant))) {
               this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
               continue;
             }

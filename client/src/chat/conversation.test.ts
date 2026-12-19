@@ -10969,6 +10969,74 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('folds the below-boundary repairs the snapshot cannot rebuild', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 9));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: {
+            prompt_queued: {
+              key: ORCHESTRATOR,
+              uuid: 'p-missed',
+              source: 'you',
+              text: 'queued while away',
+            },
+          },
+        },
+        {
+          seq: 5,
+          update: {
+            prompt_lifecycle: {
+              key: ORCHESTRATOR,
+              uuid: 'p-missed',
+              state: 'sent',
+              source: 'cli',
+            },
+          },
+        },
+        {
+          seq: 6,
+          update: {
+            connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
+          },
+        },
+        {
+          seq: 7,
+          update: {
+            turn_error: { key: ORCHESTRATOR, class: 'plan_limit', message: 'out of quota' },
+          },
+        },
+        {
+          seq: 8,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('already carried') },
+          },
+        },
+      ],
+    });
+    expect(words(chat), 'the queued words were dropped below the boundary').toContain(
+      'queued while away',
+    );
+    expect(words(chat), 'the failure line was dropped below the boundary').toContain(
+      'Connection failed: the process exited',
+    );
+    expect(words(chat), 'the plan-limit notice was dropped below the boundary').toContain(
+      'Turn blocked by account or plan limits',
+    );
+    expect(words(chat), 'a record-carried row was folded below the boundary').not.toContain(
+      'already carried',
+    );
+    stop();
+  });
+
   it('sets the record boundary from a pushed snapshot record', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
