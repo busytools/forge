@@ -21916,13 +21916,11 @@ provider = "anthropic"
         assert!(!again_rx.try_recv().expect("response present"), "an absent id deletes nothing");
     }
 
-    /// `/new` and `/resume` swap a seat's occupant through the replacement
-    /// path and keep the seat's cached vault approvals. Cached read
-    /// approvals clear on any seat release - despawn, close, cascade, a
-    /// failed transition, or a spawn/heal attempt that fails before the seat
-    /// connects (with or without a session task). A connected occupant's
-    /// crash exit keeps them while it heals, and a heal attempt that fails
-    /// before connecting clears them.
+    /// `/new` and `/resume` on a live seat swap the occupant through the
+    /// replacement path and keep the seat's cached vault approvals. The
+    /// full rule for which transitions clear or keep them - including seat
+    /// releases, failed pre-connect attempts and unhealed deaths - is
+    /// [`Workspace::clear_vault_seat_approvals`]'s.
     #[test]
     fn new_and_resume_keep_the_seats_cached_approvals() {
         use forge_agent::Agent;

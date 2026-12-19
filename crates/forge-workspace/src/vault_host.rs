@@ -317,7 +317,9 @@ impl Workspace {
     /// live seat keep them, and a task-less `/resume` keeps them too. A
     /// connected occupant's crash exit keeps them while a heal is pending;
     /// a death forge will not heal (healing off, ineligible, attempts used
-    /// up, or the seat's project gone from config) clears them.
+    /// up, or the seat's project gone from config) clears them, only while
+    /// the dying task still owns the slot; a stale death from a superseded
+    /// task and a stopped seat's death clear nothing.
     pub(crate) fn clear_vault_seat_approvals(&self, seat: &SessionSlot) {
         self.failed_pre_connect_attempts.lock().remove(seat);
         if let Some(session) = self.session() {
