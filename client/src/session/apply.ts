@@ -459,9 +459,9 @@ export const REPLACES: readonly string[] = ['spawning', 'connected', 'session_re
  * The variants that touch nothing on this record.
  *
  * They are the rest of the stream: the fleet's own news, the composer's
- * queued-send echoes, the connector echoes, the plugin and account catalogue.
- * A page hears them because a connection carries every subject's frames, and
- * the record has no field for most of them.
+ * queued-send echoes, the connector echoes, the account catalogue. A page
+ * hears them because a connection carries every subject's frames, and the
+ * record has no field for most of them.
  */
 export const IGNORED: readonly string[] = [
   'accounts_changed',
@@ -482,11 +482,6 @@ export const IGNORED: readonly string[] = [
   // acts on, and no row is drawn from this frame.
   'handoff',
   'peer_envelope_appended',
-  'plugins_cli_action_failed',
-  'plugins_cli_action_succeeded',
-  'plugins_inventory_refresh_failed',
-  'plugins_update_run_finished',
-  'plugins_update_run_progress',
   // The seat is being released: the record has no field for it, and what a
   // release draws - the row's going-to-sleep mark and the reader's landing -
   // belongs to `session/close.ts`, fed off the same stream.

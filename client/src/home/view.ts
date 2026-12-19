@@ -16,10 +16,8 @@
  */
 
 import { displayAddress } from '../connect/attempt';
-import { railCounts, stalePlugins } from '../extensions/view';
 import { hrefFor, hrefForSlot } from '../routes';
 import type { BoardWire } from '../wire/board';
-import type { ExtensionsRead } from '../wire/extensions';
 import type { ServiceReport } from '../wire/fleet';
 import type {
   AgentRow,
@@ -50,10 +48,9 @@ export interface BandCard {
   /**
    * Where the card opens, when it opens anywhere.
    *
-   * The dictation card is the way into the models page and the extensions
-   * card into the extensions page: the band is where a reader looks for
-   * each, and the page is what draws it. The rest are facts about this
-   * forge and open nothing.
+   * The dictation card is the way into the models page: the band is where a
+   * reader looks for it, and the page is what draws it. The rest are facts
+   * about this forge and open nothing.
    */
   href: string | null;
 }
@@ -861,11 +858,10 @@ function band(wire: HomeWire, address: string): BandCard[] {
   // the read of where this page is served from. Drawn as `host:port` rather
   // than the socket URL it is held as, which is what a reader recognises.
   //
-  // **The server card is a way in**, with dictation and extensions: the
-  // whole card opens the connect screen, so pointing the client at another
-  // forge - a scratch stack, a second machine - needs no relaunch
-  // (the maintainer, 2026-10-12: "rename that web to server... make that entire box
-  // clickable, just like how Dictation and Extensions are").
+  // **The server card is a way in**, with dictation: the whole card opens
+  // the connect screen, so pointing the client at another forge - a scratch
+  // stack, a second machine - needs no relaunch (the maintainer, 2026-10-12:
+  // "rename that web to server... make that entire box clickable").
   return [
     gatewayCard,
     {
@@ -878,50 +874,6 @@ function band(wire: HomeWire, address: string): BandCard[] {
     dictation,
     accounts,
   ];
-}
-
-/**
- * The extensions card: the band card the home appends, and a way in.
- *
- * It reads the `extensions` subject rather than the home snapshot, because
- * what a reader wants here - how many plugins are installed and whether any
- * is behind its marketplace - is in that read and nowhere on the wire the
- * home carries. `read` is `null` until that read lands (and forever, on a
- * page rendered without a connection), which is its own state rather than a
- * zero.
- */
-export function extensionsCard(read: ExtensionsRead | null, refused = false): BandCard {
-  const door = hrefFor({ name: 'extensions' });
-  if (read === null) {
-    return {
-      title: 'extensions',
-      tone: 'off',
-      value: refused ? 'unread' : 'reading',
-      detail: refused ? 'open to see why' : 'plugins · marketplaces',
-      href: door,
-    };
-  }
-  if (read.snapshot === null) {
-    return {
-      title: 'extensions',
-      tone: 'bad',
-      value: 'unread',
-      detail: 'no plugins root resolves',
-      href: door,
-    };
-  }
-  const counts = railCounts(read);
-  const stale = stalePlugins(read).length;
-  return {
-    title: 'extensions',
-    tone: stale > 0 ? 'warn' : 'ready',
-    value: `${counts.installed} plugin${counts.installed === 1 ? '' : 's'}`,
-    detail:
-      stale > 0
-        ? `${stale} update${stale === 1 ? '' : 's'} waiting`
-        : `${counts.marketplaces} marketplace${counts.marketplaces === 1 ? '' : 's'}`,
-    href: door,
-  };
 }
 
 /** The key a project and the seats that belong to it are matched by. */

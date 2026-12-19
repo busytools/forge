@@ -13,7 +13,6 @@
   import Fixture from '../dev/Fixture.svelte';
   import Files from '../files/Files.svelte';
   import Board from '../board/Board.svelte';
-  import Extensions from '../extensions/Extensions.svelte';
   import Document from '../doc/Document.svelte';
   import Home from '../home/Home.svelte';
   import type { HomeRead } from '../home/live';
@@ -285,7 +284,7 @@
            says the figures may be a beat behind while one whole read lands. -->
       <p class="pending">Catching up with the server...</p>
     {/if}
-    <Home wire={home.wire ?? lastHomeWire} {address} mark={settings.mark} {connection} />
+    <Home wire={home.wire ?? lastHomeWire} {address} mark={settings.mark} />
   {:else if home.refused}
     <!-- The server turned the subscription down, in its own words. Handing
          the door back here would say the address was wrong, which is the one
@@ -462,30 +461,6 @@
          directly: its own state (loading, refused, the four sections) is the
          page's, and nothing outside it draws any of it. -->
     <Models {connection} mark={settings.mark} />
-  {:else}
-    <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />
-  {/if}
-{:else if route.name === 'extensions'}
-  {#if connection !== null && home.wire !== null}
-    <!-- The page subscribes the inventory itself. The roster rides in
-         because the install scope picker targets a declared project, and a
-         path the server cannot resolve from `forge.toml` is not a target it
-         accepts. -->
-    <Extensions
-      {connection}
-      mark={settings.mark}
-      projects={home.wire.projects.map((row) => row.project)}
-    />
-  {:else if home.refused}
-    <main class="wrap">
-      <p class="pending">This forge would not answer for the home: {home.refused}</p>
-    </main>
-  {:else if home.failed}
-    <main class="wrap">
-      <p class="pending">This forge sent a home this client could not read: {home.failed}</p>
-    </main>
-  {:else if connection !== null}
-    <main class="wrap"><p class="pending">Reading the fleet...</p></main>
   {:else}
     <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />
   {/if}

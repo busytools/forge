@@ -130,8 +130,10 @@ describe('the salvage copies', () => {
     // palette's seventeen, plus the eight ANSI colours its screen draws. 282
     // after the share sheet's drawing landed, which declares the palette's
     // seventeen. 264 with the settings page gone: its drawing left the sweep
-    // with the page and took the palette's eighteen with it.
-    expect(compared, 'the sweep no longer reaches the same tokens').toBe(264);
+    // with the page and took the palette's eighteen with it. 248 with the
+    // extensions page gone: its drawing left the sweep with the page and took
+    // the sixteen palette tokens it declared with it.
+    expect(compared, 'the sweep no longer reaches the same tokens').toBe(248);
   });
 
   /**
@@ -217,8 +219,10 @@ describe('the salvage copies', () => {
     // page's drawing declaring both. 30, the browser surface's drawing
     // declaring both. 34, the terminal surface's drawing declaring both. 36,
     // the share sheet's drawing declaring both. 34 again with the settings
-    // page gone: its drawing left the sweep with the page.
-    expect(compared, 'the sweep no longer reaches every stack').toBe(34);
+    // page gone: its drawing left the sweep with the page. 32 with the
+    // extensions page gone: its drawing left the sweep with the page and took
+    // both stacks it declared with it.
+    expect(compared, 'the sweep no longer reaches every stack').toBe(32);
   });
 });
 
