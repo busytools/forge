@@ -412,11 +412,11 @@ over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
 network the config names.
 
-**A batch of vault calls parks as one card.** A `vault__batch` call - up to 50
-actions, each one of the thirteen single tools - whose every action is an
-already-cached read by the same seat while the shared session stays unlocked
-runs with no card and no `vault_batch_ask_pending` frame, audits every action
-`cached`, and returns the normal `{results:[...]}`; any other valid batch is
+**A batch of vault calls parks as one card.** A `vault__batch` call whose
+every action is an already-cached read by the same seat while the shared
+session stays unlocked runs with no card and no `vault_batch_ask_pending`
+frame, audits every action `cached`, and returns the normal `{results:[...]}`
+- up to 50 actions, each one of the thirteen single tools; any other batch is
 validated and prepared whole before any card exists: every action's arguments are parsed against its
 own tool's closed schema, its secret file routes and attachment upload file
 are resolved and read, its reveal destination is resolved, and the create
