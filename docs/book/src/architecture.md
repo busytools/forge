@@ -375,8 +375,12 @@ session and a process restart clear the whole cache; a despawn, a close, a
 cascade and a failed transition that releases the slot always clear that
 seat's entries. A spawn or heal attempt that fails before the seat connects
 also clears them, unless a live replacement already owns the slot (a new
-session already spawned for that seat and not yet released); a spawn refused
-before it starts leaves them alone. A fresh spawn (a new occupant rather than
+session already spawned for that seat and not yet released). A spawn refused
+before it is admitted - its label already live, its previous despawn still
+cleaning up, the project's thread cap reached, or its worktree already claimed
+or shared with another project - leaves them alone, while an admitted spawn
+refused or failed before connecting (for example a worktree it cannot take)
+clears them. A fresh spawn (a new occupant rather than
 a resume) for the same label after a crash clears the seat's entries as it
 starts, before the new occupant can be seen on the seat, so even a crashed
 occupant that still owns the slot cannot pass its approvals on.

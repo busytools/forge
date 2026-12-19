@@ -896,8 +896,12 @@ reload rebuilds the session, and when forge restarts. A despawn, a close, a
 cascade and a failed transition that releases the slot always clear that
 seat's entries. A spawn or heal attempt that fails before the seat connects
 also clears them, unless a live replacement already owns the slot (a new
-session already spawned for that seat and not yet released); a spawn refused
-before it starts leaves them alone. A cascade
+session already spawned for that seat and not yet released). A spawn refused
+before it is admitted - its label already live, its previous despawn still
+cleaning up, the project's thread cap reached, or its worktree already claimed
+or shared with another project - leaves them alone, while an admitted spawn
+refused or failed before connecting (for example a worktree it cannot take)
+clears them. A cascade
 close - closing a project's orchestrator - clears the orchestrator seat's
 approvals and the approvals of every thread-row seat in that project, live or
 stranded (a thread row with no live session). A fresh spawn (a new occupant
