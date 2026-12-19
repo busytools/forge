@@ -98,7 +98,14 @@ impl Healing {
     /// failed with its diagnostic.
     pub(crate) fn note_death(self: &Arc<Self>, slot: &SessionSlot, diagnostic: &str) {
         let Some(workspace) = self.workspace.upgrade() else { return };
-        let Some(project_key) = workspace.project_key_for_name(slot.project()) else { return };
+        let Some(project_key) = workspace.project_key_for_name(slot.project()) else {
+            // **A seat whose project has left the config will not heal**:
+            // nothing can resolve where to bring it back. The dying task
+            // still owns the slot here, so the unfenced clear reaches the
+            // cache the fenced helper would have left behind.
+            workspace.clear_vault_seat_approvals(slot);
+            return;
+        };
         // **The stop the seat's own door announced goes first.** A close or
         // a despawn snaps the subprocess, whose death then arrives here; it
         // is the stop's death, not a crash to heal.
@@ -1094,6 +1101,52 @@ mod tests {
         assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
         assert!(workspace.heal_progress(&ad_hoc).is_none(), "nothing is scheduled");
         assert!(notices.lock().expect("notices").is_empty(), "and nobody is told");
+        assert!(calls.lock().expect("recorder").is_empty(), "no restart was ever attempted");
+    }
+
+    /// **A death on a seat whose project has left forge.toml clears the
+    /// seat's cached vault approvals.** No heal can resolve where to bring
+    /// it back, so nothing will ever resume the seat to inherit them.
+    #[tokio::test(start_paused = true)]
+    async fn a_death_for_a_departed_project_clears_cached_vault_approvals() {
+        let (workspace, _slot) = seeded_thread();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let departed_thread = SessionSlot::thread("TestOrg", "departed", "probe-heal");
+        let departed_orchestrator = SessionSlot::orchestrator("TestOrg", "departed");
+        let kept = SessionSlot::orchestrator("TestOrg", "forge");
+        session.test_seed_item_approval(&departed_thread, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&departed_orchestrator, "item-2", None, "rev-2");
+        session.test_seed_item_approval(&kept, "item-3", Some("password"), "rev-3");
+        assert!(session.test_has_seat_approvals(&departed_thread), "precondition: cached");
+        let (restart, calls) = recorder(Ok(None));
+        let (notify, notices) = notifier();
+        let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+
+        healing.note_death(&departed_thread, "the subprocess closed");
+        healing.note_death(&departed_orchestrator, "the subprocess closed");
+
+        assert!(
+            !session.test_has_seat_approvals(&departed_thread),
+            "a death whose project left the config clears the thread seat's cached approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&departed_thread, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&departed_orchestrator),
+            "and the departed orchestrator seat's cached approvals",
+        );
+        assert!(
+            session.test_has_seat_approvals(&kept),
+            "a configured project's seat keeps its cache",
+        );
+        assert!(workspace.heal_progress(&departed_thread).is_none(), "nothing is scheduled");
+        assert!(notices.lock().expect("notices").is_empty(), "and nobody is told");
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::task::yield_now().await;
         assert!(calls.lock().expect("recorder").is_empty(), "no restart was ever attempted");
     }
 
