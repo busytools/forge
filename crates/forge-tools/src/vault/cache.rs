@@ -232,17 +232,16 @@ impl ApprovalCache {
         self.remember_for_seat(key, fact, generation, seat_epoch, clear_epoch);
     }
 
-    /// Remove every entry and advance the store-wide clear epoch and every
-    /// recorded seat epoch so a call prepared before the clear cannot seed
-    /// afterwards for any seat, including one never cleared whose seat epoch
-    /// stays at the default 0.
+    /// Remove every entry and advance the store-wide clear epoch so a call
+    /// prepared before the clear cannot seed afterwards for any seat, recorded
+    /// or not. The seat epochs are dropped rather than bumped: the clear epoch
+    /// already fences every pre-clear seed, and a later `clear_seat` still
+    /// bumps from zero.
     pub(crate) fn clear_all(&self) {
         let mut state = self.inner.lock();
         state.entries.clear();
         state.clear_epoch = state.clear_epoch.wrapping_add(1);
-        for epoch in state.seat_epochs.values_mut() {
-            *epoch = epoch.wrapping_add(1);
-        }
+        state.seat_epochs.clear();
     }
 
     pub(crate) fn clear_seat(&self, seat: &SessionSlot) {
@@ -725,7 +724,11 @@ mod tests {
         let new_clear = cache.clear_epoch();
         assert!(new_clear > clear_epoch, "clear_all bumps the store-wide clear epoch");
         assert!(!cache.contains_key_for_test(&key));
-        assert!(cache.seat_epoch(&first) > new_epoch, "clear_all bumps every recorded seat epoch");
+        assert_eq!(
+            cache.seat_epoch(&first),
+            0,
+            "clear_all drops the recorded seat epochs; the clear epoch fences the seat",
+        );
         assert_eq!(cache.seat_epoch(&second), 0, "an unrecorded seat stays at 0");
         cache.remember_for_seat(key.clone(), fact.clone(), generation, new_epoch, clear_epoch);
         assert!(
