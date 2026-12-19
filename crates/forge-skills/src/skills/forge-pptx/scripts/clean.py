@@ -16,13 +16,33 @@ This script removes:
 """
 
 import posixpath
-import re
 import sys
 from pathlib import Path
 
+import defusedxml.ElementTree as ET
 import defusedxml.minidom
+from defusedxml.common import DefusedXmlException
 
 from office.helpers import SLIDE_REL_TYPE, opc_target, rels_source_part
+
+PRESENTATION_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+RELATIONSHIP_ID_ATTR = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def _listed_slide_rids(pres_path: Path) -> list[str] | None:
+    """Relationship ids in presentation.xml's sldIdLst, None if no sldIdLst is readable."""
+    try:
+        root = ET.parse(str(pres_path)).getroot()
+    except (ET.ParseError, DefusedXmlException, OSError, ValueError):
+        return None
+    sld_id_lst = root.find(f"{{{PRESENTATION_NS}}}sldIdLst")
+    if sld_id_lst is None:
+        return None
+    return [
+        rid
+        for sld_id in sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId")
+        if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))
+    ]
 
 
 def _slide_rids(pres_rels_path: Path, unpacked_dir: Path) -> dict[str, str]:
@@ -49,9 +69,7 @@ def get_slides_in_sldidlst(unpacked_dir: Path) -> set[str]:
         return set()
 
     rid_to_slide = _slide_rids(pres_rels_path, unpacked_dir)
-
-    pres_content = pres_path.read_text(encoding="utf-8")
-    referenced_rids = set(re.findall(r'<p:sldId[^>]*r:id="([^"]+)"', pres_content))
+    referenced_rids = _listed_slide_rids(pres_path) or []
 
     return {
         posixpath.basename(rid_to_slide[rid])
@@ -68,6 +86,7 @@ def remove_orphaned_slides(unpacked_dir: Path) -> list[str]:
     slides_dir = unpacked_dir / "ppt" / "slides"
     slides_rels_dir = slides_dir / "_rels"
     pres_rels_path = unpacked_dir / "ppt" / "_rels" / "presentation.xml.rels"
+    pres_path = unpacked_dir / "ppt" / "presentation.xml"
 
     if not slides_dir.exists():
         return []
@@ -75,19 +94,19 @@ def remove_orphaned_slides(unpacked_dir: Path) -> list[str]:
     referenced_slides = get_slides_in_sldidlst(unpacked_dir)
     on_disk = sorted(slides_dir.glob("slide*.xml"))
 
-    if on_disk and not any(s.name in referenced_slides for s in on_disk):
-        listed = re.findall(
-            r'<p:sldId[^>]*r:id="([^"]+)"',
-            (unpacked_dir / "ppt" / "presentation.xml").read_text(encoding="utf-8")
-            if (unpacked_dir / "ppt" / "presentation.xml").exists()
-            else "",
+    listed = _listed_slide_rids(pres_path) if on_disk else None
+    if on_disk and listed is None:
+        raise RefusedToClean(
+            "presentation.xml is missing, unreadable, or has no sldIdLst, so the "
+            f"{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing "
+            "to delete them all - this is a parse failure, not an empty deck."
         )
-        if listed:
-            raise RefusedToClean(
-                f"<p:sldIdLst> lists {len(listed)} slide(s) and none of the "
-                f"{len(on_disk)} slide(s) on disk match any of them. Refusing to "
-                f"delete them all - this is a parse failure, not an empty deck."
-            )
+    if on_disk and listed and not any(s.name in referenced_slides for s in on_disk):
+        raise RefusedToClean(
+            f"sldIdLst lists {len(listed)} slide(s) and none of the "
+            f"{len(on_disk)} slide(s) on disk match any of them. Refusing to "
+            f"delete them all - this is a parse failure, not an empty deck."
+        )
 
     removed = []
 

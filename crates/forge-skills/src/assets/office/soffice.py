@@ -243,6 +243,17 @@ static int peer_of[1024];
 static int wake_r[1024];            /* accept() blocks reading this */
 static int wake_w[1024];            /* close()  writes to this      */
 
+static int state_lock;
+
+static void lock_state(void) {
+    while (__atomic_test_and_set(&state_lock, __ATOMIC_ACQUIRE)) {
+    }
+}
+
+static void unlock_state(void) {
+    __atomic_clear(&state_lock, __ATOMIC_RELEASE);
+}
+
 __attribute__((constructor))
 static void init(void) {
     real_socket     = dlsym(RTLD_NEXT, "socket");
@@ -268,13 +279,16 @@ int socket(int domain, int type, int protocol) {
         int sv[2];
         if (real_socketpair(domain, type, protocol, sv) == 0) {
             if (sv[0] >= 0 && sv[0] < 1024) {
-                __atomic_store_n(&peer_of[sv[0]], sv[1], __ATOMIC_RELAXED);
                 int wp[2];
-                if (pipe(wp) == 0) {
+                int has_wake_pipe = pipe(wp) == 0;
+                lock_state();
+                __atomic_store_n(&peer_of[sv[0]], sv[1], __ATOMIC_RELAXED);
+                if (has_wake_pipe) {
                     __atomic_store_n(&wake_r[sv[0]], wp[0], __ATOMIC_RELAXED);
                     __atomic_store_n(&wake_w[sv[0]], wp[1], __ATOMIC_RELAXED);
                 }
                 __atomic_store_n(&is_shimmed[sv[0]], 1, __ATOMIC_RELEASE);
+                unlock_state();
             }
             return sv[0];
         }
@@ -286,52 +300,74 @@ int socket(int domain, int type, int protocol) {
 
 /* ---- listen ---------------------------------------------------------- */
 int listen(int sockfd, int backlog) {
-    if (sockfd >= 0 && sockfd < 1024 &&
-        __atomic_load_n(&is_shimmed[sockfd], __ATOMIC_ACQUIRE)) {
-        __atomic_store_n(&is_listener[sockfd], 1, __ATOMIC_RELEASE);
-        return 0;
+    if (sockfd >= 0 && sockfd < 1024) {
+        lock_state();
+        if (__atomic_load_n(&is_shimmed[sockfd], __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&is_listener[sockfd], 1, __ATOMIC_RELEASE);
+            unlock_state();
+            return 0;
+        }
+        unlock_state();
     }
     return real_listen(sockfd, backlog);
 }
 
 /* ---- accept ---------------------------------------------------------- */
 int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
-    if (sockfd >= 0 && sockfd < 1024 &&
-        __atomic_load_n(&is_shimmed[sockfd], __ATOMIC_ACQUIRE)) {
-        /* Block until close() writes to the wake pipe, taking ownership
-         * of the read end atomically so close() cannot close it under us. */
-        int r = __atomic_exchange_n(&wake_r[sockfd], -1, __ATOMIC_ACQ_REL);
-        if (r >= 0) {
-            char buf;
-            real_read(r, &buf, 1);
-            real_close(r);
+    if (sockfd >= 0 && sockfd < 1024) {
+        lock_state();
+        int shimmed = __atomic_load_n(&is_shimmed[sockfd], __ATOMIC_ACQUIRE);
+        int r = -1;
+        if (shimmed) {
+            r = __atomic_exchange_n(&wake_r[sockfd], -1, __ATOMIC_ACQ_REL);
         }
-        errno = ECONNABORTED;
-        return -1;
+        unlock_state();
+        if (shimmed) {
+            /* Block until close() writes to the wake pipe, taking ownership
+             * of the read end atomically so close() cannot close it under us. */
+            if (r >= 0) {
+                char buf;
+                while (real_read(r, &buf, 1) < 0 && errno == EINTR) {
+                }
+                real_close(r);
+            }
+            errno = ECONNABORTED;
+            return -1;
+        }
     }
     return real_accept(sockfd, addr, addrlen);
 }
 
 /* ---- close ----------------------------------------------------------- */
 int close(int fd) {
-    if (fd >= 0 && fd < 1024 &&
-        __atomic_exchange_n(&is_shimmed[fd], 0, __ATOMIC_ACQ_REL)) {
-        int was_listener =
-            __atomic_exchange_n(&is_listener[fd], -1, __ATOMIC_ACQ_REL);
-        int ww = __atomic_exchange_n(&wake_w[fd], -1, __ATOMIC_ACQ_REL);
-        int wr = __atomic_exchange_n(&wake_r[fd], -1, __ATOMIC_ACQ_REL);
-        int peer = __atomic_exchange_n(&peer_of[fd], -1, __ATOMIC_ACQ_REL);
-
-        if (ww >= 0) {                      /* unblock accept() */
-            char c = 0;
-            write(ww, &c, 1);
-            real_close(ww);
+    if (fd >= 0 && fd < 1024) {
+        lock_state();
+        int claimed =
+            __atomic_exchange_n(&is_shimmed[fd], 0, __ATOMIC_ACQ_REL);
+        int was_listener = -1;
+        int ww = -1;
+        int wr = -1;
+        int peer = -1;
+        if (claimed) {
+            was_listener =
+                __atomic_exchange_n(&is_listener[fd], -1, __ATOMIC_ACQ_REL);
+            ww = __atomic_exchange_n(&wake_w[fd], -1, __ATOMIC_ACQ_REL);
+            wr = __atomic_exchange_n(&wake_r[fd], -1, __ATOMIC_ACQ_REL);
+            peer = __atomic_exchange_n(&peer_of[fd], -1, __ATOMIC_ACQ_REL);
         }
-        if (wr >= 0) real_close(wr);
-        if (peer >= 0) real_close(peer);
+        unlock_state();
+        if (claimed) {
+            if (ww >= 0) {                      /* unblock accept() */
+                char c = 0;
+                write(ww, &c, 1);
+                real_close(ww);
+            }
+            if (wr >= 0) real_close(wr);
+            if (peer >= 0) real_close(peer);
 
-        if (was_listener == 1)
-            _exit(0);                        /* conversion done - exit */
+            if (was_listener == 1)
+                _exit(0);                        /* conversion done - exit */
+        }
     }
     return real_close(fd);
 }

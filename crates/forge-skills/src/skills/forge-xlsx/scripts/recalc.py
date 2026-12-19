@@ -147,7 +147,7 @@ def recalc(filename, timeout=30, force=False):
         broken = _part_that_is_not_xml(abs_path)
         if broken:
             return {"error": f"{broken}; {filename} is unchanged"}
-        return {"status": "success", "total_errors": 0, "error_summary": {}, "total_formulas": 0}
+        return report
 
     if not (os.access(abs_path, os.W_OK) and os.access(os.path.dirname(abs_path), os.W_OK)):
         return {
