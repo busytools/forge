@@ -443,6 +443,26 @@ fn write_deck(dir: &Path, presentation: &str, with_slide: bool) -> TestResult<()
     Ok(())
 }
 
+fn assert_presentation_slide_relationship(
+    deck: &Path,
+    rid: &str,
+    target: &str,
+    label: &str,
+) -> TestResult<()> {
+    let rels = fs::read_to_string(deck.join("ppt/_rels/presentation.xml.rels"))?;
+    for needle in [
+        format!("Id=\"{rid}\""),
+        "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\""
+            .to_owned(),
+        format!("Target=\"{target}\""),
+    ] {
+        if !rels.contains(&needle) {
+            return Err(format!("{label} presentation rels missing {needle}: {rels}").into());
+        }
+    }
+    Ok(())
+}
+
 fn add_second_slide(dir: &Path) -> TestResult<()> {
     write_file(dir, "ppt/slides/slide2.xml", SLIDE)?;
     write_file(dir, "ppt/slides/_rels/slide2.xml.rels", SLIDE_RELS)?;
@@ -763,6 +783,70 @@ fn add_slide_refuses_unreadable_slide_lists_for_slides_on_disk() -> TestResult<(
         let output =
             o.script(&o.pptx_script("add_slide.py"), &[&deck_s, "slideLayout1.xml"], &deck)?;
         assert_refused(&output, name, 1, &[needle])?;
+        if snapshot(&deck)? != before {
+            return Err(format!("case {name} mutated the package").into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn add_slide_refuses_malformed_namespace_bindings() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("add_slide_namespaces")?;
+    let ambiguous = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:q="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldMasterIdLst/>
+  <p:sldIdLst/>
+  <q:sldIdLst/>
+  <p:sldSz cx="9144000" cy="6858000"/>
+  <p:notesSz cx="6858000" cy="9144000"/>
+</p:presentation>
+"#;
+    let unbound = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:sldMasterIdLst/>
+  <p:sldIdLst/>
+  <p:sldSz cx="9144000" cy="6858000"/>
+  <p:notesSz cx="6858000" cy="9144000"/>
+</p:presentation>
+"#;
+    let scoped = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:sldMasterIdLst/>
+  <p:sldIdLst><p:sldId id="256" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId2"/></p:sldIdLst>
+  <p:sldSz cx="9144000" cy="6858000"/>
+  <p:notesSz cx="6858000" cy="9144000"/>
+</p:presentation>
+"#;
+    let cases = [
+        (
+            "ambiguous_presentationml",
+            ambiguous,
+            false,
+            "ambiguous presentationml namespace prefixes",
+        ),
+        (
+            "unbound_namespaces",
+            unbound,
+            false,
+            "does not bind the presentationml and relationships namespaces",
+        ),
+        (
+            "relationships_prefix_out_of_scope",
+            scoped,
+            true,
+            "does not keep the relationships namespace prefix in scope for the slide list",
+        ),
+    ];
+    for (name, presentation, with_slide, needle) in &cases {
+        let deck = base.join(format!("deck-{name}"));
+        write_deck(&deck, presentation, *with_slide)?;
+        let before = snapshot(&deck)?;
+        let deck_s = path_str(&deck)?;
+        let output =
+            o.script(&o.pptx_script("add_slide.py"), &[&deck_s, "slideLayout1.xml"], &deck)?;
+        assert_refused(&output, name, 1, &[*needle])?;
         if snapshot(&deck)? != before {
             return Err(format!("case {name} mutated the package").into());
         }
@@ -1188,36 +1272,48 @@ fn thumbnail_slide_info_reads_and_refuses_unreadable_lists_without_pillow() -> T
         return Err(format!("empty deck info wrong: {stdout}").into());
     }
     let refusal_cases = [
-        ("malformed", "<p:presentation".to_owned()),
-        ("dtd_entity", presentation_dtd()),
-        ("empty", presentation_default("<sldIdLst/>")),
-        ("empty_rid", presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"\"/></sldIdLst>")),
-        ("missing_list", presentation_default("")),
-        ("missing_rid", presentation_default("<sldIdLst><sldId id=\"256\"/></sldIdLst>")),
+        ("malformed", "<p:presentation".to_owned(), "presentation.xml is unreadable"),
+        ("dtd_entity", presentation_dtd(), "presentation.xml is unreadable"),
+        ("empty", presentation_default("<sldIdLst/>"), "presentation.xml has no readable sldIdLst"),
+        (
+            "empty_rid",
+            presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"\"/></sldIdLst>"),
+            "presentation.xml has no readable sldIdLst",
+        ),
+        ("missing_list", presentation_default(""), "presentation.xml has no readable sldIdLst"),
+        (
+            "missing_rid",
+            presentation_default("<sldIdLst><sldId id=\"256\"/></sldIdLst>"),
+            "presentation.xml has no readable sldIdLst",
+        ),
         (
             "mixed",
             presentation_default(
                 "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldId id=\"257\"/></sldIdLst>",
             ),
+            "presentation.xml has no readable sldIdLst",
         ),
         (
             "duplicate_list",
             presentation_default(
                 "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst><sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>",
             ),
+            "presentation.xml has no readable sldIdLst",
         ),
         (
             "nested_duplicate",
             presentation_default(
                 "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldIdLst><sldId id=\"257\" r:id=\"rId9\"/></sldIdLst></sldIdLst>",
             ),
+            "presentation.xml has no readable sldIdLst",
         ),
         (
             "zero_match",
             presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId99\"/></sldIdLst>"),
+            "sldIdLst lists 1 slide(s)",
         ),
     ];
-    for (index, (name, presentation)) in refusal_cases.iter().enumerate() {
+    for (index, (name, presentation, needle)) in refusal_cases.iter().enumerate() {
         let dir = base.join(format!("refuse-{index}-{name}"));
         write_deck(&dir, presentation, true)?;
         let zip = base.join(format!("refuse-{index}-{name}.pptx"));
@@ -1231,11 +1327,8 @@ fn thumbnail_slide_info_reads_and_refuses_unreadable_lists_without_pillow() -> T
         if !stdout.contains("REFUSED:") || !stdout.contains("parse failure, not an empty deck") {
             return Err(format!("thumbnail {name} refusal text: {stdout}").into());
         }
-        if *name == "dtd_entity" && !stdout.contains("presentation.xml is unreadable") {
-            return Err(format!("thumbnail {name} refusal text: {stdout}").into());
-        }
-        if *name == "zero_match" && !stdout.contains("sldIdLst lists 1 slide(s)") {
-            return Err(format!("thumbnail {name} refusal text: {stdout}").into());
+        if !stdout.contains(*needle) {
+            return Err(format!("thumbnail {name} refusal text lacks {needle:?}: {stdout}").into());
         }
     }
     Ok(())
@@ -1292,6 +1385,12 @@ fn add_slide_duplicates_and_instantiates_on_default_and_prefixed_decks() -> Test
             if !ct.contains("PartName=\"/ppt/slides/slide2.xml\"") {
                 return Err(format!("{name} {source} content types: {ct}").into());
             }
+            assert_presentation_slide_relationship(
+                &deck,
+                "rId4",
+                "slides/slide2.xml",
+                &format!("{name} {source}"),
+            )?;
         }
     }
     let deck = base.join("after-deck");
@@ -1308,6 +1407,12 @@ fn add_slide_duplicates_and_instantiates_on_default_and_prefixed_decks() -> Test
     if !pres.contains("<sldId id=\"257\" r:id=\"rId4\"/>") || !pres.contains("<!-- <sldIdLst>") {
         return Err(format!("comment masking mishandled: {pres}").into());
     }
+    assert_presentation_slide_relationship(
+        &commented_deck,
+        "rId4",
+        "slides/slide2.xml",
+        "commented",
+    )?;
     write_deck(&deck, &presentation_default(two_list), true)?;
     add_second_slide(&deck)?;
     let deck_s = path_str(&deck)?;
@@ -1317,6 +1422,7 @@ fn add_slide_duplicates_and_instantiates_on_default_and_prefixed_decks() -> Test
         &deck,
     )?;
     assert_ok(&output, "--after")?;
+    assert_presentation_slide_relationship(&deck, "rId5", "slides/slide3.xml", "--after")?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !stdout.contains("at position 2 of 3") {
         return Err(format!("--after position: {stdout}").into());
@@ -1569,6 +1675,12 @@ fn office_scripts_run_without_lxml() -> TestResult<()> {
 fn package_unreadable_directory_is_refused() -> TestResult<()> {
     let o = Office::new()?;
     let base = o.work("unreadable_directory")?;
+    let probe = o.code("import os\nprint(os.geteuid())", &[], &base)?;
+    assert_ok(&probe, "geteuid probe")?;
+    if String::from_utf8_lossy(&probe.stdout).trim() == "0" {
+        // root bypasses mode-000 directory read checks.
+        return Ok(());
+    }
     let presentation =
         presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
 
