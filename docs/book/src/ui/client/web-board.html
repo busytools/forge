@@ -381,7 +381,6 @@
     color: var(--text); font: inherit; font-family: var(--mono); font-size: 12.5px; cursor: pointer;
   }
   .dr-kid:hover { background: var(--s3); }
-  .dr-kid:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
   .dr-kid .l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dr-kid .who { color: var(--dim); font-size: 11.5px; white-space: nowrap; }
   .dr-kid .go { color: var(--dim); }
@@ -1107,7 +1106,7 @@
 
   <div class="face-cap">the row page of a multi-blocker wait: its blocker doors and the derived Blocks list</div>
 
-  <div class="dr dr-inline" role="dialog" aria-label="a multi-blocker task">
+  <div class="dr dr-inline" role="dialog" aria-label="the task">
     <div class="dr-head">
       <span class="dr-state warn">waiting</span>
       <div class="dr-title">
@@ -1130,17 +1129,17 @@
         <div class="q">Waiting on 3 tasks.</div>
         <div class="from">all three must end before this row is released</div>
         <div class="dr-asks">
-          <button class="dr-kid" aria-label="jump to the board read">
+          <button class="dr-kid" aria-label="jump to In progress &middot; the board read (fleet)">
             <span class="l">In progress &middot; the board read</span>
             <span class="who">fleet</span>
             <span class="go" aria-hidden="true">&rarr;</span>
           </button>
-          <button class="dr-kid" aria-label="jump to the store split">
+          <button class="dr-kid" aria-label="jump to Backlog &middot; the store split (steward)">
             <span class="l">Backlog &middot; the store split</span>
             <span class="who">steward</span>
             <span class="go" aria-hidden="true">&rarr;</span>
           </button>
-          <button class="dr-kid" aria-label="jump to the policy note">
+          <button class="dr-kid" aria-label="jump to Waiting &middot; the policy note (orchestrator)">
             <span class="l">Waiting &middot; the policy note</span>
             <span class="who">orchestrator</span>
             <span class="go" aria-hidden="true">&rarr;</span>
@@ -1149,12 +1148,12 @@
       </div>
       <h3>Blocks</h3>
       <div class="dr-kids">
-        <button class="dr-kid" aria-label="jump to publish the board snapshot">
+        <button class="dr-kid" aria-label="jump to Waiting &middot; publish the board snapshot (steward)">
           <span class="l">Waiting &middot; publish the board snapshot</span>
           <span class="who">steward</span>
           <span class="go" aria-hidden="true">&rarr;</span>
         </button>
-        <button class="dr-kid" aria-label="jump to trim the wait schema">
+        <button class="dr-kid" aria-label="jump to Waiting &middot; trim the wait schema (docs-cut)">
           <span class="l">Waiting &middot; trim the wait schema</span>
           <span class="who">docs-cut</span>
           <span class="go" aria-hidden="true">&rarr;</span>
