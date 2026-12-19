@@ -885,7 +885,17 @@ impl SessionTask {
                     // the row. A spawn that never connected records none:
                     // nothing was running.
                     if self.connected_once {
-                        if let Some(occupant) = self.domain.lock().session_id.clone() {
+                        // Read the occupant under a scoped guard and release
+                        // it before the death handling: healing and the
+                        // unhealed-death vault clear take the pool lock, and
+                        // holding the seat's domain across them inverts the
+                        // workspace lock order (pool -> command_senders ->
+                        // domain).
+                        let occupant = {
+                            let guard = self.domain.lock();
+                            guard.session_id.clone()
+                        };
+                        if let Some(occupant) = occupant {
                             // WARN, and with the slot on it: this is the one
                             // line that says a seat's session ended, and a
                             // reader triaging it needs to know which seat.
@@ -10177,6 +10187,122 @@ mod tests {
             task.domain.lock().session_id.is_none(),
             "the dead seat's session id is cleared by the failure handling",
         );
+    }
+
+    /// **An unhealed death must not hold the seat's domain guard while its
+    /// vault-clear takes the pool lock.** The clear's ownership fence takes
+    /// the pool lock; dispatch holds the command-sender map and then locks
+    /// the seat's domain; spawn registration holds the pool and then takes
+    /// the sender map. A death that keeps the domain guard across the clear
+    /// therefore closes the cycle domain -> pool -> command_senders ->
+    /// domain, freezing dispatch, spawns and releases workspace-wide.
+    #[test]
+    fn an_unhealed_death_releases_the_domain_guard_before_taking_the_pool() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc as std_mpsc;
+        use std::time::Duration;
+
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        // A slot whose project is not in the stub's config: its death will
+        // not heal, so `note_death` walks the departed-project clear.
+        let slot = SessionSlot::thread("TestOrg", "departed", "dying-seat");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        // The real route, not the capture intercept `nudge_task_for` arms.
+        workspace.disable_test_dispatch_intercept();
+        task.connected_once = true;
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(slot.clone(), cmd_tx);
+
+        let domain_free_at_pool_take = Arc::new(AtomicBool::new(false));
+        let (reached_tx, reached_rx) = std_mpsc::channel::<()>();
+        let flag = Arc::clone(&domain_free_at_pool_take);
+        let probed_domain = Arc::clone(&task.domain);
+        *workspace.death_clear_probe.lock() = Some(Arc::new(move || {
+            flag.store(probed_domain.try_lock().is_some(), Ordering::SeqCst);
+            let _ = reached_tx.send(());
+        }));
+
+        // The pool lock, as a concurrent spawn registration holds it.
+        let pool = workspace.pool.lock();
+        let (death_done_tx, death_done_rx) = std_mpsc::channel::<()>();
+        let death = std::thread::spawn(move || {
+            task.translate_event(AgentEvent::ConnectionFailed {
+                message: "the subprocess closed its output stream".to_owned(),
+                kind: SpawnFailureKind::Unclassified,
+            });
+            let _ = death_done_tx.send(());
+        });
+        reached_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("premise: the unhealed death reaches the vault-clear's pool take");
+
+        let (done_tx, done_rx) = std_mpsc::channel();
+        let dispatch_workspace = Arc::clone(&workspace);
+        let dispatch_slot = slot.clone();
+        let dispatch_thread = std::thread::spawn(move || {
+            let result = dispatch_workspace
+                .dispatch(Command::Prompt {
+                    key: dispatch_slot,
+                    text: "hello".to_owned(),
+                    attachments: Vec::new(),
+                })
+                .map_err(|error| error.to_string());
+            let _ = done_tx.send(result);
+        });
+        let dispatch_while_held = done_rx.recv_timeout(Duration::from_secs(5));
+
+        drop(pool);
+        match death_done_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(()) => death.join().expect("the death thread finishes"),
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => match death.join() {
+                Ok(()) => panic!("the death thread ended without signalling its completion"),
+                Err(payload) => {
+                    let message = payload
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_owned())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unknown panic payload".to_owned());
+                    panic!("the death thread panicked: {message}");
+                }
+            },
+            Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the death thread did not finish within 5 s once the pool lock was released")
+            }
+        }
+        let dispatch_ended = match &dispatch_while_held {
+            Ok(_) | Err(std_mpsc::RecvTimeoutError::Disconnected) => true,
+            Err(std_mpsc::RecvTimeoutError::Timeout) => matches!(
+                done_rx.recv_timeout(Duration::from_secs(5)),
+                Ok(_) | Err(std_mpsc::RecvTimeoutError::Disconnected)
+            ),
+        };
+        if dispatch_ended && let Err(payload) = dispatch_thread.join() {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic payload".to_owned());
+            panic!("the dispatch thread panicked: {message}");
+        }
+        *workspace.death_clear_probe.lock() = None;
+
+        assert!(
+            domain_free_at_pool_take.load(Ordering::SeqCst),
+            "the unhealed death must drop the seat's domain guard before it takes the pool lock",
+        );
+        // Completion is the property this test pins: a later cut may refuse
+        // a prompt to a dying seat, and a refusal is still a return.
+        match dispatch_while_held {
+            Ok(_) => {}
+            Err(std_mpsc::RecvTimeoutError::Timeout) => panic!(
+                "dispatch to the dying seat did not complete within 5 s while the pool lock was \
+                 held (timed out waiting on its result)"
+            ),
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => panic!(
+                "the dispatch thread ended without returning a result (its channel disconnected)"
+            ),
+        }
     }
 
     /// **A spawn that fails before the seat connects clears the seat's

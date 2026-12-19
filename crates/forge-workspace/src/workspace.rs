@@ -777,6 +777,18 @@ pub struct Workspace {
     /// `mcp::threads::facade::ProdThreadFacade`) can probe pool
     /// membership for orchestrator-delivery gating without an extra method
     /// wrapper.
+    ///
+    /// **Lock order.** `settings_write` before `pool`; `pool` before
+    /// `session_teardowns`, `failed_pre_connect_attempts`, the vault
+    /// approval cache, `command_senders`, `domain_handles` and a seat's
+    /// `domain`; `command_senders` before `domain_handles` and a seat's
+    /// `domain` (dispatch). The teardown map, the failed-attempt set, the
+    /// vault approval cache and a seat's `domain` are leaves: a seat's
+    /// `domain` guard is never held across a call that takes `pool`,
+    /// `command_senders` or `settings_write`. Holding it across
+    /// `note_seat_death` let the unhealed-death clear reach `pool` from
+    /// `clear_vault_seat_approvals_on_death` and closed the cycle
+    /// domain -> pool -> command_senders -> domain.
     pub(crate) pool: Mutex<HashMap<SessionSlot, PooledAgent>>,
     /// A stand-in for the handle a cold spawn would create. The settings a
     /// spawn launches with are otherwise unobservable: a pooled slot never
@@ -1001,6 +1013,12 @@ pub struct Workspace {
     /// whole step runs under the pool lock.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) vault_clear_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run inside
+    /// [`Self::clear_vault_seat_approvals_on_death`] before it takes the
+    /// pool lock, so a test can observe which locks the unhealed death still
+    /// holds at the pool-lock threshold.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) death_clear_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// A test probe run inside [`Self::get_agent_handle_at_key`] after the
     /// seat's slot is resolved and before the seat lookup, so a test can
     /// drive a dying occupant's release in the admission window a fresh
@@ -2999,6 +3017,8 @@ impl Workspace {
             sweep_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             vault_clear_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            death_clear_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             spawn_lookup_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
