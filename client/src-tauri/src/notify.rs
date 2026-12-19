@@ -569,6 +569,7 @@ pub fn client_notification_received(app: AppHandle, id: i32, epoch: u64) {
 #[cfg(target_os = "macos")]
 pub(crate) fn install_delegate() {
     macos::install_delegate();
+    macos::install_launch_observer();
 }
 
 /// The webview content process terminated; clicks queue until the new page's

@@ -1,14 +1,16 @@
 //! macOS delivery and click routing for ask notifications.
 //!
 //! **`NSUserNotificationCenter` (Foundation) delivers and routes clicks on
-//! macOS**: its delegate receives a click both while the app runs and when
-//! that click launched the process. The notification plugin's desktop path
-//! leaves a macOS notification's `needs_response` false, so a body click was
-//! never reported. Every raised notification carries the id its seat is
-//! stored under; a delegate installed before the app runs queues the clicked
-//! id, and a router thread delivers routes once the page's listener has
-//! acknowledged it is attached (`client_notifications_ready`). A click stays
-//! queued (or in flight) until the page acknowledges the route
+//! macOS**: its delegate receives a click while the app runs, and a click
+//! that launched the process arrives in the finish-launching notification's
+//! `userInfo` (`NSApplicationLaunchUserNotificationKey`), which an observer
+//! registered before the app runs queues. The notification plugin's desktop
+//! path leaves a macOS notification's `needs_response` false, so a body click
+//! was never reported. Every raised notification carries the id its seat is
+//! stored under; the delegate and observer queue the clicked id, and a router
+//! thread delivers routes once the page's listener has acknowledged it is
+//! attached (`client_notifications_ready`). A click stays queued (or in
+//! flight) until the page acknowledges the route
 //! (`client_notification_received`), and a listener that goes away requeues
 //! its in-flight clicks. The deprecated API's delegate is kept because it
 //! needs no separate `UNUserNotificationCenter` authorization flow and
@@ -30,10 +32,13 @@ use std::time::{Duration, Instant};
 use forge_primitives::SessionSlot;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{ClassType, define_class, msg_send};
+use objc2::{ClassType, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplicationDidFinishLaunchingNotification, NSApplicationLaunchUserNotificationKey,
+};
 use objc2_foundation::{
-    NSObject, NSObjectProtocol, NSString, NSUserNotification, NSUserNotificationCenter,
-    NSUserNotificationCenterDelegate,
+    NSDictionary, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString,
+    NSUserNotification, NSUserNotificationCenter, NSUserNotificationCenterDelegate,
 };
 use tauri::{AppHandle, Emitter as _, Manager as _};
 
@@ -49,6 +54,8 @@ static STATE: Mutex<Routing> = Mutex::new(Routing::new());
 static WAKE: Condvar = Condvar::new();
 /// Installs the delegate once per process.
 static INSTALL: Once = Once::new();
+/// Registers the finish-launching observer once per process.
+static LAUNCH_OBSERVER: Once = Once::new();
 /// Targets of the notifications this process raised, by id and raise time: a
 /// warm click keeps its seat even when the file store could not be written.
 static LIVE: OnceLock<Mutex<HashMap<i32, (TapTarget, Instant)>>> = OnceLock::new();
@@ -241,6 +248,25 @@ define_class!(
     }
 );
 
+// Observes the app's launch: a click on a notification while forge is not
+// running does not reach the notification center's delegate, so the clicked
+// notification arrives in `NSApplicationDidFinishLaunchingNotification`'s
+// userInfo instead.
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "ForgeLaunchObserver"]
+    struct LaunchObserver;
+
+    unsafe impl NSObjectProtocol for LaunchObserver {}
+
+    impl LaunchObserver {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, notification: &NSNotification) {
+            launch_clicked(notification);
+        }
+    }
+);
+
 /// Install the click delegate on the notification center, once per process.
 pub(crate) fn install_delegate() {
     INSTALL.call_once(|| {
@@ -251,6 +277,28 @@ pub(crate) fn install_delegate() {
         // SAFETY: the delegate object lives for the process's life.
         unsafe { center.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
         std::mem::forget(delegate);
+    });
+}
+
+/// Observe the finish-launching notification once per process, so a click
+/// that launched forge is queued like a click on a running forge.
+pub(crate) fn install_launch_observer() {
+    LAUNCH_OBSERVER.call_once(|| {
+        // SAFETY: `+new` returns an initialized +1 observer; the center keeps
+        // it unretained, so it is leaked for the process's life.
+        let observer: Retained<LaunchObserver> = unsafe { msg_send![LaunchObserver::class(), new] };
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: the observer lives for the process's life and implements the
+        // selector it is registered under.
+        unsafe {
+            center.addObserver_selector_name_object(
+                &observer,
+                sel!(applicationDidFinishLaunching:),
+                Some(NSApplicationDidFinishLaunchingNotification),
+                None,
+            );
+        }
+        std::mem::forget(observer);
     });
 }
 
@@ -315,6 +363,19 @@ fn route_payload(id: i32, target: &TapTarget) -> Option<serde_json::Value> {
     Some(seat)
 }
 
+/// Queue one clicked notification id and wake the route worker when the
+/// listener is attached; answers whether it woke.
+fn queue_click(id: i32) -> bool {
+    let wake = {
+        let mut held = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        held.activate(id)
+    };
+    if wake {
+        WAKE.notify_one();
+    }
+    wake
+}
+
 /// Queue one clicked notification; the route worker delivers it when the
 /// page's listener is attached. **No file I/O on the delegate's main
 /// thread**: its only work is parsing the identifier and taking the lock.
@@ -324,13 +385,40 @@ fn activated(center: &NSUserNotificationCenter, notification: &NSUserNotificatio
     let Some(id) = id else {
         return;
     };
-    let wake = {
-        let mut held = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        held.activate(id)
+    let _ = queue_click(id);
+}
+
+/// The notification a finish-launching userInfo names: the id its seat is
+/// stored under and the notification itself, when the app was launched by a
+/// notification click.
+fn launch_notification<K>(
+    info: &NSDictionary<K, objc2::runtime::AnyObject>,
+) -> Option<(i32, Retained<NSUserNotification>)>
+where
+    K: objc2::Message + ?Sized,
+{
+    // SAFETY: the launch key is an AppKit constant valid for the process.
+    let key = unsafe { NSApplicationLaunchUserNotificationKey };
+    // SAFETY: `objectForKey:` answers the value stored under the launch key.
+    let held: Option<Retained<objc2::runtime::AnyObject>> =
+        unsafe { msg_send![info, objectForKey: key] };
+    let launched = held?.downcast::<NSUserNotification>().ok()?;
+    let id = parse_identifier(&launched.identifier()?.to_string())?;
+    Some((id, launched))
+}
+
+/// A click that launched this process arrives in the finish-launching
+/// notification's userInfo rather than through the center's delegate.
+fn launch_clicked(notification: &NSNotification) {
+    let Some(info) = notification.userInfo() else {
+        return;
     };
-    if wake {
-        WAKE.notify_one();
-    }
+    let Some((id, launched)) = launch_notification(&info) else {
+        return;
+    };
+    NSUserNotificationCenter::defaultUserNotificationCenter()
+        .removeDeliveredNotification(&launched);
+    let _ = queue_click(id);
 }
 
 /// Mint a fresh epoch for one subscription: each subscription reads its own,
@@ -640,6 +728,52 @@ mod tests {
         assert_eq!(parse_identifier(&identifier(543_185_000)), Some(543_185_000));
         assert_eq!(parse_identifier("not-an-id"), None);
         assert_eq!(parse_identifier(""), None);
+    }
+
+    /// **A click that launched the app is read from the finish-launching
+    /// notification's userInfo under the launch key**, so a cold launch
+    /// queues the same id a warm click's delegate callback queues.
+    #[test]
+    fn a_launch_notification_names_the_clicked_ids_seat() {
+        let launched = NSUserNotification::new();
+        launched.setIdentifier(Some(&NSString::from_str("42")));
+        // SAFETY: the launch key is an AppKit constant valid for the process.
+        let key = unsafe { NSApplicationLaunchUserNotificationKey };
+        let launched_any: &objc2::runtime::AnyObject = &launched;
+        let info = NSDictionary::from_slices(&[key], &[launched_any]);
+        let (id, found) = launch_notification(&info).expect("the launch key names a notification");
+        assert_eq!(id, 42, "the identifier round-trips to the stored id");
+        assert_eq!(
+            found.identifier().map(|held| held.to_string()).as_deref(),
+            Some("42"),
+            "and the notification itself comes back for removal",
+        );
+    }
+
+    /// **A finish-launching notification without the launch key, or whose
+    /// value is not a notification with a numeric identifier, names no
+    /// click**, so an ordinary launch queues nothing.
+    #[test]
+    fn a_launch_notification_without_a_clicked_id_names_nothing() {
+        let empty: Retained<NSDictionary<NSString, objc2::runtime::AnyObject>> =
+            NSDictionary::from_slices(&[] as &[&NSString], &[] as &[&objc2::runtime::AnyObject]);
+        assert!(launch_notification(&empty).is_none(), "no launch key, no click");
+
+        // SAFETY: the launch key is an AppKit constant valid for the process.
+        let key = unsafe { NSApplicationLaunchUserNotificationKey };
+        let text = NSString::from_str("not a notification");
+        let wrong: &objc2::runtime::AnyObject = &text;
+        let not_a_notification = NSDictionary::from_slices(&[key], &[wrong]);
+        assert!(
+            launch_notification(&not_a_notification).is_none(),
+            "a value that is not a notification names no click",
+        );
+
+        let unnumbered = NSUserNotification::new();
+        unnumbered.setIdentifier(Some(&NSString::from_str("not-an-id")));
+        let unnumbered_any: &objc2::runtime::AnyObject = &unnumbered;
+        let bad = NSDictionary::from_slices(&[key], &[unnumbered_any]);
+        assert!(launch_notification(&bad).is_none(), "a non-numeric id names no click");
     }
 
     /// **A click before the listener is queued and drained in order when the
