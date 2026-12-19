@@ -36,12 +36,19 @@ import tempfile
 import zipfile
 from pathlib import Path
 from xml.parsers.expat import ExpatError
+from xml.sax.saxutils import escape as xml_escape
 
 import defusedxml.ElementTree as ET
 import defusedxml.minidom
 from defusedxml.common import DefusedXmlException
 
-from office.helpers import opc_target, rezip, safe_extract
+from office.helpers import (
+    opc_target,
+    refuse_package_symlinks,
+    rezip,
+    safe_extract,
+    slide_list_rids,
+)
 
 MINIMAL_SLIDE_XML = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
@@ -73,6 +80,8 @@ NOTES_SLIDE_TYPE_RE = re.compile(r"""Type=["'][^"']*/relationships/notesSlide["'
 TAGS_TYPE_RE = re.compile(r"""Type=["'][^"']*/relationships/tags["']""")
 TAGS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.tags+xml"
 RELATIONSHIP_RE = re.compile(r"<Relationship\b[^>]*?(?:/>|>.*?</Relationship\s*>)", re.DOTALL)
+SLIDE_PART_RE = re.compile(r"slide[0-9]+\.xml")
+SLIDE_LAYOUT_PART_RE = re.compile(r"slideLayout[0-9]+\.xml")
 
 SLIDE_ID_MIN = 256
 SLIDE_ID_MAX = 2147483647
@@ -94,16 +103,28 @@ def get_next_slide_number(slides_dir: Path) -> int:
 
 
 def parse_source(source: str) -> tuple[str, str | None]:
-    if source.startswith("slideLayout") and source.endswith(".xml"):
+    if SLIDE_LAYOUT_PART_RE.fullmatch(source):
         return ("layout", source)
+    if SLIDE_PART_RE.fullmatch(source):
+        return ("slide", None)
+    _die(
+        f"{source!r} is not a slide part name; expected slideN.xml or slideLayoutN.xml "
+        "- refusing to add a slide"
+    )
 
-    return ("slide", None)
+
+def _package_part_path(unpacked_dir: Path, relative: tuple[str, ...]) -> Path:
+    root = unpacked_dir.resolve()
+    candidate = unpacked_dir.joinpath(*relative).resolve()
+    if not candidate.is_relative_to(root):
+        _die(f"{'/'.join(relative)} resolves outside the package")
+    return candidate
 
 
 def create_slide_from_layout(unpacked_dir: Path, layout_file: str, after: str | None = None) -> str:
     slides_dir = unpacked_dir / "ppt" / "slides"
     rels_dir = slides_dir / "_rels"
-    layout_path = unpacked_dir / "ppt" / "slideLayouts" / layout_file
+    layout_path = _package_part_path(unpacked_dir, ("ppt", "slideLayouts", layout_file))
 
     if not layout_path.exists():
         _die(f"{layout_path} not found")
@@ -116,9 +137,10 @@ def create_slide_from_layout(unpacked_dir: Path, layout_file: str, after: str | 
     (slides_dir / dest).write_text(MINIMAL_SLIDE_XML, encoding="utf-8")
 
     rels_dir.mkdir(exist_ok=True)
+    target = xml_escape(f"../slideLayouts/{layout_file}", {'"': "&quot;"})
     rels_xml = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/{layout_file}"/>
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="{target}"/>
 </Relationships>'''
     (rels_dir / f"{dest}.rels").write_text(rels_xml, encoding="utf-8")
 
@@ -129,7 +151,7 @@ def create_slide_from_layout(unpacked_dir: Path, layout_file: str, after: str | 
 def duplicate_slide(unpacked_dir: Path, source: str, after: str | None = None) -> str:
     slides_dir = unpacked_dir / "ppt" / "slides"
     rels_dir = slides_dir / "_rels"
-    source_slide = slides_dir / source
+    source_slide = _package_part_path(unpacked_dir, ("ppt", "slides", source))
 
     if not source_slide.exists():
         _die(f"{source_slide} not found")
@@ -288,17 +310,6 @@ def _sld_id_lst(root):
     return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")
 
 
-def _listed_slide_rids(root) -> list[str] | None:
-    sld_id_lst = _sld_id_lst(root)
-    if sld_id_lst is None:
-        return None
-    return [
-        rid
-        for sld_id in sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId")
-        if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))
-    ]
-
-
 def _sld_id_open_tag(xml: str, sld_id_tag: str, rel_id_attr: str, rid: str):
     searchable = _mask_xml_comments(xml)
     return re.search(
@@ -382,7 +393,8 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
 
     slides_dir = unpacked_dir / "ppt" / "slides"
     on_disk = sorted(slides_dir.glob("slide*.xml")) if slides_dir.is_dir() else []
-    if on_disk and _listed_slide_rids(root) is None:
+    listed = slide_list_rids(root, PRESENTATION_NS, RELATIONSHIP_ID_ATTR)
+    if on_disk and (listed is None or not listed):
         _die(
             "presentation.xml has no readable sldIdLst, so the "
             f"{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing "
@@ -644,6 +656,7 @@ def _rid_for_slide(unpacked_dir: Path, slide_name: str) -> str:
 
 
 def add_slide(unpacked_dir: Path, source: str, after: str | None = None) -> str:
+    refuse_package_symlinks(unpacked_dir)
     source_type, layout_file = parse_source(source)
     if source_type == "layout" and layout_file is not None:
         return create_slide_from_layout(unpacked_dir, layout_file, after)
@@ -691,7 +704,10 @@ def main() -> None:
     if target.is_dir():
         if args.output:
             parser.error("--output is only valid for .pptx/.potx input; a directory is modified in place")
-        add_slide(target, args.source, args.after)
+        try:
+            add_slide(target, args.source, args.after)
+        except (OSError, ValueError) as e:
+            _die(str(e))
     elif target.is_file() and target.suffix.lower() in (".pptx", ".potx"):
         try:
             add_slide_to_package(target, args.source, args.after, Path(args.output) if args.output else None)

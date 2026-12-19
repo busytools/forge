@@ -23,8 +23,7 @@ from pathlib import Path
 import defusedxml.ElementTree as ET
 from defusedxml.common import DefusedXmlException
 
-from helpers import OOXML_FAMILY, folder_entries, rezip, safe_extract
-from validators import DOCXSchemaValidator, PPTXSchemaValidator, RedliningValidator
+from helpers import OOXML_FAMILY, folder_entries, refuse_package_symlinks, rezip, safe_extract
 
 WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -137,14 +136,20 @@ def main():
             _fail(f"{path} is not a directory or Office file")
         unpacked_dir = path
 
+    try:
+        refuse_package_symlinks(unpacked_dir)
+    except ValueError as e:
+        _fail(str(e))
+
     match family:
         case "docx":
+            from validators import DOCXSchemaValidator, RedliningValidator
             validators = [
                 DOCXSchemaValidator(unpacked_dir, original_file, verbose=args.verbose),
             ]
             if args.author is not None:
                 validators.append(
-                    RedliningValidator(unpacked_dir, original_file, verbose=args.verbose)  
+                    RedliningValidator(unpacked_dir, original_file, verbose=args.verbose)
                 )
             elif original_file and _has_tracked_changes(unpacked_dir):
                 print(
@@ -152,6 +157,7 @@ def main():
                     "checked against the original (pass --author to check)."
                 )
         case "pptx":
+            from validators import PPTXSchemaValidator
             validators = [
                 PPTXSchemaValidator(unpacked_dir, original_file, verbose=args.verbose),
             ]

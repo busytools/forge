@@ -23,7 +23,13 @@ import defusedxml.ElementTree as ET
 import defusedxml.minidom
 from defusedxml.common import DefusedXmlException
 
-from office.helpers import SLIDE_REL_TYPE, opc_target, rels_source_part
+from office.helpers import (
+    SLIDE_REL_TYPE,
+    opc_target,
+    refuse_package_symlinks,
+    rels_source_part,
+    slide_list_rids,
+)
 
 PRESENTATION_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
 RELATIONSHIP_ID_ATTR = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -35,14 +41,7 @@ def _listed_slide_rids(pres_path: Path) -> list[str] | None:
         root = ET.parse(str(pres_path)).getroot()
     except (ET.ParseError, DefusedXmlException, OSError, ValueError):
         return None
-    sld_id_lst = root.find(f"{{{PRESENTATION_NS}}}sldIdLst")
-    if sld_id_lst is None:
-        return None
-    return [
-        rid
-        for sld_id in sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId")
-        if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))
-    ]
+    return slide_list_rids(root, PRESENTATION_NS, RELATIONSHIP_ID_ATTR)
 
 
 def _slide_rids(pres_rels_path: Path, unpacked_dir: Path) -> dict[str, str]:
@@ -95,7 +94,7 @@ def remove_orphaned_slides(unpacked_dir: Path) -> list[str]:
     on_disk = sorted(slides_dir.glob("slide*.xml"))
 
     listed = _listed_slide_rids(pres_path) if on_disk else None
-    if on_disk and listed is None:
+    if on_disk and (listed is None or not listed):
         raise RefusedToClean(
             "presentation.xml is missing, unreadable, or has no sldIdLst, so the "
             f"{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing "
@@ -270,6 +269,7 @@ def update_content_types(unpacked_dir: Path, removed_files: list[str]) -> None:
 
 
 def clean_unused_files(unpacked_dir: Path) -> list[str]:
+    refuse_package_symlinks(unpacked_dir)
     all_removed = []
 
     if list(unpacked_dir.rglob("*.rels")) and not get_referenced_files(unpacked_dir):

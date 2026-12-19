@@ -32,7 +32,7 @@ from pathlib import Path
 
 import defusedxml.minidom
 
-from office.helpers import XML_SPACE, rendered_text, rezip, safe_extract
+from office.helpers import XML_SPACE, refuse_package_symlinks, rendered_text, rezip, safe_extract
 
 WORDML_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -40,10 +40,11 @@ WORDML_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 def merge_runs(input_dir: str) -> tuple[int, str]:
     doc_xml = Path(input_dir) / "word" / "document.xml"
 
-    if not doc_xml.exists():
-        return 0, f"Error: {doc_xml} not found"
-
     try:
+        refuse_package_symlinks(Path(input_dir))
+        if not doc_xml.exists():
+            return 0, f"Error: {doc_xml} not found"
+
         dom = defusedxml.minidom.parseString(doc_xml.read_text(encoding="utf-8"))
         root = dom.documentElement
         run_names = _run_tag_names(root)
