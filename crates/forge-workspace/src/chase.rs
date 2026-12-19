@@ -1107,6 +1107,10 @@ impl Workspace {
             Err(error) => {
                 tracing::error!(
                     target: "forge_workspace::chase",
+                    event_name = "chase_wait_stall_write_failed",
+                    %project,
+                    task_id = %id.as_str(),
+                    subject = subject.unwrap_or("-"),
                     %error,
                     "persisting a wait-stall chase failed; the rung may fire again next pass",
                 );
