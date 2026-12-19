@@ -9647,15 +9647,17 @@ impl Workspace {
     /// pool already holds the successor's handle, so the guard no-ops
     /// and the live re-spawned session is left intact. Gating all three
     /// maps on the one identity check keeps a superseded task from
-    /// half-cleaning its successor.
+    /// half-cleaning its successor. Answers whether this task owned the
+    /// seat and released it, so a caller may clear seat-scoped state only
+    /// when the release was its own.
     pub(crate) fn release_session_if_current(
         &self,
         session_key: &SessionSlot,
         handle: &Arc<AgentHandle>,
-    ) {
+    ) -> bool {
         let mut pool = self.pool.lock();
         if !pool.get(session_key).is_some_and(|pooled| Arc::ptr_eq(&pooled.handle, handle)) {
-            return;
+            return false;
         }
         let removed = pool.remove(session_key);
         drop(removed);
@@ -9695,6 +9697,7 @@ impl Workspace {
         // drop answers it, and a shutdown may still be waiting. A
         // superseded predecessor stopped above, so the successor's entry
         // is untouched.
+        true
     }
 
     // ---- Live threads (project-internal child-agent coordination) ----
