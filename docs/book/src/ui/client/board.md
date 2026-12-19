@@ -24,7 +24,8 @@ moved**: a row's ages are the page's own clock, so a re-encode that only
 advanced them sends nothing, and the row keeps ticking from the write that
 last carried it. The record carries only the window's fields: a
 row's worked time, its ages, whether its owner is live, its marks, its wait,
-its rollup and its epic's subject. The row's `detail` brief and its transition
+its rollup, its epic's subject and its `blocks` (the ids of the live rows
+waiting directly on it, sorted). The row's `detail` brief and its transition
 history are **not** in that read - they load on demand through the
 `task_detail` command when a drawer opens, and come back as a `task_detail`
 update for that one row - so a board read is bounded by its row count rather
@@ -183,11 +184,16 @@ next judged by are the row's page's, one press away.
 The rows waiting on something that is not the reader: another row, a
 resource, or the orchestrator's answer. Each line names what it waits on
 and, where the wait is a row this board holds, who holds that row - the
-seat who clears it - as `waiting on <row> (<owner>)`. A dependency the
-board does not carry falls back to the wait's own `on` value, then to
-`another row`. The wait's own age rides the line, counted from the wait's
-start, never the row's last edit. Zero is the goal, and an empty region
-says so rather than disappearing.
+seat who clears it - as `waiting on <row> (<owner>)`, with the owner in
+parentheses only when the blocker has one (an unowned blocker draws
+`waiting on <row>`). A dependency wait names every blocker as
+`waiting on <row> (<owner>), ...`, in the row's sorted blocker order; a
+single blocker keeps `waiting on <row> (<owner>)`. A blocker the board
+does not carry falls back to its id, an empty set to `another row`. The
+wait wraps rather than clipping, and at 430 it drops to its own line under
+the title and age. The wait's own age rides the line, counted from the
+wait's start, never the row's last edit. Zero is the goal, and an empty
+region says so rather than disappearing.
 
 A row waiting on the reader is not here: it is a card under needs you,
 because the ask is the reader's to answer.
@@ -279,20 +285,23 @@ three beside the same row's state word:
 | Failed | a cross | it ended in failure |
 | Canceled | a dim bar | withdrawn, kept for the record |
 
-The chips, in words. The five marks and the evidence verdict are the
-server's own derivation; the wait's kind and its age, `owner gone` and
+The chips, in words. The five marks, the evidence verdict and `blocks` (the
+ids of the live rows waiting directly on this row, sorted) are the server's
+own derivation; the wait's kind and its age, `owner gone` and
 `reserved for you` are read here from the row's fields:
 
 | Chip | Tone | Means |
 |---|---|---|
 | `waiting on you` | warn | an ask on the person, or a look park on a row minted `verify: user` |
 | `on <row>` | warn | waiting on another row's completion |
+| `on N rows` | warn | waiting on more than one row: the dependency wait's blockers, drawn as a count |
 | `waiting on a resource` | warn | waiting on something outside the board |
 | `waiting on the orchestrator` | warn | a thread's block on its orchestrator's answer, or a hand-over held to the cut's merge or close |
 | `waiting <3h>` | bad | the wait's own age has passed the window |
 | `overdue` | bad | worked time has crossed the estimate |
 | `no change <5h` | dim | untouched past the band, and its owner is still live |
 | `owner gone` | bad | its owner is no longer a live seat |
+| `blocks N` | blue | how many live rows wait directly on this one, drawn only when N > 0; the rows are listed in the row page's Blocks section as doors, with an id only for a row the board does not carry |
 | `in review` | blue | an unmerged pull-request link on a live row |
 | `to close` | blue | a root whose children are all done, waiting for its close |
 | `reserved for you` | dim | the user reserved this pick: the drive leaves it, it never reads ready, and no claim takes it |
@@ -319,7 +328,27 @@ waiting strip and draws no card there, while its lane card draws
 on its orchestrator's answer, and the row page says `Waiting on the
 orchestrator's answer.` A questionless one is the hand-over shape, custody
 of the cut held to its merge or close, and the row page says `Handed over to
-the orchestrator, waiting on the cut to land.` In a look the
+the orchestrator, waiting on the cut to land.` A dependency wait says
+`Waiting on <id>.` for one blocker, `Waiting on N tasks.` for more than
+one, and `Waiting on another row.` for an empty blocker set (a wait
+stored before the blocker-set shape; new writes refuse it).
+
+**A dependency wait names its blockers as doors.** Every blocker is a door
+in the drawer's own row grammar - `State · subject`, the owner at the
+right, an arrow to the blocker's row - drawn under the wait in a column of
+their own; a blocker the board does not carry, or one that has ended, draws
+its id as plain text with no jump. When the wait names more than one
+blocker, a note under the wait says how many must end: `both must end
+before this row is released` for two, `all three must end before this row
+is released` for three, and `all N must end before this row is released`
+for four or more. A row is released when its wait is cleared and it
+returns to pending (not the pick's `release` action). A single blocker
+draws the same list with one door and no note. A **Blocks** section below
+the wait lists the live rows waiting directly on this row as the same
+doors, drawn only when it blocks at least one row and never for an empty
+list.
+
+In a look the
 artifact is its own door, `look at <name>`, in the same pill grammar as
 `approve` and `send back`; when the artifact is already one of the row's
 references, the door is its only showing and the links line keeps the others.
@@ -368,12 +397,14 @@ card - opens the row over the board. The drawer asks for the row whole
 (`task_detail`) as it opens, so its `detail` brief and its history - which
 the board's own read leaves out - arrive a moment later and draw where they
 belong: its fields (state, owner, estimate, worked, both clocks, its parent,
-its `pick` line and its links), **Its tasks** on a parent, **Waiting on
-you** when the wait is on the person, the strip's own controls, its **History**
-(the row's own transitions, the newest twenty, with `showing the last N of
-M` when the tail is capped), and the way into the owner's session. The
-button, the scrim and Escape all close it, and the card has the keyboard
-back when it goes.
+its `pick` line and its links), **Its tasks** on a parent, **What it waits
+on** (or **Waiting on you** when the wait is on the person) with its blocker
+doors and, on a multi-blocker dependency wait, the note that every blocker
+must end, the strip's own controls, its **Blocks** when live rows wait on
+it, its **History** (the row's own transitions, the newest twenty,
+with `showing the last N of M` when the tail is capped), and the way into
+the owner's session. The button, the scrim and Escape all close it, and the
+card has the keyboard back when it goes.
 
 **Every control is one command on the socket, carrying this project on it.**
 `task_move` moves a row between lanes and lands it at the drop's place,

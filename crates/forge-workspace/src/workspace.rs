@@ -686,6 +686,11 @@ pub struct Workspace {
     /// exactly where the code cannot hold the task lock.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) chase_interleave: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test-only: a hook a task move runs right after it drops the tasks
+    /// lock, so a test can interleave a fresh wait in the post-lock window
+    /// and prove the released rows' transitions are already recorded.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) move_interleave: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Test-only: the instants the chase loop's pass should read, one per
     /// `sweep_now` call, so a test can drive its two captures apart and
     /// prove which one the pass stamps with.
@@ -2857,6 +2862,8 @@ impl Workspace {
             reload_pause: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             chase_interleave: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            move_interleave: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             sweep_clock: Mutex::new(std::collections::VecDeque::new()),
             #[cfg(test)]
@@ -14093,7 +14100,7 @@ mod tests {
             kind: Some(WaitingKind::User),
             detail: None,
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -14491,7 +14498,7 @@ path = "{}"
             kind: Some(WaitingKind::User),
             detail: None,
             question: None,
-            on: None,
+            on: Vec::new(),
             verification,
             parked: false,
             replan: false,

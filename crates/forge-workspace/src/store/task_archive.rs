@@ -60,7 +60,7 @@ pub fn list_for_project(db: &Db, project: &str) -> anyhow::Result<Vec<Task>> {
         if !key.value().starts_with(&prefix) {
             continue;
         }
-        match serde_json::from_slice::<Task>(value.value()) {
+        match super::tasks::decode_record(value.value()) {
             Ok(task) => out.push(task),
             Err(err) => tracing::warn!(
                 target: "forge_workspace::store::task_archive",
@@ -130,5 +130,45 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let db = open_db(dir.path());
         assert!(list_for_project(&db, "forge").expect("list").is_empty());
+    }
+
+    /// A row archived before blocker sets carried a single id; it still
+    /// loads through the record seam rather than being skipped.
+    #[test]
+    fn a_legacy_archived_row_with_a_single_blocker_loads() {
+        let dir = tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        {
+            let txn = db.database().begin_write().expect("write");
+            {
+                let mut table = txn.open_table(TASK_ARCHIVE).expect("table");
+                table
+                    .insert(
+                        "forge\u{0}t-9",
+                        r#"{
+                            "id": "t-9", "project_name": "forge", "subject": "old waiter",
+                            "status": "waiting",
+                            "waiting_on": {"kind": "dependency", "on": "t-1", "verification": false},
+                            "archived_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0},
+                            "created_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0},
+                            "updated_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0}
+                        }"#
+                            .as_bytes(),
+                    )
+                    .expect("insert");
+            }
+            txn.commit().expect("commit");
+        }
+        let read = list_for_project(&db, "forge").expect("list");
+        assert_eq!(
+            read.len(),
+            1,
+            "the legacy archived row loads rather than being skipped: {read:?}",
+        );
+        assert_eq!(
+            read[0].waiting_on.as_ref().map(|wait| wait.on.clone()),
+            Some(vec![TaskId::from("t-1")]),
+            "the single legacy blocker reads as a one-element set",
+        );
     }
 }

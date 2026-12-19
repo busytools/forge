@@ -1995,16 +1995,95 @@ fn frames_record() -> Value {
     // **The board's own read (#2517)**, the payload the home used to carry:
     // its rows, schedules and connector sets. Read from the server's fixture,
     // the same bytes its wire test round-trips, so a field rename moves this
-    // record rather than only the page.
+    // record rather than only the page. One row built from the server's own
+    // `BoardRow` rides it, in window-row shape, so the record pins the row's
+    // whole key set - the array `waiting_on.on` and the derived `blocks`
+    // among them; an empty list pins nothing.
+    let mut board_data: Value = serde_json::from_str::<Value>(include_str!(
+        "../../forge-server/tests/wire_fixtures/board.json"
+    ))
+    .expect("the board fixture parses");
+    {
+        use forge_primitives::tasks::{Task, TaskId, TaskKind, TaskStatus, Waiting, WaitingKind};
+        use forge_workspace::board::{BoardRow, Marks};
+        let mut row = serde_json::to_value(BoardRow {
+            task: Task {
+                id: TaskId::from("t-waiter"),
+                project_name: "proj".to_owned(),
+                subject: "a multi-blocker waiter".to_owned(),
+                active_form: None,
+                detail: Some("the brief".to_owned()),
+                status: TaskStatus::Waiting,
+                kind: TaskKind::Finite,
+                owner: None,
+                parent: None,
+                waiting_on: Some(Waiting {
+                    kind: Some(WaitingKind::Dependency),
+                    detail: None,
+                    question: None,
+                    on: vec![TaskId::from("t-2"), TaskId::from("t-3")],
+                    verification: false,
+                    parked: false,
+                    replan: false,
+                    since: None,
+                    due: None,
+                    acknowledged_at: None,
+                    snoozed: None,
+                    expired_at: None,
+                }),
+                request: None,
+                estimate: None,
+                cadence: None,
+                rank: None,
+                verify: None,
+                attested: None,
+                reserved: None,
+                links: Vec::new(),
+                evidence: None,
+                version: 1,
+                archived_at: None,
+                created_at: std::time::SystemTime::UNIX_EPOCH,
+                updated_at: std::time::SystemTime::UNIX_EPOCH,
+            },
+            worked_secs: 0,
+            updated_secs_ago: 0,
+            owner_live: true,
+            wait_secs: None,
+            marks: Marks::default(),
+            rollup: None,
+            parent_subject: None,
+            blocks: vec![TaskId::from("t-4")],
+            history: Vec::new(),
+            history_total: 0,
+        })
+        .expect("the sampled row encodes");
+        let object = row.as_object_mut().expect("the sampled board row encodes as an object");
+        object.remove("history");
+        object.remove("history_total");
+        object.insert("forgotten".to_owned(), Value::Bool(false));
+        object
+            .get_mut("task")
+            .and_then(Value::as_object_mut)
+            .expect("the sampled row carries its task object")
+            .remove("detail");
+        let rows = board_data
+            .pointer_mut("/projects/0/rows")
+            .and_then(Value::as_array_mut)
+            .expect("the board fixture carries projects[0].rows as an array");
+        let rows_before = rows.len();
+        rows.push(row);
+        assert_eq!(
+            rows.len(),
+            rows_before + 1,
+            "the sampled row was appended to the board fixture's rows",
+        );
+    }
     payload_sampled.insert(
         "SnapshotBoard".to_owned(),
         shape_of(&ServerMessage::Snapshot {
             subject: Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() },
             version: StreamVersion(1),
-            data: serde_json::from_str::<Value>(include_str!(
-                "../../forge-server/tests/wire_fixtures/board.json"
-            ))
-            .expect("the board fixture parses"),
+            data: board_data,
             ask: 1,
         }),
     );
@@ -2031,7 +2110,7 @@ fn frames_record() -> Value {
             "kind": "orchestrator",
             "detail": null,
             "question": "Should the wire stay additive?",
-            "on": null,
+            "on": [],
             "verification": false
         },
         "version": 1,

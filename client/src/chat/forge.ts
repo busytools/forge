@@ -1998,7 +1998,7 @@ function tasksCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
     pieces.push({ kind: 'kv', pairs: recordFacts(record, 'updated_at') });
     return {
       title: record.subject,
-      chips: [waitChip(input, record)],
+      chips: [waitChip(input, record, wait)],
       figure: record.owner === null ? null : `owner ${record.owner}`,
       pieces,
     };
@@ -2147,12 +2147,28 @@ function taskWhen(record: TaskRecord): string | null {
  * one wait reads the same on either surface. A call whose kind the page
  * cannot read keeps the record's own state word, so the chip is never blank.
  */
-function waitChip(input: unknown, record: TaskRecord): ForgeChip {
+function waitChip(input: unknown, record: TaskRecord, wait: Record<string, unknown>): ForgeChip {
   const held = obj(input);
   const kind = str(held, 'kind');
   if (kind === 'user') return { text: 'waiting on you', tone: 'warn' };
   if (kind === 'dependency') {
-    return { text: `on ${str(held, 'on') ?? 'another row'}`, tone: 'warn' };
+    // **The answer's echoed wait is the resolved blocker set** - prefixes
+    // expanded, duplicates collapsed, sorted - so it wins when it is an
+    // array, and the chip agrees with the board. A recorded transcript that
+    // predates it falls back to the call's own `on`: a legacy one-id string
+    // reads as a one-blocker list rather than as none, and repeated ids
+    // collapse like the stored set.
+    const echoed = wait['on'];
+    const source = Array.isArray(echoed)
+      ? echoed
+      : typeof held.on === 'string'
+        ? [held.on]
+        : Array.isArray(held.on)
+          ? held.on
+          : [];
+    const on = [...new Set(source.filter((id): id is string => typeof id === 'string'))];
+    const label = on.length > 1 ? `on ${on.length} rows` : `on ${on[0] ?? 'another row'}`;
+    return { text: label, tone: 'warn' };
   }
   if (kind === 'resource') return { text: 'waiting on a resource', tone: 'warn' };
   if (kind === 'orchestrator') return { text: 'waiting on the orchestrator', tone: 'warn' };

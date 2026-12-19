@@ -463,8 +463,9 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
         (
             "except a hand-over wait (a `kind: orchestrator` wait with no question), \
              which is not a question - leave it waiting; report it held; advance every \
-             unparked dependency or resource wait - move its blocker or resource, or say \
-             why it stays; complete the hand-over row at the cut's merge, or cancel it with \
+             unparked dependency or resource wait - move its blocker or blockers or its \
+             resource, or say why it stays; complete the hand-over row at the cut's merge, or \
+             cancel it with \
              the close's verdict (a completed row with no children and no epic above it is \
              deleted then)",
             "a hand-over wait is not a question the sweep answers",
@@ -1827,4 +1828,16 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the orchestrator charter does not carry the cut workflow ({why}): {clause}",
         );
     }
+}
+
+/// **A dependency wait names a blocker set.** The shipped charter states
+/// the plural shape the `tasks__wait` schema requires: one or more other
+/// tasks, their ids in `on`.
+#[test]
+fn the_charter_states_the_blocker_set() {
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("`dependency` (one or more other tasks - name their ids in `on`)"),
+        "the orchestrator charter states the blocker-set shape",
+    );
 }

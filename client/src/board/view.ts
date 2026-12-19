@@ -11,6 +11,105 @@ import { followable } from '../home/view';
 import type { BoardWire } from '../wire/board';
 import type { BoardRow, Disposition, HomeWire, Task, TaskStatus } from '../wire/home';
 
+/** One row a drawer's door opens: a blocker or a blocked waiter. */
+export interface RowDoor {
+  id: string;
+  label: string;
+  who: string | null;
+  opens: boolean;
+}
+
+/** The drawn lanes, in the order the board draws and its keyboard walks
+ *  them: each status and the word the board calls its lane. */
+const DRAWN_LANES = [
+  ['pending', 'Backlog'],
+  ['waiting', 'Waiting'],
+  ['in_progress', 'In progress'],
+] as const;
+
+/** The lane each drawn status sits in, and the word the board calls it. */
+const DRAWN_LANE_NAMES: ReadonlyMap<TaskStatus, string> = new Map(DRAWN_LANES);
+
+/** The word the board calls a row's lane: its drawn lane's name, else the state. */
+function laneNameOf(status: TaskStatus): string {
+  return DRAWN_LANE_NAMES.get(status) ?? status;
+}
+
+/** One drawn row as a door onto its card. */
+function doorOf(entry: BoardRow): RowDoor {
+  return {
+    id: entry.task.id,
+    label: `${laneNameOf(entry.task.status)} \u{b7} ${entry.task.subject}`,
+    who: entry.task.owner === null ? null : entry.task.owner.label,
+    opens: true,
+  };
+}
+
+/** The drawn rows indexed by id, first occurrence winning. */
+function drawnIndex(rows: BoardRow[]): Map<string, BoardRow> {
+  const drawn = new Map<string, BoardRow>();
+  for (const entry of rows) {
+    if (DRAWN_LANE_NAMES.has(entry.task.status) && !drawn.has(entry.task.id)) {
+      drawn.set(entry.task.id, entry);
+    }
+  }
+  return drawn;
+}
+
+/** One row's doors from a prebuilt index of the drawn rows by id. */
+function doorsFor(ids: string[], drawn: ReadonlyMap<string, BoardRow>): RowDoor[] {
+  return ids.map((id) => {
+    const entry = drawn.get(id);
+    return entry === undefined ? { id, label: id, who: null, opens: false } : doorOf(entry);
+  });
+}
+
+/**
+ * The doors a row's wait or its blocks name, resolved by exact id against
+ * the rows the board draws: a row in a drawn lane is a door onto its card,
+ * and any other id (ended, or not carried at all) is a plain label with its
+ * raw id.
+ */
+export function rowDoors(ids: string[], rows: BoardRow[]): RowDoor[] {
+  return doorsFor(ids, drawnIndex(rows));
+}
+
+/** The rank order the server dispatches from: rank first, then creation. */
+function orderedRows(rows: BoardRow[]): BoardRow[] {
+  return [...rows].sort((a, b) => {
+    const rankA = a.task.rank ?? Number.MAX_SAFE_INTEGER;
+    const rankB = b.task.rank ?? Number.MAX_SAFE_INTEGER;
+    if (rankA !== rankB) return rankA - rankB;
+    return a.task.created_at.secs_since_epoch - b.task.created_at.secs_since_epoch;
+  });
+}
+
+/** A child row as its parent's task list draws it, labelled with its lane's word. */
+function childDoor(entry: BoardRow): { id: string; label: string } {
+  return {
+    id: entry.task.id,
+    label: `${laneNameOf(entry.task.status)} \u{b7} ${entry.task.subject}`,
+  };
+}
+
+/** The ordered rows indexed by their parent, each parent's children in that order. */
+function childrenIndex(ordered: BoardRow[]): Map<string, BoardRow[]> {
+  const byParent = new Map<string, BoardRow[]>();
+  for (const entry of ordered) {
+    const parent = entry.task.parent;
+    if (parent === null) continue;
+    const list = byParent.get(parent);
+    if (list === undefined) byParent.set(parent, [entry]);
+    else list.push(entry);
+  }
+  return byParent;
+}
+
+/** A parent's own tasks, in the queue's order, each labelled with its lane's word. */
+export function rowChildren(id: string, rows: BoardRow[]): { id: string; label: string }[] {
+  return (childrenIndex(orderedRows(rows)).get(id) ?? []).map(childDoor);
+}
+
 /** One card on the board, resolved for the markup. */
 export interface BoardCardView {
   id: string;
@@ -27,6 +126,16 @@ export interface BoardCardView {
    * on its card.
    */
   children: { id: string; label: string }[];
+  /**
+   * The rows this row's dependency wait names, each a door onto its card; a
+   * blocker the board does not draw is a plain label with its raw id.
+   */
+  blockers: RowDoor[];
+  /**
+   * The live rows waiting directly on this row, each a door onto its card; a
+   * waiter the board does not draw is a plain label with its raw id.
+   */
+  blocks: RowDoor[];
   status: TaskStatus;
   owner: string | null;
   /** The owner picker's initial: `orchestrator` is one person here, so one
@@ -40,7 +149,7 @@ export interface BoardCardView {
   /** Past the estimate, or past 1.5x of it - the rule takes the tone. */
   tone: 'over' | 'bad' | null;
   /** What the row's marks say, in words: overdue, no movement, on you... */
-  chips: { label: string; tone: 'bad' | 'warn' | 'blue' | 'dim' }[];
+  chips: { label: string; tone: 'bad' | 'warn' | 'blue' | 'dim'; title?: string }[];
   /** The references it carries, as short labels with a href when followable. */
   links: { label: string; href: string | null }[];
   /** A parent's children: `done/total`. */
@@ -269,7 +378,9 @@ function chipsOf(row: BoardRow, nowSecs: number): BoardCardView['chips'] {
       waitOnUser(task)
         ? { label: 'waiting on you', tone: 'warn' }
         : wait.kind === 'dependency'
-          ? { label: `on ${wait.on ?? 'another row'}`, tone: 'warn' }
+          ? wait.on.length > 1
+            ? { label: `on ${wait.on.length} rows`, tone: 'warn' }
+            : { label: `on ${wait.on[0] ?? 'another row'}`, tone: 'warn' }
           : wait.kind === 'resource'
             ? { label: 'waiting on a resource', tone: 'warn' }
             : wait.kind === 'orchestrator'
@@ -295,6 +406,13 @@ function chipsOf(row: BoardRow, nowSecs: number): BoardCardView['chips'] {
         ? { label: `no change ${fmtSecs(row.updated_secs_ago)}`, tone: 'dim' }
         : { label: 'owner gone', tone: 'bad' },
     );
+  }
+  if (row.blocks.length > 0) {
+    chips.push({
+      label: `blocks ${row.blocks.length}`,
+      tone: 'blue',
+      title: `${row.blocks.length} ${row.blocks.length === 1 ? 'row waits' : 'rows wait'} on this one`,
+    });
   }
   if (marks.in_review) chips.push({ label: 'in review', tone: 'blue' });
   if ((task.attested ?? null) !== null)
@@ -328,7 +446,10 @@ export function waitSentence(task: Task): string {
         return 'A decision is waiting on you.';
     }
   }
-  if (wait.kind === 'dependency') return `Waiting on ${wait.on ?? 'another row'}.`;
+  if (wait.kind === 'dependency') {
+    if (wait.on.length > 1) return `Waiting on ${wait.on.length} tasks.`;
+    return `Waiting on ${wait.on[0] ?? 'another row'}.`;
+  }
   if (wait.kind === 'resource') return 'Waiting on a resource.';
   if (wait.kind === 'orchestrator') {
     // A question-bearing wait is the answer shape; a questionless one is the
@@ -339,6 +460,16 @@ export function waitSentence(task: Task): string {
       : 'Handed over to the orchestrator, waiting on the cut to land.';
   }
   return 'Waiting.';
+}
+
+/**
+ * How many blockers a multi-blocker dependency wait must see end, in words.
+ * Callers draw it only for a wait naming more than one blocker.
+ */
+export function blockerNote(count: number): string {
+  if (count === 2) return 'both must end before this row is released';
+  if (count === 3) return 'all three must end before this row is released';
+  return `all ${count} must end before this row is released`;
 }
 
 /**
@@ -400,6 +531,8 @@ function cardView(
   nowSecs: number,
   epic: string | null,
   children: { id: string; label: string }[],
+  blockers: RowDoor[],
+  blocks: RowDoor[],
 ): BoardCardView {
   const task = row.task;
   const estimate = task.estimate;
@@ -423,6 +556,8 @@ function cardView(
     epic,
     epicId: task.parent,
     children,
+    blockers,
+    blocks,
     status: task.status,
     owner: task.owner === null ? null : task.owner.label,
     initials: (task.owner === null || task.owner.label === '' ? '?' : task.owner.label)
@@ -469,13 +604,12 @@ export function boardView(
   // **Live work only.** A terminal row leaves the bulk board at once (the
   // read drops it), so a Completed, Failed or Canceled lane here would
   // draw empty forever; finished work is the `archived` toggle's.
-  const lanes = (
-    [
-      ['pending', 'Backlog'],
-      ['waiting', 'Waiting'],
-      ['in_progress', 'In progress'],
-    ] as const
-  ).map(([key, name]) => ({ key, name, count: 0, cards: [] as BoardCardView[] }));
+  const lanes = DRAWN_LANES.map(([key, name]) => ({
+    key,
+    name,
+    count: 0,
+    cards: [] as BoardCardView[],
+  }));
   if (row === undefined) {
     return {
       name: project,
@@ -489,27 +623,31 @@ export function boardView(
   }
   // The rank order the server would dispatch from: rank first, then
   // creation, so an unranked row sorts after the ranked ones.
-  const ordered = [...row.rows].sort((a, b) => {
-    const rankA = a.task.rank ?? Number.MAX_SAFE_INTEGER;
-    const rankB = b.task.rank ?? Number.MAX_SAFE_INTEGER;
-    if (rankA !== rankB) return rankA - rankB;
-    return a.task.created_at.secs_since_epoch - b.task.created_at.secs_since_epoch;
-  });
+  const ordered = orderedRows(row.rows);
+  // **One pass per lookup, not one per card**: the subjects, children and
+  // doors are indexed once and each card resolves against the indexes.
+  const byId = new Map<string, BoardRow>();
+  for (const entry of ordered) {
+    if (!byId.has(entry.task.id)) byId.set(entry.task.id, entry);
+  }
+  const drawn = drawnIndex(ordered);
+  const byParent = childrenIndex(ordered);
   const subjectOf = (parent: string | null): string | null =>
-    parent === null ? null : (ordered.find((e) => e.task.id === parent)?.task.subject ?? null);
-  const laneName = new Map<string, string>(lanes.map((lane) => [lane.key, lane.name]));
-  const childrenOf = (id: string): { id: string; label: string }[] =>
-    ordered
-      .filter((e) => e.task.parent === id)
-      .map((e) => ({
-        id: e.task.id,
-        label: `${laneName.get(e.task.status) ?? e.task.status} \u{b7} ${e.task.subject}`,
-      }));
+    parent === null ? null : (byId.get(parent)?.task.subject ?? null);
   for (const entry of ordered) {
     const target = lanes.find((lane) => lane.key === entry.task.status);
     if (target === undefined) continue;
     target.cards.push(
-      cardView(entry, nowSecs, subjectOf(entry.task.parent), childrenOf(entry.task.id)),
+      cardView(
+        entry,
+        nowSecs,
+        subjectOf(entry.task.parent),
+        (byParent.get(entry.task.id) ?? []).map(childDoor),
+        entry.task.waiting_on?.kind === 'dependency'
+          ? doorsFor(entry.task.waiting_on.on, drawn)
+          : [],
+        doorsFor(entry.blocks, drawn),
+      ),
     );
   }
   for (const lane of lanes) lane.count = lane.cards.length;
@@ -550,9 +688,8 @@ export function boardView(
         // Counted from the rows themselves, NOT from the rollup: the rollup's
         // first number counts completed children, and a failed or canceled
         // child is one the close no longer waits for.
-        open: ordered.filter(
-          (child) => child.task.parent === entry.task.id && !terminal(child.task.status),
-        ).length,
+        open: (byParent.get(entry.task.id) ?? []).filter((child) => !terminal(child.task.status))
+          .length,
         rollup: entry.rollup === null ? null : `${entry.rollup[0]}/${entry.rollup[1]}`,
       };
     });

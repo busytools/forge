@@ -335,12 +335,14 @@ function waitWords(row: BoardRow, rows: BoardRow[]): string {
   if (wait.kind === 'orchestrator') return 'waiting on the orchestrator';
   if (wait.kind === 'resource') return 'waiting on a resource';
   if (wait.kind === 'dependency') {
-    const target = wait.on === null ? null : subjectOfId(rows, wait.on);
-    if (target !== null) {
+    if (wait.on.length === 0) return 'waiting on another row';
+    const named = wait.on.map((id) => {
+      const target = subjectOfId(rows, id);
+      if (target === null) return id;
       const owner = target.task.owner === null ? '' : ` (${target.task.owner.label})`;
-      return `waiting on ${shortTitle(target.task.subject)}${owner}`;
-    }
-    return wait.on === null ? 'waiting on another row' : `waiting on ${wait.on}`;
+      return `${shortTitle(target.task.subject)}${owner}`;
+    });
+    return `waiting on ${named.join(', ')}`;
   }
   return 'waiting';
 }
