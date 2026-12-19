@@ -43,6 +43,7 @@ const {
   caches,
   clear,
   element,
+  gate,
   layout,
   list,
   measured,
@@ -53,6 +54,7 @@ const {
   setElement,
   setMeasured,
   setModel,
+  stuckRangeOnce,
 } = await import('./testing/records');
 const { conversationsFor, places, releaseConversation, rowHeightsFor, splitsFor, turnSizesFor } =
   await import('./conversations');
@@ -62,6 +64,7 @@ const { subjectKey } = await import('../protocol');
 const { pileExtent } = await import('./pile-extent.svelte');
 const { followBottom } = await import('./follow-lift');
 const { default: Chat } = await import('./Chat.svelte');
+const { default: ChatProbe } = await import('./testing/ChatProbe.svelte');
 const { default: Seats } = await import('./testing/Seats.svelte');
 const { default: SeatSwitch } = await import('./testing/seat-switch.svelte');
 const { default: WakeSwitch } = await import('./testing/wake-switch.svelte');
@@ -7657,6 +7660,108 @@ describe('the remembered row heights and the resized viewport', () => {
       pileExtent.clear(key);
       document.body.appendChild(conv);
       box.remove();
+    }
+  });
+});
+
+/**
+ * **A forced re-measure replaces the list under the same seat.** The keyed
+ * block is the same seat at a fresh epoch, so `listKey` moves while
+ * `shownSeat` does not; Svelte 5.58.1 defers that block's commit to the next
+ * batch, leaving the outgoing viewport attached through the rest of the
+ * flush. A resize delivery landing in that window must not pin the element
+ * the commit is about to replace.
+ */
+describe('a forced re-measure under one seat', () => {
+  it('does not pin the outgoing list while the keyed swap is deferred', () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    // The outgoing mount reports a healthy viewport but draws no rows (the
+    // stuck-range mount the forced re-measure exists for), so the check still
+    // owes its one remeasure and its callback is what moves the list epoch.
+    stuckRangeOnce();
+    setMeasured(TOTAL, VIEWPORT);
+
+    // The column's frames are captured so the remeasure chain runs inside the
+    // harness effect rather than on a later paint.
+    const realRaf = globalThis.requestAnimationFrame;
+    const realCancel = globalThis.cancelAnimationFrame;
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+      const id = nextId;
+      nextId += 1;
+      frames.set(id, fn);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      frames.delete(id);
+    });
+
+    let ran = false;
+    const observed = { pinsBefore: -1, pinsAfter: -1, topBefore: -1, topAfter: -1 };
+    const action = (): void => {
+      // The captured callback reaches checkMeasured: it advances listEpoch
+      // under the same seat while the outgoing list is still attached.
+      for (const [id, fn] of [...frames]) {
+        frames.delete(id);
+        fn(performance.now());
+      }
+      const outgoing = document.querySelector<HTMLElement>('.conv');
+      if (outgoing === null) throw new Error('the outgoing viewport is not attached');
+      observed.pinsBefore = pinned().length;
+      observed.topBefore = outgoing.scrollTop;
+      // The size observer's delivery runs the watcher's follow pass in this
+      // same effect flush, while the keyed block's commit is still deferred.
+      resized();
+      observed.pinsAfter = pinned().length;
+      observed.topAfter = outgoing.scrollTop;
+      ran = true;
+    };
+
+    try {
+      app = mount(ChatProbe, {
+        target: document.body,
+        props: { connection: server.connection, slot: ORCHESTRATOR, action },
+      });
+      flushSync();
+      server.page([turn('t1'), turn('t2')]);
+      // The first frame runs the outer half of the remeasure chain and the
+      // lift callback, leaving checkMeasured captured for the harness.
+      for (const [id, fn] of [...frames]) {
+        frames.delete(id);
+        fn(performance.now());
+      }
+      flushSync();
+
+      const outgoing = document.querySelector<HTMLElement>('.conv');
+      if (outgoing === null) throw new Error('the list did not mount');
+      expect(gate.mounts, 'the stuck mount is the outgoing list').toBe(1);
+      expect(
+        outgoing.querySelectorAll('[data-t]').length,
+        'the outgoing mount drew no rows, which is what the check measures',
+      ).toBe(0);
+      expect(element.offset, 'the column is pinned at the foot').toBe(FOOT);
+      expect(frames.size, 'one remeasure callback is left for the harness').toBe(1);
+
+      (app as unknown as { fire: () => void }).fire();
+      flushSync();
+
+      expect(ran, 'the harness effect ran').toBe(true);
+      expect(observed.pinsAfter, 'the outgoing viewport was not pinned').toBe(observed.pinsBefore);
+      expect(observed.topAfter, "the outgoing viewport's scroll did not move").toBe(
+        observed.topBefore,
+      );
+      expect(gate.mounts, 'the re-measure mounted its replacement list').toBe(2);
+      expect(outgoing.isConnected, 'the deferred commit removed the outgoing list').toBe(false);
+      expect(
+        document.querySelectorAll('.conv [data-t]').length,
+        'the new list drew the held rows',
+      ).toBe(2);
+    } finally {
+      vi.stubGlobal('requestAnimationFrame', realRaf);
+      vi.stubGlobal('cancelAnimationFrame', realCancel);
     }
   });
 });
