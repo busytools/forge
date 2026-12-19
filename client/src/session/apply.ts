@@ -453,7 +453,7 @@ export const HANDLERS: Record<string, Apply> = {
  * a client through the read it makes, never as an update payload - so a page
  * answers them with a read.
  */
-export const REPLACES: readonly string[] = ['spawning', 'connected', 'session_replaced'];
+export const REPLACES: readonly string[] = ['connected', 'session_replaced'];
 
 /**
  * The variants that touch nothing on this record.
@@ -498,6 +498,11 @@ export const IGNORED: readonly string[] = [
   'service_status',
   'set_mode_failed',
   'set_model_failed',
+  // The spawn's heads-up: it names no occupant and carries no record. The
+  // server pushes nothing on it, and a spawn failing before `connected` sends
+  // `connection_failed` (and no record-replacing frame), so wiping the seat
+  // here would strand a watched seat's store in loading with no read or push.
+  'spawning',
   /**
    * **The conversation this record carries is not the one the page draws.**
    * The page's is `chat/conversation.ts`'s, fed by the live stream, so a line

@@ -210,6 +210,33 @@ describe('the stores one connection holds', () => {
   });
 
   /**
+   * **A spawn start is not a record replacement.** `spawning` announces that
+   * the core is starting a session under the seat; it carries no occupant and
+   * no record, the server pushes no record after it, and a spawn that fails
+   * before `connected` emits only `connection_failed`. Wiping the seat's
+   * record here leaves a watched seat's store loading with no read or push
+   * that heals it, and the failure folds onto an empty record.
+   */
+  it('keeps the seat record when a spawn starts and fails before the connect seal', () => {
+    const stores = new Stores();
+    const seat = { session: ORCHESTRATOR };
+    const store = stores.open(seat);
+    const record = { header: { session_id: 'occ', turn_in_flight: false } };
+    store.set(record);
+
+    store.push({ spawning: { key: ORCHESTRATOR } });
+
+    expect(store.snapshot(), 'spawning wiped the seat record').toBe(record);
+    expect(store.state(), 'spawning put the seat store back to loading').toEqual({ kind: 'ready' });
+
+    // The spawn fails before any `connected`: the failure folds onto the
+    // record the seat still holds, never onto a store left empty.
+    store.push({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } });
+    expect(store.snapshot(), 'the failed spawn left the seat without its record').toBe(record);
+    expect(store.state(), 'the failed spawn put the seat back to loading').toEqual({ kind: 'ready' });
+  });
+
+  /**
    * A seat's store is keyed by the seat, and what it holds belongs to one
    * occupant. A replacement that lands while nobody is reading it therefore
    * has to leave nothing behind: a fresh mount seeds from the snapshot and
@@ -221,7 +248,7 @@ describe('the stores one connection holds', () => {
   it('holds nothing of the occupant a seat was replaced from', () => {
     // Written out rather than read off `REPLACES`, following `live.test.ts`:
     // a loop over the list under test cannot see the list change.
-    const replacing = ['spawning', 'connected', 'session_replaced'];
+    const replacing = ['connected', 'session_replaced'];
     expect(
       [...REPLACES].sort(),
       'the list the store reads is not the list this test covers',

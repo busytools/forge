@@ -2004,12 +2004,11 @@ function createSeat(
     // seq-less seal carries no number to reset from, so it passes through
     // without touching the run.
     //
-    // `spawning` is also in `REPLACES` (the record has no field for it) but
-    // is no seal: the workspace numbers it on the seat's stream like every
-    // other update, so it falls through below to take its number, drawing
-    // nothing since no handler folds it. Treating it as a seal left its
-    // number uncounted, and the next frame looked like a jump the page then
-    // asked `seat_range` to fill.
+    // `spawning` is in `IGNORED` (the record has no field for it) and is no
+    // seal: the workspace numbers it on the seat's stream like every other
+    // update, so it falls through below to take its number, drawing nothing
+    // since no handler folds it. The record it announces is replaced later by
+    // `connected` (or `session_replaced`), whose numbered seal restarts the run.
     if (name === 'connected' || name === 'session_replaced') {
       const occupant = typeof payload['session_id'] === 'string' ? payload['session_id'] : null;
       if (name === 'session_replaced') {

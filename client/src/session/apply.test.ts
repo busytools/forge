@@ -1777,7 +1777,7 @@ describe('applyUpdate', () => {
     it("clears a dead CLI's rows, where no per-row frame ever will", () => {
       // The refuting sequence, on the seat kind it strands: a NON-ORCHESTRATOR seat,
       // a queue the read carried, and the death event - the orchestrator seats
-      // self-heal through the auto-respawn's REPLACES, threads do not, and
+      // self-heal through the auto-respawn's replacement seal, threads do not,
       // the handler is label-blind. The queue died with the process and the
       // core clears its own pile on the same event; without the client doing
       // the same the cards stand until something reads the seat again, which
