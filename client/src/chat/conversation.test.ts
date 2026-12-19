@@ -10932,6 +10932,17 @@ describe('the conversation the chat draws', () => {
       ask: 0,
       frames: [
         {
+          seq: 2,
+          update: {
+            review_activity_notice: {
+              key: ORCHESTRATOR,
+              branch: 'feat',
+              waiting: 1,
+              message: 'old tally',
+            },
+          },
+        },
+        {
           seq: 4,
           update: { chat_appended: { key: ORCHESTRATOR, msg: said('older missed row') } },
         },
@@ -10958,6 +10969,10 @@ describe('the conversation the chat draws', () => {
     expect(words(chat), 'an above-boundary record-backed repair was skipped').toContain(
       'after snapshot row',
     );
+    expect(
+      words(chat),
+      'a forward answer cleared the folded set and refolded an old line',
+    ).not.toContain('old tally');
 
     // Rule 25: an older page still carries history below the skipped stretch.
     expect(chat.older(), 'precondition: an older page ask goes out for c0').toBe(true);
@@ -11301,6 +11316,80 @@ describe('the conversation the chat draws', () => {
       'below earlier coverage',
     );
     expect(words(chat), 'an above-boundary row was dropped').toContain('above earlier coverage');
+    stop();
+  });
+
+  it('rewinds the record boundary when the lowered count lands on the pre-ask high-water', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    for (const [seq, text] of [
+      [2, 'first run two'],
+      [3, 'first run three'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 3));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 2,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below retaken count') } },
+        },
+        {
+          seq: 3,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('at retaken count') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a repair below the retaken count was folded').not.toContain(
+      'below retaken count',
+    );
+    expect(words(chat), 'a repair at the retaken count was skipped').toContain('at retaken count');
+    stop();
+  });
+
+  it('keeps the record boundary when a snapshot answer carries no sequence', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'early line' } },
+      seq: 2,
+      span: 1,
+    });
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below kept boundary') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a seq-less answer lowered the record boundary').not.toContain(
+      'below kept boundary',
+    );
     stop();
   });
 
