@@ -2326,6 +2326,13 @@ fn add_slide_parses_presentation_by_namespace() {
         updated_parse < pres_write,
         "add_slide validates the edited presentation.xml before writing it"
     );
+    let edit_call = add_slide
+        .find("xml = _insert_sld_id_entry(")
+        .expect("add_slide builds the edited presentation.xml through its insertion helper");
+    assert!(
+        edit_call < updated_parse && updated_parse < pres_write,
+        "add_slide edits presentation.xml, validates the edited XML, then writes it"
+    );
     assert!(
         !add_slide.contains(".setdefault("),
         "add_slide.py resolves prefixes by usage, not first declaration"
