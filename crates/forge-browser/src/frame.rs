@@ -633,13 +633,14 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("a temp dir");
         let path = dir.join("frames.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).expect("a listener");
+        listener.set_nonblocking(true).expect("a non-blocking listener");
         let bgra = [255_u8, 0, 0, 255, 0, 0, 255, 255];
         let mut sink = super::Sink::new(1, 1, path.clone(), 30, 80);
         let start = Instant::now();
         sink.last_sent = Some(start);
         let mut readings = 0_u8;
         let mut slept = None;
-        let mut held_stream = None;
+        let accepted = std::cell::Cell::new(None);
         let encoded_at = start.checked_add(Duration::from_millis(20)).expect("a future instant");
         sink.offer_paced(
             &bgra,
@@ -647,19 +648,21 @@ mod tests {
             1,
             (1, 1),
             || {
+                let (stream, _) = listener.accept().expect("the encode ran before the clock read");
+                accepted.set(Some(stream));
                 readings = readings.saturating_add(1);
                 encoded_at
             },
             |wait| {
                 slept = Some(wait);
-                let (mut stream, _) = listener.accept().expect("prepare opens the connection");
+                let mut stream = accepted.take().expect("prepare opens the connection");
                 stream.set_read_timeout(Some(Duration::from_millis(20))).expect("a probe bound");
                 let mut probe = [0_u8; 1];
                 assert!(
                     std::io::Read::read(&mut stream, &mut probe).is_err(),
                     "no frame byte is written before the wait",
                 );
-                held_stream = Some(stream);
+                accepted.set(Some(stream));
             },
         );
         assert_eq!(
@@ -669,7 +672,7 @@ mod tests {
         );
         assert_eq!(readings, 1, "the wait clock is read once, after the encode");
         assert!(sink.last_sent.is_some_and(|last| last >= start), "the write stamped the send");
-        let mut stream = held_stream.expect("the wait saw the open connection");
+        let mut stream = accepted.take().expect("the wait saw the open connection");
         stream.set_read_timeout(Some(super::ONE_SECOND)).expect("a read bound");
         let crate::channel::Reception::Frame(frame) =
             crate::channel::read(&mut stream).expect("a frame")
