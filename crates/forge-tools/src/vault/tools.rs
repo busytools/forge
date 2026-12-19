@@ -108,8 +108,8 @@ impl VaultTools {
                  your own prose, and never write a secret into a shell command to create the \
                  file - shell arguments are recorded.** The call is held; the card says what \
                  is being created, drawing the caller-supplied name and masking every secret \
-                 value even while the vault is locked. A write is never cached; every call \
-                 parks a card. The card is the approval for this \
+                 value even while the vault is locked. A write is never cached; every valid \
+                 call parks a card. The card is the approval for this \
                  call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Update => {
@@ -125,23 +125,23 @@ impl VaultTools {
                  to create the file - shell arguments are recorded.** The call is held; the \
                  card names the item (for the item's name, a locked card draws only the \
                  item id until unlock names it, while the masked diff still draws) \
-                 and a masked diff, never the values. A write is never cached; every call \
-                 parks a card. The card is the \
+                 and a masked diff, never the values. A write is never cached; every valid \
+                 call parks a card. The card is the \
                  approval for this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Trash => {
                 "Move one item to the trash (a soft delete). The call is held; the card names \
                  the item (for the item's name, a locked card draws only the item id until \
                  unlock names it). Use \
-                 vault__restore to bring it back. A write is never cached; every call parks a \
-                 card. The card is the approval for this \
+                 vault__restore to bring it back. A write is never cached; every valid call \
+                 parks a card. The card is the approval for this \
                  call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Restore => {
                 "Restore one item from the trash. The call is held; the card names the item \
                  (for the item's name, a locked card draws only the item id until unlock \
                  names it). \
-                 A write is never cached; every call parks a card. \
+                 A write is never cached; every valid call parks a card. \
                  The card is the approval for this call, so never pre-ask the same decision \
                  in chat first."
             }
@@ -200,7 +200,7 @@ impl VaultTools {
                  size and whether it replaces an attachment (an existing item's name is \
                  drawn only once the session is open; the attachment file's own name and \
                  size still draw while the vault is locked). A write is never cached; every \
-                 call parks a card. The card is the approval for \
+                 valid call parks a card. The card is the approval for \
                  this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::FolderList => {
@@ -217,13 +217,13 @@ impl VaultTools {
             VaultTool::FolderCreate => {
                 "Create a folder. The call is held; the card names the folder by the \
                  caller-supplied name even while the vault is locked. A write is never cached; \
-                 every call parks a card. The card is \
+                 every valid call parks a card. The card is \
                  the approval for this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::FolderUpdate => {
                 "Rename a folder. The call is held; the card names the folder by its id and \
                  the caller-supplied new name even while the vault is locked. A write is never \
-                 cached; every call parks a card. The card is \
+                 cached; every valid call parks a card. The card is \
                  the approval for this call, so never pre-ask the \
                  same decision in chat first."
             }
@@ -231,8 +231,8 @@ impl VaultTools {
                 "Delete a folder permanently. Its items are not deleted; they move to No \
                  Folder. The call is held; the card says so plainly (it names the folder on \
                  an open session, and on a locked card draws the folder id in place of the \
-                 decrypted name until unlock names it). A write is never cached; every call \
-                 parks a card. The card is the \
+                 decrypted name until unlock names it). A write is never cached; every valid \
+                 call parks a card. The card is the \
                  approval for this call, so never pre-ask the same decision in chat first."
             }
         };
@@ -2203,8 +2203,13 @@ mod tests {
         ] {
             let description = VaultTools::describe(tool);
             assert!(
-                description.contains("A write is never cached; every call parks a card."),
+                description.contains("A write is never cached; every valid call parks a card."),
                 "{} must say a write is never cached: {description}",
+                tool.as_str(),
+            );
+            assert!(
+                !description.contains("every call parks a card"),
+                "{} keeps the unqualified write sentence: {description}",
                 tool.as_str(),
             );
         }
