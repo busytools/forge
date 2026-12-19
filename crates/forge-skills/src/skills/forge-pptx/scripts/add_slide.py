@@ -253,8 +253,9 @@ def _presentation_prefixes(xml: str) -> tuple[str, str]:
             if re.search(rf"<{re.escape(tag)}(?=[\s/>])", searchable):
                 opening.append(prefix)
         if opening:
-            if len(opening) == 1:
-                presentation_prefix = opening[0]
+            if len(opening) > 1:
+                _die("presentation.xml has ambiguous presentationml namespace prefixes")
+            presentation_prefix = opening[0]
             break
 
     relationship_used = []
@@ -263,6 +264,8 @@ def _presentation_prefixes(xml: str) -> tuple[str, str]:
         if re.search(rf"\b{re.escape(attr)}\s*=", searchable):
             relationship_used.append(prefix)
     relationship_prefix = None
+    if len(relationship_used) > 1:
+        _die("presentation.xml has ambiguous relationship namespace prefixes")
     if len(relationship_used) == 1:
         relationship_prefix = relationship_used[0]
     elif not relationship_used and len(relationship_candidates) == 1:

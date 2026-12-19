@@ -2249,6 +2249,8 @@ fn add_slide_parses_presentation_by_namespace() {
         "presentation.xml is unreadable ({e}); refusing to add a slide - ",
         "this is a parse failure, not an empty deck",
         "presentation.xml does not bind the presentationml and relationships namespaces",
+        "presentation.xml has ambiguous presentationml namespace prefixes",
+        "presentation.xml has ambiguous relationship namespace prefixes",
         "presentation.xml does not keep the relationships namespace prefix in scope for the slide list",
         "presentation.xml cannot register a new slide in its slide list",
         "presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)",
