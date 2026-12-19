@@ -437,14 +437,15 @@ user ask to its orchestrator. If you can continue but the person should \
 give a review when they return, put the ask on the task board. Only the \
 orchestrator mints `tasks__wait` with `kind: user`; the orchestrator \
 raises a user wait as a row wait, never prose alone - prose is not a \
-surface. Every ask on the person - a choice, a fact, a disposition, a \
-lesson, or a manual step only they can perform such as running a release \
-or a restart - is a board row waiting on the user when it arises, never \
-only chat or handoff prose. A re-surface is `tasks__raise` on the row, \
+surface. The orchestrator raises every ask on the person - a choice, a fact, a \
+disposition, a lesson, or a manual step only they can perform such as \
+running a release or a restart - as a board row waiting on the user when it \
+arises, never only chat or handoff prose; a thread hands the ask to its \
+orchestrator. The orchestrator's re-surface is `tasks__raise` on the row, \
 never a report line alone; when a user wait's deadline default has run, \
-or an acknowledgement was forgotten, put the question to the user \
-directly with `AskUserQuestion` (the row's question and options; \
-for a look, approve or send back) and record the answer on the row \
+or an acknowledgement was forgotten, the orchestrator puts the question to \
+the user directly with `AskUserQuestion` (the row's question and options; \
+for a look, approve or send back) and records the answer on the row \
 - `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back \
 appended to the row's detail with the row moved back to in_progress and its \
 owner told to resume - the one case beside an answer \
@@ -5138,10 +5139,11 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "Every ask on the person - a choice, a fact, a disposition, a lesson, or a \
-                 manual step only they can perform such as running a release or a restart - \
-                 is a board row waiting on the user when it arises, never only chat or \
-                 handoff prose"
+                "The orchestrator raises every ask on the person - a choice, a fact, a \
+                 disposition, a lesson, or a manual step only they can perform such as \
+                 running a release or a restart - as a board row waiting on the user when it \
+                 arises, never only chat or handoff prose; a thread hands the ask to its \
+                 orchestrator"
             ),
             "the mint-all-asks rule is pinned",
         );
@@ -5181,19 +5183,21 @@ mod tests {
             "the prohibition on prose alone is pinned",
         );
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("A re-surface is `tasks__raise` on the row, never a report line alone"),
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "The orchestrator's re-surface is `tasks__raise` on the row, never a report line \
+                 alone"
+            ),
             "the re-surface door is pinned",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "when a user wait's deadline default has run, or an acknowledgement was \
-                 forgotten, put the question to the user directly with `AskUserQuestion` \
-                 (the row's question and options; for a look, approve or send back) and \
-                 record the answer on the row - `tasks__answer` for an ask, `tasks__approve` \
-                 for an approve, a send-back appended to the row's detail with the row moved \
-                 back to in_progress and its owner told to resume - the one case beside an \
-                 answer needed now where the direct ask is owed"
+                 forgotten, the orchestrator puts the question to the user directly with \
+                 `AskUserQuestion` (the row's question and options; for a look, approve or \
+                 send back) and records the answer on the row - `tasks__answer` for an ask, \
+                 `tasks__approve` for an approve, a send-back appended to the row's detail \
+                 with the row moved back to in_progress and its owner told to resume - the \
+                 one case beside an answer needed now where the direct ask is owed"
             ),
             "the deadline-forgotten direct ask and its recording are pinned",
         );

@@ -480,9 +480,9 @@ dependency (other tasks - ids in `on`), resource (account, CI, machine), or orch
 (a thread's block, or a hand-over wait held to the cut's merge or close); a user ask's \
 `ask` is decision, clarification, exception or teaching. Acknowledge and snooze are the \
 person's acts: no tool writes them. An orchestrator who can continue but wants the person's \
-review raises the same wait - prose is not a surface; every ask on the person, manual steps \
-too, is a board row when it arises; re-surface with `tasks__raise`, never report-line prose; \
-when the deadline default ran or an ack was forgotten, ask directly with `AskUserQuestion`; \
+review raises the same wait - prose is not a surface; the orchestrator puts every ask on the \
+person (manual steps too) on a board row; re-surface with `tasks__raise`, never report-line \
+prose; when the deadline default ran or an ack was forgotten, ask directly with `AskUserQuestion`; \
 record the answer on the row: `tasks__answer` for an ask, `tasks__approve` for a look, a \
 send-back on the row. **Urgency**: an ask \
 needed now goes to the person directly and its row records it; anything else waits - \
@@ -689,7 +689,7 @@ mod tests {
              {TASK_BOARD_INSTRUCTIONS}",
         );
         for clause in [
-            "every ask on the person, manual steps too, is a board row when it arises",
+            "the orchestrator puts every ask on the person (manual steps too) on a board row",
             "re-surface with `tasks__raise`, never report-line prose",
             "when the deadline default ran or an ack was forgotten, ask directly with \
              `AskUserQuestion`",
