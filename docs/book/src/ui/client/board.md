@@ -185,8 +185,8 @@ The rows waiting on something that is not the reader: another row, a
 resource, or the orchestrator's answer. Each line names what it waits on
 and, where the wait is a row this board holds, who holds that row - the
 seat who clears it - as `waiting on <row> (<owner>)`. A dependency wait
-names every blocker as `waiting on <row> (<owner>), ...`, in the wait's
-own stored order; a single blocker keeps `waiting on <row> (<owner>)`. A
+names every blocker as `waiting on <row> (<owner>), ...`, in the row's
+sorted blocker order; a single blocker keeps `waiting on <row> (<owner>)`. A
 blocker the board does not carry falls back to its id, an empty set to
 `another row`. The wait wraps rather than clipping, and at 430 it drops to
 its own line under the title and age. The wait's own age rides the line,
@@ -339,10 +339,12 @@ its id as plain text with no jump. When the wait names more than one
 blocker, a note under the wait says how many must end: `both must end
 before this row is released` for two, `all three must end before this row
 is released` for three, and `all N must end before this row is released`
-for four or more. A single blocker draws the same list with one door and no
-note. A **Blocks** section below the wait lists the live rows waiting
-directly on this row as the same doors, drawn only when it blocks at least
-one row and never for an empty list.
+for four or more. A row is released when its wait is cleared and it
+returns to pending (not the pick's `release` action). A single blocker
+draws the same list with one door and no note. A **Blocks** section below
+the wait lists the live rows waiting directly on this row as the same
+doors, drawn only when it blocks at least one row and never for an empty
+list.
 
 In a look the
 artifact is its own door, `look at <name>`, in the same pill grammar as
@@ -396,8 +398,8 @@ belong: its fields (state, owner, estimate, worked, both clocks, its parent,
 its `pick` line and its links), **Its tasks** on a parent, **What it waits
 on** (or **Waiting on you** when the wait is on the person) with its blocker
 doors and, on a multi-blocker dependency wait, the note that every blocker
-must end, its **Blocks** when live rows wait on it, the strip's own
-controls, its **History** (the row's own transitions, the newest twenty,
+must end, the strip's own controls, its **Blocks** when live rows wait on
+it, its **History** (the row's own transitions, the newest twenty,
 with `showing the last N of M` when the tail is capped), and the way into
 the owner's session. The button, the scrim and Escape all close it, and the
 card has the keyboard back when it goes.
