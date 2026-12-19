@@ -4387,8 +4387,11 @@ impl Approved {
         if self.decision != Decision::Cached {
             return Ok(());
         }
-        if self.session.is_locked() || self.session.approval_generation() != self.generation {
+        if self.session.is_locked() {
             return Err(VaultToolError::Locked);
+        }
+        if self.session.approval_generation() != self.generation {
+            return Err(VaultToolError::Message(CACHED_INVALID.to_owned()));
         }
         let still_valid = self.session.approvals().seat_epoch(&self.caller) == self.seat_epoch
             && self.cache_fact.as_ref().is_some_and(|fact| {
@@ -27128,6 +27131,78 @@ mod tests {
             }
         }
         assert_eq!(workspace.fills.lock().len(), 1, "nothing was typed after invalidation");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "cached");
+        let result = lines[1]["result"].as_str().expect("a result");
+        assert!(result.starts_with("failed:") && result.contains("no longer valid"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn a_cached_fill_whose_generation_changes_while_unlocked_returns_cached_invalid() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let steps = (0..3)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("finishes").expect("the first fill runs");
+        assert_eq!(workspace.fills.lock().len(), 1);
+        assert_no_card_frames(&mut rx);
+
+        // The cached repeat pauses in the run's origin read; the session
+        // locks and unlocks again, so the generation moved but the session is
+        // open when the guard runs.
+        let (seen_rx, release_tx) = workspace.pause_origin_after(1).await;
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        seen_rx.await.expect("the cached fill reached its run origin read");
+        session.lock();
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: keys.user_key.clone(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        assert!(!session.is_locked(), "the session is open at a new generation");
+        release_tx.send(()).expect("the origin read is released");
+        let error = call.await.expect("finishes").expect_err("the stale generation fails");
+        match &error {
+            VaultToolError::Message(message) => assert_eq!(message, CACHED_INVALID),
+            other => {
+                panic!("a generation mismatch while unlocked returns CACHED_INVALID: {other:?}")
+            }
+        }
+        assert_eq!(
+            workspace.fills.lock().len(),
+            1,
+            "nothing was typed after the generation changed"
+        );
         assert_no_card_frames(&mut rx);
         let lines = tool_audit_lines(&dir);
         assert_eq!(lines.len(), 2, "{lines:?}");
