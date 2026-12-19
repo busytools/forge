@@ -472,7 +472,14 @@ pub(crate) fn crossings(
             && !park_is_quiet
             && wait.and_then(|wait| wait.kind) == Some(WaitingKind::Resource)
             && !parked
-            && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
+            && due(
+                fired,
+                ChaseRung::WaitStall,
+                id,
+                wait.and_then(|wait| wait.since),
+                CHASE_CADENCE_SECS,
+                now,
+            )
         {
             out.push(Crossing {
                 rung: ChaseRung::WaitStall,
@@ -497,7 +504,14 @@ pub(crate) fn crossings(
         if row.marks.overdue
             && crate::tasks::parked_on_orchestrator(&row.task)
             && !parked
-            && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
+            && due(
+                fired,
+                ChaseRung::WaitStall,
+                id,
+                wait.and_then(|wait| wait.since),
+                CHASE_CADENCE_SECS,
+                now,
+            )
         {
             let text = if crate::tasks::orchestrator_hand_over_wait(&row.task) {
                 format!(
@@ -5040,6 +5054,177 @@ mod tests {
             seen[0].1.contains("on \"subject t-blocker\""),
             "naming the blocker: {}",
             seen[0].1
+        );
+    }
+
+    /// A resource or orchestrator wait ignores a subject-less `WaitStall`
+    /// firing from before its own start: the wait's `since` floors both
+    /// rungs, while a firing at or after the start still holds the cadence.
+    #[test]
+    fn a_resource_or_orchestrator_wait_ignores_a_firing_before_its_start() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let since = 200u64;
+        let stale_at = 150u64;
+        let now_inside = 230u64;
+        let now_at_cadence = since + CHASE_CADENCE_SECS;
+        let seed_overdue = |id: &str, kind: WaitingKind, question: Option<&str>| {
+            let mut row = task(id, TaskStatus::Waiting);
+            row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
+            row.waiting_on = Some(Waiting {
+                kind: Some(kind),
+                detail: (kind == WaitingKind::Resource).then(|| "the CI run".to_owned()),
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                question: question.map(str::to_owned),
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: Some(epoch(since)),
+            });
+            row.updated_at = epoch(since);
+            ws.seed_test_task(row);
+            append_transition(&ws, id, TaskStatus::Pending, TaskStatus::InProgress, 0);
+            append_transition(&ws, id, TaskStatus::InProgress, TaskStatus::Waiting, 100);
+        };
+        seed_overdue("t-res", WaitingKind::Resource, None);
+        seed_overdue("t-orch", WaitingKind::Orchestrator, Some("which shape"));
+        let wait_stall_crossings = |id: &str, now: u64, fired_at: u64| {
+            let rows = ws.board_rows(PROJECT, epoch(now), 30);
+            let fired = vec![chase(ChaseRung::WaitStall, id, None, fired_at)];
+            crossings(&orchestrator, &rows, &[], &[], &fired, epoch(now))
+                .into_iter()
+                .filter(|crossing| {
+                    crossing.rung == ChaseRung::WaitStall
+                        && crossing.task_id == Some(TaskId::from(id))
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for id in ["t-res", "t-orch"] {
+            assert_eq!(
+                wait_stall_crossings(id, now_inside, stale_at).len(),
+                1,
+                "{id}: a firing before the wait's start does not suppress its first nudge",
+            );
+            assert!(
+                wait_stall_crossings(id, now_inside, since).is_empty(),
+                "{id}: a firing at the wait's start still holds the cadence",
+            );
+            assert_eq!(
+                wait_stall_crossings(id, now_at_cadence, since).len(),
+                1,
+                "{id}: and the cadence elapses from it",
+            );
+        }
+    }
+
+    /// A full release forgets the released waiter's legacy subject-less
+    /// `WaitStall` firing, and a firing that predates a later wait's start
+    /// cannot count against it: after a dependency release a resource wait's
+    /// first nudge is emitted inside the cadence rather than withheld.
+    #[test]
+    fn a_released_legacy_wait_stall_does_not_suppress_a_later_resource_nudge() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let seat = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _seat_rx = ws.install_testing_stub(&seat);
+        let t0 = 1_000u64;
+        ws.seed_test_task(task("b-1", TaskStatus::Pending));
+        let mut waiter = task("t-w", TaskStatus::Waiting);
+        waiter.owner = Some(seat.clone());
+        waiter.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from("b-1")],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(t0)),
+        });
+        waiter.updated_at = epoch(t0);
+        ws.seed_test_task(waiter);
+        {
+            let guard = ws.db.lock();
+            crate::store::task_history::append(
+                guard.as_ref().expect("db"),
+                &[
+                    TaskTransition {
+                        task_id: TaskId::from("t-w"),
+                        project_name: PROJECT.to_owned(),
+                        from: Some(TaskStatus::Pending),
+                        to: TaskStatus::InProgress,
+                        at: epoch(0),
+                        by: By::System,
+                    },
+                    TaskTransition {
+                        task_id: TaskId::from("t-w"),
+                        project_name: PROJECT.to_owned(),
+                        from: Some(TaskStatus::InProgress),
+                        to: TaskStatus::Waiting,
+                        at: epoch(100),
+                        by: By::System,
+                    },
+                ],
+            )
+            .expect("history");
+            crate::store::task_chases::append(
+                guard.as_ref().expect("db"),
+                &[chase(ChaseRung::WaitStall, "t-w", None, t0)],
+            )
+            .expect("seed the legacy subject-less firing");
+        }
+
+        // The blocker ends at t0 + 10, releasing the waiter.
+        ws.update_task(PROJECT, &TaskId::from("b-1"), By::System, |task| {
+            task.status = TaskStatus::Canceled;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+        // The owner raises a resource wait at t0 + 20.
+        ws.wait_task_at_version(
+            PROJECT,
+            &TaskId::from("t-w"),
+            &seat,
+            WaitingKind::Resource,
+            Some("the CI run".to_owned()),
+            None,
+            &[],
+            None,
+        )
+        .expect("the owner raises a resource wait");
+
+        let deliver = Recording::default();
+        sweep(&ws, &deliver, t0 + 30);
+        let seen: Vec<(SessionSlot, String)> = deliver
+            .seen
+            .lock()
+            .iter()
+            .filter(|(_, text)| text.contains("\"subject t-w\"") && text.contains("on a resource"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            seen.len(),
+            1,
+            "the resource wait is nudged inside the cadence; the released wait's stale firing \
+             does not suppress it: {:?}",
+            deliver.seen.lock(),
+        );
+        assert_eq!(
+            seen[0].0,
+            SessionSlot::orchestrator("TestOrg", PROJECT),
+            "the orchestrator hears it",
         );
     }
 

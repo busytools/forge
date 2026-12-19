@@ -1529,6 +1529,11 @@ impl Workspace {
                 let on = held.waiting_on.as_ref().map(|wait| wait.on.clone()).unwrap_or_default();
                 ended.push((held.id.clone(), on));
             }
+            // A released waiter's legacy subject-less WaitStall entry belongs
+            // to the wait the release cleared, so it goes with it.
+            for released in &resolution.released {
+                ended.push((released.id.clone(), Vec::new()));
+            }
             self.forget_wait_stalls(project_name, &resolution.removed_pairs, &ended);
         } else if wait_cleared {
             // A move off waiting for a non-terminal status cleared the wait
@@ -2046,11 +2051,13 @@ impl Workspace {
         // A deadline's cancel is a terminal move like any other: the row's
         // estimate asks ended with it, so a reopen asks again.
         self.forget_estimate_chases(project_name, &task.id);
-        self.forget_wait_stalls(
-            project_name,
-            &resolution.removed_pairs,
-            &[(task.id.clone(), wait_on)],
-        );
+        let mut ended: Vec<(TaskId, Vec<TaskId>)> = vec![(task.id.clone(), wait_on)];
+        // A released waiter's legacy subject-less WaitStall entry belongs to
+        // the wait the release cleared, so it goes with it.
+        for released in &resolution.released {
+            ended.push((released.id.clone(), Vec::new()));
+        }
+        self.forget_wait_stalls(project_name, &resolution.removed_pairs, &ended);
         self.announce_tasks_changed(project_name);
         Some(task)
     }
@@ -3136,7 +3143,9 @@ impl Workspace {
             }
             resolution
         });
-        self.forget_wait_stalls(project_name, &resolution.removed_pairs, &[]);
+        let ended: Vec<(TaskId, Vec<TaskId>)> =
+            resolution.released.iter().map(|task| (task.id.clone(), Vec::new())).collect();
+        self.forget_wait_stalls(project_name, &resolution.removed_pairs, &ended);
         if resolution.changed {
             self.announce_tasks_changed(project_name);
         }
@@ -3145,10 +3154,10 @@ impl Workspace {
 
     /// Forget the `WaitStall` chase rows a wait no longer owns: one for each
     /// (waiter, blocker) pair removed from a waiting set, and for every row
-    /// that ended or was deleted the blockers its own wait named plus its
-    /// legacy subject-less entry. Without this the per-blocker keying leaves
-    /// one durable row per pair ever chased. The deduplicated set is dropped
-    /// in one durable write, not one commit per pair.
+    /// that ended, was deleted, or was released the blockers its own wait
+    /// named plus its legacy subject-less entry. Without this the per-blocker
+    /// keying leaves one durable row per pair ever chased. The deduplicated
+    /// set is dropped in one durable write, not one commit per pair.
     fn forget_wait_stalls(
         &self,
         project_name: &str,
@@ -3398,7 +3407,7 @@ impl Workspace {
         })?;
         let (removed, resolution) = outcome;
         if !removed.is_empty() {
-            let ended: Vec<(TaskId, Vec<TaskId>)> = removed
+            let mut ended: Vec<(TaskId, Vec<TaskId>)> = removed
                 .iter()
                 .map(|task| {
                     (
@@ -3407,6 +3416,11 @@ impl Workspace {
                     )
                 })
                 .collect();
+            // A released waiter's legacy subject-less WaitStall entry belongs
+            // to the wait the release cleared, so it goes with it.
+            for released in &resolution.released {
+                ended.push((released.id.clone(), Vec::new()));
+            }
             self.forget_wait_stalls(project_name, &resolution.removed_pairs, &ended);
             self.announce_tasks_changed(project_name);
         }
@@ -10268,6 +10282,112 @@ mod tests {
         assert!(
             !held.contains(&(Some(TaskId::from("t-1")), Some("b-2".to_owned()))),
             "the released blocker's wait-stall entry is forgotten too: {held:?}",
+        );
+    }
+
+    /// Seed one waiting row `t-1` on blocker `b-1` with the blocker-keyed
+    /// and legacy subject-less `WaitStall` entries, release it through
+    /// `release`, and assert both entries are forgotten while another row's
+    /// entry stays.
+    fn assert_release_forgets_the_wait_stalls(
+        door: &str,
+        blocker: Task,
+        release: impl Fn(&Workspace, &SessionSlot),
+    ) {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-forget-release");
+        install_db(&ws, dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(blocker);
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting_on_blockers(&["b-1"])),
+            ..sample_task("t-1", "proj")
+        });
+        seed_wait_stall(&ws, "proj", "t-1", Some("b-1"));
+        seed_wait_stall(&ws, "proj", "t-1", None);
+        seed_wait_stall(&ws, "proj", "t-other", Some("b-keep"));
+        release(&ws, &orchestrator);
+        let held: Vec<(Option<TaskId>, Option<String>)> = wait_stall_chases(&ws, "proj")
+            .into_iter()
+            .filter(|chase| chase.rung == ChaseRung::WaitStall)
+            .map(|chase| (chase.task_id.clone(), chase.subject.clone()))
+            .collect();
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), Some("b-1".to_owned()))),
+            "{door}: the released blocker's WaitStall entry is forgotten: {held:?}",
+        );
+        assert!(
+            !held.contains(&(Some(TaskId::from("t-1")), None)),
+            "{door}: the released waiter's legacy subject-less entry is forgotten: {held:?}",
+        );
+        assert!(
+            held.contains(&(Some(TaskId::from("t-other")), Some("b-keep".to_owned()))),
+            "{door}: another row's WaitStall entry is untouched: {held:?}",
+        );
+    }
+
+    /// A full release forgets the released waiter's legacy subject-less
+    /// `WaitStall` entry whichever door drove the release, beside the removed
+    /// pair entries.
+    #[test]
+    fn a_release_forgets_the_released_waiters_legacy_wait_stall() {
+        assert_release_forgets_the_wait_stalls(
+            "a blocker ending",
+            sample_task("b-1", "proj"),
+            |ws, orchestrator| {
+                ws.update_task(
+                    "proj",
+                    &TaskId::from("b-1"),
+                    By::Seat(orchestrator.clone()),
+                    |task| {
+                        task.status = TaskStatus::Completed;
+                    },
+                )
+                .expect("no refusal")
+                .expect("the blocker is there");
+            },
+        );
+        assert_release_forgets_the_wait_stalls(
+            "an ask expiring",
+            Task {
+                status: TaskStatus::Waiting,
+                waiting_on: Some(Waiting {
+                    kind: Some(WaitingKind::User),
+                    detail: Some("which shape".to_owned()),
+                    question: None,
+                    on: Vec::new(),
+                    verification: false,
+                    parked: false,
+                    replan: false,
+                    since: None,
+                    due: None,
+                    acknowledged_at: None,
+                    snoozed: None,
+                    expired_at: None,
+                }),
+                ..sample_task("b-1", "proj")
+            },
+            |ws, _orchestrator| {
+                ws.expire_ask("proj", &TaskId::from("b-1"), SystemTime::now(), "the ask expired")
+                    .expect("the ask row expires");
+            },
+        );
+        assert_release_forgets_the_wait_stalls(
+            "a blocker deleted",
+            sample_task("b-1", "proj"),
+            |ws, _orchestrator| {
+                ws.remove_task_tree("proj", &TaskId::from("b-1")).expect("deleted");
+            },
+        );
+        assert_release_forgets_the_wait_stalls(
+            "a blocker resolved",
+            sample_task("b-1", "proj"),
+            |ws, _orchestrator| {
+                let released = ws.resolve_wait_on("proj", &TaskId::from("b-1"));
+                assert_eq!(released.len(), 1, "the waiter is released");
+            },
         );
     }
 
