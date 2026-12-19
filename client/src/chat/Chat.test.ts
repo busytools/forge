@@ -755,6 +755,59 @@ describe('the chat column as it draws', () => {
     expect(retry()?.disabled, 'the repeated retry ask drew no working state').toBe(true);
   });
 
+  /**
+   * **A reopen's own ask draws the working state too.** The refused
+   * conversation is re-asked by `showing`, and that ask is not a column ask -
+   * without it being visible to the control, the standing refusal draws an
+   * enabled Retry whose press is a silent no-op while the ask is in flight.
+   */
+  it('shows the retry control working while a reopened refused conversation re-asks', () => {
+    const server = stub();
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: {
+        connection: server.connection,
+        first: ORCHESTRATOR,
+        second: W1,
+      },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    const why = 'forge holds no session for that seat';
+    server.send({ kind: 'error', what: 'more', why });
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    expect(drawn(), 'precondition: the refused empty seat drew its refusal').toContain(why);
+    expect(retry()?.disabled, 'precondition: the retry control is offered').toBe(false);
+
+    // Leave and return: the return re-asks the newest page.
+    const before = server.asks.filter((ask) => ask.kind === 'more').length;
+    column.flip();
+    flushSync();
+    column.flip();
+    flushSync();
+
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').length,
+      'the reopen did not ask the newest page again',
+    ).toBe(before + 1);
+    expect(drawn(), 'the reopened refusal drew no working state').toContain('Retrying…');
+    expect(drawn(), 'the prior refusal sentence stood beside the working state').not.toContain(why);
+    expect(
+      retry()?.disabled,
+      'the retry control stayed enabled while the return ask was in flight',
+    ).toBe(true);
+
+    // The answer lands: the working state and the refusal both go.
+    server.answer([]);
+    flushSync();
+    expect(drawn(), 'the working state outlived the answer').not.toContain('Retrying…');
+    expect(drawn(), 'the refusal outlived the answer').not.toContain(why);
+    expect(drawn(), 'the loaded empty seat drew').toContain('Nothing said yet');
+  });
+
   it('keeps the conversation drawn when a page is refused', () => {
     // **A refusal is about an ASK, not about the conversation.** A page asked
     // for before the seat's conversation is held is refused with words that

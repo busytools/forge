@@ -2978,6 +2978,28 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A newest-page ask the conversation makes on its own is visible on the
+   * record.** The zero-turn refusal's Retry control reads it, so an automatic
+   * ask (here the `snapshot_push` fault's read) must show while it is out and
+   * clear when the page answers.
+   */
+  it('reports a newest-page ask in flight from an automatic ask', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('old', [turn('t1', 'old words')], null));
+    expect(get(chat.value).newestAskInFlight, 'precondition: no ask is out').toBe(false);
+
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+    expect(get(chat.value).newestAskInFlight, 'the faulted push asks a newest page').toBe(true);
+
+    server.send(page([turn('n1', 'next words')], 'c1'));
+    expect(get(chat.value).newestAskInFlight, 'the answer left the ask in flight').toBe(false);
+    stop();
+  });
+
+  /**
    * **A snapshot with no conversation cursor is a malformed record.** It is
    * reported and asks no page; no read repairs a missing handle.
    */

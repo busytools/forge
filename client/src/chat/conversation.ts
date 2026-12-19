@@ -321,6 +321,16 @@ export interface Conversation {
   /** The server's own words when it turned the conversation down. */
   refused: string | null;
   /**
+   * Whether a newest-page ask is in flight.
+   *
+   * **The zero-turn refusal's Retry control reads this.** Re-asks the
+   * conversation issues on its own - a reopen's return read, a
+   * `snapshot_push` fault's read - are not column asks, so the column's own
+   * count is blind to them; without this the control would stay enabled and
+   * its press would be a silent no-op until the answer landed.
+   */
+  newestAskInFlight: boolean;
+  /**
    * The message JSON held, in bytes, as the walk's window counts it.
    *
    * **A conversation is not held whole**: reading back through a seat keeps
@@ -418,6 +428,7 @@ export const NOTHING: Conversation = {
   askedFor: null,
   pages: 0,
   refused: null,
+  newestAskInFlight: false,
   following: true,
   sessionId: null,
   send_armed: false,
@@ -2008,6 +2019,7 @@ export class Chat {
       dropped: held.dropped + 1,
       settledAsks: held.settledAsks + (column ? 1 : 0),
       askedFor: null,
+      newestAskInFlight: false,
     }));
   }
   /** What `start` has to undo, and `null` while the chat is stopped. */
@@ -3332,6 +3344,18 @@ export class Chat {
     return column;
   }
 
+  /**
+   * Publish whether a newest-page ask is in flight, when that changed.
+   *
+   * **Kept on the record for the zero-turn Retry control**: a reopen's return
+   * read and a `snapshot_push` fault's read are conversation asks rather than
+   * column asks, so the column's own count cannot see them.
+   */
+  private noteAskingNewest(asking: boolean): void {
+    if (this.held.newestAskInFlight === asking) return;
+    this.fold((held) => ({ ...held, newestAskInFlight: asking }));
+  }
+
   private ask(before: string | null, turns: number = MORE_TURNS): boolean {
     if (this.inFlight !== null) return false;
     // Any new ask retires the previous older landing's outcome, newest asks
@@ -3352,6 +3376,7 @@ export class Chat {
       this.askFoldedHigh = this.foldedFrames.at(-1)?.to ?? null;
       // A committed newest-page ask is the evicted return's newest-page read.
       if (before === null) this.evictedReturn = false;
+      this.noteAskingNewest(before === null);
       // The cursor an older ask went out for is the fill's stop until a
       // landing says what came back; a newest ask has none to record.
       if (before !== null) this.fold((held) => ({ ...held, askedFor: before }));
@@ -3596,6 +3621,7 @@ export class Chat {
           dropped: held.dropped + 1,
           settledAsks: held.settledAsks + (this.takeColumnAsks() ? 1 : 0),
           askedFor: null,
+          newestAskInFlight: false,
         }));
         // **The refusal is a load too.** A refusal sets `loaded` without a
         // page landing, so deltas that waited for the first load are applied
@@ -3700,6 +3726,7 @@ export class Chat {
               if (sameOccupant) this.armed(message.data);
             } else {
               report('a seat snapshot carried no conversation cursor', message.data);
+              this.noteAskingNewest(false);
             }
             if (sameOccupant) this.snapshotExpected = false;
             if (this.evictedReturn && this.inFlight === null) this.evictedReturnRead();
@@ -4810,6 +4837,9 @@ export class Chat {
             : held.prepends + (direction === 'older' ? 1 : 0)
           : held.prepends + (direction === 'older' || paysCut ? 1 : 0),
         settledAsks: held.settledAsks + (settles ? 1 : 0),
+        // A superseded crossing answer leaves the ask in flight alone; a
+        // non-crossing landing is the ask's answer and clears the wait.
+        newestAskInFlight: this.inFlight === 'newest',
       });
     });
     this.pruneClientRows(this.held.turns);

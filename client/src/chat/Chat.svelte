@@ -1063,11 +1063,13 @@
    */
   const compensating = $derived(outstanding > 0 || settling);
   /**
-   * Whether the zero-turn refusal's retry ask is still in flight: the
-   * column's count of its own asks, which `retryRefused` arms and a landing or
-   * refusal settles.
+   * Whether a newest-page ask for a refused conversation is in flight: the
+   * column's own count of its retry presses, or a newest-page ask the
+   * conversation issued on its own (a reopen's return read, a
+   * `snapshot_push` fault's read). The Retry control is disabled and draws
+   * its working line while one is out.
    */
-  const retrying = $derived(outstanding > 0);
+  const retrying = $derived(outstanding > 0 || held.newestAskInFlight);
 
   /**
    * Whether the change that built this list moved its head, which is the only
