@@ -378,9 +378,21 @@ impl Watching {
     /// seed - the read's own answer cannot carry it, because it was encoded
     /// before the update landed.
     fn seed(&mut self, subject: &Subject, data: &serde_json::Value) -> StreamVersion {
-        let version = StreamVersion(
-            self.streams.get(subject).map_or(1, |held| held.version.0.saturating_add(1)),
-        );
+        let version = self.next_seed_version(subject);
+        self.commit_seed(subject, data, version);
+        version
+    }
+
+    /// The version the next whole read of `subject` would seed, without
+    /// committing a base. A pushed snapshot takes its number before the
+    /// blocking encode and commits the base only once the frame is written,
+    /// so an abandoned push leaves no base for a record the client never got.
+    fn next_seed_version(&self, subject: &Subject) -> StreamVersion {
+        StreamVersion(self.streams.get(subject).map_or(1, |held| held.version.0.saturating_add(1)))
+    }
+
+    /// Commit the base a whole read hands the client at `version`.
+    fn commit_seed(&mut self, subject: &Subject, data: &serde_json::Value, version: StreamVersion) {
         let projection = patch_projection(subject, data);
         let stamp = matches!(subject, Subject::Session(_)).then(|| BranchStamp::of_record(data));
         self.next_epoch = self.next_epoch.saturating_add(1);
@@ -389,7 +401,6 @@ impl Watching {
         // **A successful whole read starts a new failure episode**: any retry
         // budget spent before the seed no longer counts against this base.
         self.patch_retries.remove(subject);
-        version
     }
 
     /// Begin holding `subject`'s frames and deltas behind an encode owned by
@@ -4600,7 +4611,9 @@ fn hold_push_encode_if_armed() {
 
 /// Write one pushed whole record: the same promotion a subscribe answer
 /// makes (seed the base, advance the stream version), through a frame that
-/// carries `push` and no `ask`, with the push's own log records.
+/// carries `push` and no `ask`, with the push's own log records. Answers
+/// whether the snapshot frame was written: a push abandoned at its deadline
+/// or a failed or cancelled encode writes no frame and commits no base.
 ///
 /// **The snapshot's serialise and gzip run on the blocking pool**, never on
 /// the connection's runtime worker; pending pushes such as a sessionless
@@ -4617,12 +4630,12 @@ async fn write_push<S>(
     cause: SnapshotPush,
     peer: std::net::SocketAddr,
     deadline: tokio::time::Instant,
-) -> anyhow::Result<()>
+) -> anyhow::Result<bool>
 where
     S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
 {
     let subject = Subject::Session(seat.clone());
-    let version = watching.seed(&subject, &data);
+    let version = watching.next_seed_version(&subject);
     let shared =
         Arc::new(ServerMessage::Snapshot { subject, version, data, ask: None, push: Some(cause) });
     let body = Arc::clone(&shared);
@@ -4652,7 +4665,7 @@ where
                 seat,
                 "the pushed snapshot did not finish encoding inside its bound",
             )?;
-            return Ok(());
+            return Ok(false);
         }
     };
     let (frame, prep_ms) = match joined {
@@ -4689,10 +4702,16 @@ where
     let waited = socket.writer.outstanding() > 0;
     let at = Instant::now();
     socket.write(frame);
+    // **The base is committed only once the frame crossed**: a push that
+    // timed out, failed to encode or was cancelled leaves no base for a
+    // record the client never received.
+    if let ServerMessage::Snapshot { subject, data, .. } = &*shared {
+        watching.commit_seed(subject, data, version);
+    }
     let write_ms = at.elapsed().as_secs_f64() * 1000.0;
     let write = FrameWrite { bytes, prep_ms, write_ms, waited };
     log_push(seat, peer, &write, cause);
-    Ok(())
+    Ok(true)
 }
 
 /// A pushed record that could not finish: a visible error naming the seat,
@@ -5294,16 +5313,26 @@ where
             }
             // The push answers what was owed: the entry goes once it crosses.
             watching.pushes.remove(&done.seat);
-            if done.cause == SnapshotPush::Session {
+            let written = write_push(
+                socket,
+                watching,
+                &done.seat,
+                data,
+                done.cause,
+                done.peer,
+                push_deadline,
+            )
+            .await?;
+            if written && done.cause == SnapshotPush::Session {
                 // The sessionless subscriptions this connection refused are
-                // live now: the push carried their record.
+                // live now: the push carried their record. Cleared only once
+                // the frame crossed; an abandoned encode keeps the watch
+                // waiting for the next appearance.
                 watching.pending.retain(|pending| {
                     !(pending.subject == subject
                         && matches!(pending.state, PendingState::Sessionless))
                 });
             }
-            write_push(socket, watching, &done.seat, data, done.cause, done.peer, push_deadline)
-                .await?;
             deliver_capture(
                 socket,
                 state,
@@ -17666,6 +17695,20 @@ mod tests {
             "the progress ping was answered",
         )
         .await;
+        // The undelivered push's record carries a moved composer slice, so a
+        // base left behind is observable in the patch that follows.
+        let compacting: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "session_id": "s1",
+            "subtype": "status",
+            "status": "compacting",
+        }))
+        .expect("a status frame");
+        Live::lock(&state.live).apply(&SessionUpdate::ChatAppended {
+            key: seat.clone(),
+            msg: compacting,
+            source: None,
+        });
         // Park the push in its blocking encode.
         let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -17741,7 +17784,196 @@ mod tests {
         assert_eq!(line["slot"], seat.display(), "the record names the seat: {line}");
         assert_eq!(line["peer"], attached_from().to_string(), "the record names the peer: {line}");
         assert_eq!(line["push"], "replacement", "the record names the push kind: {line}");
+        // **The abandoned push leaves no stream base**: the next seat patch
+        // diffs against the subscribe answer's base, not the undelivered
+        // record.
+        fleet.emit(SessionUpdate::MachineTurn {
+            key: seat.clone(),
+            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+        });
+        let seat_patch = |written: &Arc<Mutex<Vec<ServerMessage>>>| -> Option<serde_json::Value> {
+            written.lock().expect("the frame log").iter().rev().find_map(|frame| match frame {
+                ServerMessage::Patch { subject: Subject::Session(slot), data, .. }
+                    if slot == &seat =>
+                {
+                    Some(data.clone())
+                }
+                _ => None,
+            })
+        };
+        advance_until(|| seat_patch(&written).is_some(), "the seat patch after the timed-out push")
+            .await;
+        let patch = seat_patch(&written).expect("the seat patch crossed");
+        assert_eq!(
+            patch["composer"]["machine"], "compacting",
+            "the patch diffs against the previous base: {patch}",
+        );
         // Release the parked blocking thread so the runtime can shut down.
+        let _ = release_tx.send(());
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A `session`-cause push outliving its encode bound keeps its
+    /// sessionless watch and leaves no stream base.** The refused
+    /// subscription still hears live frames and a following read starts from
+    /// version 1 rather than the undelivered record.
+    #[tokio::test(start_paused = true)]
+    async fn a_sessionless_push_timeout_keeps_its_watch_and_leaves_no_base() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-sessionless-timeout");
+        let occupant = "7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d";
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 9,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, ask: Some(9), .. } if what == "subscribe"
+                    )
+                })
+            },
+            "the sessionless refusal crossed",
+        )
+        .await;
+
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.add_worker("TestOrg", "proj", "w-sessionless-timeout").expect("the worker registers");
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        fleet.emit(connected_seal(&seat, occupant, Vec::new()));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the session push encode reached the read hold");
+        advance_and_settle(Duration::from_secs(1)).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the progress ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the progress ping was answered",
+        )
+        .await;
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *PUSH_ENCODE_HOLD.lock().expect("the push encode hold lock") =
+            Some((entered_tx, release_rx));
+        read_hold.release.add_permits(1);
+        let entered_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if entered_rx.try_recv().is_ok() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < entered_deadline,
+                "the push encode reached its blocking hold",
+            );
+            tokio::task::yield_now().await;
+        }
+        advance_and_settle(READ_BOUND.saturating_sub(Duration::from_millis(500))).await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, why, seat: Some(seen), ask: None, .. }
+                            if what == "snapshot_push"
+                                && seen == &seat
+                                && why.contains("did not finish encoding inside its bound")
+                    )
+                })
+            },
+            "the unfinished session push answered a snapshot_push error",
+        )
+        .await;
+        // The sessionless watch stays live: a frame for the seat still
+        // forwards.
+        fleet.emit(a_chat_update(&seat, a_said_row("after-sessionless-timeout", "fence")));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "after-sessionless-timeout"))
+                ))
+            },
+            "the sessionless watch still forwards live frames",
+        )
+        .await;
+        // The abandoned push seeded no base: the following read starts at
+        // version 1.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 10,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the following read goes");
+        advance_until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: Some(10),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+            },
+            "the following read answered",
+        )
+        .await;
+        let version = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .rev()
+            .find_map(|frame| match frame {
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    ask: Some(10),
+                    version,
+                    ..
+                } if slot == &seat => Some(*version),
+                _ => None,
+            })
+            .expect("the following read answered");
+        assert_eq!(version, StreamVersion(1), "the abandoned session push left no stream base");
         let _ = release_tx.send(());
         drop(to_server);
         let _ = driven.await;
