@@ -865,7 +865,7 @@ the spelling differs: two spellings of the same path are distinct keys, and a
 changed resolved path re-approves). Approving a `vault__get`
 with `fields` records the metadata approval beside each requested field, so a
 metadata-only read of that item afterwards is cardless. Writes are never
-cached and always park a card.
+cached; every valid call parks a card.
 
 The cache never serves stale data: every hit is validated against the live
 fetch the call already makes. Item reads compare the item's `revisionDate`
