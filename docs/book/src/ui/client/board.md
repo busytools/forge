@@ -320,11 +320,14 @@ strikes the attestation and parks the row on the user again. The page's
 so the drive never dispatches it, and `release` takes that back.
 
 **A wait leads with its ask.** The row page opens on an orchestrator wait's
-`question` where it carries one; a look on `Approve <artifact> or say what to
-change` (the first followable PR or path link's label, else the row's subject
-- the same sentence the window card leads with); an ask on the user on its
-request's `question`; else the wait's own `detail`, else the row's `detail`,
-and a wait with none falls back to the state sentence.
+`question` where it carries one; a look on
+`Approve <artifact> or say what to change` (the first PR or path link whose
+target is an http(s) URL, by its label or the target's last path segment,
+else the row's subject, else `this row` - the same sentence the window card
+leads with); an ask on the user on its request's `question`; else the
+wait's own `detail`, else the row's `detail`, else the row's subject, and a
+wait with none falls back to the state sentence. The row's `detail` brief
+sits under the ask it belongs to.
 An `orchestrator` wait is not the person's to answer, so it stays out of the
 waiting strip and draws no card there, while its lane card draws
 `waiting on the orchestrator`. One carrying a `question` is a thread's block
