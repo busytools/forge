@@ -926,6 +926,7 @@ impl ProdVaultFacade {
                 match Self::widen_partial_reveal_draft(prepared) {
                     Ok(()) => {
                         prepared.generation = session.approval_generation();
+                        prepared.seat_epoch = session.approvals().seat_epoch(caller);
                         return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
                     }
                     Err(error) => {
@@ -1001,6 +1002,7 @@ impl ProdVaultFacade {
                     match Self::widen_partial_reveal_draft(prepared) {
                         Ok(()) => {
                             prepared.generation = session.approval_generation();
+                            prepared.seat_epoch = session.approvals().seat_epoch(caller);
                             return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
                         }
                         Err(error) => {
@@ -25892,6 +25894,91 @@ mod tests {
         );
         assert_eq!(lines[2]["decision"], "decline");
         assert_eq!(lines[2]["field"], "password, notes");
+    }
+
+    #[tokio::test]
+    async fn a_widened_partial_reveal_on_a_cleared_seat_caches_every_field() {
+        let keys = fixture_unlocked();
+        let mut cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let base = serde_json::json!({});
+        cipher["notes"] = serde_json::json!(
+            keys.encrypt_item_str(&base, "the safe word is swordfish").expect("the notes")
+        );
+        let cipher_text = cipher.to_string();
+        let steps = (0..5)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        // A recorded seat epoch is non-zero and advances on lock; a fresh
+        // seat's default 0 does not show the stale-epoch seed rejection.
+        session.clear_seat_approvals(&caller);
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let partial = parked_draft(&mut rx).await;
+        assert_eq!(partial.field.as_deref(), Some("notes"));
+        let spent_id = partial.id;
+        session.lock();
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: keys.user_key.clone(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        approve(&workspace, &caller, spent_id);
+        let fresh = parked_draft(&mut rx).await;
+        assert_ne!(fresh.id, spent_id, "the fresh card has a new id");
+        assert_eq!(fresh.field.as_deref(), Some("password, notes"));
+        approve(&workspace, &caller, fresh.id);
+        let result = call.await.expect("finishes").expect("the fresh card runs");
+        let values = result["values"].as_array().expect("values");
+        assert_eq!(values.len(), 2);
+        assert_eq!(
+            std::fs::read(values[0]["path"].as_str().expect("password path")).expect("the file"),
+            b"hunter2",
+        );
+        assert_eq!(
+            std::fs::read(values[1]["path"].as_str().expect("notes path")).expect("the file"),
+            b"the safe word is swordfish",
+        );
+        assert!(
+            session.test_has_item_approval(&caller, "item-1", Some("password"))
+                && session.test_has_item_approval(&caller, "item-1", Some("notes"))
+                && session.test_has_item_approval(&caller, "item-1", None),
+            "the fresh approval caches every requested field",
+        );
+        let notes = workspace.note_count();
+        let cached =
+            cardless(facade.get(&caller, "item-1", &["password".to_owned(), "notes".to_owned()]))
+                .await
+                .expect("all requested fields now run cardless");
+        assert_eq!(cached["values"].as_array().expect("values").len(), 2);
+        assert_eq!(workspace.note_count(), notes);
+        assert_no_card_frames(&mut rx);
     }
 
     #[tokio::test]
