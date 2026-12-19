@@ -872,6 +872,28 @@ describe("one project's board", () => {
         'Approve board mock or say what to change',
       ],
       [
+        'look-feff-target',
+        look('look-feff-target', 'board mock', 'ledger', [
+          {
+            kind: 'path',
+            label: null,
+            target: 'https://example.test/a\u{feff}.md',
+          },
+        ]),
+        'Approve board mock or say what to change',
+      ],
+      [
+        'look-nel-target',
+        look('look-nel-target', 'board mock', 'ledger', [
+          {
+            kind: 'path',
+            label: null,
+            target: 'https://example.test/a\u0085.md',
+          },
+        ]),
+        'Approve a\u0085.md or say what to change',
+      ],
+      [
         'look-padded-subject',
         look('look-padded-subject', '  board mock  ', 'ledger', []),
         'Approve board mock or say what to change',
@@ -910,11 +932,7 @@ describe("one project's board", () => {
         ask('blank-subject', '', null, null, null),
         'A decision is waiting on you.',
       ],
-      [
-        'subject-only',
-        ask('subject-only', 'the parser', null, null, null),
-        'the parser',
-      ],
+      ['subject-only', ask('subject-only', 'the parser', null, null, null), 'the parser'],
     ];
     for (const [name, row, expected] of cases) {
       expect(waitAsk(row), name).toBe(expected);
