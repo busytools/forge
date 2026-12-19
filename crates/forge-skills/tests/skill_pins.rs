@@ -2314,6 +2314,11 @@ fn add_slide_parses_presentation_by_namespace() {
         r#"if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))"#,
         r#"if open_tag.group(0).endswith("/>"):"#,
         "return end + close.end() if close else None",
+        r#"close = re.search(rf"</{re.escape(sld_id_tag)}\s*>", searchable[end:])"#,
+        "open_tag = _sld_id_open_tag(xml, sld_id_tag, rel_id_attr, rid)",
+        "if not open_tag:\n        return None",
+        "end = open_tag.end()",
+        "if open_tag.group(0).endswith(\"/>\"):\n        return end\n    return _sld_id_close_end(xml, sld_id_tag, end)",
     ] {
         assert!(add_slide.contains(needle), "forge-pptx/scripts/add_slide.py drops '{needle}'");
     }
