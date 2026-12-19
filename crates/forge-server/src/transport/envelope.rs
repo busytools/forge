@@ -906,8 +906,8 @@ pub enum ServerMessage {
         /// no seat is read the way it always was.
         seat: Option<SessionSlot>,
         /// The dispatch a refused command answered by, echoed from what the
-        /// press minted: a client that holds a draft until its own dispatch
-        /// answers tells this refusal from any other by it.
+        /// press minted: a composer with sends out on two seats marks the one
+        /// the core refused rather than both (#1583).
         dispatch_id: Option<u64>,
         /// Echoed for a subscribe error (refusal, `RELEASED_BEFORE_ANSWER`,
         /// bound refusal) and for a `seat_range` error; a `client_message`
