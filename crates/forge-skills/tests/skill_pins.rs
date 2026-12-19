@@ -2151,9 +2151,11 @@ fn document_validators_disable_external_entities_and_require_lxml_5() {
 /// **The office scripts keep the hardening their review rounds pinned.**
 /// accept_changes checks the error prefix and swaps staged output atomically;
 /// recalc reports a LibreOffice prepare failure instead of a zeroed success;
-/// the shared shim bounds its timeout and uses an atomic listener lock with
+/// the shared shim bounds its timeout and keeps each fd's state in one packed
+/// atomic word (lock-free, so it stays async-signal-safe and fork-safe) with
 /// an EINTR-safe read; clean.py matches the presentation namespace rather
-/// than the raw slide-id tag.
+/// than the raw slide-id tag and refuses a presentation whose slide list it
+/// cannot read.
 #[test]
 fn office_scripts_keep_their_reviewed_hardening() {
     let accept_changes = skill_file("forge-docx", "scripts/accept_changes.py")
@@ -2175,9 +2177,10 @@ fn office_scripts_keep_their_reviewed_hardening() {
     );
 
     let recalc = skill_file("forge-xlsx", "scripts/recalc.py").expect("forge-xlsx ships recalc.py");
-    for needle in ["except RuntimeError as e:", "Could not prepare LibreOffice:"] {
-        assert!(recalc.contains(needle), "forge-xlsx/scripts/recalc.py drops '{needle}'");
-    }
+    assert!(
+        recalc.contains("return {\"error\": f\"Could not prepare LibreOffice: {e}\"}"),
+        "forge-xlsx/scripts/recalc.py drops the prepare-failure error payload"
+    );
     assert!(
         !recalc.contains(
             "\"status\": \"success\", \"total_errors\": 0, \"error_summary\": {}, \"total_formulas\": 0"
@@ -2190,22 +2193,28 @@ fn office_scripts_keep_their_reviewed_hardening() {
     for needle in [
         "timeout=60",
         "gcc is required to build the LibreOffice AF_UNIX shim",
-        "is_listener[1024]",
-        "__atomic_exchange_n",
-        "lock_state",
+        "static uint32_t slot[1024]",
+        "__atomic_compare_exchange_n",
+        "SLOT_LISTENER",
         "while (real_read(r, &buf, 1) < 0 && errno == EINTR)",
     ] {
         assert!(soffice.contains(needle), "forge-docx/scripts/office/soffice.py drops '{needle}'");
     }
-    assert!(
-        !soffice.contains("static int listener_fd"),
-        "forge-docx/scripts/office/soffice.py restores the static listener_fd"
-    );
+    for needle in ["static int listener_fd", "state_lock", "lock_state"] {
+        assert!(
+            !soffice.contains(needle),
+            "forge-docx/scripts/office/soffice.py restores '{needle}'"
+        );
+    }
 
     let clean = skill_file("forge-pptx", "scripts/clean.py").expect("forge-pptx ships clean.py");
     assert!(clean.contains("PRESENTATION_NS"), "forge-pptx/scripts/clean.py drops PRESENTATION_NS");
     assert!(!clean.contains("<p:sldId"), "forge-pptx/scripts/clean.py matches the raw p:sldId tag");
     assert!(clean.contains("RefusedToClean"), "forge-pptx/scripts/clean.py drops RefusedToClean");
+    assert!(
+        clean.contains("presentation.xml is missing, unreadable, or has no sldIdLst"),
+        "forge-pptx/scripts/clean.py drops the unreadable slide-list refusal"
+    );
 }
 
 /// **The D3 cross-links name the motion, UI-quality and research neighbours

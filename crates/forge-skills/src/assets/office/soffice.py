@@ -219,6 +219,7 @@ def _ensure_shim() -> Path:
 
 _SHIM_SOURCE = r"""
 #define _GNU_SOURCE
+#include <stdint.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <signal.h>
@@ -234,25 +235,21 @@ static int (*real_accept)(int, struct sockaddr *, socklen_t *);
 static int (*real_close)(int);
 static int (*real_read)(int, void *, size_t);
 
-/* Per-FD bookkeeping (FDs >= 1024 are passed through unshimmed).
- * Shared entries are accessed with __atomic_* because close() can run
- * on one thread while accept() or another close() touches the same fd. */
-static int is_shimmed[1024];
-static int is_listener[1024];
-static int peer_of[1024];
-static int wake_r[1024];            /* accept() blocks reading this */
+/* Per-FD bookkeeping (FDs >= 1024 are passed through unshimmed).  Each fd's
+ * state is one packed atomic word so every transition is a single lock-free
+ * atomic operation, keeping the shim async-signal-safe and fork-safe.  Bits:
+ * 0 shimmed, 1 listener, 2..12 wake_r + 1 (0 = none; max read fd 2046).
+ * socket() writes wake_w and peer_of before the release store of slot; only
+ * the single close() that claims the slot through its acquire exchange reads
+ * them, so the slot store publishes both. */
+#define SLOT_SHIMMED      1u
+#define SLOT_LISTENER     2u
+#define SLOT_WAKE_R_SHIFT 2
+#define SLOT_WAKE_R_MASK  0x7FFu
+
+static uint32_t slot[1024];
 static int wake_w[1024];            /* close()  writes to this      */
-
-static int state_lock;
-
-static void lock_state(void) {
-    while (__atomic_test_and_set(&state_lock, __ATOMIC_ACQUIRE)) {
-    }
-}
-
-static void unlock_state(void) {
-    __atomic_clear(&state_lock, __ATOMIC_RELEASE);
-}
+static int peer_of[1024];
 
 __attribute__((constructor))
 static void init(void) {
@@ -262,12 +259,6 @@ static void init(void) {
     real_accept     = dlsym(RTLD_NEXT, "accept");
     real_close      = dlsym(RTLD_NEXT, "close");
     real_read       = dlsym(RTLD_NEXT, "read");
-    for (int i = 0; i < 1024; i++) {
-        is_listener[i] = -1;
-        peer_of[i]     = -1;
-        wake_r[i]      = -1;
-        wake_w[i]      = -1;
-    }
 }
 
 /* ---- socket ---------------------------------------------------------- */
@@ -281,14 +272,17 @@ int socket(int domain, int type, int protocol) {
             if (sv[0] >= 0 && sv[0] < 1024) {
                 int wp[2];
                 int has_wake_pipe = pipe(wp) == 0;
-                lock_state();
-                __atomic_store_n(&peer_of[sv[0]], sv[1], __ATOMIC_RELAXED);
-                if (has_wake_pipe) {
-                    __atomic_store_n(&wake_r[sv[0]], wp[0], __ATOMIC_RELAXED);
-                    __atomic_store_n(&wake_w[sv[0]], wp[1], __ATOMIC_RELAXED);
+                if (has_wake_pipe && wp[0] > 2046) {
+                    real_close(wp[0]);
+                    real_close(wp[1]);
+                    has_wake_pipe = 0;
                 }
-                __atomic_store_n(&is_shimmed[sv[0]], 1, __ATOMIC_RELEASE);
-                unlock_state();
+                peer_of[sv[0]] = sv[1];
+                wake_w[sv[0]] = has_wake_pipe ? wp[1] : -1;
+                uint32_t word = SLOT_SHIMMED;
+                if (has_wake_pipe)
+                    word |= ((uint32_t)(wp[0] + 1) << SLOT_WAKE_R_SHIFT);
+                __atomic_store_n(&slot[sv[0]], word, __ATOMIC_RELEASE);
             }
             return sv[0];
         }
@@ -301,13 +295,16 @@ int socket(int domain, int type, int protocol) {
 /* ---- listen ---------------------------------------------------------- */
 int listen(int sockfd, int backlog) {
     if (sockfd >= 0 && sockfd < 1024) {
-        lock_state();
-        if (__atomic_load_n(&is_shimmed[sockfd], __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&is_listener[sockfd], 1, __ATOMIC_RELEASE);
-            unlock_state();
-            return 0;
+        for (;;) {
+            uint32_t cur = __atomic_load_n(&slot[sockfd], __ATOMIC_ACQUIRE);
+            if (!(cur & SLOT_SHIMMED)) break;
+            if (cur & SLOT_LISTENER) return 0;
+            if (__atomic_compare_exchange_n(&slot[sockfd], &cur,
+                                            cur | SLOT_LISTENER, 0,
+                                            __ATOMIC_ACQ_REL,
+                                            __ATOMIC_ACQUIRE))
+                return 0;
         }
-        unlock_state();
     }
     return real_listen(sockfd, backlog);
 }
@@ -315,24 +312,26 @@ int listen(int sockfd, int backlog) {
 /* ---- accept ---------------------------------------------------------- */
 int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
     if (sockfd >= 0 && sockfd < 1024) {
-        lock_state();
-        int shimmed = __atomic_load_n(&is_shimmed[sockfd], __ATOMIC_ACQUIRE);
-        int r = -1;
-        if (shimmed) {
-            r = __atomic_exchange_n(&wake_r[sockfd], -1, __ATOMIC_ACQ_REL);
-        }
-        unlock_state();
-        if (shimmed) {
-            /* Block until close() writes to the wake pipe, taking ownership
-             * of the read end atomically so close() cannot close it under us. */
-            if (r >= 0) {
-                char buf;
-                while (real_read(r, &buf, 1) < 0 && errno == EINTR) {
+        for (;;) {
+            uint32_t cur = __atomic_load_n(&slot[sockfd], __ATOMIC_ACQUIRE);
+            if (!(cur & SLOT_SHIMMED)) break;
+            int r = (int)((cur >> SLOT_WAKE_R_SHIFT) & SLOT_WAKE_R_MASK) - 1;
+            uint32_t cleared =
+                cur & ~(SLOT_WAKE_R_MASK << SLOT_WAKE_R_SHIFT);
+            if (__atomic_compare_exchange_n(&slot[sockfd], &cur, cleared, 0,
+                                            __ATOMIC_ACQ_REL,
+                                            __ATOMIC_ACQUIRE)) {
+                /* Block until close() writes to the wake pipe, taking ownership
+                 * of the read end atomically so close() cannot close it under us. */
+                if (r >= 0) {
+                    char buf;
+                    while (real_read(r, &buf, 1) < 0 && errno == EINTR) {
+                    }
+                    real_close(r);
                 }
-                real_close(r);
+                errno = ECONNABORTED;
+                return -1;
             }
-            errno = ECONNABORTED;
-            return -1;
         }
     }
     return real_accept(sockfd, addr, addrlen);
@@ -341,22 +340,12 @@ int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
 /* ---- close ----------------------------------------------------------- */
 int close(int fd) {
     if (fd >= 0 && fd < 1024) {
-        lock_state();
-        int claimed =
-            __atomic_exchange_n(&is_shimmed[fd], 0, __ATOMIC_ACQ_REL);
-        int was_listener = -1;
-        int ww = -1;
-        int wr = -1;
-        int peer = -1;
-        if (claimed) {
-            was_listener =
-                __atomic_exchange_n(&is_listener[fd], -1, __ATOMIC_ACQ_REL);
-            ww = __atomic_exchange_n(&wake_w[fd], -1, __ATOMIC_ACQ_REL);
-            wr = __atomic_exchange_n(&wake_r[fd], -1, __ATOMIC_ACQ_REL);
-            peer = __atomic_exchange_n(&peer_of[fd], -1, __ATOMIC_ACQ_REL);
-        }
-        unlock_state();
-        if (claimed) {
+        uint32_t prev = __atomic_exchange_n(&slot[fd], 0, __ATOMIC_ACQ_REL);
+        if (prev & SLOT_SHIMMED) {
+            int was_listener = (prev & SLOT_LISTENER) != 0;
+            int wr = (int)((prev >> SLOT_WAKE_R_SHIFT) & SLOT_WAKE_R_MASK) - 1;
+            int ww = wake_w[fd];
+            int peer = peer_of[fd];
             if (ww >= 0) {                      /* unblock accept() */
                 char c = 0;
                 write(ww, &c, 1);
@@ -365,7 +354,7 @@ int close(int fd) {
             if (wr >= 0) real_close(wr);
             if (peer >= 0) real_close(peer);
 
-            if (was_listener == 1)
+            if (was_listener)
                 _exit(0);                        /* conversion done - exit */
         }
     }
