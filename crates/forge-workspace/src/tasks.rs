@@ -4468,6 +4468,56 @@ mod tests {
         );
     }
 
+    /// **A raise announces its project's set exactly when it lands.** A
+    /// successful raise sends one `TasksChanged` carrying the row with its
+    /// fresh raise stamp; a refused raise (a parked wait) and a missing id
+    /// move nothing and announce nothing.
+    #[test]
+    fn a_raise_announces_only_when_it_lands() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-tasks-raise-announce");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+
+        ws.seed_test_task(user_waiting("t-1", "sign this off", raise_now()));
+        let mut parked = user_waiting("t-parked", "the parked ask", raise_now());
+        if let Some(wait) = parked.waiting_on.as_mut() {
+            wait.parked = true;
+        }
+        ws.seed_test_task(parked);
+        assert!(rx.try_recv().is_err(), "precondition: seeding announces nothing");
+
+        let now = raise_now() + std::time::Duration::from_secs(5);
+        ws.raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, now)
+            .expect("no refusal")
+            .expect("the row is there");
+        let (key, tasks) = next_tasks_changed(&mut rx);
+        assert_eq!(key, orchestrator, "a raise routes on the project's orchestrator seat");
+        assert_eq!(tasks.len(), 2, "the frame carries the project's live set: {tasks:?}");
+        let raised =
+            tasks.iter().find(|task| task.id == TaskId::from("t-1")).expect("the raised row");
+        assert_eq!(
+            raised.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            Some(now),
+            "the announced row carries the fresh raise stamp",
+        );
+        assert!(rx.try_recv().is_err(), "a landed raise announces exactly once");
+
+        assert_eq!(
+            ws.raise_user_wait("proj", &TaskId::from("t-parked"), &orchestrator, now),
+            Err(MoveError::RaiseParkedWait),
+            "precondition: the parked wait refuses the raise",
+        );
+        assert!(rx.try_recv().is_err(), "a refused raise announces nothing");
+
+        assert_eq!(
+            ws.raise_user_wait("proj", &TaskId::from("ghost"), &orchestrator, now),
+            Ok(None),
+            "precondition: a missing id answers None",
+        );
+        assert!(rx.try_recv().is_err(), "a raise for a missing id announces nothing");
+    }
+
     /// A row waiting on the user's look, reached the way the gate produces
     /// one: a verify=user row completing.
     fn row_awaiting_look(ws: &Workspace, id: &str) {
