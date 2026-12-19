@@ -2273,6 +2273,8 @@ fn add_slide_parses_presentation_by_namespace() {
         "tag = _qualify(prefix, local)",
         "attr = _qualify(prefix, \"id\")",
         "findall(f\"{{{PRESENTATION_NS}}}sldId\")",
+        "value = sld_id.get(\"id\", \"\")",
+        r#"if re.fullmatch(r"\d+", value):"#,
         "pres_prefix, rel_prefix = _presentation_prefixes(xml)",
         "_pres_prefix, rel_prefix = _presentation_prefixes(pres_xml)",
         r#"re.findall(rf'\b{re.escape(rel_id_attr)}="rId(\d+)"', pres_xml)"#,
