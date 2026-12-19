@@ -3460,9 +3460,6 @@ impl ProdVaultFacade {
                         result["values"] = json!(values);
                     }
                     approved.cached_guard()?;
-                    if cached && self.reloaded(&approved.session) {
-                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
-                    }
                     Ok((result, fact))
                 }
                 .await;
@@ -3470,10 +3467,6 @@ impl ProdVaultFacade {
                     Ok((value, fact)) => {
                         if let Err(error) = approved.cached_guard() {
                             return approved.fail(error);
-                        }
-                        if cached && self.reloaded(&approved.session) {
-                            return approved
-                                .fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
                         }
                         approved.cache_fact = Some(fact);
                         approved.done(Ok(value))
@@ -3690,9 +3683,6 @@ impl ProdVaultFacade {
                     Ok(json!({ "filled": true, "field": field }))
                 }
                 .await;
-                if cached && self.reloaded(&approved.session) {
-                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
-                }
                 approved.cache_fact = Some(fact);
                 approved.done(result)
             }
@@ -3823,9 +3813,6 @@ impl ProdVaultFacade {
                     // so a parent swapped during the download cannot redirect it.
                     commit_private_temp(&dir, &temp_name, &final_name)?;
                     guard.disarm();
-                    if cached && self.reloaded(&approved.session) {
-                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
-                    }
                     Ok(json!({
                         "path": path.display().to_string(),
                         "size": size,
@@ -3833,9 +3820,6 @@ impl ProdVaultFacade {
                     }))
                 }
                 .await;
-                if cached && self.reloaded(&approved.session) {
-                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
-                }
                 approved.cache_fact = Some(fact);
                 approved.done(result)
             }
@@ -6967,6 +6951,9 @@ mod tests {
     /// the release sender.
     type PauseSignal = (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>);
 
+    /// A paused fill: the seen sender and the release receiver.
+    type FillPause = (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+
     /// A tracing writer a test can read back, matching ask.rs's own.
     #[derive(Clone, Default)]
     struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
@@ -7001,6 +6988,10 @@ mod tests {
         /// session while a fill waits on the origin read. The counter skips
         /// that many origin reads before pausing.
         origin_pause: tokio::sync::Mutex<Option<OriginPause>>,
+        /// A one-shot pause inside `browser_fill` after the page recorded the
+        /// typing, so a test can reload the configuration after the side
+        /// effect and before the fill answers.
+        fill_pause: tokio::sync::Mutex<Option<FillPause>>,
         fills: Arc<parking_lot::Mutex<Vec<RecordedFill>>>,
         /// A one-shot browser_fill failure, for the failed-fill cache test.
         fill_fails: std::sync::atomic::AtomicBool,
@@ -7033,6 +7024,16 @@ mod tests {
             let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
             let (release_tx, release_rx) = tokio::sync::oneshot::channel();
             *self.origin_pause.lock().await = Some((skip, seen_tx, release_rx));
+            (seen_rx, release_tx)
+        }
+
+        /// Pause the next `browser_fill` after its typing lands until the
+        /// returned sender fires, and report when the fill has reached the
+        /// pause.
+        async fn pause_fill(&self) -> PauseSignal {
+            let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            *self.fill_pause.lock().await = Some((seen_tx, release_rx));
             (seen_rx, release_tx)
         }
 
@@ -7089,6 +7090,11 @@ mod tests {
                 value.to_owned(),
                 expected_origin.to_owned(),
             ));
+            let pause = self.fill_pause.lock().await.take();
+            if let Some((seen, release)) = pause {
+                let _ = seen.send(());
+                let _ = release.await;
+            }
             Ok(())
         }
     }
@@ -7132,6 +7138,7 @@ mod tests {
                 cwd: parking_lot::Mutex::new(dir.to_path_buf()),
                 origin: Arc::new(parking_lot::Mutex::new("https://bank.example".to_owned())),
                 origin_pause: tokio::sync::Mutex::new(None),
+                fill_pause: tokio::sync::Mutex::new(None),
                 fills: Arc::new(parking_lot::Mutex::new(Vec::new())),
                 fill_fails: std::sync::atomic::AtomicBool::new(false),
                 notes,
@@ -26305,6 +26312,65 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[1]["decision"], "cached");
         assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
+
+        // Phase C: a cached fill whose typing crosses the reload keeps its
+        // truthful success result and audit: the side effect already landed.
+        let keys = fixture_unlocked();
+        let cipher_text = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        )
+        .to_string();
+        let steps = (0..3)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("finishes").expect("the first fill runs");
+        assert_eq!(workspace.fills.lock().len(), 1);
+        assert_no_card_frames(&mut rx);
+
+        let (seen_rx, release_tx) = workspace.pause_fill().await;
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        seen_rx.await.expect("the cached fill typed and paused before answering");
+        let fresh_config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let fresh = Arc::new(
+            test_session(&fresh_config, Some(dir.path()), "store").expect("the reloaded session"),
+        );
+        *workspace.vault.write() = Some(fresh);
+        release_tx.send(()).expect("the fill is released");
+        let result = call.await.expect("finishes").expect("the fill that typed succeeds");
+        assert_eq!(result, serde_json::json!({ "filled": true, "field": "password" }));
+        assert_eq!(workspace.fills.lock().len(), 2, "the reload landed after the typing");
+        assert_no_card_frames(&mut rx);
+        let lines: Vec<serde_json::Value> = audit_text(&dir)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|line: &serde_json::Value| line.get("tool").is_some())
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "cached");
+        assert_eq!(lines[1]["result"], "ok");
     }
 
     #[tokio::test]
