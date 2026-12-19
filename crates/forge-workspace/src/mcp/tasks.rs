@@ -1565,8 +1565,9 @@ impl Tool for Wait {
                 "on": {
                     "type": "array",
                     "minItems": 1,
+                    "maxItems": 16,
                     "items": { "type": "string" },
-                    "description": "For a dependency: the task ids it waits on, one or more, \
+                    "description": "For a dependency: the task ids it waits on, one to 16, \
                                     each a full id or any unique prefix of one. The row waits \
                                     for all of them; the last to end or be removed releases \
                                     it. Refused on any other kind.",
@@ -2564,10 +2565,11 @@ mod tests {
         let on = &schema["properties"]["on"];
         assert_eq!(on["type"], "array", "on is an array: {on}");
         assert_eq!(on["minItems"], 1, "with at least one id: {on}");
+        assert_eq!(on["maxItems"], 16, "and at most sixteen: {on}");
         assert_eq!(on["items"]["type"], "string", "of task id strings: {on}");
         let description = on["description"].as_str().unwrap_or_default();
         for clause in [
-            "the task ids it waits on, one or more",
+            "the task ids it waits on, one to 16",
             "each a full id or any unique prefix of one",
             "The row waits for all of them; the last to end or be removed releases it",
             "Refused on any other kind",

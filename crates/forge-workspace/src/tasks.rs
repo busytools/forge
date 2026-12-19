@@ -8,7 +8,7 @@
 //! a cancel of a row waiting on the user carries the reason it records,
 //! and every status change lands in the history.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use forge_primitives::tasks::Verify;
@@ -57,6 +57,9 @@ pub(crate) const DEPENDENCY_WAIT_TIMER_REFUSAL: &str =
 /// A resource wait is ended by what it waits on, never by a deadline.
 pub(crate) const RESOURCE_WAIT_TIMER_REFUSAL: &str =
     "a resource wait carries no `due` or `default`: what it waits on ends it, not a timer";
+/// The most blockers a dependency wait may name: a wider set is refused and
+/// pointed at a gate row, so one overdue wait cannot fan out without bound.
+pub(crate) const MAX_DEPENDENCY_BLOCKERS: usize = 16;
 
 /// The status as a refusal spells it.
 fn status_word(status: TaskStatus) -> &'static str {
@@ -262,6 +265,8 @@ pub(crate) enum MoveError {
     BlockerEnded { id: TaskId, status: TaskStatus },
     /// A dependency blocker id named no row in the project.
     BlockerNotFound(TaskId),
+    /// A dependency wait named more blockers than the bounded set allows.
+    TooManyBlockers { count: usize, max: usize },
 }
 
 /// How long a terminal tree stays in the live set before the retention
@@ -507,27 +512,34 @@ fn wait_words(wait: Option<&Waiting>) -> String {
 }
 
 /// The dependency path from `from` to `target` through stored blocker
-/// edges, or `None`. Iterative, visited-set bounded by the project's rows.
+/// edges, or `None`. Iterative, visited-set bounded by the project's rows;
+/// one predecessor map per search rebuilds the path once a target is
+/// reached, so no path vector is cloned per edge.
 fn dependency_path_from(
     tasks: &[Task],
-    project_name: &str,
+    by_id: &HashMap<&TaskId, usize>,
     from: &TaskId,
     target: &TaskId,
 ) -> Option<Vec<TaskId>> {
-    let mut stack: Vec<(TaskId, Vec<TaskId>)> = vec![(from.clone(), vec![from.clone()])];
+    let mut stack: Vec<TaskId> = vec![from.clone()];
     let mut seen: HashSet<TaskId> = HashSet::new();
-    while let Some((current, path)) = stack.pop() {
+    let mut parent: HashMap<TaskId, TaskId> = HashMap::new();
+    while let Some(current) = stack.pop() {
         if current == *target {
+            let mut path = vec![current.clone()];
+            let mut cursor = current;
+            while let Some(previous) = parent.get(&cursor).cloned() {
+                path.push(previous.clone());
+                cursor = previous;
+            }
+            path.reverse();
             return Some(path);
         }
         if !seen.insert(current.clone()) {
             continue;
         }
-        let Some(task) =
-            tasks.iter().find(|task| task.project_name == project_name && task.id == current)
-        else {
-            continue;
-        };
+        let Some(&task_index) = by_id.get(&current) else { continue };
+        let task = &tasks[task_index];
         if task.status != TaskStatus::Waiting {
             continue;
         }
@@ -536,9 +548,10 @@ fn dependency_path_from(
             continue;
         }
         for next in wait.on.iter().rev() {
-            let mut next_path = path.clone();
-            next_path.push(next.clone());
-            stack.push((next.clone(), next_path));
+            if !seen.contains(next) && !parent.contains_key(next) {
+                parent.insert(next.clone(), current.clone());
+                stack.push(next.clone());
+            }
         }
     }
     None
@@ -931,6 +944,11 @@ impl std::fmt::Display for MoveError {
                 status_word(*status)
             ),
             Self::BlockerNotFound(id) => write!(f, "no such blocker row: {}", id.as_str()),
+            Self::TooManyBlockers { count, max } => write!(
+                f,
+                "a dependency wait names {count} blockers; the limit is {max} - wait on a gate \
+                 row or split the wait"
+            ),
         }
     }
 }
@@ -2827,26 +2845,40 @@ impl Workspace {
                 if blockers.is_empty() {
                     return Err(MoveError::DependencyNeedsBlockers);
                 }
+                if blockers.len() > MAX_DEPENDENCY_BLOCKERS {
+                    return Err(MoveError::TooManyBlockers {
+                        count: blockers.len(),
+                        max: MAX_DEPENDENCY_BLOCKERS,
+                    });
+                }
                 if blockers.contains(&tasks[index].id) {
                     return Err(MoveError::DependencyWaitOnItself(tasks[index].id.clone()));
                 }
+                // One project id map serves the terminal check and the cycle
+                // walk: no linear scan of the task set per blocker or node.
+                let by_id: HashMap<&TaskId, usize> = {
+                    let mut map = HashMap::new();
+                    for (held_index, task) in tasks.iter().enumerate() {
+                        if task.project_name == project_name {
+                            map.entry(&task.id).or_insert(held_index);
+                        }
+                    }
+                    map
+                };
                 for blocker in &blockers {
-                    if let Some(held) = tasks
-                        .iter()
-                        .find(|task| task.project_name == project_name && task.id == *blocker)
-                        && held.status.is_terminal()
+                    if let Some(&held_index) = by_id.get(blocker)
+                        && tasks[held_index].status.is_terminal()
                     {
                         return Err(MoveError::BlockerEnded {
                             id: blocker.clone(),
-                            status: held.status,
+                            status: tasks[held_index].status,
                         });
                     }
                 }
+                let target = tasks[index].id.clone();
                 for blocker in &blockers {
-                    if let Some(mut path) =
-                        dependency_path_from(tasks, project_name, blocker, &tasks[index].id)
-                    {
-                        path.insert(0, tasks[index].id.clone());
+                    if let Some(mut path) = dependency_path_from(tasks, &by_id, blocker, &target) {
+                        path.insert(0, target.clone());
                         return Err(MoveError::DependencyCycle(path));
                     }
                 }
@@ -9384,6 +9416,46 @@ mod tests {
             wait.on,
             vec![TaskId::from("blocker-a"), TaskId::from("blocker-b")],
             "the set is sorted and deduplicated before it is stored",
+        );
+    }
+
+    /// The blocker set is bounded: 16 blockers land, and 17 is refused with
+    /// the limit named.
+    #[test]
+    fn a_dependency_wait_accepts_sixteen_blockers_and_refuses_seventeen() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-cap");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        let ids: Vec<String> = (0..17).map(|n| format!("b-{n:02}")).collect();
+        for id in &ids {
+            ws.push_task(sample_task(id, "proj"));
+        }
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let sorted = |range: std::ops::Range<usize>| {
+            ids[range].iter().map(|id| TaskId::from(id.as_str())).collect::<Vec<_>>()
+        };
+        let accepted: Vec<&str> = ids[..16].iter().map(String::as_str).collect();
+        let waited = wait_task_on_set(&ws, "t-1", &seat, &accepted)
+            .expect("a wait on the full sixteen-blocker set lands");
+        let wait = waited.waiting_on.as_ref().expect("the wait it holds");
+        assert_eq!(wait.on, sorted(0..16), "all sixteen blockers are stored sorted");
+
+        let over: Vec<&str> = ids[..17].iter().map(String::as_str).collect();
+        let refused =
+            wait_task_on_set(&ws, "t-1", &seat, &over).expect_err("17 blockers exceed the limit");
+        assert_eq!(refused, MoveError::TooManyBlockers { count: 17, max: 16 });
+        assert_eq!(
+            refused.to_string(),
+            "a dependency wait names 17 blockers; the limit is 16 - wait on a gate row or \
+             split the wait",
+        );
+        let held = ws.tasks_for_project("proj");
+        let waiter = held.iter().find(|task| task.id == TaskId::from("t-1")).expect("waiter");
+        assert_eq!(
+            waiter.waiting_on.as_ref().map(|wait| wait.on.clone()),
+            Some(sorted(0..16)),
+            "the refused write left the sixteen-blocker wait intact",
         );
     }
 
