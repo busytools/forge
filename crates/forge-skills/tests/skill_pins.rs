@@ -2249,6 +2249,8 @@ fn add_slide_parses_presentation_by_namespace() {
         "presentation.xml is unreadable ({e}); refusing to add a slide - ",
         "this is a parse failure, not an empty deck",
         "presentation.xml does not bind the presentationml and relationships namespaces",
+        "presentation.xml does not keep the relationships namespace prefix in scope for the slide list",
+        "presentation.xml cannot register a new slide in its slide list",
         "presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)",
         " is not listed in <p:sldIdLst>",
         "unclosed <p:sldId> for {after_rid} in presentation.xml",
@@ -2278,9 +2280,14 @@ fn add_slide_parses_presentation_by_namespace() {
         assert!(add_slide.contains(needle), "forge-pptx/scripts/add_slide.py drops '{needle}'");
     }
     assert_eq!(
-        add_slide.matches("_sld_id_open_tag(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
+        add_slide.matches("_sld_id_entry_end(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
         2,
-        "the precheck and insertion share one sldId open-tag predicate"
+        "the precheck and insertion share one sldId entry-end predicate"
+    );
+    assert_eq!(
+        add_slide.matches("_sld_id_open_tag(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
+        1,
+        "the insertion helper checks the sldId open tag once"
     );
     for (needle, count) in [
         ("sld_id_lst_tag = _qualify(pres_prefix, \"sldIdLst\")", 2),
@@ -2288,7 +2295,7 @@ fn add_slide_parses_presentation_by_namespace() {
         ("sld_id_tag = _qualify(pres_prefix, \"sldId\")", 2),
         ("rel_id_attr = _qualify(rel_prefix, \"id\")", 3),
         ("pres_prefix, rel_prefix = _presentation_prefixes(xml)", 2),
-        ("findall(f\"{{{PRESENTATION_NS}}}sldId\")", 3),
+        ("findall(f\"{{{PRESENTATION_NS}}}sldId\")", 4),
         ("tag = _qualify(prefix, local)", 1),
         ("attr = _qualify(prefix, \"id\")", 1),
     ] {
