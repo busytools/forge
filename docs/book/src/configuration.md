@@ -886,7 +886,8 @@ or folder fingerprint - and the generation is the lock generation, which
 advances on every lock. A lock or a seat release also stops a card whose wait
 straddled it from caching its read afterwards; a write's clear removes the
 affected cached approvals, and a later call revalidates against live data.
-A reload builds a new session with an empty cache. A write clears what it could affect just before its
+A `[vault]` reload that rebuilds the session clears the cache (an unrelated
+reload keeps the session and its cache). A write clears what it could affect just before its
 server send: an item write clears that item's entries across every seat and
 all searches, a create clears searches, and a folder write clears searches
 and folder lists. The whole cache is cleared when the vault locks - by
