@@ -3450,30 +3450,16 @@ impl ProdVaultFacade {
                             items.unwrap_or_default()
                         };
                         (rows, ValidationFact::SyncFingerprint(sync_fingerprint(&sync)))
-                    } else if detail {
-                        let sync = match sync {
-                            Some(sync) => sync,
-                            None => session.sync().await?,
-                        };
-                        let keys = session.keys()?;
-                        let fact = ValidationFact::SyncFingerprint(sync_fingerprint(&sync));
-                        let rows = self
-                            .search_items(&session, &caller, &keys, &sync, &query, limit, true)?;
-                        (rows, fact)
-                    } else if let Some(items) = items {
-                        let fact = if let Some(sync) = &sync {
-                            ValidationFact::SyncFingerprint(sync_fingerprint(sync))
-                        } else {
-                            let fresh = session.sync().await?;
-                            ValidationFact::SyncFingerprint(sync_fingerprint(&fresh))
-                        };
-                        (items, fact)
                     } else {
+                        // **The rows as they stand after the gate**, never the
+                        // snapshot the card's hit count was drawn from: a write
+                        // while the card waited, or an earlier row of the same
+                        // batch, must show in the result.
                         let sync = session.sync().await?;
                         let fact = ValidationFact::SyncFingerprint(sync_fingerprint(&sync));
                         let keys = session.keys()?;
                         let rows = self
-                            .search_items(&session, &caller, &keys, &sync, &query, limit, false)?;
+                            .search_items(&session, &caller, &keys, &sync, &query, limit, detail)?;
                         (rows, fact)
                     };
                     if cached && self.reloaded(&session) {
@@ -23621,7 +23607,13 @@ mod tests {
             vec![detail_fixture(&keys)],
         );
         let step = |reply: Reply| Step { path: "/api/sync", reply, pause: None };
-        let (address, paths) = serve_recorded_steps(vec![step(Reply::Json(sync))]).await;
+        let (address, paths) = serve_recorded_steps(vec![
+            // The carded search prepares from one sync and runs on a fresh one
+            // after the gate.
+            step(Reply::Json(sync.clone())),
+            step(Reply::Json(sync)),
+        ])
+        .await;
         let (workspace, facade, caller, _dir, mut rx, _session) =
             unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
 
@@ -23662,8 +23654,8 @@ mod tests {
         }
         assert_eq!(
             paths.lock().as_slice(),
-            ["/api/sync"],
-            "detail rows are built from the prepare sync, never per-hit get_cipher",
+            ["/api/sync", "/api/sync"],
+            "detail rows are built from the post-gate sync, never per-hit get_cipher",
         );
     }
 
@@ -23686,7 +23678,10 @@ mod tests {
         });
         let sync = sync_json(None, Vec::new(), vec![cipher]);
         let step = |reply: Reply| Step { path: "/api/sync", reply, pause: None };
-        let address = serve_recorded_steps(vec![step(Reply::Json(sync))]).await.0;
+        let address =
+            serve_recorded_steps(vec![step(Reply::Json(sync.clone())), step(Reply::Json(sync))])
+                .await
+                .0;
         let (workspace, facade, caller, dir, mut rx, session) =
             unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
 
@@ -23728,13 +23723,11 @@ mod tests {
         let mut cipher = cipher;
         cipher["folderId"] = serde_json::json!("folder-1");
         let sync = sync_json(None, vec![folder_json(&keys, "folder-1", "Bank")], vec![cipher]);
-        let address = serve_recorded_steps(vec![Step {
-            path: "/api/sync",
-            reply: Reply::Json(sync),
-            pause: None,
-        }])
-        .await
-        .0;
+        let step = |reply: Reply| Step { path: "/api/sync", reply, pause: None };
+        let address =
+            serve_recorded_steps(vec![step(Reply::Json(sync.clone())), step(Reply::Json(sync))])
+                .await
+                .0;
         let (workspace, facade, caller, _dir, mut rx, _session) =
             unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
 
@@ -23771,7 +23764,11 @@ mod tests {
         let cipher_text = cipher.to_string();
         let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
         let address = serve_recorded_steps(vec![
+            // The approved search prepares from one sync and runs on a fresh
+            // one after the gate.
             step("/api/sync", Reply::Json(sync.clone())),
+            step("/api/sync", Reply::Json(sync.clone())),
+            // The cached repeat fetches its own prepare sync.
             step("/api/sync", Reply::Json(sync)),
             // The declined search fetches its own sync before its card parks.
             step("/api/sync", Reply::Json(sync_json(None, Vec::new(), vec![cipher.clone()]))),
@@ -23880,7 +23877,7 @@ mod tests {
             "hunter2",
         );
         let sync = sync_json(None, Vec::new(), vec![cipher]);
-        let repeated = (0..6)
+        let repeated = (0..7)
             .map(|_| Step { path: "/api/sync", reply: Reply::Json(sync.clone()), pause: None })
             .collect();
         let (address, paths) = serve_recorded_steps(repeated).await;
@@ -23920,7 +23917,7 @@ mod tests {
             decline(&workspace, &seat, draft.id);
             assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
         }
-        assert_eq!(paths.lock().len(), 6, "every call fetched a live sync: {:?}", paths.lock());
+        assert_eq!(paths.lock().len(), 7, "every call fetched a live sync: {:?}", paths.lock());
         let audit = audit_text(&dir);
         assert!(audit.contains("\"decision\":\"cached\""), "{audit}");
         assert!(audit.contains("\"decision\":\"approve\""), "{audit}");
@@ -24914,11 +24911,8 @@ mod tests {
         let folder_renamed = folder_json(&keys, "folder-1", "Renamed");
         let folder_added = folder_json(&keys, "folder-2", "Bills");
         let syncs = [
-            sync_json(None, vec![folder.clone()], vec![bank_rev1.clone(), mail.clone()]),
             sync_json(None, vec![folder.clone()], vec![bank_rev1, mail.clone()]),
             sync_json(None, vec![folder.clone()], vec![bank_rev2.clone(), mail.clone()]),
-            sync_json(None, vec![folder.clone()], vec![bank_rev2.clone(), mail.clone()]),
-            sync_json(None, vec![folder.clone()], vec![bank_rev2.clone(), mail_deleted.clone()]),
             sync_json(None, vec![folder.clone()], vec![bank_rev2.clone(), mail_deleted.clone()]),
             sync_json(
                 None,
@@ -24928,21 +24922,6 @@ mod tests {
             sync_json(
                 None,
                 vec![folder_renamed.clone()],
-                vec![bank_rev2.clone(), mail_deleted.clone()],
-            ),
-            sync_json(
-                None,
-                vec![folder_renamed.clone()],
-                vec![bank_rev2.clone(), mail_deleted.clone(), misc.clone()],
-            ),
-            sync_json(
-                None,
-                vec![folder_renamed.clone()],
-                vec![bank_rev2.clone(), mail_deleted.clone(), misc.clone()],
-            ),
-            sync_json(
-                None,
-                vec![folder_renamed.clone(), folder_added.clone()],
                 vec![bank_rev2.clone(), mail_deleted.clone(), misc.clone()],
             ),
             sync_json(
@@ -24950,16 +24929,20 @@ mod tests {
                 vec![folder_renamed.clone(), folder_added.clone()],
                 vec![bank_rev2.clone(), mail_deleted.clone(), misc],
             ),
-            sync_json(
-                None,
-                vec![folder_renamed.clone(), folder_added.clone()],
-                vec![bank_rev2.clone(), mail_deleted.clone()],
-            ),
             sync_json(None, vec![folder_renamed, folder_added], vec![bank_rev2, mail_deleted]),
         ];
+        // Each state answers three requests: the approved search's prepare
+        // sync, its post-gate run sync that seeds the fact, and the cached
+        // repeat's prepare sync that validates against that fact.
         let steps = syncs
             .into_iter()
-            .map(|body| Step { path: "/api/sync", reply: Reply::Json(body), pause: None })
+            .flat_map(|body| {
+                (0..3).map(move |_| Step {
+                    path: "/api/sync",
+                    reply: Reply::Json(body.clone()),
+                    pause: None,
+                })
+            })
             .collect();
         let address = serve_recorded_steps(steps).await.0;
         let (workspace, facade, caller, dir, mut rx, _session) =
@@ -25170,7 +25153,7 @@ mod tests {
             "hunter2",
         );
         let sync = sync_json(None, Vec::new(), vec![cipher]);
-        let steps = (0..2)
+        let steps = (0..3)
             .map(|_| Step { path: "/api/sync", reply: Reply::Json(sync.clone()), pause: None })
             .collect();
         let address = serve_recorded_steps(steps).await.0;
@@ -25220,6 +25203,7 @@ mod tests {
         let cipher_text = cipher.to_string();
         let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
         let mut steps: Vec<Step> = vec![
+            step("/api/sync", Reply::Json(sync.clone())),
             step("/api/sync", Reply::Json(sync.clone())),
             step("/api/sync", Reply::Json(sync)),
         ];
@@ -25325,7 +25309,7 @@ mod tests {
             17,
             "sixteen writes plus the carded read each note once"
         );
-        assert_eq!(paths.lock().len(), 12, "{:?}", paths.lock());
+        assert_eq!(paths.lock().len(), 13, "{:?}", paths.lock());
         assert!(workspace.asks.asks(&caller).is_empty(), "every card settled");
     }
 
@@ -26362,7 +26346,11 @@ mod tests {
         let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let steps = vec![
+            // The first approved search's prepare sync.
             Step { path: "/api/sync", reply: Reply::Json(sync.clone()), pause: None },
+            // Its post-gate run sync seeds the approval.
+            Step { path: "/api/sync", reply: Reply::Json(sync.clone()), pause: None },
+            // The cached read's prepare sync pauses across the reload.
             Step {
                 path: "/api/sync",
                 reply: Reply::Json(sync),
@@ -27329,6 +27317,8 @@ mod tests {
         let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
         let (address, paths) = serve_recorded_steps(vec![
             step("/api/sync", Reply::Json(sync.clone())),
+            // The setup search's post-gate run reads a fresh sync.
+            step("/api/sync", Reply::Json(sync.clone())),
             step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
             step("/api/ciphers/item-1", Reply::Json(cipher_text)),
             step("/api/sync", Reply::Json(sync)),
@@ -27359,7 +27349,11 @@ mod tests {
             .await
             .expect("the metadata read is approved and cached");
         assert_no_card_frames(&mut rx);
-        assert_eq!(paths.lock().len(), 3, "setup: sync then cipher prepare and run");
+        assert_eq!(
+            paths.lock().len(),
+            4,
+            "setup: sync prepare and run, then cipher prepare and run",
+        );
         let notes = workspace.note_count();
 
         let actions = vec![
@@ -27378,7 +27372,7 @@ mod tests {
         assert_no_card_frames(&mut rx);
         assert_eq!(
             paths.lock().len(),
-            5,
+            6,
             "the batch's two prepares fetched live and reused the fetch: {:?}",
             paths.lock(),
         );
@@ -27548,6 +27542,7 @@ mod tests {
         let rev1 = cipher_rev1.to_string();
         let rev2 = cipher_rev2.to_string();
         let sync = sync_json(Some("unlocked-key"), Vec::new(), vec![cipher_rev1]);
+        let sync_after = sync_json(Some("unlocked-key"), Vec::new(), vec![cipher_rev2]);
         let (put_seen_tx, put_seen_rx) = tokio::sync::oneshot::channel();
         let (put_release_tx, put_release_rx) = tokio::sync::oneshot::channel();
         let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
@@ -27556,12 +27551,14 @@ mod tests {
             step("/api/ciphers/item-1", Reply::Json(rev1.clone())),
             step("/api/ciphers/item-1", Reply::Json(rev1.clone())),
             step("/api/sync", Reply::Json(sync.clone())),
+            // The setup search's post-gate run reads a fresh sync.
+            step("/api/sync", Reply::Json(sync.clone())),
             // Batch prepare: update, get, search.
             step("/api/ciphers/item-1", Reply::Json(rev1.clone())),
             step("/api/ciphers/item-1", Reply::Json(rev1)),
             step("/api/sync", Reply::Json(sync.clone())),
             // Batch run: update's key check and PUT (paused), then the get's
-            // live read; the search reuses its prepared rows.
+            // live read and the search's post-gate sync.
             step("/api/sync", Reply::Json(sync)),
             Step {
                 path: "/api/ciphers/item-1",
@@ -27569,6 +27566,7 @@ mod tests {
                 pause: Some((put_seen_tx, put_release_rx)),
             },
             step("/api/ciphers/item-1", Reply::Json(rev2)),
+            step("/api/sync", Reply::Json(sync_after)),
         ])
         .await;
         let (workspace, facade, caller, dir, mut rx, session) =
@@ -27581,7 +27579,7 @@ mod tests {
             .await
             .expect("the search is approved and cached");
         assert_no_card_frames(&mut rx);
-        assert_eq!(paths.lock().len(), 3, "setup ran its own reads");
+        assert_eq!(paths.lock().len(), 4, "setup ran its own reads");
         assert!(session.test_has_item_approval(&caller, "item-1", None));
         let old_search = CacheKey::Search {
             seat: caller.clone(),
@@ -27607,7 +27605,7 @@ mod tests {
         };
         let draft = parked_batch(&mut rx).await;
         assert_eq!(draft.actions.len(), 3, "one card lists every action");
-        assert_eq!(paths.lock().len(), 6, "only prepares ran before the card");
+        assert_eq!(paths.lock().len(), 7, "only prepares ran before the card");
         approve(&workspace, &caller, draft.id);
         put_seen_rx.await.expect("the update PUT reached the server");
 
@@ -27749,17 +27747,20 @@ mod tests {
         let rev1 = cipher_rev1.to_string();
         let rev2 = cipher_rev2.to_string();
         let sync = sync_json(Some("unlocked-key"), Vec::new(), vec![cipher_rev1]);
+        let sync_after = sync_json(Some("unlocked-key"), Vec::new(), vec![cipher_rev2]);
         let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
         let (address, paths) = serve_recorded_steps(vec![
             // Batch prepare: update, get, search.
             step("/api/ciphers/item-1", Reply::Json(rev1.clone())),
             step("/api/ciphers/item-1", Reply::Json(rev1)),
             step("/api/sync", Reply::Json(sync.clone())),
-            // Batch run: update key check and PUT, then the get's live read.
+            // Batch run: update key check and PUT, then the get's live read and
+            // the search's post-gate sync.
             step("/api/sync", Reply::Json(sync)),
             step("/api/ciphers/item-1", Reply::Json("{}".to_owned())),
             step("/api/ciphers/item-1", Reply::Json(rev2.clone())),
-            // The cached double-get batch prepares each read once.
+            step("/api/sync", Reply::Json(sync_after)),
+            // The repeat double-get batch prepares each read once.
             step("/api/ciphers/item-1", Reply::Json(rev2.clone())),
             step("/api/ciphers/item-1", Reply::Json(rev2)),
         ])
@@ -27819,7 +27820,7 @@ mod tests {
         decline(&workspace, &caller, next.id);
         assert!(call.await.expect("finishes").is_err(), "the declined batch runs nothing");
         assert_no_card_frames(&mut rx);
-        assert_eq!(paths.lock().len(), 8, "{:?}", paths.lock());
+        assert_eq!(paths.lock().len(), 9, "{:?}", paths.lock());
 
         let lines: Vec<serde_json::Value> = audit_text(&dir)
             .lines()
@@ -27852,7 +27853,7 @@ mod tests {
             "hunter2",
         );
         let sync = sync_json(None, Vec::new(), vec![cipher]);
-        let steps = (0..4)
+        let steps = (0..5)
             .map(|_| Step { path: "/api/sync", reply: Reply::Json(sync.clone()), pause: None })
             .collect();
         let address = serve_recorded_steps(steps).await.0;
@@ -28021,12 +28022,14 @@ mod tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let address = serve_recorded_steps(vec![
             step("/api/ciphers/item-1", Reply::Json(cipher_text.clone())),
-            step("/api/sync", Reply::Json(sync)),
+            step("/api/sync", Reply::Json(sync.clone())),
             Step {
                 path: "/api/ciphers/item-1",
                 reply: Reply::Json(cipher_text),
                 pause: Some((seen_tx, release_rx)),
             },
+            // The search row's post-gate sync runs after the seat was cleared.
+            step("/api/sync", Reply::Json(sync)),
         ])
         .await
         .0;
@@ -28051,6 +28054,73 @@ mod tests {
             !session.test_has_seat_approvals(&caller),
             "no batch row re-seeds after the seat was cleared during the run",
         );
+    }
+
+    #[tokio::test]
+    async fn a_carded_search_in_a_mixed_batch_returns_the_post_write_rows() {
+        use crate::vault::crypto::sha256_hex;
+
+        let keys = fixture_unlocked();
+        let before = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let before_text = before.to_string();
+        let sync_before = sync_json(Some("unlocked-key"), Vec::new(), vec![before.clone()]);
+        let mut updated = before;
+        updated["revisionDate"] = serde_json::json!("rev-2");
+        updated["login"]["username"] = serde_json::json!(
+            keys.encrypt_item_str(&serde_json::json!({}), "updated-user").expect("the username")
+        );
+        let sync_after = sync_json(Some("unlocked-key"), Vec::new(), vec![updated]);
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            // Batch prepare: the update reads the item, the search reads the
+            // sync it draws the card's hit count from.
+            step("/api/ciphers/item-1", Reply::Json(before_text)),
+            step("/api/sync", Reply::Json(sync_before.clone())),
+            // Batch run: the update's key check and PUT, then the search's
+            // post-gate live sync.
+            step("/api/sync", Reply::Json(sync_before)),
+            step("/api/ciphers/item-1", Reply::Json("{}".to_owned())),
+            step("/api/sync", Reply::Json(sync_after)),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
+        let actions = vec![
+            VaultAction::Update {
+                id: "item-1".to_owned(),
+                patch: PatchInput {
+                    username: Some("updated-user".to_owned()),
+                    ..Default::default()
+                },
+                files: WriteFiles::default(),
+            },
+            VaultAction::Search { query: "bank".to_owned(), limit: None, detail: false },
+        ];
+        let call = {
+            let facade = Arc::clone(&facade);
+            let caller = caller.clone();
+            tokio::spawn(async move { facade.batch(&caller, actions).await })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome = call.await.expect("finishes").expect("the batch runs");
+        assert!(outcome.results[0].result.is_ok(), "{outcome:?}");
+        let search = outcome.results[1].result.as_ref().expect("the search runs");
+        let rows = search["items"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1, "the updated item is still a hit");
+        assert_eq!(
+            rows[0]["username"], "updated-user",
+            "the search row reflects the batch's own update, never the pre-write snapshot",
+        );
+        assert_eq!(paths.lock().last().map(String::as_str), Some("/api/sync"));
     }
 
     #[tokio::test]
@@ -28527,11 +28597,15 @@ mod tests {
         let sync = sync_json(None, Vec::new(), vec![cipher]);
         let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let address = serve_recorded_steps(vec![Step {
-            path: "/api/sync",
-            reply: Reply::Json(sync),
-            pause: Some((seen_tx, release_rx)),
-        }])
+        let address = serve_recorded_steps(vec![
+            Step {
+                path: "/api/sync",
+                reply: Reply::Json(sync.clone()),
+                pause: Some((seen_tx, release_rx)),
+            },
+            // The approved run reads a fresh sync after the gate.
+            Step { path: "/api/sync", reply: Reply::Json(sync), pause: None },
+        ])
         .await
         .0;
         let (workspace, facade, caller, _dir, mut rx, session) =
@@ -28568,15 +28642,19 @@ mod tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
         let address = serve_recorded_steps(vec![
-            // The first, carded search prepares from this sync and seeds.
+            // The first, carded search prepares from this sync.
+            step("/api/sync", Reply::Json(sync.clone())),
+            // Its post-gate run sync answers the same state and seeds.
             step("/api/sync", Reply::Json(sync.clone())),
             // The cached repeat's prepare sync is paused across the create
             // write and answered the pre-write sync.
             Step {
                 path: "/api/sync",
-                reply: Reply::Json(sync),
+                reply: Reply::Json(sync.clone()),
                 pause: Some((seen_tx, release_rx)),
             },
+            // The fresh card's approved run reads a fresh post-gate sync.
+            step("/api/sync", Reply::Json(sync)),
         ])
         .await
         .0;
@@ -29903,7 +29981,7 @@ mod tests {
         );
         let sync = sync_json(None, Vec::new(), vec![bank, bank_two]);
         let step = |reply: Reply| Step { path: "/api/sync", reply, pause: None };
-        let steps = (0..4).map(|_| step(Reply::Json(sync.clone()))).collect();
+        let steps = (0..6).map(|_| step(Reply::Json(sync.clone()))).collect();
         let (address, paths) = serve_recorded_steps(steps).await;
         let (workspace, facade, caller, _dir, mut rx, session) =
             unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
@@ -29955,7 +30033,7 @@ mod tests {
             .expect("Some(0) and Some(1) share the clamped key");
         assert_eq!(repeated_clamped["items"].as_array().expect("rows").len(), 1);
         assert_no_card_frames(&mut rx);
-        assert_eq!(paths.lock().len(), 4, "{:?}", paths.lock());
+        assert_eq!(paths.lock().len(), 6, "{:?}", paths.lock());
     }
 
     #[tokio::test]
