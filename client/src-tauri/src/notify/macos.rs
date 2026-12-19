@@ -407,6 +407,13 @@ where
     Some((id, launched))
 }
 
+/// The process's notification center, when it has one: a test binary with no
+/// app behind it answers none, and the launch click is still queued.
+fn default_center() -> Option<Retained<NSUserNotificationCenter>> {
+    // SAFETY: `defaultUserNotificationCenter` answers the process's center.
+    unsafe { msg_send![NSUserNotificationCenter::class(), defaultUserNotificationCenter] }
+}
+
 /// A click that launched this process arrives in the finish-launching
 /// notification's userInfo rather than through the center's delegate.
 fn launch_clicked(notification: &NSNotification) {
@@ -416,8 +423,9 @@ fn launch_clicked(notification: &NSNotification) {
     let Some((id, launched)) = launch_notification(&info) else {
         return;
     };
-    NSUserNotificationCenter::defaultUserNotificationCenter()
-        .removeDeliveredNotification(&launched);
+    if let Some(center) = default_center() {
+        center.removeDeliveredNotification(&launched);
+    }
     let _ = queue_click(id);
 }
 
@@ -774,6 +782,67 @@ mod tests {
         let unnumbered_any: &objc2::runtime::AnyObject = &unnumbered;
         let bad = NSDictionary::from_slices(&[key], &[unnumbered_any]);
         assert!(launch_notification(&bad).is_none(), "a non-numeric id names no click");
+
+        let bare = NSUserNotification::new();
+        let bare_any: &objc2::runtime::AnyObject = &bare;
+        let no_id = NSDictionary::from_slices(&[key], &[bare_any]);
+        assert!(launch_notification(&no_id).is_none(), "no identifier names no click");
+    }
+
+    /// **Posting the finish-launching notification queues the click its
+    /// launch key carries**, so a cold launch's click reaches the page; a
+    /// launch without the key queues nothing.
+    #[test]
+    fn a_finish_launching_notification_queues_its_clicked_id() {
+        *STATE.lock().expect("the routing state") = Routing::new();
+        install_launch_observer();
+        let center = NSNotificationCenter::defaultCenter();
+
+        // SAFETY: the notification name is an AppKit constant valid for the
+        // process, and the posts carry owned objects.
+        unsafe {
+            center.postNotificationName_object(NSApplicationDidFinishLaunchingNotification, None);
+        }
+        assert!(
+            STATE.lock().expect("the routing state").queue.is_empty(),
+            "a plain launch queues nothing",
+        );
+        let empty: Retained<NSDictionary> = NSDictionary::new();
+        unsafe {
+            center.postNotificationName_object_userInfo(
+                NSApplicationDidFinishLaunchingNotification,
+                None,
+                Some(&empty),
+            );
+        }
+        assert!(
+            STATE.lock().expect("the routing state").queue.is_empty(),
+            "a launch with an empty userInfo queues nothing",
+        );
+
+        let launched = NSUserNotification::new();
+        launched.setIdentifier(Some(&NSString::from_str("42")));
+        // SAFETY: the launch key is an AppKit constant valid for the process.
+        let key = unsafe { NSApplicationLaunchUserNotificationKey };
+        let launched_any: &objc2::runtime::AnyObject = &launched;
+        let info: Retained<NSDictionary> = unsafe {
+            NSDictionary::dictionaryWithObject_forKey(launched_any, ProtocolObject::from_ref(key))
+        };
+        // SAFETY: the notification name is an AppKit constant valid for the
+        // process, and the post carries owned objects.
+        unsafe {
+            center.postNotificationName_object_userInfo(
+                NSApplicationDidFinishLaunchingNotification,
+                None,
+                Some(&info),
+            );
+        }
+        assert_eq!(
+            STATE.lock().expect("the routing state").queue.front(),
+            Some(&42),
+            "the launch key's notification is queued for the page",
+        );
+        *STATE.lock().expect("the routing state") = Routing::new();
     }
 
     /// **A click before the listener is queued and drained in order when the

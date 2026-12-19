@@ -350,8 +350,10 @@ fn on_web_content_process_terminate_with(label: &str, reload: impl FnOnce() -> R
 /// exits through [`mobile_failure::exit`] instead.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> u8 {
-    // **The macOS notification delegate is installed before the app runs**,
-    // so a click that launched this process still reaches it.
+    // **The macOS notification delegate and the finish-launching observer are
+    // installed before the app runs**: the delegate receives clicks while
+    // forge runs, and the observer reads the notification that launched a
+    // cold one.
     #[cfg(target_os = "macos")]
     notify::install_delegate();
     let context = tauri::generate_context!();
