@@ -474,7 +474,7 @@ export function blockerNote(count: number): string {
 /** The sentence a look leads with, shared by the strip, the row page and the window. */
 export function lookAsk(task: Task): string {
   const artifact = artifactOf(task);
-  const looked = artifact === null ? task.subject : artifact.label;
+  const looked = artifact === null ? task.subject.trim() : artifact.label;
   return `Approve ${looked} or say what to change`;
 }
 
