@@ -5859,30 +5859,66 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-raise-persist");
         install_db(&ws, dir.path());
         let since = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_699_000_000);
-        ws.push_task(user_waiting("t-1", "sign this off", since));
-        let history_before = history_of(&ws, "proj").len();
         let now = raise_now();
+        let mut row = user_waiting("t-1", "sign this off", since);
+        row.request = Some(Request {
+            kind: AskKind::Decision,
+            question: "Open them?".to_owned(),
+            options: vec!["Open them".to_owned(), "Not now".to_owned()],
+            class: None,
+            answer: None,
+        });
+        if let Some(wait) = row.waiting_on.as_mut() {
+            wait.due = Some(Deadline {
+                at: now - std::time::Duration::from_secs(120),
+                default: DefaultIfIgnored::Escalate,
+                ran_at: Some(now - std::time::Duration::from_secs(60)),
+                period_secs: Some(1_800),
+            });
+            wait.acknowledged_at = Some(now - std::time::Duration::from_secs(90));
+            wait.snoozed = Some(forge_primitives::tasks::Snooze {
+                until: forge_primitives::tasks::SnoozeUntil::At(
+                    now - std::time::Duration::from_secs(10),
+                ),
+                since: now - std::time::Duration::from_secs(50),
+            });
+            wait.replan = true;
+            wait.parked = false;
+        }
+        let seeded_wait = row.waiting_on.clone().expect("the seeded wait");
+        ws.push_task(row);
+        let history_before = history_of(&ws, "proj").len();
         let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         let raised = ws
             .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, now)
             .expect("no refusal")
             .expect("the row is there");
         assert_eq!(raised.status, TaskStatus::Waiting, "the raise is no transition");
-        let wait = raised.waiting_on.as_ref().expect("the wait stays");
-        assert_eq!(wait.since, Some(since), "the wait keeps its own start");
-        assert_eq!(wait.raised_at, Some(now), "and carries the fresh raise stamp");
-        assert_eq!(wait.detail.as_deref(), Some("sign this off"), "the words stay");
+        let mut expected = seeded_wait;
+        expected.raised_at = Some(now);
+        assert_eq!(
+            raised.waiting_on.as_ref(),
+            Some(&expected),
+            "the raise stamps raised_at and leaves every other wait field alone",
+        );
+        assert_eq!(
+            raised.request.as_ref().map(|request| request.question.as_str()),
+            Some("Open them?"),
+            "the request is untouched",
+        );
         assert_eq!(history_of(&ws, "proj").len(), history_before, "no history row is written");
 
-        // The write is durable: the store reads the stamp back.
+        // The write is durable: the store reads the same wait back.
         let stored = crate::store::tasks::list(ws.db.lock().as_ref().expect("db installed"))
             .expect("the store lists");
         let persisted =
             stored.iter().find(|task| task.id == TaskId::from("t-1")).expect("the row persisted");
         assert_eq!(persisted.status, TaskStatus::Waiting, "the stored row stays waiting");
-        let wait = persisted.waiting_on.as_ref().expect("the stored wait stays");
-        assert_eq!(wait.since, Some(since), "the stored start is unchanged");
-        assert_eq!(wait.raised_at, Some(now), "the stored row carries the raise stamp");
+        assert_eq!(
+            persisted.waiting_on.as_ref(),
+            Some(&expected),
+            "the stored row carries the same wait with only raised_at moved",
+        );
     }
 
     #[test]
