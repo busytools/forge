@@ -28,11 +28,11 @@
 //! why for any that stays. Every unparked, unsnoozed waiting row is answered, advanced,
 //! re-raised or raised as a user ask, never merely annotated - a re-surface is
 //! `tasks__raise` on the row, never a report line alone, and a user wait whose
-//! deadline default ran or whose acknowledgement was forgotten is put to the user
-//! directly with `AskUserQuestion`; a hand-over wait is held
-//! only to its cut's merge or close. A wait on the user is a claim like any
-//! other: the drive names it so the orchestrator re-raises it at its next sweep
-//! or says why it stays.
+//! deadline default (escalate or reask) ran or whose acknowledgement was
+//! forgotten is put to the user directly with `AskUserQuestion`; a hand-over
+//! wait is held only to its cut's merge or close. A wait on the user is a
+//! claim like any other: the drive names it so the orchestrator re-raises it at
+//! its next sweep or says why it stays.
 //!
 //! A live thread holding a wait on the orchestrator's answer or on the user is
 //! nudged directly, in a turn of its own, to message its orchestrator rather
