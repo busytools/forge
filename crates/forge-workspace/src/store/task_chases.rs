@@ -111,6 +111,15 @@ pub(crate) fn append_park(
     Ok(())
 }
 
+/// One subject's firings to forget: the key [`forget`] takes, gathered so
+/// several subjects can be dropped in one durable write.
+pub struct ForgetKey<'a> {
+    pub project: &'a str,
+    pub rung: ChaseRung,
+    pub task_id: Option<&'a TaskId>,
+    pub subject: Option<&'a str>,
+}
+
 /// Forget every firing of one subject: the rung's state cleared, so the
 /// slate resets durably rather than in a process's memory alone.
 pub fn forget(
@@ -120,18 +129,31 @@ pub fn forget(
     task_id: Option<&TaskId>,
     subject: Option<&str>,
 ) -> anyhow::Result<()> {
-    let bucket = bucket_key(project, task_id, subject, rung);
+    forget_many(db, &[ForgetKey { project, rung, task_id, subject }])
+}
+
+/// Forget every firing of each subject in `keys` in one write transaction:
+/// one durable commit for the whole set rather than one per subject.
+pub fn forget_many(db: &Db, keys: &[ForgetKey<'_>]) -> anyhow::Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
     let txn = db.database().begin_write()?;
     {
         let mut table = txn.open_table(TASK_CHASES)?;
         let mut doomed = Vec::new();
-        for entry in table.range(bucket.as_str()..)? {
-            let (key, _) = entry?;
-            if !key.value().starts_with(bucket.as_str()) {
-                break;
+        for key in keys {
+            let bucket = bucket_key(key.project, key.task_id, key.subject, key.rung);
+            for entry in table.range(bucket.as_str()..)? {
+                let (held, _) = entry?;
+                if !held.value().starts_with(bucket.as_str()) {
+                    break;
+                }
+                doomed.push(held.value().to_owned());
             }
-            doomed.push(key.value().to_owned());
         }
+        doomed.sort();
+        doomed.dedup();
         for key in doomed {
             table.remove(key.as_str())?;
         }
@@ -312,6 +334,68 @@ mod tests {
         let forge = list_for_project(&db, "forge").expect("list");
         assert_eq!(forge.len(), 1, "the cleared thread's firing is gone: {forge:?}");
         assert_eq!(forge[0].subject.as_deref(), Some("w-2"), "the held one stays");
+    }
+
+    /// Forgetting several subjects in one call drops each one's firings and
+    /// leaves every other row's and subject's entries alone.
+    #[test]
+    fn forgetting_many_subjects_drops_only_their_firings() {
+        let dir = tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        let named = |task: &str, subject: &str, at_secs: u64| {
+            let mut entry = chase(Some(task), "forge", ChaseRung::WaitStall, at_secs);
+            entry.subject = Some(subject.to_owned());
+            entry
+        };
+        append(
+            &db,
+            &[
+                named("t-1", "b-1", 10),
+                named("t-1", "b-2", 11),
+                named("t-1", "b-keep", 12),
+                named("t-2", "b-1", 12),
+            ],
+        )
+        .expect("append");
+        let t1 = TaskId::from("t-1");
+        let forgotten = [
+            ForgetKey {
+                project: "forge",
+                rung: ChaseRung::WaitStall,
+                task_id: Some(&t1),
+                subject: Some("b-1"),
+            },
+            ForgetKey {
+                project: "forge",
+                rung: ChaseRung::WaitStall,
+                task_id: Some(&t1),
+                subject: Some("b-2"),
+            },
+            // A bucket with nothing in it is harmless.
+            ForgetKey {
+                project: "forge",
+                rung: ChaseRung::WaitStall,
+                task_id: Some(&t1),
+                subject: None,
+            },
+        ];
+        forget_many(&db, &forgotten).expect("forget many");
+
+        let forge = list_for_project(&db, "forge").expect("list");
+        assert_eq!(forge.len(), 2, "only the untouched rows stand: {forge:?}");
+        assert!(
+            forge.iter().any(|entry| {
+                entry.task_id.as_ref() == Some(&t1) && entry.subject.as_deref() == Some("b-keep")
+            }),
+            "the held subject stays: {forge:?}",
+        );
+        assert!(
+            forge.iter().any(|entry| {
+                entry.task_id.as_ref() == Some(&TaskId::from("t-2"))
+                    && entry.subject.as_deref() == Some("b-1")
+            }),
+            "another row's matching subject stays: {forge:?}",
+        );
     }
 
     #[test]

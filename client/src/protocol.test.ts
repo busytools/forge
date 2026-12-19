@@ -53,8 +53,8 @@ describe('the protocol version', () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());
   });
 
-  it('is 57 after the snapshot push and call-output watch wire', () => {
-    expect(PROTOCOL_VERSION).toBe(57);
+  it('is 59 after the snapshot push, call-output watch, multi-blocker and blocks wire', () => {
+    expect(PROTOCOL_VERSION).toBe(59);
   });
 });
 

@@ -580,10 +580,22 @@ pub mod wire;
 /// pushes `call_output` updates while it is watched. `baselines/socket/57/`
 /// is the record a v57 server emits.
 ///
+/// **v58 makes a dependency wait's blockers a set and derives blocks.**
+/// `waiting.on` is a JSON array of task ids on board snapshots, archived
+/// snapshots, `tasks_changed` frames and tool JSON (one-element for a single
+/// blocker), and a board row gains `blocks`: the ids of the live rows waiting
+/// on it directly, sorted, empty when none. The shape change moves the number;
+/// `baselines/socket/58/` is the record a v58 server emits.
+///
+/// **v59 combines v57 and v58 on one wire.** A server at v59 speaks both
+/// v57's pushed whole records and call-output watches and v58's multi-blocker
+/// waits and derived blocks; the two moved in parallel and share no shape.
+/// `baselines/socket/59/` is the record a v59 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 57;
+pub const PROTOCOL_VERSION: u32 = 59;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

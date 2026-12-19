@@ -6354,6 +6354,35 @@ mod patches {
         );
     }
 
+    /// **A blocks-only movement is a row change.** `blocks` is derived on
+    /// read, so a row that gains or loses a waiter crosses alone in the patch
+    /// rather than staying stale until another field moves.
+    #[test]
+    fn a_blocks_only_change_re_sends_that_row() {
+        let mut old = a_board();
+        old["projects"][0]["rows"][0]["blocks"] = serde_json::json!(["t2"]);
+        let mut new = old.clone();
+        new["projects"][0]["rows"][0]["blocks"] = serde_json::json!(["t2", "t3"]);
+        let patch = patch_for_record(&board_subject(), &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "projects": [{
+                    "op": "set",
+                    "identity": { "org": "TestOrg", "name": "proj" },
+                    "board": {
+                        "rows": [{
+                            "op": "set",
+                            "id": "t1",
+                            "record": new["projects"][0]["rows"][0],
+                        }],
+                    },
+                }],
+            }),
+            "a blocks-only movement re-sends that row under its task id",
+        );
+    }
+
     /// **A clock reading is not a change.** The board's ages are re-derived at
     /// draw time from the row's own anchor (`client/src/board/clock.ts`), and
     /// all three move on every encode, so diffing them made every board patch
@@ -6442,6 +6471,7 @@ mod patches {
                 marks: forge_workspace::board::Marks::default(),
                 rollup: Some((1, 1)),
                 parent_subject: Some("epic".to_owned()),
+                blocks: Vec::new(),
                 history: Vec::new(),
                 history_total: 0,
             }
@@ -6464,6 +6494,160 @@ mod patches {
         assert_eq!(
             moved, masked,
             "a field derived at the instant is the mask's to name, not the diff's to compare",
+        );
+    }
+
+    /// **A dependency wait's blockers cross as a JSON array, and a row's
+    /// derived `blocks` list does too.** Both are arrays of ids on the wire;
+    /// a `null` or a bare string for either is a client drawing no wait or
+    /// no reverse edge.
+    #[test]
+    fn a_board_row_carries_an_array_on_and_blocks() {
+        let at = std::time::UNIX_EPOCH;
+        let row = forge_workspace::board::BoardRow {
+            task: forge_primitives::tasks::Task {
+                id: "t-waiter".into(),
+                project_name: "proj".to_owned(),
+                subject: "a multi-blocker waiter".to_owned(),
+                active_form: None,
+                detail: None,
+                status: forge_primitives::tasks::TaskStatus::Waiting,
+                kind: forge_primitives::tasks::TaskKind::Finite,
+                owner: None,
+                parent: None,
+                waiting_on: Some(forge_primitives::tasks::Waiting {
+                    kind: Some(forge_primitives::tasks::WaitingKind::Dependency),
+                    detail: None,
+                    question: None,
+                    on: vec![
+                        forge_primitives::tasks::TaskId::from("t-2"),
+                        forge_primitives::tasks::TaskId::from("t-3"),
+                    ],
+                    verification: false,
+                    parked: false,
+                    replan: false,
+                    since: None,
+                    due: None,
+                    acknowledged_at: None,
+                    snoozed: None,
+                    expired_at: None,
+                }),
+                request: None,
+                estimate: None,
+                cadence: None,
+                rank: None,
+                verify: None,
+                attested: None,
+                reserved: None,
+                links: Vec::new(),
+                evidence: None,
+                version: 1,
+                archived_at: None,
+                created_at: at,
+                updated_at: at,
+            },
+            worked_secs: 0,
+            updated_secs_ago: 0,
+            owner_live: true,
+            wait_secs: None,
+            marks: forge_workspace::board::Marks::default(),
+            rollup: None,
+            parent_subject: None,
+            blocks: vec![
+                forge_primitives::tasks::TaskId::from("t-4"),
+                forge_primitives::tasks::TaskId::from("t-5"),
+            ],
+            history: Vec::new(),
+            history_total: 0,
+        };
+        let encoded = super::window_row(&row);
+        assert_eq!(
+            encoded["task"]["waiting_on"]["on"],
+            serde_json::json!(["t-2", "t-3"]),
+            "a dependency wait's blockers cross as a JSON array of ids",
+        );
+        assert!(
+            encoded["task"]["waiting_on"]["on"].is_array(),
+            "on is an array, not a string or null",
+        );
+        assert_eq!(
+            encoded["blocks"],
+            serde_json::json!(["t-4", "t-5"]),
+            "the derived blocks list crosses as a JSON array of ids",
+        );
+        assert!(encoded["blocks"].is_array(), "blocks is an array, not a string or null");
+    }
+
+    /// **A non-dependency wait crosses with `on` as an empty JSON array**,
+    /// never omitted or null: a client narrowing `on` reads an array for
+    /// every wait kind.
+    #[test]
+    fn a_user_wait_row_carries_an_empty_on_array() {
+        let at = std::time::UNIX_EPOCH;
+        let row = forge_workspace::board::BoardRow {
+            task: forge_primitives::tasks::Task {
+                id: "t-user".into(),
+                project_name: "proj".to_owned(),
+                subject: "a user wait".to_owned(),
+                active_form: None,
+                detail: None,
+                status: forge_primitives::tasks::TaskStatus::Waiting,
+                kind: forge_primitives::tasks::TaskKind::Finite,
+                owner: None,
+                parent: None,
+                waiting_on: Some(forge_primitives::tasks::Waiting {
+                    kind: Some(forge_primitives::tasks::WaitingKind::User),
+                    detail: Some("which shape?".to_owned()),
+                    question: Some("Which shape?".to_owned()),
+                    on: Vec::new(),
+                    verification: false,
+                    parked: false,
+                    replan: false,
+                    since: None,
+                    due: None,
+                    acknowledged_at: None,
+                    snoozed: None,
+                    expired_at: None,
+                }),
+                request: None,
+                estimate: None,
+                cadence: None,
+                rank: None,
+                verify: None,
+                attested: None,
+                reserved: None,
+                links: Vec::new(),
+                evidence: None,
+                version: 1,
+                archived_at: None,
+                created_at: at,
+                updated_at: at,
+            },
+            worked_secs: 0,
+            updated_secs_ago: 0,
+            owner_live: true,
+            wait_secs: Some(0),
+            marks: forge_workspace::board::Marks::default(),
+            rollup: None,
+            parent_subject: None,
+            blocks: Vec::new(),
+            history: Vec::new(),
+            history_total: 0,
+        };
+        let encoded = super::window_row(&row);
+        assert_eq!(
+            encoded["task"]["waiting_on"]["kind"],
+            serde_json::json!("user"),
+            "the row's user wait crosses as itself",
+        );
+        assert_eq!(
+            encoded["task"]["waiting_on"]["on"],
+            serde_json::json!([]),
+            "a user wait crosses with an empty on array",
+        );
+        assert!(
+            encoded["task"]["waiting_on"]["on"].is_array(),
+            "on is an array for a user wait too, not omitted or null",
         );
     }
 
@@ -8977,7 +9161,7 @@ provider = "anthropic"
                 waiting_on: Some(forge_primitives::tasks::Waiting {
                     kind: Some(forge_primitives::tasks::WaitingKind::User),
                     detail: Some("sign this off".to_owned()),
-                    on: None,
+                    on: Vec::new(),
                     verification: false,
                     parked: false,
                     replan: false,

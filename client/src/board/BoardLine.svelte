@@ -22,13 +22,17 @@
     reason?: string | null;
     /** The right edge: how long since it moved, or its rank in the queue. */
     right: string;
-    onopen?: ((id: string) => void) | null;
+    onopen?: ((id: string, trigger: HTMLElement | null) => void) | null;
   } = $props();
 </script>
 
 <li class="w-line" class:two={who === null && reason === null}>
-  <button type="button" class="w-link t" title={row.subject} onclick={() => onopen?.(row.id)}
-    >{row.title}</button
+  <button
+    type="button"
+    class="w-link t"
+    data-id={row.id}
+    title={row.subject}
+    onclick={(event) => onopen?.(row.id, event.currentTarget)}>{row.title}</button
   >
   {#if who !== null}
     {#if who.live && who.href !== null}

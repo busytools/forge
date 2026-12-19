@@ -20,6 +20,9 @@ use forge_primitives::vault::{VaultReleased, VaultTool};
 use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::vault::cache::ApprovalCache;
+#[cfg(any(test, feature = "testing"))]
+use crate::vault::cache::{CacheKey, ItemRevision, ValidationFact};
 use crate::vault::crypto::{self, Unlocked};
 use crate::vault::models::{Prelogin, SyncData, TokenResponse, TwoFactorCode};
 use crate::vault::{VaultClient, VaultEmit, VaultError, VaultUpdate};
@@ -96,6 +99,9 @@ pub struct VaultSession {
     /// process's own cleanup.
     reveal: Arc<crate::vault::reveal::RevealDir>,
     audit: Option<VaultAudit>,
+    /// The per-seat read-approval cache; cleared by every lock and rebuilt
+    /// empty with the session on a `[vault]` reload.
+    approval_cache: ApprovalCache,
 }
 
 impl VaultSession {
@@ -133,6 +139,7 @@ impl VaultSession {
             lock_generation: std::sync::atomic::AtomicU64::new(0),
             reveal: Arc::new(crate::vault::reveal::RevealDir::new()),
             audit,
+            approval_cache: ApprovalCache::default(),
         })
     }
 
@@ -140,6 +147,47 @@ impl VaultSession {
     /// that serves the tool call.
     pub(crate) fn reveal(&self) -> &Arc<crate::vault::reveal::RevealDir> {
         &self.reveal
+    }
+
+    /// The per-seat read-approval cache.
+    pub(crate) fn approvals(&self) -> &ApprovalCache {
+        &self.approval_cache
+    }
+
+    /// The generation a cache entry must carry to be used or recorded.
+    pub(crate) fn approval_generation(&self) -> u64 {
+        self.lock_generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Clear the seat's cached read approvals on any seat release: a despawn,
+    /// a close, a cascade, or a failed transition. Also cleared on a failed
+    /// spawn or heal attempt before the seat connects, but only when no live
+    /// replacement already owns the slot. `/new` and `/resume` on a live seat
+    /// keep them. A connected occupant's crash exit keeps them while a heal is
+    /// pending and clears them when forge will not heal the death (healing
+    /// off, a seat that cannot be healed, attempts used up, or the seat's
+    /// project no longer configured), only while the dying task still owns
+    /// the slot; a stale death from a superseded task and a stopped seat's
+    /// death clear nothing. A fresh same-label spawn after a crash clears
+    /// them.
+    pub fn clear_seat_approvals(&self, seat: &SessionSlot) {
+        self.approval_cache.clear_seat(seat);
+    }
+
+    /// Clear what an item write can invalidate: that item's entries across
+    /// every seat and every search.
+    pub(crate) fn invalidate_item_write(&self, item_id: &str) {
+        self.approval_cache.clear_item_and_searches(item_id);
+    }
+
+    /// Clear what a create can invalidate: every search.
+    pub(crate) fn invalidate_create_write(&self) {
+        self.approval_cache.clear_searches();
+    }
+
+    /// Clear what a folder write can invalidate: searches and folder lists.
+    pub(crate) fn invalidate_folder_write(&self) {
+        self.approval_cache.clear_folders();
     }
 
     /// The idle bound the config set.
@@ -556,8 +604,9 @@ impl VaultSession {
         };
         *self.last_used.lock() = None;
         // **A plaintext written for an approved read does not survive the
-        // session it was approved under.**
+        // session it was approved under, nor does any read approval.**
         self.reveal.clear();
+        self.approval_cache.clear_all();
         // **A lock is recorded when it locked something**: a second lock on
         // an already-locked session changed nothing.
         if was_unlocked {
@@ -913,7 +962,8 @@ impl VaultSession {
     }
 
     /// One audit line: who, which tool, which item and field, what was
-    /// decided, and what the operation did. Never a secret value.
+    /// decided, and what the operation did. Never a secret value. A search
+    /// line adds `query`; every other tool keeps the eight base keys.
     pub(crate) fn audit(
         &self,
         caller: &SessionSlot,
@@ -923,9 +973,10 @@ impl VaultSession {
         field: Option<&str>,
         decision: &str,
         result: &str,
+        query: Option<&str>,
     ) {
         let Some(audit) = &self.audit else { return };
-        let line = serde_json::json!({
+        let mut line = serde_json::json!({
             "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             "caller": caller.display().clone(),
             "tool": tool.as_str(),
@@ -935,6 +986,9 @@ impl VaultSession {
             "decision": decision,
             "result": result,
         });
+        if let Some(query) = query {
+            line["query"] = serde_json::json!(query);
+        }
         if let Err(error) = audit.append(&line.to_string()) {
             // **The line names what a reader needs to place it**: whose call,
             // which item, and the file the append went to.
@@ -981,6 +1035,75 @@ impl VaultSession {
                 "a vault audit line was not written",
             );
         }
+    }
+
+    /// Seed item and optional field approvals for a seat, for cross-crate
+    /// tests that cannot name the cache's private key types.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_seed_item_approval(
+        &self,
+        seat: &SessionSlot,
+        item_id: &str,
+        field: Option<&str>,
+        revision_date: &str,
+    ) {
+        let generation = self.approval_generation();
+        let seat_epoch = self.approval_cache.seat_epoch(seat);
+        let clear_epoch = self.approval_cache.clear_epoch();
+        let fact = ValidationFact::Item(ItemRevision {
+            revision_date: Some(revision_date.to_owned()),
+            deleted: false,
+        });
+        let mut keys = vec![CacheKey::Metadata { seat: seat.clone(), item_id: item_id.to_owned() }];
+        if let Some(field) = field {
+            keys.push(CacheKey::Field {
+                seat: seat.clone(),
+                item_id: item_id.to_owned(),
+                field: field.to_owned(),
+            });
+        }
+        for key in keys {
+            self.approval_cache.remember_for_seat(
+                key,
+                fact.clone(),
+                generation,
+                seat_epoch,
+                clear_epoch,
+            );
+        }
+    }
+
+    /// Whether the seat holds an item-level approval for `item_id`, and for
+    /// `field` when one is named.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_has_item_approval(
+        &self,
+        seat: &SessionSlot,
+        item_id: &str,
+        field: Option<&str>,
+    ) -> bool {
+        let key = match field {
+            Some(field) => CacheKey::Field {
+                seat: seat.clone(),
+                item_id: item_id.to_owned(),
+                field: field.to_owned(),
+            },
+            None => CacheKey::Metadata { seat: seat.clone(), item_id: item_id.to_owned() },
+        };
+        self.approval_cache.contains_key_for_test(&key)
+    }
+
+    /// Whether any cached approval exists for `seat`.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_has_seat_approvals(&self, seat: &SessionSlot) -> bool {
+        self.approval_cache.any_for_seat_for_test(seat)
+    }
+
+    /// The cache's entries, keys, facts and generations only, formatted for
+    /// a test that checks no item content was stored.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_cache_dump(&self) -> String {
+        format!("{:?}", self.approval_cache.snapshot_for_test())
     }
 }
 
@@ -2085,6 +2208,7 @@ mod tests {
             Some("password"),
             "approve",
             "ok",
+            None,
         );
         let path = dir.path().join("vault").join("audit-store.jsonl");
         let line = std::fs::read_to_string(path).expect("audit line");
@@ -2101,6 +2225,47 @@ mod tests {
         assert_eq!(value["tool"], "vault__get");
         assert_eq!(value["field"], "password");
         assert_eq!(value["item_id"], "item-id");
+    }
+
+    /// A search audit line carries `query`; a non-search line omits the key
+    /// entirely rather than writing null.
+    #[test]
+    fn a_search_audit_line_carries_the_query() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = test_session(&config, Some(dir.path()), "store").expect("session");
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        session.audit(&seat, VaultTool::Search, None, None, None, "approve", "ok", Some("bank"));
+        session.audit(
+            &seat,
+            VaultTool::Get,
+            Some("item-id"),
+            Some("bank"),
+            Some("password"),
+            "approve",
+            "ok",
+            None,
+        );
+        let path = dir.path().join("vault").join("audit-store.jsonl");
+        let audit = std::fs::read_to_string(path).expect("audit lines");
+        let lines: Vec<serde_json::Value> =
+            audit.lines().map(|line| serde_json::from_str(line).expect("json")).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["tool"], "vault__search");
+        assert_eq!(lines[0]["query"], "bank");
+        assert_eq!(lines[1]["tool"], "vault__get");
+        assert!(lines[1].get("query").is_none(), "a non-search line omits query: {}", lines[1]);
+        let mut keys: Vec<&str> =
+            lines[1].as_object().expect("object").keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["at", "caller", "decision", "field", "item_id", "item_name", "result", "tool"],
+        );
     }
 
     /// An existing audit file with looser permissions is repaired on open,
@@ -2179,5 +2344,208 @@ mod tests {
                 "{name} is private",
             );
         }
+    }
+
+    fn unlocked_keys() -> Unlocked {
+        Unlocked {
+            user_key: crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        }
+    }
+
+    fn unlocked_session() -> VaultSession {
+        let session = test_session(&config(), None, "test").expect("a session");
+        test_install_unlocked(&session, unlocked_keys());
+        session
+    }
+
+    fn item_fact() -> ValidationFact {
+        ValidationFact::Item(ItemRevision {
+            revision_date: Some("rev-1".to_owned()),
+            deleted: false,
+        })
+    }
+
+    fn metadata_key(seat: &SessionSlot, item_id: &str) -> CacheKey {
+        CacheKey::Metadata { seat: seat.clone(), item_id: item_id.to_owned() }
+    }
+
+    fn field_key(seat: &SessionSlot, item_id: &str, field: &str) -> CacheKey {
+        CacheKey::Field { seat: seat.clone(), item_id: item_id.to_owned(), field: field.to_owned() }
+    }
+
+    fn fill_key(seat: &SessionSlot, item_id: &str) -> CacheKey {
+        CacheKey::Fill {
+            seat: seat.clone(),
+            item_id: item_id.to_owned(),
+            field: "password".to_owned(),
+            origin: "https://bank.example".to_owned(),
+        }
+    }
+
+    fn attachment_key(seat: &SessionSlot, item_id: &str) -> CacheKey {
+        CacheKey::Attachment {
+            seat: seat.clone(),
+            item_id: item_id.to_owned(),
+            attachment_id: "att-1".to_owned(),
+            destination: "/tmp/out".to_owned(),
+            resolved_path: "/tmp/out".to_owned(),
+        }
+    }
+
+    fn search_key(seat: &SessionSlot, query: &str) -> CacheKey {
+        CacheKey::Search { seat: seat.clone(), query: query.to_owned(), limit: 20, detail: false }
+    }
+
+    fn folder_list_key(seat: &SessionSlot) -> CacheKey {
+        CacheKey::FolderList { seat: seat.clone() }
+    }
+
+    /// Any lock clears the whole approval cache: manual, idle and failure.
+    #[tokio::test]
+    async fn a_lock_clears_every_cached_approval() {
+        let seat = SessionSlot::thread("Busytools", "forge", "worker");
+
+        let manual = unlocked_session();
+        manual.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        assert!(manual.test_has_seat_approvals(&seat));
+        manual.lock();
+        assert!(!manual.test_has_seat_approvals(&seat), "the manual lock cleared the cache");
+
+        let idle_config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: Some(1),
+        };
+        let idle = test_session(&idle_config, None, "test").expect("a session");
+        test_install_unlocked(&idle, unlocked_keys());
+        idle.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        test_set_last_used(&idle, seconds_ago(120));
+        assert!(idle.is_locked(), "the idle bound locked the session");
+        assert!(!idle.test_has_seat_approvals(&seat), "the idle lock cleared the cache");
+
+        let (address, server) = serve(vec![response("401 Unauthorized", "")]).await;
+        let failure = test_session(
+            &VaultConfig {
+                url: format!("http://{address}"),
+                email: "vault@example.com".to_owned(),
+                idle_minutes: None,
+            },
+            None,
+            "test",
+        )
+        .expect("a session");
+        test_install_unlocked(&failure, unlocked_keys());
+        failure.state.write().tokens = Some(Tokens { access: "stale".to_owned(), refresh: None });
+        failure.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        let refused = failure.sync().await;
+        assert!(matches!(refused, Err(VaultError::Locked)), "the 401 locked the session");
+        assert!(!failure.test_has_seat_approvals(&seat), "the failure lock cleared the cache");
+        server.await.expect("server");
+    }
+
+    #[test]
+    fn a_seat_clear_leaves_other_seats() {
+        let session = unlocked_session();
+        let first = SessionSlot::thread("Busytools", "forge", "first");
+        let second = SessionSlot::thread("Busytools", "forge", "second");
+        session.test_seed_item_approval(&first, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&second, "item-1", None, "rev-1");
+
+        session.clear_seat_approvals(&first);
+
+        assert!(!session.test_has_seat_approvals(&first), "the cleared seat holds nothing");
+        assert!(session.test_has_seat_approvals(&second), "the other seat keeps its approvals");
+    }
+
+    #[test]
+    fn invalidation_helpers_clear_the_expected_scopes() {
+        let session = unlocked_session();
+        let first = SessionSlot::thread("Busytools", "forge", "first");
+        let second = SessionSlot::thread("Busytools", "forge", "second");
+        let generation = session.approval_generation();
+        let has = |key: &CacheKey| session.approvals().contains_key_for_test(key);
+        let seed = |key: CacheKey, fact: ValidationFact| {
+            session.approvals().remember(key, fact, generation);
+        };
+        let seed_all = || {
+            session.test_seed_item_approval(&first, "item-1", Some("password"), "rev-1");
+            session.test_seed_item_approval(&second, "item-1", Some("password"), "rev-1");
+            session.test_seed_item_approval(&first, "item-2", Some("password"), "rev-2");
+            seed(fill_key(&first, "item-1"), item_fact());
+            seed(attachment_key(&second, "item-1"), item_fact());
+            seed(search_key(&first, "bank"), ValidationFact::SyncFingerprint(7));
+            seed(search_key(&second, "bank"), ValidationFact::SyncFingerprint(7));
+            seed(folder_list_key(&first), ValidationFact::FolderFingerprint(9));
+            seed(folder_list_key(&second), ValidationFact::FolderFingerprint(9));
+        };
+
+        seed_all();
+        session.invalidate_item_write("item-1");
+
+        assert!(!has(&metadata_key(&first, "item-1")));
+        assert!(!has(&field_key(&first, "item-1", "password")));
+        assert!(!has(&metadata_key(&second, "item-1")));
+        assert!(!has(&field_key(&second, "item-1", "password")));
+        assert!(!has(&fill_key(&first, "item-1")));
+        assert!(!has(&attachment_key(&second, "item-1")));
+        assert!(!has(&search_key(&first, "bank")), "an item write clears every search");
+        assert!(!has(&search_key(&second, "bank")));
+        assert!(has(&metadata_key(&first, "item-2")), "another item survives");
+        assert!(has(&field_key(&first, "item-2", "password")));
+        assert!(has(&folder_list_key(&first)), "folder lists survive an item write");
+        assert!(has(&folder_list_key(&second)));
+
+        seed(search_key(&first, "bank"), ValidationFact::SyncFingerprint(7));
+        seed(search_key(&second, "bank"), ValidationFact::SyncFingerprint(7));
+        session.invalidate_create_write();
+
+        assert!(!has(&search_key(&first, "bank")), "a create clears every search");
+        assert!(!has(&search_key(&second, "bank")));
+        assert!(has(&metadata_key(&first, "item-2")), "item entries survive a create");
+        assert!(has(&folder_list_key(&first)), "folder lists survive a create");
+
+        seed(search_key(&first, "bank"), ValidationFact::SyncFingerprint(7));
+        session.invalidate_folder_write();
+
+        assert!(!has(&search_key(&first, "bank")), "a folder write clears searches");
+        assert!(!has(&folder_list_key(&first)), "a folder write clears folder lists");
+        assert!(!has(&folder_list_key(&second)));
+        assert!(has(&metadata_key(&first, "item-2")), "item entries survive a folder write");
+    }
+
+    #[test]
+    fn testing_helpers_seed_and_read() {
+        let session = unlocked_session();
+        let seat = SessionSlot::thread("Busytools", "forge", "worker");
+        let other = SessionSlot::thread("Busytools", "forge", "other");
+
+        assert!(!session.test_has_seat_approvals(&seat));
+        assert!(!session.test_has_item_approval(&seat, "item-1", None));
+        assert!(!session.test_has_item_approval(&seat, "item-1", Some("password")));
+
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&seat));
+        assert!(!session.test_has_seat_approvals(&other));
+        assert!(session.test_has_item_approval(&seat, "item-1", None));
+        assert!(session.test_has_item_approval(&seat, "item-1", Some("password")));
+        assert!(!session.test_has_item_approval(&seat, "item-1", Some("notes")));
+
+        let dump = session.test_cache_dump();
+        assert!(dump.contains("item-1"), "the dump lists the cached key: {dump}");
+        assert!(dump.contains("rev-1"), "the dump lists the validation fact: {dump}");
+        assert!(dump.contains("ItemRevision"), "the dump carries the fact type: {dump}");
+
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_item_approval(&other, "item-2", None));
+        assert!(!session.test_has_item_approval(&other, "item-2", Some("password")));
+        let dump = session.test_cache_dump();
+        assert!(
+            dump.contains("item-1") && dump.contains("item-2"),
+            "the dump is the whole cache now: {dump}",
+        );
     }
 }

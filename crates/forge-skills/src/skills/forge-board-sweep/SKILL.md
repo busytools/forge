@@ -27,7 +27,7 @@ writes: the answered waits.
 
 ## Step 3
 
-Advance every unparked dependency or resource wait - move its blocker or resource, or say why it stays.
+Advance every unparked dependency or resource wait - move its blocker or blockers or its resource, or say why it stays.
 
 writes: the advanced waits.
 

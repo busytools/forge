@@ -64,6 +64,34 @@ pub(crate) struct SessionTask {
 }
 
 impl SessionTask {
+    /// Release the seat on a pre-connect exit. The failed attempt is recorded
+    /// while this task still owns the seat - the ownership re-check and the
+    /// insert atomic under the pool lock - and before the slot is released,
+    /// so a spawn that registers before the fenced clear consumes the record
+    /// and clears at registration, while a successor registered first makes
+    /// the record a no-op. The record is an idempotent set insert shared
+    /// with Drop; the clear itself stays fenced on a live successor.
+    fn release_pre_connect_exit(&self, workspace: &crate::Workspace) {
+        if !self.connected_once {
+            workspace.record_failed_pre_connect_attempt_if_current(
+                &self.key,
+                self.teardown_done.as_ref(),
+                &self.handle,
+            );
+        }
+        let released = workspace.release_session_if_current(&self.key, &self.handle);
+        #[cfg(any(test, feature = "testing"))]
+        if released
+            && !self.connected_once
+            && let Some(probe) = workspace.pre_connect_release_probe.lock().clone()
+        {
+            probe();
+        }
+        if released && !self.connected_once {
+            workspace.clear_vault_seat_approvals_after_failed_attempt(&self.key);
+        }
+    }
+
     pub(crate) async fn run(mut self) {
         tracing::debug!(
             target: "forge_workspace::session_task",
@@ -83,6 +111,13 @@ impl SessionTask {
                 key: self.key.clone(),
                 message: "agent event receiver unavailable".to_owned(),
             });
+            // The task never reached a connect, so the seat's attempt ends
+            // here: record the failed attempt, release what this task owns
+            // and clear its cached vault approvals, fenced on the same handle
+            // identity as the ConnectionFailed arm.
+            if let Some(workspace) = self.workspace.upgrade() {
+                self.release_pre_connect_exit(&workspace);
+            }
             return;
         };
 
@@ -123,7 +158,13 @@ impl SessionTask {
         // a superseded task (its session re-spawned under the same key)
         // doesn't wipe its successor's live entries.
         if let Some(workspace) = self.workspace.upgrade() {
-            workspace.release_session_if_current(&self.key, &self.handle);
+            // A channel that closes before the seat ever connected ends the
+            // seat's attempt the way a failed spawn does: the failed attempt
+            // is recorded before the release, and its cached vault approvals
+            // go with it (fenced on a live successor). A deliberate release
+            // already cleared them and took the pool entry, so nothing is
+            // released there; a connected occupant's exit keeps them for heal.
+            self.release_pre_connect_exit(&workspace);
         }
         // Take the bridge's client slot and run the SDK's graceful
         // shutdown. Without this, release / despawn / reader-death left
@@ -856,7 +897,7 @@ impl SessionTask {
                                 error = %message,
                                 "the session's subprocess ended; the seat keeps the death until a reader is shown it",
                             );
-                            workspace.note_seat_death(&key, &message);
+                            workspace.note_seat_death(&key, &message, self.teardown_done.as_ref());
                             workspace.record_death(&key, occupant, &message);
                         }
                     } else {
@@ -877,7 +918,7 @@ impl SessionTask {
                     // heal progress standing on the slot is what tells the
                     // two apart.
                     if !self.connected_once && workspace.heal_progress(&key).is_some() {
-                        workspace.note_seat_death(&key, &message);
+                        workspace.note_seat_death(&key, &message, self.teardown_done.as_ref());
                     }
                 }
                 // A `/new` or `/resume` that fails to respawn ends the
@@ -998,7 +1039,19 @@ impl SessionTask {
                 // on an absent key. The run loop then exits, so Drop's
                 // expiry backstop fires too.
                 if let Some(workspace) = self.workspace.upgrade() {
-                    workspace.release_session_if_current(&self.key, &self.handle);
+                    // A spawn or heal attempt that fails before the seat
+                    // connects clears its cached vault read approvals, with
+                    // or without a session task: this task's ending covers
+                    // the attempt that reached a task, and the pre-task spawn
+                    // failure doors clear theirs. The failed attempt is
+                    // recorded before the release so a successor registering
+                    // before this task's fenced clear still clears at
+                    // registration. A later spawn under the same label cannot
+                    // inherit them. A connected occupant that died keeps them
+                    // for crash-and-heal; the heal attempt is a fresh task
+                    // with `connected_once` false, so failing before connect
+                    // clears them.
+                    self.release_pre_connect_exit(&workspace);
                 }
                 return false;
             }
@@ -3885,9 +3938,31 @@ impl Drop for SessionTask {
         // one: a superseded task must not expire the bucket a live successor
         // is about to drain, and the window is no guard for that once a first
         // connect has closed it.
-        let seat_is_current = self.workspace.upgrade().is_some_and(|workspace| {
+        let workspace = self.workspace.upgrade();
+        let seat_is_current = workspace.as_ref().is_some_and(|workspace| {
             workspace.is_current_task(&self.key, self.teardown_done.as_ref())
         });
+        // **A pre-connect failure travels with the seat.** The exit arms
+        // record it before releasing the slot; Drop records the same
+        // idempotent entry before answering the teardown, covering an exit
+        // that bypassed them (a panic, a dropped runtime), so a spawn that
+        // reaps this pooled entry and registers a successor cannot miss it:
+        // registration consumes the record and clears the seat's cached
+        // approvals under the pool lock, whatever order the two tasks run.
+        // The ownership re-check and the insert are atomic under that same
+        // pool lock, so a successor that registered first makes this a
+        // no-op rather than leaving a stale record behind for a later heal
+        // resume to clear the occupant's kept approvals. A connected
+        // occupant's crash keeps its approvals.
+        if !self.connected_once
+            && let Some(workspace) = workspace.as_ref()
+        {
+            workspace.record_failed_pre_connect_attempt_if_current(
+                &self.key,
+                self.teardown_done.as_ref(),
+                &self.handle,
+            );
+        }
         // The teardown signal fires here rather than at `run`'s tail so
         // every exit resolves it - a waiter (the despawn's worktree
         // removal) must not hang on a task that ended some other way.
@@ -3976,13 +4051,34 @@ impl Drop for SessionTask {
                 claim.release(&workspace);
             }
             self.settle_lost_queued(queued);
+            #[cfg(any(test, feature = "testing"))]
+            if let Some(probe) = workspace.session_drop_probe.lock().clone() {
+                probe();
+            }
             // **Every exit releases the pool, not only `run`'s tail.** A
             // task that ends by panic, a dropped runtime or an early return
             // never reaches that tail, and its pooled handle outlived it:
             // every later spawn fast-pathed a seat with nothing behind it
             // (#2683). The identity check keeps a superseded task from
             // taking its successor's entry.
-            workspace.release_session_if_current(&self.key, &self.handle);
+            let released = workspace.release_session_if_current(&self.key, &self.handle);
+            // **An attempt that never connected ends with its cached
+            // approvals here too.** A panic or dropped runtime never runs
+            // the tail exit that clears them, and the seat's failed attempt
+            // must not leave a cache a later spawn under the same label
+            // inherits. A connected occupant's drop keeps them for heal; a
+            // superseded task's release returned false above.
+            //
+            // **A racing spawn's fast-path rebuild can reap this task's
+            // pooled entry first.** It sees the teardown already answered
+            // and removes the stale entry, so this task's own release
+            // returns false; the seat was still this task's when Drop began
+            // (`seat_is_current`, captured before the teardown answer), so
+            // the failed attempt still clears. The fenced helper re-checks
+            // under the pool lock that no live successor owns the slot.
+            if !self.connected_once && (released || seat_is_current) {
+                workspace.clear_vault_seat_approvals_after_failed_attempt(&self.key);
+            }
         }
     }
 }
@@ -8505,6 +8601,7 @@ mod tests {
             None,
             &crate::protocol::SpawnRole::Orchestrator,
             true,
+            crate::workspace::SpawnFreshness::Inferred,
         );
         assert!(outcome.is_ok(), "the loser answers the winner's handle");
         assert!(workspace.window_in_progress(&slot), "the adopted window is left alone");
@@ -10079,6 +10176,556 @@ mod tests {
         assert!(
             task.domain.lock().session_id.is_none(),
             "the dead seat's session id is cleared by the failure handling",
+        );
+    }
+
+    /// **A spawn that fails before the seat connects clears the seat's
+    /// cached vault read approvals.** The failed attempt left a thread row
+    /// behind as Failed; a later spawn under the same label must not
+    /// inherit read approvals from before it.
+    #[tokio::test]
+    async fn a_failed_spawn_clears_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "failed-spawn-seat");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let project_key = crate::ProjectKey::new("proj-x");
+        workspace.insert_live_thread(
+            &project_key,
+            crate::threads::ThreadEntry {
+                label: "failed-spawn-seat".to_owned(),
+                charter: "c".to_owned(),
+                slot: slot.clone(),
+                session_id: None,
+                status: forge_primitives::ThreadLiveness::Spawning,
+                spawned_at: std::time::SystemTime::UNIX_EPOCH,
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
+                needs_tag: false,
+                is_git_repo_at_spawn: false,
+                cwd: None,
+                diagnostic: None,
+                kick: None,
+            },
+        );
+
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let mut task = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        let continues = task.translate_event(AgentEvent::ConnectionFailed {
+            message: "spawn failed".to_owned(),
+            kind: SpawnFailureKind::Unclassified,
+        });
+
+        assert!(!continues, "the failed spawn ends the task");
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: the failed spawn's pooled handle is released",
+        );
+        let entries = workspace.list_live_threads(&project_key);
+        assert_eq!(
+            entries
+                .iter()
+                .find(|entry| entry.label == "failed-spawn-seat")
+                .map(|entry| entry.status),
+            Some(forge_primitives::ThreadLiveness::Failed),
+            "premise: the failed spawn's thread row reads Failed",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the failed spawn clears the seat's cached vault approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&other, "item-2", None),
+            "another seat's cached approvals are untouched",
+        );
+    }
+
+    /// **A session task that exits before connecting through its event
+    /// channel closing clears the seat's cached vault approvals.** No
+    /// `ConnectionFailed` event arrives on this path, and the spawn attempt
+    /// is over, so the tail exit covers it the way the `ConnectionFailed`
+    /// arm does.
+    #[tokio::test]
+    async fn a_pre_connect_channel_close_clears_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "preconnect-close");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "preconnect-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let task = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        task.run().await;
+
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: the exit released the seat's pooled handle",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the pre-connect exit clears the seat's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&other, "item-2", None),
+            "another seat's cached approvals are untouched",
+        );
+    }
+
+    /// **A task whose agent event receiver was already taken clears the
+    /// seat's cached vault approvals** on its pre-connect failure, fenced by
+    /// handle identity like the `ConnectionFailed` arm.
+    #[tokio::test]
+    async fn a_taken_event_receiver_clears_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "taken-receiver");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let _taken = handle.take_events().expect("the first take");
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "taken-receiver-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let task = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        task.run().await;
+
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: the failure released the seat's pooled handle",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the pre-connect failure clears the seat's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&other, "item-2", None),
+            "another seat's cached approvals are untouched",
+        );
+    }
+
+    /// **A connected occupant that dies keeps the seat's cached vault read
+    /// approvals for crash-and-heal, and the task's ordinary exit release
+    /// clears nothing either.** Only a seat-end release or a spawn/heal
+    /// attempt that fails before connect clears them.
+    #[tokio::test]
+    async fn a_connected_crash_exit_keeps_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "crash-seat");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        // A connected thread is a durable seat: its row is what makes the
+        // crash heal-eligible rather than an ad-hoc death the supervisor
+        // leaves alone.
+        workspace.attach_store_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        workspace.seed_test_project("forge", "/tmp/crash-seat");
+        let project = workspace.project_key_for_name("forge").expect("seeded project");
+        workspace.seed_test_thread_row(&project, "crash-seat");
+
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let mut task = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: true,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        let continues = task.translate_event(AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: SpawnFailureKind::Unclassified,
+        });
+
+        assert!(!continues, "the dead occupant ends the task");
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: the crash releases the seat's pooled handle",
+        );
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "the crash keeps the seat's cached vault approvals for heal",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and the item entry it holds",
+        );
+
+        // The run loop's own exit release takes the same release primitive;
+        // it must leave the seat's cached approvals alone too.
+        let exit_slot = SessionSlot::thread("TestOrg", "forge", "exit-seat");
+        session.test_seed_item_approval(&exit_slot, "item-3", Some("password"), "rev-3");
+        assert!(
+            session.test_has_seat_approvals(&exit_slot),
+            "precondition: the exit seat is cached"
+        );
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            exit_slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(exit_slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let exit_task = SessionTask {
+            key: exit_slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: true,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+        exit_task.run().await;
+        assert!(
+            !workspace.pool.lock().contains_key(&exit_slot),
+            "premise: the run loop's exit releases the pooled handle",
+        );
+        assert!(
+            session.test_has_seat_approvals(&exit_slot),
+            "the task's ordinary exit keeps the seat's cached vault approvals",
+        );
+    }
+
+    /// **A heal attempt that fails before connecting clears the seat's cached
+    /// vault read approvals.** A connected occupant's crash exit keeps them
+    /// for heal, but the heal attempt is a fresh task with `connected_once`
+    /// false; when its `ConnectionFailed` fires before the seat connects, the
+    /// approvals clear like any failed spawn before connect.
+    #[tokio::test]
+    async fn a_failed_heal_attempt_clears_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "failed-heal-seat");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        // The connected occupant crashes: its task had connected, so the
+        // crash exit keeps the seat's approvals while it waits to heal.
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let mut crashed = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: true,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        let continues = crashed.translate_event(AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: SpawnFailureKind::Unclassified,
+        });
+
+        assert!(!continues, "the dead occupant ends its task");
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crash keeps the seat's cached approvals for heal",
+        );
+
+        // The heal attempt is a fresh task that has not connected; when it
+        // fails before connecting, the approvals clear.
+        let (heal_handle, _heal_agent_cmds) = Agent::testing_stub();
+        let heal_arc = Arc::new(heal_handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&heal_arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "heal-session".to_owned(),
+            },
+        );
+        let heal_domain =
+            workspace.register_domain_session(slot.clone(), Some(Arc::clone(&heal_arc)));
+        let (_heal_cmd_tx, heal_command_rx) = mpsc::unbounded_channel();
+        let mut heal = SessionTask {
+            key: slot.clone(),
+            handle: heal_arc,
+            command_rx: heal_command_rx,
+            domain: heal_domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        let continues = heal.translate_event(AgentEvent::ConnectionFailed {
+            message: "heal spawn failed".to_owned(),
+            kind: SpawnFailureKind::Unclassified,
+        });
+
+        assert!(!continues, "the failed heal attempt ends the task");
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: the failed heal attempt's pooled handle is released",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "a heal attempt that fails before connecting clears the seat's cached approvals",
+        );
+    }
+
+    /// **A pre-connect task dropped without reaching `run`'s tail clears
+    /// the seat's cached vault approvals through the Drop backstop.** A
+    /// panic or a dropped runtime exits by Drop; the ended attempt must not
+    /// leave approvals a later spawn would inherit.
+    #[tokio::test]
+    async fn a_pre_connect_drop_clears_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "dropped-preconnect");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "dropped-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let task = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+        drop(task);
+
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: Drop released the seat's pooled handle",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "Drop clears the pre-connect seat's cached approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(
+            session.test_has_item_approval(&other, "item-2", None),
+            "another seat's cached approvals are untouched",
+        );
+    }
+
+    /// **A connected task's Drop keeps the seat's cached approvals for
+    /// heal.** The Drop backstop clears only an attempt that never reached
+    /// a connect.
+    #[tokio::test]
+    async fn a_connected_drop_keeps_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "dropped-connected");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "dropped-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let task = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: true,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+        drop(task);
+
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: Drop released the seat's pooled handle",
+        );
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "Drop keeps the connected seat's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "including the item entry it holds",
         );
     }
 

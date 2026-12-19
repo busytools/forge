@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::SessionSlot;
 
 /// Identifies a task within its project.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TaskId(String);
 
 impl TaskId {
@@ -105,8 +105,13 @@ pub struct Waiting {
     /// options and class.
     #[serde(default)]
     pub question: Option<String>,
-    /// The task this row waits on, for a dependency.
-    pub on: Option<TaskId>,
+    /// The tasks this row waits on, for a dependency wait: one or more ids,
+    /// sorted and deduplicated at write. Empty for every wait kind written
+    /// since the blocker-set shape and for a legacy dependency wait stored
+    /// with no blocker; a pre-cut non-dependency record may still carry one,
+    /// which `blocks`, the chase and the drive ignore.
+    #[serde(default)]
+    pub on: Vec<TaskId>,
     /// The verify gate: the board's action is approve / send back rather
     /// than answer.
     pub verification: bool,
@@ -693,7 +698,7 @@ pub struct TaskTransition {
 
 /// A chase rung that fired. Each fires once per row (or seat) per
 /// threshold; the chase log is what makes that a fact rather than a hope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChaseRung {
     /// An in-progress finite row's worked time passed its estimate: the one
@@ -734,9 +739,12 @@ pub enum ChaseRung {
 pub struct TaskChase {
     pub task_id: Option<TaskId>,
     /// The rung's subject where a row id does not identify it: the
-    /// thread a seat-level rung names, or the estimate a nudge fired
+    /// thread a seat-level rung names, the estimate a nudge fired
     /// against - so an estimate restated to a different duration arms the
-    /// nudge again. `default` reads a row written before the field.
+    /// nudge again - or the blocker id a dependency `WaitStall` fired on,
+    /// so each blocker keeps its own cadence. A `WaitStall` logged before
+    /// the blocker key existed, or by the resource and orchestrator rungs,
+    /// carries `None`. `default` reads a row written before the field.
     #[serde(default)]
     pub subject: Option<String>,
     pub project_name: String,
@@ -982,7 +990,7 @@ mod tests {
                 kind: Some(WaitingKind::Dependency),
                 detail: None,
                 question: None,
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -1011,7 +1019,7 @@ mod tests {
             kind: Some(WaitingKind::Resource),
             detail: Some("a CI run".to_owned()),
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1135,7 +1143,7 @@ mod tests {
             kind: Some(WaitingKind::Dependency),
             detail: Some("the board read has to land first".to_owned()),
             question: None,
-            on: Some(TaskId::from("t-9")),
+            on: vec![TaskId::from("t-9")],
             verification: false,
             parked: false,
             replan: false,
@@ -1150,6 +1158,28 @@ mod tests {
         assert_eq!(back, waiting, "a dependency wait keeps its blocker");
     }
 
+    #[test]
+    fn a_dependency_wait_serializes_its_blocker_set_as_a_json_array() {
+        let wait = Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            question: None,
+            on: vec![TaskId::from("a"), TaskId::from("b")],
+            verification: false,
+            parked: false,
+            replan: false,
+            since: None,
+            acknowledged_at: None,
+            due: None,
+            snoozed: None,
+            expired_at: None,
+        };
+        let json = serde_json::to_value(&wait).expect("serialize");
+        assert_eq!(json["on"], serde_json::json!(["a", "b"]), "the blocker set is a JSON array");
+        let back: Waiting = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, wait, "the blocker set round-trips");
+    }
+
     /// A thread's block on its orchestrator is a wait of its own: it names no row,
     /// and it carries its ask as a sentence the orchestrator answers without
     /// parsing prose out of `detail`.
@@ -1159,7 +1189,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("Should the wire stay additive?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1183,7 +1213,7 @@ mod tests {
         let older: Waiting = serde_json::from_value(serde_json::json!({
             "kind": "resource",
             "detail": "a CI run",
-            "on": null,
+            "on": [],
             "verification": false,
         }))
         .expect("a wait written before the question field still reads");
@@ -1198,7 +1228,7 @@ mod tests {
             kind: None,
             detail: None,
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1220,7 +1250,7 @@ mod tests {
         let json = serde_json::json!({
             "kind": "resource",
             "detail": null,
-            "on": null,
+            "on": [],
             "verification": false,
             "parked": false,
             "since": null,

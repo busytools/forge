@@ -33,7 +33,7 @@
   }: {
     view: WindowView;
     onact?: ((command: Record<string, Record<string, unknown>>) => void) | null;
-    onopen?: ((id: string) => void) | null;
+    onopen?: ((id: string, trigger: HTMLElement | null) => void) | null;
     /** The page's own take, for the card's word boxes; `null` without one. */
     voice?: BoardVoice | null;
   } = $props();
@@ -439,8 +439,10 @@
               {#if card.seat !== null}
                 <a class="w-foot-link" href={discussHref(card.seat)}>discuss</a>
               {/if}
-              <button type="button" class="w-foot-link" onclick={() => onopen?.(card.id)}
-                >open the row</button
+              <button
+                type="button"
+                class="w-foot-link"
+                onclick={(event) => onopen?.(card.id, event.currentTarget)}>open the row</button
               >
               {#if card.acknowledged}
                 <span class="w-foot-link w-seen"><Icon name="check" /> seen</span>

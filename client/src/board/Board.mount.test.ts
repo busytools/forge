@@ -4,8 +4,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { boardWire, homeWire } from '../dev/fixture.data';
 import { violationsOf } from '../testing/axe';
-import type { AttentionWire, BoardWire } from '../wire/board';
-import type { BoardRow, HomeWire, Marks, Task, TaskLinkWire, TaskStatus } from '../wire/home';
+import {
+  applyDetail,
+  applyTasks,
+  carryDetail,
+  type AttentionWire,
+  type BoardWire,
+} from '../wire/board';
+import {
+  rowFrom,
+  type BoardRow,
+  type HomeWire,
+  type Marks,
+  type Task,
+  type TaskLinkWire,
+  type TaskStatus,
+} from '../wire/home';
 import Board from './Board.svelte';
 import Frames from './testing/Frames.svelte';
 import { clockOf } from './window';
@@ -79,6 +93,7 @@ function row(task: Task, over: Partial<BoardRow> = {}): BoardRow {
     marks: marks(),
     rollup: null,
     parent_subject: null,
+    blocks: [],
     history: [],
     history_total: 0,
     ...over,
@@ -113,6 +128,23 @@ function summon(
     },
   });
   flushSync();
+}
+
+function summonFrames(
+  wires: { home: HomeWire; board: BoardWire },
+  mode: 'window' | 'board' = 'board',
+): { set: (next: { home: HomeWire; board: BoardWire }) => void } {
+  const frame = mount(Frames, {
+    target: document.body,
+    props: {
+      initial: wires,
+      mode,
+      onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+    },
+  }) as unknown as { set: (next: { home: HomeWire; board: BoardWire }) => void };
+  flushSync();
+  app = frame;
+  return frame;
 }
 
 const byText = (text: string): HTMLElement | null => {
@@ -197,7 +229,7 @@ describe("the board's controls", () => {
       row(
         task(id, `subject ${id}`, 'waiting', {
           verify: verification ? 'user' : null,
-          waiting_on: { kind: 'user', detail: 'the words', on: null, verification },
+          waiting_on: { kind: 'user', detail: 'the words', on: [], verification },
         }),
       );
     summon(wireWith([waiting('v1', true), waiting('q1', false)]));
@@ -253,7 +285,7 @@ describe("the board's controls", () => {
               options: [],
               class: null,
             },
-            waiting_on: { kind: 'user', detail: null, on: null, verification: false },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: false },
           }),
         ),
       ]),
@@ -732,7 +764,7 @@ describe("the board's controls", () => {
         row(
           task('epic', 'the epic', 'waiting', {
             verify: 'user',
-            waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: true },
           }),
           { rollup: [2, 4] },
         ),
@@ -764,7 +796,7 @@ describe("the board's controls", () => {
           task('kid', 'a child', 'waiting', {
             parent: 'root',
             verify: 'user',
-            waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: true },
           }),
           { rollup: [0, 1] },
         ),
@@ -801,7 +833,7 @@ describe("the board's controls", () => {
             waiting_on: {
               kind: 'user',
               detail: null,
-              on: null,
+              on: [],
               verification: true,
             },
             links: [mock, note],
@@ -850,7 +882,7 @@ describe("the board's controls", () => {
                 target: 'https://example.invalid/pull/2425',
               },
             ],
-            waiting_on: { kind: 'user', detail: null, on: null, verification: false },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: false },
           }),
         ),
       ]),
@@ -870,7 +902,7 @@ describe("the board's controls", () => {
         row(
           task('t1', 'a row', 'waiting', {
             verify: 'user',
-            waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: true },
           }),
         ),
       ]),
@@ -905,6 +937,44 @@ describe("the board's controls", () => {
     }
     const unowned = [...cards].find((card) => card.querySelector('.b-un') !== null);
     expect(unowned, 'the unclaimed card names its owner-less state').not.toBeUndefined();
+  });
+
+  it('draws the blocks chip with its count and the title that explains it', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress'), { blocks: ['w1', 'w2'] }),
+        row(
+          task('w1', 'publish the board snapshot', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+        row(
+          task('w2', 'trim the wait schema', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="b1"]');
+    if (card === null) throw new Error('no blocker card');
+    const chip = [...card.querySelectorAll<HTMLElement>('.b-chip')].find(
+      (candidate) => candidate.textContent?.trim() === 'blocks 2',
+    );
+    expect(chip, 'the card drew no blocks chip').not.toBeUndefined();
+    expect(chip?.getAttribute('title'), 'the blocks count has no explanation for a reader').toBe(
+      '2 rows wait on this one',
+    );
+    expect(chip?.classList.contains('blue'), 'the blocks chip keeps its tone').toBe(true);
   });
 
   /**
@@ -1102,7 +1172,7 @@ describe("the row's own page", () => {
             waiting_on: {
               kind: 'user',
               detail: null,
-              on: null,
+              on: [],
               verification: true,
             },
             links: [mock, note],
@@ -1156,7 +1226,7 @@ describe("the row's own page", () => {
               kind: 'orchestrator',
               detail: null,
               question: 'ship the additive shape?',
-              on: null,
+              on: [],
               verification: false,
             },
           }),
@@ -1195,7 +1265,7 @@ describe("the row's own page", () => {
                 target: 'https://example.invalid/pull/2425',
               },
             ],
-            waiting_on: { kind: 'user', detail: null, on: null, verification: true },
+            waiting_on: { kind: 'user', detail: null, on: [], verification: true },
           }),
         ),
       ]),
@@ -1402,7 +1472,7 @@ describe("the row's own page", () => {
       wireWith([
         row(
           task('w1', 'needs you', 'waiting', {
-            waiting_on: { kind: 'user', detail: 'the words', on: null, verification: false },
+            waiting_on: { kind: 'user', detail: 'the words', on: [], verification: false },
           }),
         ),
       ]),
@@ -1468,7 +1538,7 @@ describe("the row's own page", () => {
     row(
       task('e1', 'the epic', 'waiting', {
         verify: 'user',
-        waiting_on: { kind: 'user', detail: 'the words', on: null, verification: true },
+        waiting_on: { kind: 'user', detail: 'the words', on: [], verification: true },
       }),
     ),
     row(task('c1', 'a child', open, { parent: 'e1' })),
@@ -1507,7 +1577,7 @@ describe("the row's own page", () => {
   it('faces axe with the row page open', async () => {
     const held = row(
       task('a1', 'axe it', 'waiting', {
-        waiting_on: { kind: 'user', detail: 'pick one', on: null, verification: false },
+        waiting_on: { kind: 'user', detail: 'pick one', on: [], verification: false },
       }),
     );
     summon(wireWith([withHistory(held)]));
@@ -1571,6 +1641,1277 @@ describe("the row's own page", () => {
       'the child is listed',
     ).toBe(true);
     expect(await violationsOf(document.body.innerHTML)).toEqual([]);
+  });
+
+  it('a multi-blocker row page lists each blocker as a door and jumps to it', async () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      value: (): void => {},
+      configurable: true,
+      writable: true,
+    });
+    try {
+      summon(
+        wireWith([
+          row(
+            task('b1', 'the board read', 'in_progress', {
+              owner: { org: 'TestOrg', project: 'proj', label: 'fleet' },
+            }),
+          ),
+          row(
+            task('b2', 'the store split', 'pending', {
+              owner: { org: 'TestOrg', project: 'proj', label: 'steward' },
+            }),
+          ),
+          row(
+            task('w1', 'wire the multi-blocker wait', 'waiting', {
+              waiting_on: {
+                kind: 'dependency',
+                detail: null,
+                on: ['b1', 'b2'],
+                verification: false,
+              },
+            }),
+          ),
+        ]),
+      );
+      const card = document.querySelector('.b-card[data-id="w1"]');
+      if (card === null) throw new Error('no waiter card');
+      press(card);
+      const drawer = document.querySelector('.dr');
+      expect(drawer, 'the press opens the row page').not.toBeNull();
+      expect(await violationsOf(document.body.innerHTML), 'the blocker doors draw clean').toEqual(
+        [],
+      );
+      const doors = [...document.querySelectorAll<HTMLElement>('.dr .dr-asks .dr-kid')];
+      expect(doors).toHaveLength(2);
+      expect(doors.map((door) => door.querySelector('.l')?.textContent)).toEqual([
+        'In progress \u{b7} the board read',
+        'Backlog \u{b7} the store split',
+      ]);
+      expect(doors.map((door) => door.querySelector('.who')?.textContent)).toEqual([
+        'fleet',
+        'steward',
+      ]);
+      expect(doors.map((door) => door.getAttribute('aria-label'))).toEqual([
+        'jump to In progress \u{b7} the board read (fleet)',
+        'jump to Backlog \u{b7} the store split (steward)',
+      ]);
+      expect(doors[0]?.tagName, 'an opening blocker is a button').toBe('BUTTON');
+
+      doors[0]?.click();
+      flushSync();
+      await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+      expect(document.activeElement, 'the door lands on the blocker card').toBe(
+        document.querySelector('.b-card[data-id="b1"]'),
+      );
+    } finally {
+      if (original !== undefined) {
+        Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      }
+    }
+  });
+
+  it('a row page draws its blocks section only when it blocks something', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress'), { blocks: ['w1'] }),
+        row(
+          task('w1', 'publish the board snapshot', 'waiting', {
+            owner: { org: 'TestOrg', project: 'proj', label: 'steward' },
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+        row(task('x1', 'nothing waits on this', 'in_progress')),
+      ]),
+    );
+    const open = (id: string): void => {
+      const card = document.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
+      if (card === null) throw new Error(`no card ${id}`);
+      press(card);
+      flushSync();
+    };
+
+    open('b1');
+    const headings = [...document.querySelectorAll('.dr h3')].map((head) =>
+      head.textContent?.trim(),
+    );
+    expect(headings).toContain('Blocks');
+    const doors = [...document.querySelectorAll<HTMLElement>('.dr .dr-kids .dr-kid')];
+    expect(doors.map((door) => door.querySelector('.l')?.textContent)).toEqual([
+      'Waiting \u{b7} publish the board snapshot',
+    ]);
+    expect(doors.map((door) => door.querySelector('.who')?.textContent)).toEqual(['steward']);
+    expect(doors[0]?.getAttribute('aria-label')).toBe(
+      'jump to Waiting \u{b7} publish the board snapshot (steward)',
+    );
+
+    document.querySelector<HTMLElement>('.dr-x')?.click();
+    flushSync();
+    open('x1');
+    const xHeadings = [...document.querySelectorAll('.dr h3')].map((head) =>
+      head.textContent?.trim(),
+    );
+    expect(xHeadings, 'a row that blocks nothing draws no Blocks heading').not.toContain('Blocks');
+    expect(document.querySelector('.dr .dr-kids'), 'and no blocks list').toBeNull();
+  });
+
+  it('a row page draws both waits and blocks', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress')),
+        row(
+          task('w1', 'wire the multi-blocker wait', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+          { blocks: ['w2', 'w3'] },
+        ),
+        row(
+          task('w2', 'publish the board snapshot', 'waiting', {
+            owner: { org: 'TestOrg', project: 'proj', label: 'steward' },
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['w1'],
+              verification: false,
+            },
+          }),
+        ),
+        row(
+          task('w3', 'trim the wait schema', 'waiting', {
+            owner: { org: 'TestOrg', project: 'proj', label: 'docs-cut' },
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['w1'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    expect(drawer, 'the press opens the row page').not.toBeNull();
+    const headings = [...document.querySelectorAll('.dr h3')].map((head) =>
+      head.textContent?.trim(),
+    );
+    expect(headings).toEqual(['What it waits on', 'Blocks', 'History']);
+    expect(
+      [...document.querySelectorAll('.dr .dr-asks .dr-kid .l')].map((l) => l.textContent),
+    ).toEqual(['In progress \u{b7} the board read']);
+    expect(
+      [...document.querySelectorAll('.dr .dr-kids .dr-kid .l')].map((l) => l.textContent),
+    ).toEqual(['Waiting \u{b7} publish the board snapshot', 'Waiting \u{b7} trim the wait schema']);
+    expect(
+      [...document.querySelectorAll('.dr .dr-kids .dr-kid .who')].map((who) => who.textContent),
+    ).toEqual(['steward', 'docs-cut']);
+  });
+
+  it('a multi-blocker wait states that every blocker must end', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress')),
+        row(task('b2', 'the store split', 'pending')),
+        row(task('b3', 'the policy note', 'in_progress')),
+        row(
+          task('w1', 'wire the multi-blocker wait', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1', 'b2', 'b3'],
+              verification: false,
+            },
+          }),
+        ),
+        row(
+          task('single', 'waits on one', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const open = (id: string): void => {
+      const card = document.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
+      if (card === null) throw new Error(`no card ${id}`);
+      press(card);
+      flushSync();
+    };
+
+    open('w1');
+    const box = document.querySelector('.dr .dr-ask');
+    expect(box?.querySelector('.q')?.textContent?.trim()).toBe('Waiting on 3 tasks.');
+    expect(
+      [...(box?.querySelectorAll('.from') ?? [])].map((line) => line.textContent?.trim()),
+      'the wait states that every blocker must end',
+    ).toEqual(['all three must end before this row is released']);
+    expect(box?.querySelectorAll('.dr-asks .dr-kid')).toHaveLength(3);
+    expect(
+      box?.querySelector('.dr-asks .dr-kid')?.getAttribute('aria-label'),
+      'a door with no owner keeps the name without a parenthetical',
+    ).toBe('jump to In progress \u{b7} the board read');
+
+    document.querySelector<HTMLElement>('.dr-x')?.click();
+    flushSync();
+    open('single');
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe('Waiting on b1.');
+    expect(
+      [...document.querySelectorAll('.dr .dr-ask .from')].map((line) => line.textContent?.trim()),
+      'a single blocker draws no note',
+    ).toEqual([]);
+  });
+
+  /**
+   * **A door jumps from whichever face opened the drawer.** The board opens
+   * on the window, which draws no lane cards, so `jumpTo` must switch to the
+   * full board before it looks for the target.
+   */
+  it('jumps from a window-opened row page to the full board and its card', async () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      value: (): void => {},
+      configurable: true,
+      writable: true,
+    });
+    try {
+      app = mount(Board, {
+        target: document.body,
+        props: {
+          wire: homeWire,
+          board: {
+            wire: wireWith([
+              row(task('b1', 'the board read', 'in_progress')),
+              row(
+                task('w1', 'wire the multi-blocker wait', 'waiting', {
+                  waiting_on: {
+                    kind: 'dependency',
+                    detail: null,
+                    on: ['b1'],
+                    verification: false,
+                  },
+                }),
+              ),
+            ]).board,
+            refused: null,
+          },
+          org: 'TestOrg',
+          project: 'proj',
+          onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+        },
+      });
+      flushSync();
+      // The default face is the window: no lane card is on the page yet.
+      expect(document.querySelector('.b-card'), 'the default face drew lanes').toBeNull();
+      const blocked = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+        (button) => button.getAttribute('title') === 'wire the multi-blocker wait',
+      );
+      if (blocked === undefined) throw new Error('the blocked line is not drawn in the window');
+      blocked.focus();
+      blocked.click();
+      flushSync();
+      const door = document.querySelector<HTMLElement>('.dr .dr-asks .dr-kid');
+      if (door === null) throw new Error('the row page drew no blocker door');
+      door.click();
+      flushSync();
+      await vi.waitFor(() => {
+        const target = document.querySelector<HTMLElement>('.b-card[data-id="b1"]');
+        expect(target, 'the board face did not draw the target card').not.toBeNull();
+        expect(document.activeElement, 'the door did not land on the target card').toBe(target);
+      });
+      const target = document.querySelector<HTMLElement>('.b-card[data-id="b1"]');
+      expect(target?.classList.contains('b-flash'), 'the target did not flash').toBe(true);
+      expect(
+        document.querySelector('.w-tab[aria-selected="true"]')?.textContent?.trim(),
+        'the board did not switch to its full face',
+      ).toBe('full board');
+      await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+    } finally {
+      if (original !== undefined) {
+        Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      }
+    }
+  });
+
+  /**
+   * **A jump that cannot land hands the keyboard back.** A child row that
+   * ended is still listed under Its tasks as a door, but the lanes draw no
+   * card for it: after the face switches, focus must not drop to the body.
+   */
+  it('keeps focus out of the body when a window-opened door has no target card', async () => {
+    app = mount(Board, {
+      target: document.body,
+      props: {
+        wire: homeWire,
+        board: {
+          wire: wireWith([
+            row(task('b1', 'the board read', 'in_progress')),
+            row(
+              task('p1', 'a parent row', 'waiting', {
+                waiting_on: {
+                  kind: 'dependency',
+                  detail: null,
+                  on: ['b1'],
+                  verification: false,
+                },
+              }),
+            ),
+            row(task('c1', 'a child that ended', 'completed', { parent: 'p1' })),
+          ]).board,
+          refused: null,
+        },
+        org: 'TestOrg',
+        project: 'proj',
+        onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+      },
+    });
+    flushSync();
+    const blocked = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+      (button) => button.getAttribute('title') === 'a parent row',
+    );
+    if (blocked === undefined) throw new Error('the parent line is not drawn in the window');
+    blocked.focus();
+    blocked.click();
+    flushSync();
+    const childDoor = [...document.querySelectorAll<HTMLElement>('.dr .dr-kids .dr-kid')].find(
+      (door) => door.textContent?.includes('a child that ended'),
+    );
+    if (childDoor === undefined) throw new Error('the child door is not drawn');
+    childDoor.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.dr'), 'the press did not close the row page').toBeNull();
+      expect(
+        document.activeElement,
+        'a failed jump dropped the keyboard on the page body',
+      ).not.toBe(document.body);
+    });
+    expect(
+      document.querySelector('.w-tab[aria-selected="true"]')?.textContent?.trim(),
+      'the board did not switch to its full face',
+    ).toBe('full board');
+  });
+
+  /**
+   * **A pointer click that did not focus its button leaves the body active.**
+   * WebKit does not focus a button on a mouse click, so the captured opener
+   * is the body: a missed jump must treat that as no opener and fall through
+   * to the selected face tab rather than calling `body.focus()`.
+   */
+  it('lands a missed jump on the selected face tab when the click left the opener on the body', async () => {
+    app = mount(Board, {
+      target: document.body,
+      props: {
+        wire: homeWire,
+        board: {
+          wire: wireWith([
+            row(task('b1', 'the board read', 'in_progress')),
+            row(
+              task('p1', 'a parent row', 'waiting', {
+                waiting_on: {
+                  kind: 'dependency',
+                  detail: null,
+                  on: ['b1'],
+                  verification: false,
+                },
+              }),
+            ),
+            row(task('c1', 'a child that ended', 'completed', { parent: 'p1' })),
+          ]).board,
+          refused: null,
+        },
+        org: 'TestOrg',
+        project: 'proj',
+        onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+      },
+    });
+    flushSync();
+    const blocked = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+      (button) => button.getAttribute('title') === 'a parent row',
+    );
+    if (blocked === undefined) throw new Error('the parent line is not drawn in the window');
+    expect(document.activeElement, 'the fixture focused something before the click').toBe(
+      document.body,
+    );
+    blocked.click();
+    flushSync();
+    const childDoor = [...document.querySelectorAll<HTMLElement>('.dr .dr-kids .dr-kid')].find(
+      (door) => door.textContent?.includes('a child that ended'),
+    );
+    if (childDoor === undefined) throw new Error('the child door is not drawn');
+    childDoor.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.dr'), 'the press did not close the row page').toBeNull();
+      const tab = document.querySelector<HTMLElement>('.w-tab[aria-selected="true"]');
+      expect(tab?.textContent?.trim(), 'the board did not switch to its full face').toBe(
+        'full board',
+      );
+      expect(document.activeElement, 'a missed jump left focus on the page body').toBe(tab);
+    });
+  });
+
+  /**
+   * **A missed epic-pill jump keeps focus on the pill.** The card's epic pill
+   * calls the same jump with the pill as its fallback: a parent that ended
+   * (or a fold holdback) draws no target card, and the keyboard must stay on
+   * the control that was pressed rather than move to the face tab.
+   */
+  it('keeps focus on a card epic pill when its jump has no target card', async () => {
+    summon(
+      wireWith([
+        row(task('e1', 'the finished epic', 'completed')),
+        row(task('c1', 'a child row', 'pending', { parent: 'e1' })),
+      ]),
+    );
+    const pill = [...document.querySelectorAll<HTMLElement>('.b-epic-pill')].find(
+      (button) => button.getAttribute('aria-label') === 'jump to the finished epic',
+    );
+    if (pill === undefined) throw new Error('the card drew no epic pill');
+    expect(document.activeElement, 'the fixture focused something before the click').toBe(
+      document.body,
+    );
+    pill.click();
+    flushSync();
+    await vi.waitFor(() => expect(document.activeElement).toBe(pill));
+    expect(
+      document.querySelector('.w-tab[aria-selected="true"]')?.textContent?.trim(),
+      'the board did not stay on its full face',
+    ).toBe('full board');
+  });
+
+  /**
+   * **Closing a drawer opened by a pointer click returns to the card**, not
+   * to the body the click left active.
+   */
+  it('returns focus to the card when a body-opener drawer closes', async () => {
+    app = mount(Board, {
+      target: document.body,
+      props: {
+        wire: homeWire,
+        board: {
+          wire: wireWith([
+            row(task('b1', 'the board read', 'in_progress')),
+            row(
+              task('w1', 'a waiting row', 'waiting', {
+                waiting_on: {
+                  kind: 'dependency',
+                  detail: null,
+                  on: ['b1'],
+                  verification: false,
+                },
+              }),
+            ),
+          ]).board,
+          refused: null,
+        },
+        org: 'TestOrg',
+        project: 'proj',
+        onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+      },
+    });
+    flushSync();
+    const line = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+      (button) => button.getAttribute('title') === 'a waiting row',
+    );
+    if (line === undefined) throw new Error('the row line is not drawn in the window');
+    expect(document.activeElement, 'the fixture focused something before the click').toBe(
+      document.body,
+    );
+    line.click();
+    flushSync();
+    expect(document.querySelector('.dr'), 'the click opens the row page').not.toBeNull();
+    // The board face draws the card the close falls back to.
+    byText('full board')?.click();
+    flushSync();
+    const card = document.querySelector<HTMLElement>('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('the board face did not draw the card');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+    expect(document.activeElement, 'the closed drawer dropped focus on the page body').toBe(card);
+  });
+
+  /**
+   * **A pointer click that did not focus its button still returns the
+   * keyboard to the row's line when the drawer closes on the window face.**
+   * Escape and the close X both hand focus back to the control that opened
+   * the drawer, never to the body WebKit leaves active.
+   */
+  it('returns focus to the row line when a window-face pointer-opened drawer closes', async () => {
+    app = mount(Board, {
+      target: document.body,
+      props: {
+        wire: homeWire,
+        board: {
+          wire: wireWith([
+            row(task('b1', 'the board read', 'in_progress')),
+            row(
+              task('w1', 'a waiting row', 'waiting', {
+                waiting_on: {
+                  kind: 'dependency',
+                  detail: null,
+                  on: ['b1'],
+                  verification: false,
+                },
+              }),
+            ),
+          ]).board,
+          refused: null,
+        },
+        org: 'TestOrg',
+        project: 'proj',
+        onact: (command: Record<string, Record<string, unknown>>) => acts.push(command),
+      },
+    });
+    flushSync();
+    const line = [...document.querySelectorAll<HTMLElement>('.w-link.t')].find(
+      (button) => button.getAttribute('title') === 'a waiting row',
+    );
+    if (line === undefined) throw new Error('the row line is not drawn in the window');
+    expect(document.activeElement, 'the fixture focused something before the click').toBe(
+      document.body,
+    );
+    line.click();
+    flushSync();
+    expect(document.querySelector('.dr'), 'the click opens the row page').not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+    expect(document.activeElement, 'Escape dropped focus on the page body').toBe(line);
+
+    // A fresh pointer click from an unfocused page: the trigger is the line
+    // itself, not the body activeElement a WebKit click leaves behind.
+    line.blur();
+    flushSync();
+    expect(document.activeElement, 'the line stayed focused before the second click').toBe(
+      document.body,
+    );
+    line.click();
+    flushSync();
+    expect(document.querySelector('.dr'), 'the click reopens the row page').not.toBeNull();
+    const close = document.querySelector<HTMLElement>('.dr .dr-x');
+    if (close === null) throw new Error('the row page drew no close button');
+    close.click();
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('.dr')).toBeNull());
+    expect(document.activeElement, 'the close button dropped focus on the page body').toBe(line);
+  });
+
+  /**
+   * **The drawer reads one row.** A whole read carries the drawer's copy
+   * into `detail` and a later `tasks_changed` shrinks the wait in the lanes
+   * only: the sentence, the note and the doors must move together.
+   */
+  it('updates the wait sentence, note, doors and blocks together when the blocker set shrinks', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const dependency = (...on: string[]) => ({
+      kind: 'dependency' as const,
+      detail: null,
+      on,
+      verification: false,
+    });
+    const step = {
+      from: 'pending' as const,
+      to: 'waiting' as const,
+      at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+      by: 'user' as const,
+    };
+    const blockers = [
+      row(task('b1', 'the board read', 'in_progress')),
+      row(task('b2', 'the store split', 'pending')),
+      row(task('b3', 'the policy note', 'in_progress')),
+    ];
+    const waiters = [
+      row(task('w2', 'publish the board snapshot', 'waiting', { waiting_on: dependency('w1') })),
+      row(task('w3', 'trim the wait schema', 'waiting', { waiting_on: dependency('w1') })),
+    ];
+    const seed = (on: string[], blocks: string[]): BoardRow =>
+      row(task('w1', 'wire the multi-blocker wait', 'waiting', { waiting_on: dependency(...on) }), {
+        blocks,
+      });
+    const initial = wireWith([...blockers, ...waiters, seed(['b1', 'b2', 'b3'], ['w2', 'w3'])]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe(
+      'Waiting on 3 tasks.',
+    );
+    expect(
+      [...document.querySelectorAll('.dr .dr-ask .from')].map((line) => line.textContent?.trim()),
+    ).toContain('all three must end before this row is released');
+    expect(document.querySelectorAll('.dr .dr-asks .dr-kid')).toHaveLength(3);
+    expect(document.querySelectorAll('.dr .dr-kids .dr-kid')).toHaveLength(2);
+
+    // The drawer's detail answer lands: the whole row, with a move.
+    const whole = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        waiting_on: dependency('b1', 'b2', 'b3'),
+      }),
+      { blocks: ['w2', 'w3'], history: [step], history_total: 1 },
+    );
+    const asked = applyDetail(initial.board, project, whole);
+    if (asked === null) throw new Error('the detail answer did not apply');
+    frame.set({ home: initial.home, board: asked });
+    flushSync();
+    expect(document.querySelector('.dr-hist')?.textContent).toContain('moved to waiting by you');
+
+    // A whole read lands stripped rows; the drawer's whole copy is carried
+    // into `detail`, stale from here on.
+    const stripped = wireWith([...blockers, ...waiters, seed(['b1', 'b2', 'b3'], ['w2', 'w3'])]);
+    const carried = carryDetail(asked, stripped.board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe(
+      'Waiting on 3 tasks.',
+    );
+
+    // The frame shrinks the wait in the lanes only.
+    const shrunk = applyTasks(
+      carried,
+      project,
+      [
+        ...blockers.map((entry) => entry.task),
+        ...waiters.map((entry) => entry.task),
+        task('w1', 'wire the multi-blocker wait', 'waiting', {
+          waiting_on: dependency('b2', 'b3'),
+        }),
+      ],
+      Date.now(),
+    );
+    if (shrunk === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: shrunk });
+    flushSync();
+    expect(
+      document.querySelector('.dr .dr-ask .q')?.textContent?.trim(),
+      'the sentence follows the fresh wait',
+    ).toBe('Waiting on 2 tasks.');
+    const notes = [...document.querySelectorAll('.dr .dr-ask .from')].map((line) =>
+      line.textContent?.trim(),
+    );
+    expect(notes, 'the note follows the fresh wait').toContain(
+      'both must end before this row is released',
+    );
+    expect(notes).not.toContain('all three must end before this row is released');
+    expect(
+      [...document.querySelectorAll('.dr .dr-asks .dr-kid .l')].map((label) => label.textContent),
+      'the doors are the fresh blockers',
+    ).toEqual(['Backlog \u{b7} the store split', 'In progress \u{b7} the policy note']);
+    expect(
+      document.querySelector('.dr-hist')?.textContent,
+      'the whole copy kept its history',
+    ).toContain('moved to waiting by you');
+
+    // The board patch refreshes the derived blocks list in the lanes.
+    const patched = {
+      ...shrunk,
+      projects: shrunk.projects.map((entry) =>
+        entry.project.org === project.org && entry.project.name === project.name
+          ? {
+              ...entry,
+              rows: entry.rows.map((candidate) =>
+                candidate.task.id === 'w1' ? { ...candidate, blocks: ['w2'] } : candidate,
+              ),
+            }
+          : entry,
+      ),
+    };
+    frame.set({ home: initial.home, board: patched });
+    flushSync();
+    expect(
+      [...document.querySelectorAll('.dr .dr-kids .dr-kid .l')].map((label) => label.textContent),
+      'the Blocks section follows the fresh blocks list',
+    ).toEqual(['Waiting \u{b7} publish the board snapshot']);
+  });
+
+  /**
+   * **The drawer's task facts follow the lane row.** Once a whole read moves
+   * the page's whole copy into `detail`, a later `tasks_changed` frame moves
+   * the row's status, subject and owner in the lanes only: the header badge,
+   * the state and owner fields and the title must follow that fresh row,
+   * with the brief and history kept from the whole copy.
+   */
+  it('follows a frame that changes status, owner and subject after the whole copy moved into detail', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const dependency = () => ({
+      kind: 'dependency' as const,
+      detail: null,
+      on: ['b1'],
+      verification: false,
+    });
+    const fleet = { org: 'TestOrg', project: 'proj', label: 'fleet' };
+    const blocker = row(task('b1', 'the board read', 'in_progress'));
+    const seed = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', { waiting_on: dependency() }),
+    );
+    const initial = wireWith([blocker, seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe('Waiting on b1.');
+
+    // The detail answer lands whole: its brief and move are the page's copy.
+    const whole = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        detail: 'the brief',
+        waiting_on: dependency(),
+      }),
+      {
+        history: [
+          {
+            from: 'pending',
+            to: 'waiting',
+            at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 1,
+      },
+    );
+    const asked = applyDetail(initial.board, project, whole);
+    if (asked === null) throw new Error('the detail answer did not apply');
+    frame.set({ home: initial.home, board: asked });
+    flushSync();
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe('the brief');
+    expect(document.querySelector('.dr-hist')?.textContent).toContain('moved to waiting by you');
+
+    // A whole read lands window rows; the drawer's whole copy survives in
+    // `detail`.
+    const reread = wireWith([blocker, seed]);
+    const carried = carryDetail(asked, reread.board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+
+    // The frame moves the row to in progress, renames and assigns it: the
+    // lanes and the open drawer must both read the fresh task.
+    const moved = applyTasks(
+      carried,
+      project,
+      [
+        blocker.task,
+        task('w1', 'wire the blocker set', 'in_progress', { owner: fleet, detail: 'the brief' }),
+      ],
+      Date.now(),
+    );
+    if (moved === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: moved });
+    flushSync();
+    expect(document.querySelector('.dr-state')?.textContent?.trim(), 'the header badge').toBe(
+      'in progress',
+    );
+    const field = (label: string): string | undefined =>
+      [...document.querySelectorAll('.dr-fields dt')]
+        .find((dt) => dt.textContent?.trim() === label)
+        ?.nextElementSibling?.textContent?.trim();
+    expect(field('state'), 'the state field').toBe('in progress');
+    expect(field('owner'), 'the owner field').toBe('fleet');
+    expect(document.querySelector('.dr-title .t')?.textContent).toBe('wire the blocker set');
+    expect(document.querySelector('.dr .dr-ask'), 'the wait section did not drop').toBeNull();
+    expect(document.querySelector('.dr-detail')?.textContent, 'the brief was lost').toBe(
+      'the brief',
+    );
+    expect(document.querySelector('.dr-hist')?.textContent, 'the history was lost').toContain(
+      'moved to waiting by you',
+    );
+  });
+
+  const briefTask = (detail: string | null) =>
+    task('w1', 'a running row', 'in_progress', { detail });
+  const briefStep = {
+    from: 'pending' as const,
+    to: 'in_progress' as const,
+    at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+    by: 'user' as const,
+  };
+  const wholeBlock = (detail: string) =>
+    row(briefTask(detail), { history: [briefStep], history_total: 1 });
+
+  /**
+   * **A task frame's brief reaches the open drawer.** The detail answer lands
+   * "old"; a `tasks_changed` frame edits it to "new", then clears it to
+   * null. The drawer follows both and keeps its history, and a whole read
+   * never resurrects the old words.
+   */
+  it('follows a task frame that edits and then clears the open drawer brief', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const seed = row(briefTask(null));
+    const initial = wireWith([seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const asked = applyDetail(initial.board, project, wholeBlock('the old brief'));
+    if (asked === null) throw new Error('the detail answer did not apply');
+    frame.set({ home: initial.home, board: asked });
+    flushSync();
+    expect(document.querySelector('.dr-detail')?.textContent).toBe('the old brief');
+
+    const edited = applyTasks(asked, project, [briefTask('the new brief')], Date.now());
+    if (edited === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: edited });
+    flushSync();
+    expect(document.querySelector('.dr-detail')?.textContent, 'the drawer kept the old brief').toBe(
+      'the new brief',
+    );
+
+    // A whole read strips the lane row and carries the whole copy into detail.
+    const reread = carryDetail(edited, wireWith([seed]).board);
+    frame.set({ home: initial.home, board: reread });
+    flushSync();
+    expect(
+      document.querySelector('.dr-detail')?.textContent,
+      'the new brief did not survive a whole read',
+    ).toBe('the new brief');
+
+    const cleared = applyTasks(reread, project, [briefTask(null)], Date.now());
+    if (cleared === null) throw new Error('the clearing frame did not apply');
+    frame.set({ home: initial.home, board: cleared });
+    flushSync();
+    expect(document.querySelector('.dr-detail'), 'a cleared brief stayed drawn').toBeNull();
+    expect(document.querySelector('.dr-hist')?.textContent, 'the history was lost').toContain(
+      'moved to in progress by you',
+    );
+
+    // The cleared words stay cleared across another whole read.
+    const again = carryDetail(cleared, wireWith([seed]).board);
+    frame.set({ home: initial.home, board: again });
+    flushSync();
+    expect(document.querySelector('.dr-detail'), 'the old brief came back on a read').toBeNull();
+  });
+
+  /**
+   * **The intervening-patch variant.** When a whole read has already moved
+   * the whole copy into `detail`, the lane row is window-shaped: a brief
+   * edit must still reach the drawer, and a clear must refresh the `detail`
+   * copy so a following whole read does not bring the old words back.
+   */
+  it('clears the drawer brief when the frame clears it after the whole copy moved into detail', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const seed = row(briefTask(null));
+    const initial = wireWith([seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const asked = applyDetail(initial.board, project, wholeBlock('the old brief'));
+    if (asked === null) throw new Error('the detail answer did not apply');
+    const carried = carryDetail(asked, wireWith([seed]).board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+    expect(document.querySelector('.dr-detail')?.textContent).toBe('the old brief');
+
+    const edited = applyTasks(carried, project, [briefTask('the new brief')], Date.now());
+    if (edited === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: edited });
+    flushSync();
+    expect(
+      document.querySelector('.dr-detail')?.textContent,
+      'the drawer did not take the frame new brief from the detail copy',
+    ).toBe('the new brief');
+    expect(document.querySelector('.dr-hist')?.textContent, 'the history was lost').toContain(
+      'moved to in progress by you',
+    );
+
+    const cleared = applyTasks(edited, project, [briefTask(null)], Date.now());
+    if (cleared === null) throw new Error('the clearing frame did not apply');
+    frame.set({ home: initial.home, board: cleared });
+    flushSync();
+    expect(document.querySelector('.dr-detail'), 'the cleared brief stayed drawn').toBeNull();
+
+    const again = carryDetail(cleared, wireWith([seed]).board);
+    frame.set({ home: initial.home, board: again });
+    flushSync();
+    expect(document.querySelector('.dr-detail'), 'the old brief came back on a read').toBeNull();
+    expect(
+      again.projects[0]?.detail?.[0]?.task.detail,
+      'the detail copy kept the old words',
+    ).toBeNull();
+  });
+
+  /**
+   * **A row the frame omits has left the live set.** A whole copy carried
+   * into `detail` from the lanes is stale once the row ends: the frame
+   * drops it, the drawer closes, the page re-asks once, and the closed
+   * answer draws the terminal status.
+   */
+  it('re-asks and draws the closed row when a frame omits a live row after carryDetail', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const wait = { kind: 'dependency' as const, detail: null, on: ['b1'], verification: false };
+    const blocker = row(task('b1', 'the board read', 'in_progress'));
+    const seed = row(task('w1', 'the waiting row', 'waiting', { waiting_on: wait }));
+    const initial = wireWith([blocker, seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    const asked = applyDetail(
+      initial.board,
+      project,
+      row(task('w1', 'the waiting row', 'waiting', { waiting_on: wait }), {
+        history: [
+          {
+            from: 'pending',
+            to: 'waiting',
+            at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 1,
+      }),
+    );
+    if (asked === null) throw new Error('the detail answer did not apply');
+    const carried = carryDetail(asked, wireWith([blocker, seed]).board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+    expect(document.querySelector('.dr-state')?.textContent?.trim()).toBe('waiting');
+    const detailAsks = () => acts.filter((command) => command['task_detail'] !== undefined).length;
+    const asksBefore = detailAsks();
+
+    // The frame omits w1: a terminal move.
+    const moved = applyTasks(carried, project, [blocker.task], Date.now());
+    if (moved === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: moved });
+    flushSync();
+    expect(document.querySelector('.dr'), 'the stale drawer stayed open').toBeNull();
+    expect(detailAsks(), 'the absent row did not re-ask for its closed copy').toBe(asksBefore + 1);
+
+    // The closed detail answer lands in `detail` and draws the terminal status.
+    const closed = applyDetail(
+      moved,
+      project,
+      row(task('w1', 'the waiting row', 'completed'), {
+        history: [
+          {
+            from: 'waiting',
+            to: 'completed',
+            at: { secs_since_epoch: 200, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 2,
+      }),
+    );
+    if (closed === null) throw new Error('the closed answer did not apply');
+    frame.set({ home: initial.home, board: closed });
+    flushSync();
+    expect(
+      document.querySelector('.dr'),
+      'the closed answer did not reopen the drawer',
+    ).not.toBeNull();
+    expect(document.querySelector('.dr-state')?.textContent?.trim()).toBe('done');
+    const state = [...document.querySelectorAll('.dr-fields dt')]
+      .find((dt) => dt.textContent?.trim() === 'state')
+      ?.nextElementSibling?.textContent?.trim();
+    expect(state).toBe('completed');
+  });
+
+  /**
+   * **A row the capped read dropped from the lanes is still held in
+   * `detail`**: its drawer draws the same sentence, doors, note and Blocks
+   * list from that one copy.
+   */
+  it('draws a detail-only row drawer consistently after a capped read drops it from the lanes', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const dependency = (...on: string[]) => ({
+      kind: 'dependency' as const,
+      detail: null,
+      on,
+      verification: false,
+    });
+    const blockers = [
+      row(task('b1', 'the board read', 'in_progress')),
+      row(task('b2', 'the store split', 'pending')),
+      row(task('b3', 'the policy note', 'in_progress')),
+    ];
+    const waiter = row(
+      task('w2', 'publish the board snapshot', 'waiting', { waiting_on: dependency('w1') }),
+    );
+    const seed = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        waiting_on: dependency('b1', 'b2', 'b3'),
+      }),
+      { blocks: ['w2'] },
+    );
+    const initial = wireWith([...blockers, waiter, seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    // The detail answer lands whole, then a capped read drops the live row
+    // from the lanes and the page carries the whole copy into `detail`.
+    const whole = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        waiting_on: dependency('b1', 'b2', 'b3'),
+      }),
+      {
+        blocks: ['w2'],
+        history: [
+          {
+            from: 'pending',
+            to: 'waiting',
+            at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 1,
+      },
+    );
+    const asked = applyDetail(initial.board, project, whole);
+    if (asked === null) throw new Error('the detail answer did not apply');
+    frame.set({ home: initial.home, board: asked });
+    flushSync();
+    const capped = wireWith([...blockers, waiter]);
+    const carried = carryDetail(asked, capped.board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+    expect(
+      document.querySelector('.b-card[data-id="w1"]'),
+      'the capped lanes dropped the row',
+    ).toBeNull();
+    const drawer = document.querySelector('.dr');
+    expect(drawer, 'the open drawer went away with the capped read').not.toBeNull();
+    expect(drawer?.querySelector('.dr-ask .q')?.textContent?.trim()).toBe('Waiting on 3 tasks.');
+    expect(
+      [...(drawer?.querySelectorAll('.dr-ask .from') ?? [])].map((line) =>
+        line.textContent?.trim(),
+      ),
+      'the detail copy draws its note',
+    ).toContain('all three must end before this row is released');
+    expect(
+      [...(drawer?.querySelectorAll('.dr-asks .dr-kid .l') ?? [])].map(
+        (label) => label.textContent,
+      ),
+      'the detail copy resolved its blockers against the lanes',
+    ).toEqual([
+      'In progress \u{b7} the board read',
+      'Backlog \u{b7} the store split',
+      'In progress \u{b7} the policy note',
+    ]);
+    expect(
+      [...(drawer?.querySelectorAll('h3') ?? [])].map((head) => head.textContent?.trim()),
+    ).toContain('Blocks');
+    expect(
+      [...(drawer?.querySelectorAll('.dr-kids .dr-kid .l') ?? [])].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(['Waiting \u{b7} publish the board snapshot']);
+  });
+
+  /**
+   * **A frame's task carries `detail` with no moves**: the history-less row
+   * it leaves in the lanes must not shadow the whole copy the drawer holds.
+   */
+  it('keeps the whole history over a frame row carrying detail with no moves', () => {
+    const brief = {
+      kind: 'dependency' as const,
+      detail: null,
+      on: ['b1'],
+      verification: false,
+    };
+    const hybrid = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        detail: 'the brief',
+        waiting_on: brief,
+      }),
+    );
+    const whole = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        detail: 'the brief',
+        waiting_on: brief,
+      }),
+      {
+        history: [
+          {
+            from: 'pending',
+            to: 'waiting',
+            at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 1,
+      },
+    );
+    const wires = wireWith([row(task('b1', 'the board read', 'in_progress')), hybrid]);
+    const first = wires.board.projects[0];
+    if (first === undefined) throw new Error('the fixture holds no project');
+    summon({
+      home: wires.home,
+      board: { ...wires.board, projects: [{ ...first, detail: [whole] }] },
+    });
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    expect(
+      document.querySelector('.dr-hist')?.textContent,
+      'the history-less hybrid shadowed the whole copy',
+    ).toContain('moved to waiting by you');
+    expect(document.querySelector('.dr')?.textContent).not.toContain('no moves recorded');
+  });
+
+  /**
+   * **Repeated ids narrow out at the boundary.** A malformed or future
+   * payload with the same id twice would otherwise reach the drawer's keyed
+   * lists and throw on the duplicate key.
+   */
+  it('dedupes repeated blocker and block ids before the drawer draws them', () => {
+    const raw = {
+      task: {
+        id: 'w1',
+        project_name: 'proj',
+        subject: 'a duplicated wait',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        waiting_on: {
+          kind: 'dependency',
+          detail: null,
+          on: ['b1', 'b1', 'b2'],
+          verification: false,
+        },
+      },
+      worked_secs: 0,
+      updated_secs_ago: 0,
+      owner_live: true,
+      marks: marks(),
+      rollup: null,
+      parent_subject: null,
+      blocks: ['w2', 'w2'],
+      history: [],
+      history_total: 0,
+    };
+    const deduped = rowFrom(raw);
+    expect(deduped.task.waiting_on?.on).toEqual(['b1', 'b2']);
+    expect(deduped.blocks).toEqual(['w2']);
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress')),
+        row(
+          task('b2', 'the store split', 'pending', {
+            owner: { org: 'TestOrg', project: 'proj', label: 'fleet' },
+          }),
+        ),
+        row(
+          task('w2', 'publish the board snapshot', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['w1'],
+              verification: false,
+            },
+          }),
+        ),
+        deduped,
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    expect(drawer, 'the drawer threw on the duplicate ids').not.toBeNull();
+    expect(drawer?.querySelectorAll('.dr-asks .dr-kid')).toHaveLength(2);
+    expect(
+      [...(drawer?.querySelectorAll('.dr-asks .dr-kid .l') ?? [])].map((l) => l.textContent),
+    ).toEqual(['In progress \u{b7} the board read', 'Backlog \u{b7} the store split']);
+    expect(drawer?.querySelector('.dr-ask .from')?.textContent).toBe(
+      'both must end before this row is released',
+    );
+    expect(drawer?.querySelectorAll('.dr-kids .dr-kid')).toHaveLength(1);
+    expect(
+      drawer?.querySelector('.dr-kids .dr-kid .l')?.textContent,
+      'the waiter door is drawn once',
+    ).toBe('Waiting \u{b7} publish the board snapshot');
+  });
+
+  /**
+   * **A blocker or waiter the lanes do not draw is a plain label.** A
+   * terminal row and an id the board does not carry alike draw as
+   * `span.dr-kid.dr-kid-plain` with no jump.
+   */
+  it('draws an undrawn blocker or waiter as a plain label with no jump', () => {
+    summon(
+      wireWith([
+        row(task('b1', 'the board read', 'in_progress')),
+        row(task('b2', 'an ended row', 'completed')),
+        row(
+          task('w2', 'publish the board snapshot', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1'],
+              verification: false,
+            },
+          }),
+        ),
+        row(
+          task('w1', 'wire the multi-blocker wait', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: null,
+              on: ['b1', 'b2', 'ghost'],
+              verification: false,
+            },
+          }),
+          { blocks: ['w2', 'gone'] },
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    const blockers = [...document.querySelectorAll<HTMLElement>('.dr .dr-asks .dr-kid')];
+    expect(blockers.map((door) => door.querySelector('.l')?.textContent)).toEqual([
+      'In progress \u{b7} the board read',
+      'b2',
+      'ghost',
+    ]);
+    expect(blockers[0]?.tagName, 'a drawn blocker is a button').toBe('BUTTON');
+    for (const plain of blockers.slice(1)) {
+      expect(plain.tagName, 'an undrawn blocker is not a button').toBe('SPAN');
+      expect(plain.classList.contains('dr-kid-plain'), 'the plain class marks it').toBe(true);
+      expect(plain.getAttribute('aria-label'), 'a plain label has no jump name').toBeNull();
+      expect(plain.querySelector('.go'), 'a plain label carries no arrow').toBeNull();
+    }
+    const blocked = [...document.querySelectorAll<HTMLElement>('.dr .dr-kids .dr-kid')];
+    expect(blocked.map((door) => door.querySelector('.l')?.textContent)).toEqual([
+      'Waiting \u{b7} publish the board snapshot',
+      'gone',
+    ]);
+    expect(blocked[0]?.tagName, 'a drawn waiter is a button').toBe('BUTTON');
+    expect(blocked[1]?.tagName, 'an undrawn waiter is not a button').toBe('SPAN');
+    expect(blocked[1]?.classList.contains('dr-kid-plain')).toBe(true);
+    const asked = acts.length;
+    blockers[1]?.click();
+    blocked[1]?.click();
+    flushSync();
+    expect(
+      document.querySelector('.dr'),
+      'a plain label closed or jumped the drawer',
+    ).not.toBeNull();
+    expect(acts.length, 'a plain label sent a command').toBe(asked);
+    expect(document.activeElement, 'a plain label took focus').not.toBe(blockers[1]);
   });
 
   it('opens on Space as it does on Enter', () => {
@@ -1747,7 +3088,7 @@ describe("the window's controls", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since,
         },
@@ -1774,7 +3115,7 @@ describe("the window's controls", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: true,
           since,
         },
@@ -2065,7 +3406,7 @@ describe("the window's ask kinds and its attention", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since,
         },
@@ -2157,7 +3498,7 @@ describe("the window's ask kinds and its attention", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: true,
           since,
           acknowledged_at: since,
@@ -2191,7 +3532,7 @@ describe("the window's ask kinds and its attention", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since,
           acknowledged_at: since,
@@ -2211,7 +3552,7 @@ describe("the window's ask kinds and its attention", () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since,
           snoozed: {
@@ -2278,7 +3619,7 @@ describe("the window's ask kinds and its attention", () => {
           waiting_on: {
             kind: 'orchestrator',
             detail: null,
-            on: null,
+            on: [],
             verification: false,
             since,
           },
@@ -2306,7 +3647,7 @@ describe("the window's ask kinds and its attention", () => {
           waiting_on: {
             kind: 'orchestrator',
             detail: null,
-            on: null,
+            on: [],
             verification: false,
             since,
           },
@@ -2370,7 +3711,7 @@ describe("the window's ask kinds and its attention", () => {
           waiting_on: {
             kind: 'orchestrator',
             detail: null,
-            on: null,
+            on: [],
             verification: false,
             since,
           },

@@ -181,7 +181,10 @@ size, and a fill's tab origin (create and folder-create carry the caller-supplie
 folder-update the folder id and new name, and search the query) - and draws no decrypted
 name. The item's name is decrypted after the unlock: it reaches the audit JSONL
 line in `item_name` (the line's fields are `at`, `caller`, `tool`, `item_id`, `item_name`,
-`field`, `decision` and `result`, so the line records the decrypted name, never a summary) and
+`field`, `decision` and `result`, with `query` added on a search line, so a non-search line
+keeps exactly those eight base keys; `decision` is `approve`, `cached`, `decline` or
+`send_back` and `result` is `ok`, `not run` or a failure string, so the line records the
+decrypted name, never a summary) and
 the operation's own result where the tool returns an item name (for example `vault__get`,
 `vault__update`, `vault__trash`, `vault__restore`, `vault__search`, `vault__folder_list` and
 `vault__folder_delete` carry names; `vault__fill` returns `{filled, field}`,
@@ -189,6 +192,25 @@ the operation's own result where the tool returns an item name (for example `vau
 file's own name only, so none of those three carries the item name); a batch result row's
 `summary` carries the refilled summary. A read's vault-side
 attachment name and size appear only when the session was already open as the call parked.
+A cached repeat read draws no card: the same seat repeating an identical read while the vault
+session stays unlocked reuses its approval, runs live, and the conversation's tool row carries
+the result with no dock card, ask frame or pending bump (the seat's `pending_request_seq`
+counter rises for every parked ask; a cached read adds no pending entry
+and does not move it). Identity is per key: search by normalized query (trimmed and
+lowercased), effective limit (default 20, clamped 1 to 100) and
+`detail`; folder list one per seat; get metadata and each field separately; fill by item,
+field and matched tab origin; attachment_get by item, attachment and destination (the
+caller's spelling together with the resolved destination path the card draws, which shows
+the resolved path with ` (given as <spelling>)` when the spelling differs: two spellings of
+the same path are distinct keys, and a changed resolved path re-approves). Approving a
+`vault__get` with `fields` records the metadata approval as well as each
+requested field, so a metadata-only read afterwards is cardless. A partly cached single
+`vault__get` cards only the uncached fields, and its summary and field list name only those,
+while the result and the audit `field` still carry every requested field; a `vault__get` row
+in a batch keeps its full requested field list on the card, since approval covers every field
+of the row. A cached read whose approval becomes invalid while it is running - the vault
+locks, the seat is cleared, or a write clears the item or search - aborts without typing,
+writing or returning decrypted content, audited `cached` with a `failed:` result.
 
 **The card's two doors are distinct.** The card's password form asks for the Vaultwarden
 master password (with its optional 2FA code). The platform's biometric gate is the client's
@@ -210,8 +232,11 @@ the decrypted name; a create or folder-create name, a folder-update id and new n
 search query; the field, masked diff, destination, attachment local name and size, and a
 fill's tab origin), and the item's name is decrypted
 after the unlock for the audit line (its JSONL fields are `at`, `caller`, `tool`, `item_id`,
-`item_name`, `field`, `decision` and `result`, so the decrypted name reaches the audit line,
-never a summary) and the operation's own result where the tool returns an item name (for
+`item_name`, `field`, `decision` and `result`, with `query` added on a search line, so a
+non-search line keeps exactly those eight base keys; `decision` is `approve`, `cached`,
+`decline` or `send_back` and `result` is `ok`, `not run` or a failure string, so the
+decrypted name reaches the audit line, never a summary) and the operation's own result where
+the tool returns an item name (for
 example `vault__get`, `vault__update`, `vault__trash`, `vault__restore`, `vault__search`,
 `vault__folder_list` and `vault__folder_delete` carry names; `vault__fill` returns `{filled,
 field}`, `vault__attachment_get` `{path, size, sha256}` and `vault__attachment_put` the
@@ -224,8 +249,11 @@ unlock before typing: a mismatch refuses with `the tab is on X but the item's UR
 Y; nothing was typed` when the item has one distinct origin, or `the tab is on X but the
 item's URIs are Y, Z; nothing was typed` when it has several (origins are deduplicated, so
 URIs naming the same origin count once); an item with no URI refuses with `the item has no
-URI, so there is nothing to check the tab against`; it types nothing, leaves the session
-unlocked and draws no card. Where the
+URI, so there is nothing to check the tab against`; a carded fill whose tab moved to
+another of the item's origins than the card named refuses with `the tab's
+origin changed; nothing was typed`, while a tab on an origin outside the item's URIs
+takes the mismatch answer above; it types nothing, leaves the session unlocked and draws
+no retry card. Where the
 device holds a biometric enrolment the locked card leads with the gesture - `Unlock and
 approve with this device`, or `Unlock and approve with the device password` where the gate's
 fallback is the password - with `use the Vaultwarden password` one link beneath it; the
@@ -283,9 +311,21 @@ a card parked while locked stays key-free. Its unlock runs the already-approved 
 with no further approval card. A second relock after that retry fails the call with the
 `Locked` error (`the vault session is locked; the next call asks for the master password`)
 rather than looping; the refusal class `Locked` is distinct from that terminal `Locked`
-error. A single `vault__get` whose reveal root a lock cleared while the card waited is not
-re-prepared: the write fails with `the vault locked while the card waited; nothing was
-written` (only batch reveal slots are re-prepared and confirmed). A `[vault]` reload during or after the unlock fails the call with `the
+error. A single `vault__get` whose requested fields had none already approved and whose
+reveal root a lock cleared while the card waited is not re-prepared: the write fails with
+`the vault locked while the card waited; nothing was written`; batch reveal slots are
+re-prepared and confirmed. A partly cached reveal card is the exception: when it was parked
+while unlocked and the session locked while it waited (whether it is still locked or an
+unlock opened it again in the meantime), or a write to the item or a changed revision or
+deleted state invalidated its cached fields while it waited, the gate discards the answer,
+including any unlock material it carried, without running, re-parks a fresh full-field card
+against a fresh reveal destination, and only that card's approval runs the operation and
+caches all fields; the discard appends its own audit line (`approve` with a `failed:` result
+saying it re-parks a full reveal card) beside the fresh card's line. A cardless cached reveal
+cannot cross a lock because the lock clears the cache. A cached read whose approval becomes
+invalid while it is running (the vault locks, the seat is cleared, or a write clears the item
+or search) aborts without typing, writing or returning decrypted content, audited `cached`
+with a `failed:` result. A `[vault]` reload during or after the unlock fails the call with `the
 vault configuration changed while the call was parked; nothing ran` (the `SESSION_CHANGED`
 error) and runs nothing; a card id is spent as its answer lands, so a late or duplicate
 answer is refused. A
@@ -298,14 +338,21 @@ write was applied, or that a success reply could not be read and a retry must ch
 one card whose head carries the needs-you tag, the title `Vault batch`, the action count and
 the fold chevron, with the count line - `N vault actions, applied in order`, or `1 vault
 action, applied in order` for one action - as its headline; the head's chevron folds the
-whole card to one bar like every other ask. The body is a bordered, read-only list of
-numbered rows in the agent's order, each row carrying a human verb chip for the action's
-tool (`search`, `read`, `update`, `trash`, `upload`, `save file`, `new folder`,
-`rename folder`, `delete folder`, `list folders`, `create`, `fill`, `restore`; the
-destructive chips `trash` and `delete folder` draw in the failure tone; a tool not in the
-list draws its name with the `vault__` prefix dropped and underscores read as spaces, and an
-empty tool name draws no chip), the core's one-line summary and the same detail lines a
-single card draws - item and id on an open-session card (a locked card's row shows the id in place
+whole card to one bar like every other ask. A batch whose every action is an already-cached
+read by the same seat while the session stays unlocked draws no card, runs directly and
+audits every row `cached`; any other batch parks a card listing every action. Approving it
+runs the actions in order, caches each read action that ran and succeeded under the lock
+generation captured at its prepare (a card whose wait crossed a lock runs its reads but
+seeds nothing) and never a write, and audits every row `approve`; a decline or send-back
+runs nothing and audits every row `decline` or `send_back` with result `not run`. The body
+is a bordered, read-only list of numbered rows in the agent's order, each row carrying a
+human verb chip for the action's tool (`search`, `read`, `update`, `trash`, `upload`, `save
+file`, `new folder`, `rename folder`, `delete folder`, `list folders`, `create`, `fill`,
+`restore`; the destructive chips `trash` and `delete folder` draw in the failure tone; a
+tool not in the list draws its name with the `vault__` prefix dropped and underscores read
+as spaces, and an empty tool name draws no chip), the core's one-line summary and the same
+detail lines a single card draws - item and id on an open-session card (a locked card's row
+shows the id in place
 of the decrypted name for an existing item or folder, its summary naming the id; create and
 folder-create rows draw the caller-supplied name, folder-update the folder id and new name,
 and a search row its query, with field, destination, masked diff and fill origin still
@@ -359,9 +406,11 @@ the audit JSONL lines' `item_name` fields (a fill row's summary also carries the
 origins as `(the item's URI is X)` for one distinct origin or `(the item's URIs are X, Y)` for
 several; an item with no URI fails with `the item has no URI, so there is nothing to check
 the tab against`; actions with no decryptable item stay as they were), while the headline
-stays the count line; a fill whose
-tab origin does not match the item's distinct URI origins after unlock, or whose item has no
-URI, fails only that item while the rest still run. A locally refused platform gesture
+stays the count line; a fill that fails at run - a
+tab origin that does not match the item's distinct URI origins after unlock, a tab whose
+origin moved to another of the item's origins than the card named (`the
+tab's origin changed; nothing was typed`), or an item with no URI - fails only that item
+while the rest still run. A locally refused platform gesture
 (cancelled or unavailable) sends nothing and leaves the batch card standing with the reason
 inside the unlock block, under the control and its link and before the helper line, and the
 password one link away; on a card that draws no unlock block a refusal or failed send

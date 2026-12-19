@@ -235,6 +235,45 @@ describe('the type scale', () => {
   });
 });
 
+/**
+ * **A door's owner yields to its label on a narrow width.** The door is a
+ * flex line: the label takes a content basis and the free space, while the
+ * owner carries a near-total shrink factor and a minimum of zero, so the
+ * owner ellipsizes first and the label truncates only once the owner has
+ * collapsed.
+ */
+describe('the drawer doors', () => {
+  it('lets a door owner shrink and ellipsize beside its label', () => {
+    const label = rulesFor('.dr-kid .l');
+    expect(label.length, '.dr-kid .l draws no rule').toBeGreaterThan(0);
+    expect(label.join(' '), 'the label has no content basis to keep its width').toMatch(
+      /flex:\s*1 1 auto/,
+    );
+    const rules = rulesFor('.dr-kid .who');
+    expect(rules.length, '.dr-kid .who draws no rule').toBeGreaterThan(0);
+    const rule = rules.join(' ');
+    expect(rule, 'the owner has no minimum of zero to shrink below').toContain('min-width: 0');
+    expect(rule, 'the owner cannot clip').toContain('overflow: hidden');
+    expect(rule, 'the clipped owner has no ellipsis').toContain('text-overflow: ellipsis');
+    expect(rule, 'the owner does not yield its width to the label first').toMatch(
+      /flex:\s*0 100000 auto/,
+    );
+  });
+
+  /**
+   * **The owner clears AA on the hover ground too.** The door steps from
+   * `--s2` to `--s3` on hover, where `--dim` measures 4.15:1; the owner lifts
+   * to `--muted` (5.53:1) while the rest state keeps the drawing's `--dim`.
+   */
+  it('lifts a door owner to the muted tone on hover', () => {
+    const rules = rulesFor('.dr-kid:hover .who');
+    expect(rules.length, '.dr-kid:hover .who draws no rule').toBeGreaterThan(0);
+    expect(rules.join(' '), 'the hover owner stays on the dim tone').toMatch(
+      /color:\s*var\(--muted\)/,
+    );
+  });
+});
+
 describe('the typefaces', () => {
   /** By value: two distinct objects satisfy any "not equal" shape. */
   it('draws each name as its own stack', () => {
