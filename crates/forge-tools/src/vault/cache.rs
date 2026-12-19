@@ -1,0 +1,578 @@
+//! The per-seat approval cache for repeated vault reads.
+//!
+//! An entry records an approval key, the live validation fact the approval
+//! was granted against, and the session's `lock_generation`. It never stores
+//! a value, item name, plaintext path or result row. Every cached read runs
+//! live against Vaultwarden; the entry only decides whether a fresh approval
+//! card is needed.
+
+use std::collections::HashMap;
+
+use forge_primitives::SessionSlot;
+use serde_json::Value;
+
+use crate::vault::models::{Folder, SyncData};
+
+/// Default search limit, mirrored from `prepare_action`.
+pub(crate) const DEFAULT_SEARCH_LIMIT: usize = 20;
+
+/// The effective search limit: clamped to 1..=100 as `prepare_action` does.
+pub(crate) fn effective_search_limit(limit: Option<usize>) -> usize {
+    limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, 100)
+}
+
+/// The query as search matches it: trimmed and lowercased.
+pub(crate) fn normalized_query(query: &str) -> String {
+    query.trim().to_lowercase()
+}
+
+/// The live item fact a cached item read must still match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ItemRevision {
+    pub revision_date: Option<String>,
+    pub deleted: bool,
+}
+
+impl ItemRevision {
+    pub(crate) fn of(cipher: &Value) -> Self {
+        Self {
+            revision_date: cipher.get("revisionDate").and_then(Value::as_str).map(str::to_owned),
+            deleted: cipher.get("deletedDate").is_some_and(|value| !value.is_null()),
+        }
+    }
+}
+
+/// The identity of one cached approval.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CacheKey {
+    Search { seat: SessionSlot, query: String, limit: usize, detail: bool },
+    FolderList { seat: SessionSlot },
+    Metadata { seat: SessionSlot, item_id: String },
+    Field { seat: SessionSlot, item_id: String, field: String },
+    Fill { seat: SessionSlot, item_id: String, field: String, origin: String },
+    Attachment { seat: SessionSlot, item_id: String, attachment_id: String, destination: String },
+}
+
+impl CacheKey {
+    pub(crate) fn seat(&self) -> &SessionSlot {
+        match self {
+            Self::Search { seat, .. }
+            | Self::FolderList { seat }
+            | Self::Metadata { seat, .. }
+            | Self::Field { seat, .. }
+            | Self::Fill { seat, .. }
+            | Self::Attachment { seat, .. } => seat,
+        }
+    }
+
+    pub(crate) fn item_id(&self) -> Option<&str> {
+        match self {
+            Self::Metadata { item_id, .. }
+            | Self::Field { item_id, .. }
+            | Self::Fill { item_id, .. }
+            | Self::Attachment { item_id, .. } => Some(item_id.as_str()),
+            Self::Search { .. } | Self::FolderList { .. } => None,
+        }
+    }
+
+    pub(crate) fn is_search(&self) -> bool {
+        matches!(self, Self::Search { .. })
+    }
+
+    pub(crate) fn is_folder_list(&self) -> bool {
+        matches!(self, Self::FolderList { .. })
+    }
+}
+
+/// What the approval was validated against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ValidationFact {
+    Item(ItemRevision),
+    SyncFingerprint(u64),
+    FolderFingerprint(u64),
+}
+
+#[derive(Clone, Debug)]
+struct Entry {
+    fact: ValidationFact,
+    generation: u64,
+}
+
+/// The in-memory cache; one per `VaultSession`.
+#[derive(Default)]
+pub(crate) struct ApprovalCache {
+    inner: parking_lot::Mutex<HashMap<CacheKey, Entry>>,
+}
+
+impl ApprovalCache {
+    /// Whether `key` is approved and still matches `fact` at `generation`.
+    /// A mismatch drops what the stale entry could have vouched for: every
+    /// search entry for a fingerprint mismatch, every folder-list entry for a
+    /// folder mismatch, every entry for that item for an item mismatch.
+    pub(crate) fn lookup(&self, key: &CacheKey, generation: u64, fact: &ValidationFact) -> bool {
+        let mut map = self.inner.lock();
+        let Some(entry) = map.get(key) else {
+            return false;
+        };
+        if entry.generation == generation && &entry.fact == fact {
+            return true;
+        }
+        match key {
+            CacheKey::Search { .. } => map.retain(|candidate, _| !candidate.is_search()),
+            CacheKey::FolderList { .. } => {
+                map.retain(|candidate, _| !candidate.is_folder_list());
+            }
+            _ => match key.item_id() {
+                Some(item) => map.retain(|candidate, _| candidate.item_id() != Some(item)),
+                None => {
+                    map.remove(key);
+                }
+            },
+        }
+        false
+    }
+
+    /// Record an approval with the generation it was validated under. The
+    /// caller checks the current generation first; a later lookup compares the
+    /// stored generation with the session's current one.
+    pub(crate) fn remember(&self, key: CacheKey, fact: ValidationFact, generation: u64) {
+        self.inner.lock().insert(key, Entry { fact, generation });
+    }
+
+    pub(crate) fn clear_all(&self) {
+        self.inner.lock().clear();
+    }
+
+    pub(crate) fn clear_seat(&self, seat: &SessionSlot) {
+        self.inner.lock().retain(|key, _| key.seat() != seat);
+    }
+
+    pub(crate) fn clear_item(&self, item_id: &str) {
+        self.inner.lock().retain(|key, _| key.item_id() != Some(item_id));
+    }
+
+    pub(crate) fn clear_searches(&self) {
+        self.inner.lock().retain(|key, _| !key.is_search());
+    }
+
+    pub(crate) fn clear_folder_lists(&self) {
+        self.inner.lock().retain(|key, _| !key.is_folder_list());
+    }
+
+    /// Clearing for a folder write: searches and folder lists.
+    pub(crate) fn clear_folders(&self) {
+        self.clear_searches();
+        self.clear_folder_lists();
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn snapshot_for_test(&self) -> Vec<(CacheKey, ValidationFact, u64)> {
+        self.inner
+            .lock()
+            .iter()
+            .map(|(key, entry)| (key.clone(), entry.fact.clone(), entry.generation))
+            .collect()
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn contains_key_for_test(&self, key: &CacheKey) -> bool {
+        self.inner.lock().contains_key(key)
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn any_for_seat_for_test(&self, seat: &SessionSlot) -> bool {
+        self.inner.lock().keys().any(|key| key.seat() == seat)
+    }
+
+    /// Whether this seat has a cached folder_list approval (a cached-check
+    /// candidate). Used by the prepare path to decide whether to fetch the
+    /// folder list for a fingerprint before the gate.
+    pub(crate) fn has_folder_list_for(&self, seat: &SessionSlot) -> bool {
+        self.inner.lock().keys().any(|key| key.is_folder_list() && key.seat() == seat)
+    }
+}
+
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x100_0000_01b3;
+
+fn fnv1a(parts: &[&str], mut out: u64) -> u64 {
+    fn mix(bytes: &[u8], mut hash: u64) -> u64 {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        hash
+    }
+    for part in parts {
+        out = mix(&(part.len() as u64).to_le_bytes(), out);
+        out = mix(part.as_bytes(), out);
+    }
+    out
+}
+
+/// An order-independent digest over every sync input a search result reads:
+/// each cipher's id, revisionDate, deleted flag and folderId, and each
+/// folder's id and name.
+pub(crate) fn sync_fingerprint(sync: &SyncData) -> u64 {
+    let mut ciphers: Vec<&Value> = sync.ciphers.iter().collect();
+    ciphers.sort_by(|left, right| cipher_id(left).cmp(cipher_id(right)));
+    let cipher_count = ciphers.len().to_string();
+    let mut hash = fnv1a(&[&cipher_count], FNV_OFFSET_BASIS);
+    for cipher in ciphers {
+        let id = cipher_id(cipher);
+        let revision = cipher.get("revisionDate").and_then(Value::as_str).unwrap_or("");
+        let deleted =
+            if cipher.get("deletedDate").is_some_and(|value| !value.is_null()) { "1" } else { "0" };
+        let folder = cipher.get("folderId").and_then(Value::as_str).unwrap_or("");
+        hash = fnv1a(&[id, revision, deleted, folder], hash);
+    }
+    let mut folders: Vec<&Folder> = sync.folders.iter().collect();
+    folders.sort_by(|left, right| left.id.cmp(&right.id));
+    let folder_count = folders.len().to_string();
+    hash = fnv1a(&[&folder_count], hash);
+    for folder in folders {
+        hash = fnv1a(&[&folder.id, &folder.name], hash);
+    }
+    hash
+}
+
+/// The folders-only digest for a folder list: id and name per folder, never
+/// the ciphers, so an item write does not re-park `vault__folder_list`.
+pub(crate) fn folder_fingerprint(folders: &[Folder]) -> u64 {
+    let mut sorted: Vec<&Folder> = folders.iter().collect();
+    sorted.sort_by(|left, right| left.id.cmp(&right.id));
+    let count = sorted.len().to_string();
+    let mut hash = fnv1a(&[&count], FNV_OFFSET_BASIS);
+    for folder in sorted {
+        hash = fnv1a(&[&folder.id, &folder.name], hash);
+    }
+    hash
+}
+
+fn cipher_id(cipher: &Value) -> &str {
+    cipher.get("id").and_then(Value::as_str).unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::models::Profile;
+
+    fn seat(label: &str) -> SessionSlot {
+        SessionSlot::thread("Busytools", "forge", label)
+    }
+
+    fn cipher(id: &str, revision: &str, folder: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "revisionDate": revision,
+            "folderId": folder,
+        })
+    }
+
+    fn folder(id: &str, name: &str) -> Folder {
+        Folder { id: id.to_owned(), name: name.to_owned() }
+    }
+
+    fn sync(ciphers: Vec<Value>, folders: Vec<Folder>) -> SyncData {
+        SyncData { profile: Profile::default(), folders, ciphers }
+    }
+
+    fn sample_sync() -> SyncData {
+        sync(
+            vec![cipher("cipher-1", "rev-1", "folder-1"), cipher("cipher-2", "rev-2", "folder-2")],
+            vec![folder("folder-1", "Bank"), folder("folder-2", "Mail")],
+        )
+    }
+
+    fn item_fact(revision: &str) -> ValidationFact {
+        ValidationFact::Item(ItemRevision {
+            revision_date: Some(revision.to_owned()),
+            deleted: false,
+        })
+    }
+
+    #[test]
+    fn the_sync_fingerprint_covers_every_cached_input() {
+        let base = sample_sync();
+        let hash = sync_fingerprint(&base);
+
+        let mut reordered = base.clone();
+        reordered.ciphers.reverse();
+        reordered.folders.reverse();
+        assert_eq!(hash, sync_fingerprint(&reordered), "order does not change the fingerprint");
+
+        let mut changed = base.clone();
+        changed.ciphers[0]["id"] = serde_json::json!("cipher-3");
+        assert_ne!(hash, sync_fingerprint(&changed), "a changed cipher id differs");
+
+        let mut changed = base.clone();
+        changed.ciphers[0]["revisionDate"] = serde_json::json!("rev-9");
+        assert_ne!(hash, sync_fingerprint(&changed), "a changed revisionDate differs");
+
+        let mut null_deleted = base.clone();
+        null_deleted.ciphers[0]["deletedDate"] = Value::Null;
+        assert_eq!(
+            hash,
+            sync_fingerprint(&null_deleted),
+            "a null deletedDate reads the same as an absent one",
+        );
+
+        let mut deleted = base.clone();
+        deleted.ciphers[0]["deletedDate"] = serde_json::json!("2026-12-19T00:00:00Z");
+        assert_ne!(hash, sync_fingerprint(&deleted), "a deleted cipher differs");
+
+        let mut changed = base.clone();
+        changed.ciphers[0]["folderId"] = serde_json::json!("folder-2");
+        assert_ne!(hash, sync_fingerprint(&changed), "a changed folderId differs");
+
+        let mut changed = base.clone();
+        changed.folders[0].id = "folder-3".to_owned();
+        assert_ne!(hash, sync_fingerprint(&changed), "a changed folder id differs");
+
+        let mut changed = base.clone();
+        changed.folders[0].name = "Renamed".to_owned();
+        assert_ne!(hash, sync_fingerprint(&changed), "a changed folder name differs");
+
+        assert_ne!(
+            sync_fingerprint(&sync(Vec::new(), Vec::new())),
+            sync_fingerprint(&sync(vec![cipher("", "", "")], Vec::new())),
+            "an empty entry still differs from an empty sync",
+        );
+        assert_ne!(
+            sync_fingerprint(&sync(Vec::new(), Vec::new())),
+            sync_fingerprint(&sync(Vec::new(), vec![folder("", "")])),
+            "an empty folder still differs from no folders",
+        );
+    }
+
+    #[test]
+    fn the_folder_fingerprint_covers_folders_only() {
+        let folders = vec![folder("folder-1", "Bank"), folder("folder-2", "Mail")];
+        let hash = folder_fingerprint(&folders);
+
+        let reordered = vec![folders[1].clone(), folders[0].clone()];
+        assert_eq!(
+            hash,
+            folder_fingerprint(&reordered),
+            "folder order does not change the fingerprint",
+        );
+
+        let mut renamed = folders.clone();
+        renamed[0].name = "Renamed".to_owned();
+        assert_ne!(hash, folder_fingerprint(&renamed), "a renamed folder differs");
+
+        let mut added = folders.clone();
+        added.push(folder("folder-3", "Bills"));
+        assert_ne!(hash, folder_fingerprint(&added), "an added folder differs");
+
+        let mut moved = folders.clone();
+        moved[0].id = "folder-9".to_owned();
+        assert_ne!(hash, folder_fingerprint(&moved), "a changed folder id differs");
+
+        let first = sync(vec![cipher("cipher-1", "rev-1", "folder-1")], folders.clone());
+        let second = sync(vec![cipher("cipher-9", "rev-9", "folder-2")], folders);
+        assert_eq!(
+            folder_fingerprint(&first.folders),
+            folder_fingerprint(&second.folders),
+            "a cipher change alone leaves the folder fingerprint equal",
+        );
+    }
+
+    #[test]
+    fn the_item_revision_reads_revision_and_deleted() {
+        let present = serde_json::json!({ "revisionDate": "rev-1" });
+        assert_eq!(
+            ItemRevision::of(&present),
+            ItemRevision { revision_date: Some("rev-1".to_owned()), deleted: false },
+        );
+
+        let null_deleted = serde_json::json!({ "revisionDate": "rev-1", "deletedDate": null });
+        assert!(!ItemRevision::of(&null_deleted).deleted, "a null deletedDate is not deleted");
+
+        let deleted_view =
+            serde_json::json!({ "revisionDate": "rev-1", "deletedDate": "2026-12-19T00:00:00Z" });
+        assert!(ItemRevision::of(&deleted_view).deleted, "a date string is deleted");
+
+        let absent = serde_json::json!({});
+        assert_eq!(ItemRevision::of(&absent), ItemRevision { revision_date: None, deleted: false },);
+    }
+
+    #[test]
+    fn lock_lookup_expires_and_mismatch_clears_the_right_scope() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let second = seat("second");
+        let generation = 7;
+
+        let search_first = CacheKey::Search {
+            seat: first.clone(),
+            query: "bank".to_owned(),
+            limit: 20,
+            detail: false,
+        };
+        let search_second = CacheKey::Search {
+            seat: second.clone(),
+            query: "bank".to_owned(),
+            limit: 20,
+            detail: false,
+        };
+        let folders_first = CacheKey::FolderList { seat: first.clone() };
+        let folders_second = CacheKey::FolderList { seat: second.clone() };
+        let metadata = |seat: &SessionSlot, item: &str| CacheKey::Metadata {
+            seat: seat.clone(),
+            item_id: item.to_owned(),
+        };
+        let field = |seat: &SessionSlot, item: &str| CacheKey::Field {
+            seat: seat.clone(),
+            item_id: item.to_owned(),
+            field: "password".to_owned(),
+        };
+        let fill = |seat: &SessionSlot, item: &str| CacheKey::Fill {
+            seat: seat.clone(),
+            item_id: item.to_owned(),
+            field: "password".to_owned(),
+            origin: "https://bank.example".to_owned(),
+        };
+        let attachment = |seat: &SessionSlot, item: &str| CacheKey::Attachment {
+            seat: seat.clone(),
+            item_id: item.to_owned(),
+            attachment_id: "att-1".to_owned(),
+            destination: "/tmp/out".to_owned(),
+        };
+
+        let sync_fact = ValidationFact::SyncFingerprint(10);
+        let folder_fact = ValidationFact::FolderFingerprint(20);
+        let item_one = item_fact("rev-1");
+        let item_two = item_fact("rev-2");
+
+        assert!(
+            !cache.lookup(&metadata(&first, "absent"), generation, &item_one),
+            "an unknown key is a miss",
+        );
+
+        cache.remember(metadata(&first, "item-2"), item_two.clone(), generation);
+        assert!(
+            !cache.lookup(&metadata(&first, "item-2"), generation + 1, &item_two),
+            "a newer generation mismatches",
+        );
+        assert!(
+            !cache.contains_key_for_test(&metadata(&first, "item-2")),
+            "the stale item entry is dropped",
+        );
+        cache.remember(metadata(&first, "item-2"), item_two.clone(), generation);
+
+        cache.remember(search_first.clone(), sync_fact.clone(), generation);
+        cache.remember(search_second.clone(), sync_fact.clone(), generation);
+        cache.remember(folders_first.clone(), folder_fact.clone(), generation);
+        cache.remember(folders_second.clone(), folder_fact.clone(), generation);
+        cache.remember(metadata(&first, "item-1"), item_one.clone(), generation);
+        cache.remember(field(&first, "item-1"), item_one.clone(), generation);
+        cache.remember(fill(&first, "item-1"), item_one.clone(), generation);
+        cache.remember(attachment(&second, "item-1"), item_one.clone(), generation);
+
+        assert!(cache.lookup(&search_first, generation, &sync_fact), "a matching search hits");
+        assert!(
+            !cache.lookup(&search_first, generation, &ValidationFact::SyncFingerprint(11)),
+            "a sync mismatch misses",
+        );
+        assert!(!cache.contains_key_for_test(&search_first));
+        assert!(
+            !cache.contains_key_for_test(&search_second),
+            "every search entry is dropped on a sync mismatch",
+        );
+        assert!(
+            cache.contains_key_for_test(&folders_first),
+            "folder lists survive a sync mismatch",
+        );
+        assert!(
+            cache.contains_key_for_test(&metadata(&first, "item-1")),
+            "item entries survive a sync mismatch",
+        );
+
+        cache.remember(search_first.clone(), sync_fact.clone(), generation);
+        assert!(
+            !cache.lookup(&folders_first, generation, &ValidationFact::FolderFingerprint(21)),
+            "a folder mismatch misses",
+        );
+        assert!(!cache.contains_key_for_test(&folders_first));
+        assert!(
+            !cache.contains_key_for_test(&folders_second),
+            "every folder-list entry is dropped on a folder mismatch",
+        );
+        assert!(cache.contains_key_for_test(&search_first), "searches survive a folder mismatch");
+        assert!(
+            cache.contains_key_for_test(&metadata(&first, "item-1")),
+            "item entries survive a folder mismatch",
+        );
+
+        cache.remember(folders_first.clone(), folder_fact.clone(), generation);
+        assert!(
+            !cache.lookup(&metadata(&first, "item-1"), generation, &item_fact("rev-9")),
+            "a revision mismatch misses",
+        );
+        assert!(!cache.contains_key_for_test(&metadata(&first, "item-1")));
+        assert!(!cache.contains_key_for_test(&field(&first, "item-1")));
+        assert!(!cache.contains_key_for_test(&fill(&first, "item-1")));
+        assert!(
+            !cache.contains_key_for_test(&attachment(&second, "item-1")),
+            "the item scope spans seats and kinds",
+        );
+        assert!(cache.contains_key_for_test(&metadata(&first, "item-2")), "another item survives");
+        assert!(cache.contains_key_for_test(&search_first), "searches survive an item mismatch");
+        assert!(
+            cache.contains_key_for_test(&folders_first),
+            "folder lists survive an item mismatch",
+        );
+        assert!(
+            cache.lookup(&metadata(&first, "item-2"), generation, &item_two),
+            "the surviving entry still hits",
+        );
+    }
+
+    #[test]
+    fn normalized_query_and_effective_limit_normalize() {
+        assert_eq!(normalized_query("  Bank  "), "bank");
+        assert_eq!(normalized_query("MiXeD Case"), "mixed case");
+        assert_eq!(normalized_query("two  words"), "two  words");
+        assert_eq!(effective_search_limit(None), DEFAULT_SEARCH_LIMIT);
+        assert_eq!(effective_search_limit(Some(0)), 1);
+        assert_eq!(effective_search_limit(Some(1)), 1);
+        assert_eq!(effective_search_limit(Some(50)), 50);
+        assert_eq!(effective_search_limit(Some(100)), 100);
+        assert_eq!(effective_search_limit(Some(1000)), 100);
+    }
+
+    #[test]
+    fn a_folder_list_candidate_is_found_per_seat() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let second = seat("second");
+        let folder_fact = ValidationFact::FolderFingerprint(20);
+        let search_key = CacheKey::Search {
+            seat: second.clone(),
+            query: "bank".to_owned(),
+            limit: 20,
+            detail: false,
+        };
+
+        assert!(!cache.has_folder_list_for(&first), "a fresh cache has no candidate");
+        cache.remember(CacheKey::FolderList { seat: first.clone() }, folder_fact, 1);
+        cache.remember(search_key.clone(), ValidationFact::SyncFingerprint(10), 1);
+        cache.remember(
+            CacheKey::Metadata { seat: second.clone(), item_id: "item-1".to_owned() },
+            item_fact("rev-1"),
+            1,
+        );
+
+        assert!(cache.has_folder_list_for(&first), "the seat with a folder list is a candidate");
+        assert!(
+            !cache.has_folder_list_for(&second),
+            "other entry kinds are not folder-list candidates",
+        );
+
+        cache.clear_folder_lists();
+        assert!(!cache.has_folder_list_for(&first), "clearing folder lists drops the candidate");
+        assert!(cache.contains_key_for_test(&search_key), "searches survive clearing folder lists");
+    }
+}
