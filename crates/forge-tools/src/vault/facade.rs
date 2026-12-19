@@ -906,12 +906,35 @@ impl ProdVaultFacade {
                 guard.armed = false;
                 self.asks.settle(id, caller, VaultAskEnding::Approved);
                 wipe_answer(&mut answer);
+                session.audit(
+                    caller,
+                    tool,
+                    prepared.draft.item_id.as_deref(),
+                    prepared.draft.item_name.as_deref(),
+                    prepared.audit_field().as_deref(),
+                    "approve",
+                    "failed: the session locked while the card waited; re-parking a full reveal card",
+                    prepared.audit_query().as_deref(),
+                );
                 match Self::widen_partial_reveal_draft(prepared) {
                     Ok(()) => {
                         prepared.generation = session.approval_generation();
                         return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        let outcome = audit_outcome(&error);
+                        session.audit(
+                            caller,
+                            tool,
+                            prepared.draft.item_id.as_deref(),
+                            prepared.draft.item_name.as_deref(),
+                            prepared.audit_field().as_deref(),
+                            "approve",
+                            &outcome,
+                            prepared.audit_query().as_deref(),
+                        );
+                        return Err(error);
+                    }
                 }
             }
             if cached_fields_present {
@@ -958,12 +981,35 @@ impl ProdVaultFacade {
                     guard.armed = false;
                     self.asks.settle(id, caller, VaultAskEnding::Approved);
                     wipe_answer(&mut answer);
+                    session.audit(
+                        caller,
+                        tool,
+                        prepared.draft.item_id.as_deref(),
+                        prepared.draft.item_name.as_deref(),
+                        prepared.audit_field().as_deref(),
+                        "approve",
+                        "failed: the cached fields changed while the card waited; re-parking a full reveal card",
+                        prepared.audit_query().as_deref(),
+                    );
                     match Self::widen_partial_reveal_draft(prepared) {
                         Ok(()) => {
                             prepared.generation = session.approval_generation();
                             return Box::pin(self.gate_prepared(caller, intent, prepared)).await;
                         }
-                        Err(error) => return Err(error),
+                        Err(error) => {
+                            let outcome = audit_outcome(&error);
+                            session.audit(
+                                caller,
+                                tool,
+                                prepared.draft.item_id.as_deref(),
+                                prepared.draft.item_name.as_deref(),
+                                prepared.audit_field().as_deref(),
+                                "approve",
+                                &outcome,
+                                prepared.audit_query().as_deref(),
+                            );
+                            return Err(error);
+                        }
                     }
                 }
             }
@@ -25424,10 +25470,16 @@ mod tests {
             .filter_map(|line| serde_json::from_str(line).ok())
             .filter(|line: &serde_json::Value| line.get("tool").is_some())
             .collect();
-        assert_eq!(lines.len(), 2, "the spent answer is not audited: {lines:?}");
+        assert_eq!(lines.len(), 3, "{lines:?}");
         assert_eq!(lines[1]["decision"], "approve");
         assert_eq!(lines[1]["field"], "password, notes");
-        assert_eq!(lines[1]["result"], "ok");
+        assert_eq!(
+            lines[1]["result"],
+            "failed: the session locked while the card waited; re-parking a full reveal card",
+        );
+        assert_eq!(lines[2]["decision"], "approve");
+        assert_eq!(lines[2]["field"], "password, notes");
+        assert_eq!(lines[2]["result"], "ok");
 
         let notes = workspace.note_count();
         let cached =
@@ -25476,8 +25528,15 @@ mod tests {
             .filter_map(|line| serde_json::from_str(line).ok())
             .filter(|line: &serde_json::Value| line.get("tool").is_some())
             .collect();
-        assert_eq!(lines.last().expect("a line")["decision"], "decline");
-        assert_eq!(lines.last().expect("a line")["field"], "password, notes");
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "approve");
+        assert_eq!(lines[1]["field"], "password, notes");
+        assert_eq!(
+            lines[1]["result"],
+            "failed: the session locked while the card waited; re-parking a full reveal card",
+        );
+        assert_eq!(lines[2]["decision"], "decline");
+        assert_eq!(lines[2]["field"], "password, notes");
     }
 
     #[tokio::test]
@@ -25560,10 +25619,18 @@ mod tests {
             );
         }
         let lines = tool_audit_lines(&dir);
-        let last = lines.last().expect("a final audit line");
-        assert_eq!(last["decision"], "approve");
-        assert_eq!(last["field"], "password, notes");
-        assert_eq!(last["result"], "ok");
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "approve");
+        assert_eq!(lines[1]["field"], "password, notes");
+        assert_eq!(lines[1]["item_id"], "item-1");
+        assert_eq!(
+            lines[1]["result"],
+            "failed: the cached fields changed while the card waited; re-parking a full \
+             reveal card",
+        );
+        assert_eq!(lines[2]["decision"], "approve");
+        assert_eq!(lines[2]["field"], "password, notes");
+        assert_eq!(lines[2]["result"], "ok");
     }
 
     #[tokio::test]
@@ -25627,10 +25694,65 @@ mod tests {
                 && session.test_has_item_approval(&caller, "item-1", None),
             "the fresh approval caches every requested field",
         );
-        let last = tool_audit_lines(&dir).pop().expect("a final audit line");
-        assert_eq!(last["decision"], "approve");
-        assert_eq!(last["field"], "password, notes");
-        assert_eq!(last["result"], "ok");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(
+            lines[1]["result"],
+            "failed: the cached fields changed while the card waited; re-parking a full \
+             reveal card",
+        );
+        assert_eq!(lines[2]["decision"], "approve");
+        assert_eq!(lines[2]["field"], "password, notes");
+        assert_eq!(lines[2]["result"], "ok");
+    }
+
+    #[tokio::test]
+    async fn a_partly_cached_reveal_whose_widening_fails_is_audited() {
+        let keys = fixture_unlocked();
+        let v1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish")
+            .to_string();
+        let step =
+            || Step { path: "/api/ciphers/item-1", reply: Reply::Json(v1.clone()), pause: None };
+        let address = serve_recorded_steps(vec![step(), step(), step(), step()]).await.0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let partial = parked_draft(&mut rx).await;
+        assert_eq!(partial.field.as_deref(), Some("notes"));
+        let spent_id = partial.id;
+        let spent_destination = partial.destination.expect("the card names a reveal root");
+        // Break the reveal root so widening cannot prepare a fresh slot.
+        std::fs::remove_dir_all(&spent_destination).expect("remove the reveal root");
+        std::fs::write(&spent_destination, b"not a directory").expect("break the reveal root");
+        session.invalidate_item_write("item-1");
+        approve(&workspace, &caller, spent_id);
+        let error = call.await.expect("finishes").expect_err("widening fails");
+        assert!(error.to_string().contains("is not a directory"), "{error}");
+        let _ = std::fs::remove_file(&spent_destination);
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(
+            lines[1]["result"],
+            "failed: the cached fields changed while the card waited; re-parking a full \
+             reveal card",
+        );
+        assert_eq!(lines[2]["decision"], "approve");
+        assert_eq!(lines[2]["field"], "password, notes");
+        let widened = lines[2]["result"].as_str().expect("a result");
+        assert!(
+            widened.starts_with("failed:") && widened.contains("is not a directory"),
+            "{widened}"
+        );
     }
 
     #[tokio::test]
