@@ -872,8 +872,11 @@ describe("the board's controls", () => {
     expect(words, 'the look names its artifact').toContain('look at');
   });
 
-  /** A seeded or legacy wait with no ask keeps the state's own sentence. */
-  it('keeps the state sentence for a wait with no detail', () => {
+  /**
+   * A seeded or legacy wait with no ask leads with its trimmed subject (the
+   * server words it there too); a blank subject keeps the state's sentence.
+   */
+  it('words a bare wait from its subject, else keeps the state sentence', () => {
     summon(
       wireWith([
         row(
@@ -890,15 +893,29 @@ describe("the board's controls", () => {
             waiting_on: { kind: 'user', detail: null, on: [], verification: false },
           }),
         ),
+        row(
+          task('q2', '', 'waiting', {
+            links: [
+              {
+                kind: 'pr',
+                label: 'PR #2426',
+                target: 'https://example.invalid/pull/2426',
+              },
+            ],
+            waiting_on: { kind: 'user', detail: null, on: [], verification: false },
+          }),
+        ),
       ]),
     );
-    const card = document.querySelector('.b-ask');
-    expect(card?.textContent).toContain('A decision is waiting on you.');
-    expect(
-      card?.textContent,
-      'the subject still names the row when the state sentence is the ask',
-    ).toContain('a bare question');
-    expect(card?.querySelector('a.b-door'), 'a decision has no artifact door').toBeNull();
+    const cards = [...document.querySelectorAll('.b-ask')];
+    const asks = cards.map((card) => card.querySelector('.b-q')?.textContent?.trim());
+    expect(asks, 'a subject-only wait leads with the subject').toContain('a bare question');
+    expect(asks, 'a wait with no detail and no subject keeps the state sentence').toContain(
+      'A decision is waiting on you.',
+    );
+    for (const card of cards) {
+      expect(card.querySelector('a.b-door'), 'a decision has no artifact door').toBeNull();
+    }
   });
 
   it('offers the approve when the row has nothing left to close', () => {
@@ -1295,10 +1312,9 @@ describe("the row's own page", () => {
     const askEl = drawer?.querySelector('.dr-ask .q') ?? null;
     const detailEl = drawer?.querySelector('.dr-detail') ?? null;
     expect(askEl?.textContent?.trim()).toBe('Approve PR #3475 or say what to change');
-    expect(
-      detailEl?.textContent,
-      "the look's detail is its own brief block",
-    ).toBe('the whole ledger of what changed');
+    expect(detailEl?.textContent, "the look's detail is its own brief block").toBe(
+      'the whole ledger of what changed',
+    );
     if (askEl === null || detailEl === null) {
       throw new Error('the look lacks its ask sentence or brief');
     }
