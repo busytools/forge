@@ -4484,7 +4484,7 @@ async fn a_refused_command_is_not_logged_as_dispatched() {
 /// lost its attribution.
 #[tokio::test]
 async fn a_fire_and_forget_refusal_echoes_the_dispatch_its_press_named() {
-    let (url, _fleet) = a_server().await;
+    let (url, _) = a_server().await;
     let mut socket = connect(&url).await;
 
     send(
