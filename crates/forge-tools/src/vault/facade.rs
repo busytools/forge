@@ -2300,9 +2300,15 @@ impl ProdVaultFacade {
         };
         let item_id = id.clone();
         let fields_label = fields.join(", ");
-        let fresh = session.reveal().prepare_slot((*group).unwrap_or_else(uuid::Uuid::new_v4))?;
+        // A single call widens onto the session's root destination, as its
+        // original prepare did; a batch action (defensively) reuses its slot
+        // group and abandons the slot on drop.
+        let (fresh, armed) = match *group {
+            None => (session.reveal().prepare()?, false),
+            Some(group) => (session.reveal().prepare_slot(group)?, true),
+        };
         prepared.draft.destination = Some(fresh.path.display().to_string());
-        *slot = Some(SlotGuard::new(Arc::clone(&session), fresh, false));
+        *slot = Some(SlotGuard::new(Arc::clone(&session), fresh, armed));
         prepared.draft.field = Some(fields_label.clone());
         prepared.draft.summary =
             match (prepared.draft.item_name.as_deref(), Some(fields_label.as_str())) {
@@ -25827,10 +25833,15 @@ mod tests {
         assert_ne!(fresh.id, spent_id, "the fresh card has a new id");
         assert_eq!(fresh.field.as_deref(), Some("password, notes"));
         assert_eq!(fresh.summary, "read password, notes for 'bank'");
-        assert!(fresh.destination.is_some());
+        let root = session.reveal().prepare().expect("the root").path.display().to_string();
+        assert_eq!(
+            fresh.destination.as_deref(),
+            Some(root.as_str()),
+            "the fresh card names the session root destination",
+        );
         assert_ne!(
             fresh.destination, spent_destination,
-            "the fresh card names the fresh reveal slot",
+            "the lock cleared the old root, so the fresh root differs",
         );
         approve(&workspace, &caller, fresh.id);
         let result = call.await.expect("finishes").expect("the fresh card runs");
@@ -25904,7 +25915,12 @@ mod tests {
         assert_ne!(fresh.id, spent_id);
         assert!(fresh.needs_unlock, "the fresh full-field card parks locked");
         assert_eq!(fresh.field.as_deref(), Some("password, notes"));
-        assert!(fresh.destination.is_some());
+        let root = session.reveal().prepare().expect("the root").path.display().to_string();
+        assert_eq!(
+            fresh.destination.as_deref(),
+            Some(root.as_str()),
+            "the fresh card names the session root destination",
+        );
         assert_ne!(fresh.destination, spent_destination);
         decline(&workspace, &caller, fresh.id);
         assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
@@ -26049,10 +26065,12 @@ mod tests {
         let fresh = parked_draft(&mut rx).await;
         assert_ne!(fresh.id, spent_id, "the fresh card has a new id");
         assert_eq!(fresh.field.as_deref(), Some("password, notes"));
-        assert_ne!(
+        assert_eq!(
             fresh.destination, spent_destination,
-            "the fresh card names a fresh reveal slot",
+            "the fresh card reuses the live root destination",
         );
+        let root = session.reveal().prepare().expect("the root").path.display().to_string();
+        assert_eq!(fresh.destination.as_deref(), Some(root.as_str()));
         approve(&workspace, &caller, fresh.id);
         let result = call.await.expect("finishes").expect("the widened card runs");
         let values = result["values"].as_array().expect("values");
@@ -26142,10 +26160,12 @@ mod tests {
         let fresh = parked_draft(&mut rx).await;
         assert_ne!(fresh.id, spent_id, "the fresh card has a new id");
         assert_eq!(fresh.field.as_deref(), Some("password, notes"));
-        assert_ne!(
+        assert_eq!(
             fresh.destination, spent_destination,
-            "the fresh card names a fresh reveal slot",
+            "the fresh card reuses the live root destination",
         );
+        let root = session.reveal().prepare().expect("the root").path.display().to_string();
+        assert_eq!(fresh.destination.as_deref(), Some(root.as_str()));
         approve(&workspace, &caller, fresh.id);
         let result = call.await.expect("finishes").expect("the widened card runs");
         let values = result["values"].as_array().expect("values");
@@ -26304,6 +26324,72 @@ mod tests {
             widened.starts_with("failed:") && widened.contains("is not a directory"),
             "{widened}"
         );
+    }
+
+    #[tokio::test]
+    async fn declining_a_widened_partial_reveal_leaves_no_slot_and_reuses_the_root() {
+        let keys = fixture_unlocked();
+        let v1 = encrypted_two_field_login(&keys, "rev-1", "hunter2", "the safe word is swordfish")
+            .to_string();
+        let step =
+            || Step { path: "/api/ciphers/item-1", reply: Reply::Json(v1.clone()), pause: None };
+        let (address, paths) =
+            serve_recorded_steps(vec![step(), step(), step(), step(), step()]).await;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &["password"])
+            .await
+            .expect("the password field is approved and cached");
+        assert_no_card_frames(&mut rx);
+        let root = session.reveal().prepare().expect("the root").path;
+        let slot_names = || -> Vec<String> {
+            std::fs::read_dir(&root)
+                .expect("the root directory")
+                .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("a-"))
+                .collect()
+        };
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let partial = parked_draft(&mut rx).await;
+        assert_eq!(partial.field.as_deref(), Some("notes"));
+        let spent_id = partial.id;
+        session.invalidate_item_write("item-1");
+        approve(&workspace, &caller, spent_id);
+        let fresh = parked_draft(&mut rx).await;
+        assert_ne!(fresh.id, spent_id, "the fresh card has a new id");
+        assert_eq!(fresh.field.as_deref(), Some("password, notes"));
+        let root_text = root.display().to_string();
+        assert_eq!(
+            fresh.destination.as_deref(),
+            Some(root_text.as_str()),
+            "the widened card names the session root destination",
+        );
+        decline(&workspace, &caller, fresh.id);
+        assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
+        assert!(slot_names().is_empty(), "declining the widened card leaves no a-* slot");
+
+        // The next get still prepares on the root destination.
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move {
+            f.get(&c, "item-1", &["password".to_owned(), "notes".to_owned()]).await
+        });
+        let next = parked_draft(&mut rx).await;
+        assert_eq!(next.tool, VaultTool::Get);
+        assert_eq!(
+            next.destination.as_deref(),
+            Some(root_text.as_str()),
+            "the next get uses the root destination",
+        );
+        decline(&workspace, &caller, next.id);
+        assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
+        assert!(slot_names().is_empty(), "no slot directory was created or left behind");
+        assert_eq!(paths.lock().len(), 5, "{:?}", paths.lock());
     }
 
     #[tokio::test]
@@ -27672,9 +27758,15 @@ mod tests {
         );
         assert_eq!(fresh.field.as_deref(), Some("password, notes"));
         assert_eq!(fresh.summary, "read password, notes for 'bank'");
+        let root = session.reveal().prepare().expect("the root").path.display().to_string();
+        assert_eq!(
+            fresh.destination.as_deref(),
+            Some(root.as_str()),
+            "the fresh card names the session root destination",
+        );
         assert_ne!(
             fresh.destination, spent_destination,
-            "the fresh card names a fresh reveal slot",
+            "the lock cleared the old root, so the fresh root differs",
         );
         let fresh_destination = fresh.destination.clone().expect("the fresh destination");
         let entries: Vec<_> =
