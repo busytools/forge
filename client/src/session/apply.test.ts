@@ -1999,4 +1999,12 @@ describe('the variant list', () => {
 
     expect(twice, 'a variant claimed by two lists is a decision nobody can read').toEqual([]);
   });
+
+  it('names spawning as an ignored announcement and the two record replacers', () => {
+    expect(IGNORED, 'spawning must be an ignored update').toContain('spawning');
+    expect(REPLACES, 'only connected and session_replaced replace a seat record').toEqual([
+      'connected',
+      'session_replaced',
+    ]);
+  });
 });
