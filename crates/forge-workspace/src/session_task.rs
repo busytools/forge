@@ -10341,6 +10341,15 @@ mod tests {
         let slot = SessionSlot::thread("TestOrg", "forge", "crash-seat");
         session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
         assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        // A connected thread is a durable seat: its row is what makes the
+        // crash heal-eligible rather than an ad-hoc death the supervisor
+        // leaves alone.
+        workspace.attach_store_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        workspace.seed_test_project("forge", "/tmp/crash-seat");
+        let project = workspace.project_key_for_name("forge").expect("seeded project");
+        workspace.seed_test_thread_row(&project, "crash-seat");
 
         let (handle, _agent_cmds) = Agent::testing_stub();
         let arc = Arc::new(handle);

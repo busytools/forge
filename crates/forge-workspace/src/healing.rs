@@ -53,6 +53,16 @@ pub(crate) struct Healing {
     seats: Mutex<HashMap<SessionSlot, Seat>>,
 }
 
+/// What one pass through the supervisor's schedule decided.
+enum ScheduleOutcome {
+    /// An attempt is armed for the seat.
+    Scheduled,
+    /// A shutdown owns the return; nothing is armed.
+    StoodDown,
+    /// The attempt budget is spent; the seat stays failed.
+    Exhausted,
+}
+
 impl Healing {
     pub(crate) fn new(
         workspace: Weak<Workspace>,
@@ -110,6 +120,12 @@ impl Healing {
             // when no attempt is coming.
             self.forget(slot);
             workspace.clear_heal_progress(slot);
+            // **A death that will never heal ends the seat's claim on its
+            // cached vault read approvals.** The dying task still owns the
+            // slot here, so the fenced helper would read it as a live
+            // occupant and leave the cache; no successor can own the slot
+            // yet, so the clear goes straight through.
+            workspace.clear_vault_seat_approvals(slot);
             if !slot.is_orchestrator() {
                 // The entry a heal had marked Restarting would otherwise
                 // keep that word with nothing behind it. The progress is
@@ -124,7 +140,16 @@ impl Healing {
             }
             return;
         }
-        self.schedule(&workspace, slot, &project_key, diagnostic, SystemTime::now());
+        if matches!(
+            self.schedule(&workspace, slot, &project_key, diagnostic, SystemTime::now()),
+            ScheduleOutcome::Exhausted
+        ) {
+            // The death spent the last of the budget; the seat stays failed
+            // for the run. The dying task still owns the slot, so the
+            // unfenced clear is what reaches the cache the fenced helper
+            // would have left behind.
+            workspace.clear_vault_seat_approvals(slot);
+        }
     }
 
     /// Count one death and either schedule the next attempt or leave the
@@ -138,14 +163,14 @@ impl Healing {
         project_key: &crate::ProjectKey,
         diagnostic: &str,
         died_at: SystemTime,
-    ) {
+    ) -> ScheduleOutcome {
         // **A shutdown owns the return**, including one that began after
         // this death was accepted or while its attempt was running: nothing
         // new is armed, and the boot re-spawn brings a durable seat back.
         if workspace.is_shutting_down() {
             self.forget(slot);
             workspace.clear_heal_progress(slot);
-            return;
+            return ScheduleOutcome::StoodDown;
         }
         let policy = HealPolicy::from_config(&workspace.config_arc().sessions);
         let (deaths, generation) = {
@@ -187,7 +212,7 @@ impl Healing {
             if !slot.is_orchestrator() {
                 (self.notify)(slot, &escalation_notice(slot, died_at, diagnostic, policy.attempts));
             }
-            return;
+            return ScheduleOutcome::Exhausted;
         };
         let next_at = SystemTime::now() + wait;
         workspace.set_heal_progress(slot, deaths, next_at);
@@ -211,6 +236,7 @@ impl Healing {
             tokio::time::sleep(wait).await;
             healing.fire(&slot, generation, died_at, &diagnostic, deaths, attempts).await;
         });
+        ScheduleOutcome::Scheduled
     }
 
     /// An occupant connected on `slot`: any scheduled attempt is cancelled,
@@ -343,7 +369,7 @@ impl Healing {
             // quiet stop) keeps them.
             workspace.clear_vault_seat_approvals_after_failed_attempt(slot);
             if let Some(project_key) = workspace.project_key_for_name(slot.project()) {
-                self.schedule(&workspace, slot, &project_key, reason, SystemTime::now());
+                let _ = self.schedule(&workspace, slot, &project_key, reason, SystemTime::now());
             }
         }
     }
@@ -1031,11 +1057,91 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
 
-        assert!(session.test_has_seat_approvals(&slot), "a healed seat keeps its cached approvals",);
+        assert!(session.test_has_seat_approvals(&slot), "a healed seat keeps its cached approvals");
         assert!(
             session.test_has_item_approval(&slot, "item-1", Some("password")),
             "including the item entry it holds",
         );
+    }
+
+    /// **A death the supervisor will not heal clears the seat's cached vault
+    /// read approvals** and leaves every other seat's alone. With no heal
+    /// coming, nothing would ever resume the seat to inherit them.
+    #[tokio::test(start_paused = true)]
+    async fn an_ineligible_death_clears_cached_vault_approvals() {
+        let (workspace, _slot) = seeded_thread();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let ad_hoc = SessionSlot::thread("TestOrg", "forge", "no-row");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
+        session.test_seed_item_approval(&ad_hoc, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&ad_hoc), "precondition: the seat is cached");
+        let (restart, calls) = recorder(Ok(None));
+        let (notify, notices) = notifier();
+        let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+
+        healing.note_death(&ad_hoc, "the subprocess closed");
+
+        assert!(
+            !session.test_has_seat_approvals(&ad_hoc),
+            "the ineligible death clears the seat's cached approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&ad_hoc, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+        assert!(workspace.heal_progress(&ad_hoc).is_none(), "nothing is scheduled");
+        assert!(notices.lock().expect("notices").is_empty(), "and nobody is told");
+        assert!(calls.lock().expect("recorder").is_empty(), "no restart was ever attempted");
+    }
+
+    /// **A death that spends the last of the heal budget clears the seat's
+    /// cached vault read approvals.** Every earlier attempt was scheduled
+    /// and kept them; once the seat is left failed with no heal coming, the
+    /// cache goes with the seat.
+    #[tokio::test(start_paused = true)]
+    async fn an_exhausted_heal_budget_clears_cached_vault_approvals() {
+        let (workspace, slot) = seeded_thread();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        let (restart, _calls) = recorder(Ok(Some("session-healed".to_owned())));
+        let (notify, _notices) = notifier();
+        let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+
+        for attempt in 1..=3 {
+            healing.note_death(&slot, "the subprocess closed");
+            tokio::task::yield_now().await;
+            let wait = match attempt {
+                1 => 5,
+                2 => 30,
+                _ => 120,
+            };
+            tokio::time::advance(Duration::from_secs(wait)).await;
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            assert!(
+                session.test_has_seat_approvals(&slot),
+                "the heal still coming keeps the seat's cached approvals (attempt {attempt})",
+            );
+        }
+
+        healing.note_death(&slot, "the subprocess closed again");
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the spent budget leaves no heal coming, so the cached approvals clear",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
     }
 
     /// An orchestrator has no orchestrator above it: its death is drawn on the project row
