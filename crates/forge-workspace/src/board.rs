@@ -1994,6 +1994,9 @@ mod tests {
         );
         look_nel.detail = Some("ledger".to_owned());
         ws.seed_test_task(look_nel);
+        let mut look_padded = look_task("look-padded-subject", "  board mock  ", Vec::new());
+        look_padded.detail = Some("ledger".to_owned());
+        ws.seed_test_task(look_padded);
         let mut look_no_links = look_task("look-no-links", "vault cache", Vec::new());
         look_no_links.detail = Some("the whole ledger".to_owned());
         ws.seed_test_task(look_no_links);
@@ -2033,6 +2036,7 @@ mod tests {
             ("look-unfollowable", "Approve board mock or say what to change"),
             ("look-feff-target", "Approve board mock or say what to change"),
             ("look-nel-target", "Approve a\u{0085}.md or say what to change"),
+            ("look-padded-subject", "Approve board mock or say what to change"),
             ("look-no-links", "Approve vault cache or say what to change"),
             ("ask-question", "Open them?"),
             ("legacy-detail", "sign this off"),
