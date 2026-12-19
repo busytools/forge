@@ -75,24 +75,32 @@ vi.mock('../share/pending', async (importOriginal) => {
  * every other command answers nothing - which is what a shell-less page would
  * have got anyway.
  */
-const { invokeMock, order, listenHold, readyHold, listenFailure } = vi.hoisted(() => ({
-  /** Every shell command and event listen, in the order the page made them. */
-  order: [] as string[],
-  invokeMock: vi.fn((_command: string, _args?: unknown): Promise<unknown> => Promise.resolve(null)),
-  /**
-   * When set, the event listen resolves only after the test releases it.
-   *
-   * **This is what pins the `await`**: with the mock resolving at its own
-   * pace, the launch's ordering passes even when the shell does not await
-   * the listener, because both mocks resolve in import order. A held listen
-   * makes the launch wait where the real event chunk does.
-   */
-  listenHold: { current: null as null | { promise: Promise<void>; release: () => void } },
-  /** The same hold for the readiness announcement, so its await is pinned too. */
-  readyHold: { current: null as null | { promise: Promise<void>; release: () => void } },
-  /** When set, the event listen refuses, as a shell with no listener does. */
-  listenFailure: { current: false },
-}));
+const { invokeMock, order, listenHold, readyHold, listenFailure, notificationHandler } = vi.hoisted(
+  () => ({
+    /** Every shell command and event listen, in the order the page made them. */
+    order: [] as string[],
+    invokeMock: vi.fn((_command: string, _args?: unknown): Promise<unknown> =>
+      Promise.resolve(null),
+    ),
+    /**
+     * When set, the event listen resolves only after the test releases it.
+     *
+     * **This is what pins the `await`**: with the mock resolving at its own
+     * pace, the launch's ordering passes even when the shell does not await
+     * the listener, because both mocks resolve in import order. A held listen
+     * makes the launch wait where the real event chunk does.
+     */
+    listenHold: { current: null as null | { promise: Promise<void>; release: () => void } },
+    /** The same hold for the readiness announcement, so its await is pinned too. */
+    readyHold: { current: null as null | { promise: Promise<void>; release: () => void } },
+    /** When set, the event listen refuses, as a shell with no listener does. */
+    listenFailure: { current: false },
+    /** The page's notification route handler, captured for a test to fire. */
+    notificationHandler: {
+      current: null as null | ((event: { payload: unknown }) => void),
+    },
+  }),
+);
 
 vi.mock('@tauri-apps/api/core', async (importOriginal) => {
   const real = await importOriginal<typeof import('@tauri-apps/api/core')>();
@@ -126,6 +134,9 @@ vi.mock('@tauri-apps/api/event', async (importOriginal) => {
       // guard, and rejecting every listen would hand it an unhandled refusal.
       if (listenFailure.current && args[0] === 'client://share') {
         return Promise.reject(new Error('the share listener could not be registered'));
+      }
+      if (args[0] === 'client://notification') {
+        notificationHandler.current = args[1] as unknown as (event: { payload: unknown }) => void;
       }
       const registered = real.listen(...args);
       const hold = listenHold.current;
@@ -457,6 +468,7 @@ beforeEach(() => {
   order.length = 0;
   listenHold.current = null;
   readyHold.current = null;
+  notificationHandler.current = null;
   mockWatchUpdate.mockClear();
   invokeMock.mockReset();
   invokeMock.mockResolvedValue(null);
@@ -530,6 +542,40 @@ describe('the shell at launch', () => {
     );
 
     expect(invokeMock, 'the launch never asked for a seat').toHaveBeenCalledWith('client_tap_seat');
+  });
+
+  /**
+   * **A notified click that arrives while the launch is booting outranks the
+   * launch's own target**: the click is newer than the launch's guess, and the
+   * boot landing must not replace the seat it opened.
+   */
+  it('keeps a notification route that arrived while the launch was booting', async () => {
+    const seat: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
+    invokeMock.mockImplementation((command) =>
+      Promise.resolve(command === 'client_tap_seat' ? { ...seat, board: true } : null),
+    );
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: { transformCallback: () => 1, invoke: () => Promise.resolve(null) },
+      configurable: true,
+    });
+    Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
+      value: { unregisterListener: () => undefined },
+      configurable: true,
+    });
+    const forge = await stubForge({ mark: null, theme: null, font: null }, 'held');
+    forges.push(forge);
+    const opening = openAt('/', forge.address);
+    await until(() => forge.live() >= 1, 'the launch to dial');
+    const clicked: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'clicked' };
+    const handler = notificationHandler.current;
+    if (handler === null) throw new Error('the notification listener was not registered');
+    handler({ payload: { ...clicked, board: false } });
+    forge.greet();
+    await opening;
+    await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
+    expect(location.pathname, 'the click route was replaced by the launch').toBe(
+      `/session/${clicked.org}/${clicked.project}/${clicked.label}`,
+    );
   });
 
   /**

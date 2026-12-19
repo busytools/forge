@@ -7,10 +7,12 @@
 //! never reported. Every raised notification carries the id its seat is
 //! stored under; a delegate installed before the app runs queues the clicked
 //! id, and a router thread delivers routes once the page's listener has
-//! acknowledged it is attached (`client_notifications_ready`). The
-//! deprecated API's delegate is kept because it needs no separate
-//! `UNUserNotificationCenter` authorization flow and already carries this
-//! app's delivered notifications.
+//! acknowledged it is attached (`client_notifications_ready`). A click stays
+//! queued (or in flight) until the page acknowledges the route
+//! (`client_notification_received`), and a listener that goes away requeues
+//! its in-flight clicks. The deprecated API's delegate is kept because it
+//! needs no separate `UNUserNotificationCenter` authorization flow and
+//! already carries this app's delivered notifications.
 
 #![allow(
     unsafe_code,
@@ -23,6 +25,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, Once, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use forge_primitives::SessionSlot;
 use objc2::rc::Retained;
@@ -34,31 +37,41 @@ use objc2_foundation::{
 };
 use tauri::{AppHandle, Emitter as _, Manager as _};
 
-use super::{BOARD_EXTRA, Notice, title};
+use super::{BOARD_EXTRA, NOTICE_EXTRA, NOTIFICATION_EVENT, Notice, title};
 use crate::launch::{self, TapTarget};
 
-/// Queued notification ids and whether the page's listener is attached.
+/// Queued notification ids, in-flight ids and whether the page's listener is
+/// attached. **One mutex** so a click can never fall between a readiness flip
+/// and a queue drain, and an in-flight route is requeued atomically when the
+/// listener goes away.
 static STATE: Mutex<Routing> = Mutex::new(Routing::new());
 /// Wakes the route worker when a click is queued or the listener attaches.
 static WAKE: Condvar = Condvar::new();
 /// Installs the delegate once per process.
 static INSTALL: Once = Once::new();
-/// Targets of the notifications this process raised, by id: a warm click
-/// keeps its seat even when the file store could not be written.
-static LIVE: OnceLock<Mutex<HashMap<i32, TapTarget>>> = OnceLock::new();
+/// Targets of the notifications this process raised, by id and raise time: a
+/// warm click keeps its seat even when the file store could not be written.
+static LIVE: OnceLock<Mutex<HashMap<i32, (TapTarget, Instant)>>> = OnceLock::new();
 
-/// What the page's listener and the click queue are doing together. **One
-/// mutex** so a click that arrives while the page starts can never fall
-/// between a readiness flip and a queue drain.
+/// How long a live warm target outlives its notification; matches the file
+/// store's keep window.
+const LIVE_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// What the page's listener and the click queue are doing together.
 #[derive(Debug)]
 struct Routing {
     ready: bool,
+    /// Bumped on every page teardown; a ready acknowledgement from an older
+    /// page is ignored.
+    epoch: u64,
     queue: VecDeque<i32>,
+    /// Ids drained to the page and not yet acknowledged by it.
+    inflight: VecDeque<i32>,
 }
 
 impl Routing {
     const fn new() -> Self {
-        Self { ready: false, queue: VecDeque::new() }
+        Self { ready: false, epoch: 0, queue: VecDeque::new(), inflight: VecDeque::new() }
     }
 
     /// Queue one clicked notification; answers whether the route worker
@@ -69,15 +82,71 @@ impl Routing {
     }
 
     /// Record whether the page's listener is attached; answers whether the
-    /// route worker should be woken for a queued click.
-    fn set_listening(&mut self, listening: bool) -> bool {
-        self.ready = listening;
-        listening && !self.queue.is_empty()
+    /// route worker should be woken for a queued click. A stale epoch from an
+    /// older page is ignored.
+    fn set_listening(&mut self, listening: bool, epoch: u64) -> bool {
+        if epoch != self.epoch {
+            return false;
+        }
+        if listening {
+            self.ready = true;
+            !self.queue.is_empty()
+        } else {
+            self.gone();
+            false
+        }
     }
 
-    /// Take the ids a ready listener can receive now, in order.
+    /// A page reload tore its listener down: bump the epoch, stop delivering,
+    /// and put in-flight routes back at the head of the queue in order.
+    fn listener_gone(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.gone();
+    }
+
+    fn gone(&mut self) {
+        self.ready = false;
+        if self.inflight.is_empty() {
+            return;
+        }
+        let mut combined = std::mem::take(&mut self.inflight);
+        combined.append(&mut self.queue);
+        self.queue = combined;
+    }
+
+    /// Take the ids a ready listener can receive now, in order, marking them
+    /// in flight until acknowledged.
     fn drain_ready(&mut self) -> Vec<i32> {
-        if self.ready { self.queue.drain(..).collect() } else { Vec::new() }
+        if !self.ready {
+            return Vec::new();
+        }
+        let ids: Vec<i32> = self.queue.drain(..).collect();
+        self.inflight.extend(ids.iter().copied());
+        ids
+    }
+
+    fn is_inflight(&self, id: i32) -> bool {
+        self.inflight.contains(&id)
+    }
+
+    /// The page acknowledged one route; answer whether it was in flight.
+    fn ack(&mut self, id: i32) -> bool {
+        let Some(at) = self.inflight.iter().position(|held| *held == id) else {
+            return false;
+        };
+        self.inflight.remove(at);
+        true
+    }
+
+    /// Put an unacknowledged id back at the head of the queue; answers
+    /// whether the route worker should be woken.
+    fn requeue(&mut self, id: i32) -> bool {
+        let Some(at) = self.inflight.iter().position(|held| *held == id) else {
+            return false;
+        };
+        self.inflight.remove(at);
+        self.queue.push_front(id);
+        self.ready
     }
 
     /// Take the next queued id for the page's launch ask.
@@ -86,8 +155,13 @@ impl Routing {
     }
 }
 
-fn live() -> &'static Mutex<HashMap<i32, TapTarget>> {
+fn live() -> &'static Mutex<HashMap<i32, (TapTarget, Instant)>> {
     LIVE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drop live warm targets older than the keep window.
+fn prune_live(map: &mut HashMap<i32, (TapTarget, Instant)>, now: Instant) {
+    map.retain(|_, (_, at)| now.saturating_duration_since(*at) <= LIVE_KEEP);
 }
 
 define_class!(
@@ -166,11 +240,16 @@ fn notice_target(seat: &SessionSlot, notice: &Notice) -> TapTarget {
 pub(crate) fn deliver(app: &AppHandle, seat: &SessionSlot, notice: &Notice) -> Result<(), String> {
     let target = notice_target(seat, notice);
     let id = launch::remember_target(app, &target);
-    live().lock().unwrap_or_else(PoisonError::into_inner).insert(id, target);
+    {
+        let mut held = live().lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        prune_live(&mut held, now);
+        held.insert(id, (target, now));
+    }
     let title = title(seat);
     let body = notice.body();
     let identifier = identifier(id);
-    app.run_on_main_thread(move || {
+    let scheduled = app.run_on_main_thread(move || {
         install_delegate();
         let notification = NSUserNotification::new();
         notification.setTitle(Some(&NSString::from_str(&title)));
@@ -178,17 +257,23 @@ pub(crate) fn deliver(app: &AppHandle, seat: &SessionSlot, notice: &Notice) -> R
         notification.setIdentifier(Some(&NSString::from_str(&identifier)));
         let center = NSUserNotificationCenter::defaultUserNotificationCenter();
         center.deliverNotification(&notification);
-    })
-    .map_err(|why| why.to_string())
+    });
+    if let Err(why) = scheduled {
+        live().lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        return Err(why.to_string());
+    }
+    Ok(())
 }
 
 /// The route a click opens, in the shape the page's `routeFrom` reads: the
-/// seat's fields, with `board` true for a decision wait.
-fn route_payload(target: &TapTarget) -> Option<serde_json::Value> {
+/// seat's fields, with `board` true for a decision wait and the notification
+/// id the page acknowledges.
+fn route_payload(id: i32, target: &TapTarget) -> Option<serde_json::Value> {
     let Ok(mut seat) = serde_json::to_value(&target.seat) else {
         return None;
     };
     seat[BOARD_EXTRA] = serde_json::json!(target.board);
+    seat[NOTICE_EXTRA] = serde_json::json!(id);
     Some(seat)
 }
 
@@ -210,21 +295,63 @@ fn activated(center: &NSUserNotificationCenter, notification: &NSUserNotificatio
     }
 }
 
+/// The page's current teardown epoch.
+pub(crate) fn epoch() -> u64 {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner).epoch
+}
+
 /// Record whether the page's notification listener is attached.
-pub(crate) fn set_listening(listening: bool) {
+pub(crate) fn set_listening(listening: bool, epoch: u64) {
     let wake = {
         let mut held = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        held.set_listening(listening)
+        held.set_listening(listening, epoch)
     };
     if wake {
         WAKE.notify_one();
     }
 }
 
+/// A page reload tore its listener down.
+pub(crate) fn listener_gone() {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner).listener_gone();
+}
+
+/// Whether the page's listener is currently acknowledged.
+#[cfg(test)]
+pub(crate) fn listening_for_test() -> bool {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner).ready
+}
+
+/// The page confirmed it received a route; the stored target is spent once.
+pub(crate) fn received(app: &AppHandle, id: i32) {
+    let acked = STATE.lock().unwrap_or_else(PoisonError::into_inner).ack(id);
+    if acked {
+        let _ = take_target(app, id);
+    }
+}
+
+/// Put an unacknowledged route back for a later listener.
+fn requeue_id(id: i32) {
+    let wake = STATE.lock().unwrap_or_else(PoisonError::into_inner).requeue(id);
+    if wake {
+        WAKE.notify_one();
+    }
+}
+
+/// Look up a clicked id without consuming it.
+fn look_target(app: &AppHandle, id: i32) -> Option<TapTarget> {
+    if let Some((target, _)) =
+        live().lock().unwrap_or_else(PoisonError::into_inner).get(&id).cloned()
+    {
+        return Some(target);
+    }
+    launch::peek_remembered(app, id)
+}
+
 /// Resolve one id to its target and consume it once from both stores.
 fn take_target(app: &AppHandle, id: i32) -> Option<TapTarget> {
     let stored = launch::take_remembered(app, id);
-    let held = live().lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+    let held = live().lock().unwrap_or_else(PoisonError::into_inner).remove(&id).map(|(t, _)| t);
     stored.or(held)
 }
 
@@ -237,15 +364,21 @@ fn focus_window(app: &AppHandle) {
 }
 
 /// Bring the window forward and hand the route to the page.
-fn show_and_route(app: &AppHandle, target: &TapTarget) {
-    let Some(payload) = route_payload(target) else {
+fn show_and_route(app: &AppHandle, id: i32, target: &TapTarget) {
+    let Some(payload) = route_payload(id, target) else {
+        requeue_id(id);
         return;
     };
     let main = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    let scheduled = app.run_on_main_thread(move || {
         focus_window(&main);
-        let _ = main.emit("client://notification", payload);
+        if main.emit(NOTIFICATION_EVENT, payload).is_err() {
+            requeue_id(id);
+        }
     });
+    if scheduled.is_err() {
+        requeue_id(id);
+    }
 }
 
 /// Bring the window forward for a click whose seat is gone.
@@ -267,11 +400,48 @@ fn route_loop(app: &AppHandle) -> ! {
                 held = WAKE.wait(held).unwrap_or_else(PoisonError::into_inner);
             }
         };
-        for id in ids {
-            match take_target(app, id) {
-                Some(target) => show_and_route(app, &target),
-                None => show_without_route(app),
-            }
+        route_ids(
+            ids,
+            |id| {
+                if !STATE.lock().unwrap_or_else(PoisonError::into_inner).is_inflight(id) {
+                    return Step::Skip;
+                }
+                if let Some(target) = look_target(app, id) {
+                    Step::Route(target)
+                } else {
+                    let acked = STATE.lock().unwrap_or_else(PoisonError::into_inner).ack(id);
+                    if acked { Step::Focus } else { Step::Skip }
+                }
+            },
+            |id, target| show_and_route(app, id, &target),
+            || show_without_route(app),
+        );
+    }
+}
+
+/// What one drained id asks for.
+enum Step {
+    /// The target to send to the page.
+    Route(TapTarget),
+    /// The click named no stored seat: bring the window forward only.
+    Focus,
+    /// The listener went away and this id is back in the queue.
+    Skip,
+}
+
+/// Route one batch of clicked ids: a stored target goes to the page, and a
+/// click whose seat is gone still brings the window forward.
+fn route_ids(
+    ids: Vec<i32>,
+    mut step: impl FnMut(i32) -> Step,
+    mut route: impl FnMut(i32, TapTarget),
+    mut focus: impl FnMut(),
+) {
+    for id in ids {
+        match step(id) {
+            Step::Route(target) => route(id, target),
+            Step::Focus => focus(),
+            Step::Skip => {}
         }
     }
 }
@@ -308,19 +478,21 @@ mod tests {
     }
 
     /// **A chat tap names its seat and no board**, and a decision wait's tap
-    /// keeps the board flag the page routes on.
+    /// keeps the board flag the page routes on; the id travels for the ack.
     #[test]
     fn a_tap_payload_names_the_seat_and_the_board() {
-        let ask =
-            route_payload(&TapTarget { seat: orchestrator(), board: false }).expect("a payload");
+        let ask = route_payload(42, &TapTarget { seat: orchestrator(), board: false })
+            .expect("a payload");
         assert_eq!(ask["org"], "Busytools");
         assert_eq!(ask["project"], "forge");
         assert_eq!(ask["label"], "orchestrator");
         assert_eq!(ask["board"], false);
+        assert_eq!(ask["notice_id"], 42);
 
         let wait =
-            route_payload(&TapTarget { seat: orchestrator(), board: true }).expect("a payload");
+            route_payload(7, &TapTarget { seat: orchestrator(), board: true }).expect("a payload");
         assert_eq!(wait["board"], true);
+        assert_eq!(wait["notice_id"], 7);
     }
 
     /// **The stored target keeps the notice's board flag**: a wait must be
@@ -351,16 +523,36 @@ mod tests {
     fn clicks_queue_until_the_listener_attaches_and_drain_in_order() {
         let mut routing = Routing::new();
         assert!(!routing.activate(4), "nothing listening: queued, no wake");
-        assert!(!routing.set_listening(false), "still not listening");
+        assert!(!routing.set_listening(false, 0), "still not listening");
         assert!(routing.drain_ready().is_empty(), "nothing drains before the listener attaches");
-        assert!(routing.set_listening(true), "attaching wakes for the queued click");
+        assert!(routing.set_listening(true, 0), "attaching wakes for the queued click");
         assert_eq!(routing.drain_ready(), vec![4], "queued ids drain in order");
         assert!(routing.drain_ready().is_empty(), "and are taken once");
+        assert!(routing.ack(4), "the page acknowledges the route");
+        assert!(!routing.ack(4), "an acknowledgement is taken once");
         assert!(routing.activate(7), "a click while listening wakes at once");
         assert_eq!(routing.drain_ready(), vec![7]);
-        routing.set_listening(false);
+        routing.set_listening(false, 0);
         assert!(!routing.activate(9), "a click after the listener goes is queued again");
         assert_eq!(routing.drain_ready(), Vec::<i32>::new());
+    }
+
+    /// **A listener that goes away requeues its unacknowledged routes**, and
+    /// a stale acknowledgement from the torn-down page's epoch is ignored.
+    #[test]
+    fn a_torn_down_page_requeues_inflight_clicks_and_its_stale_epoch_is_ignored() {
+        let mut routing = Routing::new();
+        routing.activate(4);
+        routing.set_listening(true, 0);
+        assert_eq!(routing.drain_ready(), vec![4]);
+        assert!(routing.is_inflight(4));
+        routing.listener_gone();
+        assert!(!routing.is_inflight(4), "the in-flight route returned to the queue");
+        assert!(!routing.set_listening(true, 0), "the old page's ready is stale");
+        assert!(routing.set_listening(true, 1), "the new page's epoch is accepted");
+        assert_eq!(routing.drain_ready(), vec![4], "the route is delivered again in order");
+        assert!(routing.requeue(4), "an emit failure returns the route again");
+        assert_eq!(routing.drain_ready(), vec![4]);
     }
 
     /// **A cold launch takes the first queued click with a stored target and
@@ -384,5 +576,45 @@ mod tests {
         );
         assert_eq!(take_queued(&state, |_| None), None, "an unknown id drains to nothing");
         assert!(state.lock().expect("the routing state").queue.is_empty());
+        assert_eq!(take_queued(&state, |_| None), None, "and the queue stays empty");
+    }
+
+    /// **A ready batch routes each stored target in order, skips one the
+    /// listener requeued, and focuses the window for a click whose seat is
+    /// gone**, so one dead click never swallows the next live one.
+    #[test]
+    fn a_ready_batch_routes_known_targets_in_order_and_focuses_for_unknown() {
+        let mut routed = Vec::new();
+        let mut focused = 0_u8;
+        route_ids(
+            vec![3, 4, 5, 6],
+            |id| match id {
+                3 => Step::Route(TapTarget { seat: orchestrator(), board: false }),
+                4 => Step::Focus,
+                5 => Step::Route(TapTarget { seat: orchestrator(), board: true }),
+                _ => Step::Skip,
+            },
+            |id, target| routed.push((id, target.board)),
+            || focused = focused.saturating_add(1),
+        );
+        assert_eq!(routed, vec![(3, false), (5, true)], "known targets route in order");
+        assert_eq!(focused, 1, "a click with no stored seat still focuses the window");
+    }
+
+    /// **Live targets older than the keep window are pruned**, so a
+    /// long-lived client does not accumulate unclicked notifications.
+    #[test]
+    fn live_targets_older_than_the_keep_window_are_pruned() {
+        let now = Instant::now();
+        let target = TapTarget { seat: orchestrator(), board: false };
+        let mut map = HashMap::new();
+        map.insert(1, (target.clone(), now));
+        map.insert(
+            2,
+            (target, now.checked_sub(LIVE_KEEP + Duration::from_secs(1)).expect("a past instant")),
+        );
+        prune_live(&mut map, now);
+        assert!(map.contains_key(&1), "a fresh live target is kept");
+        assert!(!map.contains_key(&2), "an expired live target is dropped");
     }
 }

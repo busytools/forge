@@ -402,7 +402,9 @@ pub fn run() -> u8 {
             share::client_share_ready,
             share::client_share_ack,
             notify::client_notify,
+            notify::client_notifications_epoch,
             notify::client_notifications_ready,
+            notify::client_notification_received,
             native::client_pick_files,
             native::client_save_download,
             native::client_share_read,
@@ -448,7 +450,9 @@ pub fn run() -> u8 {
             share::client_share_ready,
             share::client_share_ack,
             notify::client_notify,
+            notify::client_notifications_epoch,
             notify::client_notifications_ready,
+            notify::client_notification_received,
             native::client_pick_files,
             native::client_save_download,
             native::client_share_read,
@@ -1144,6 +1148,23 @@ mod tests {
             line.message.contains("webview main"),
             "the line names the webview it reloaded: {line:?}"
         );
+    }
+
+    /// **A content-process termination clears notification listener
+    /// readiness**, so the reloaded page must acknowledge its own listener
+    /// before a queued click drains.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_webview_termination_clears_notification_readiness() {
+        use super::on_web_content_process_terminate_with;
+
+        crate::notify::client_notifications_ready(
+            true,
+            crate::notify::client_notifications_epoch(),
+        );
+        assert!(crate::notify::listening_for_test(), "the listener acknowledged");
+        on_web_content_process_terminate_with("main", || Ok(()));
+        assert!(!crate::notify::listening_for_test(), "the reload needs a fresh ack");
     }
 
     /// **A reload that fails leaves a `warn` line carrying the error**, so a

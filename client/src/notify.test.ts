@@ -373,13 +373,19 @@ describe('a cold start from a notification', () => {
   it('routes a clicked notification by its target', async () => {
     vi.resetModules();
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
-    const invoke = vi.fn(() => Promise.resolve(null));
+    const invoke = vi.fn((_command: string, _args?: unknown) => Promise.resolve(null));
     vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     const handlers: ((event: { payload: unknown }) => void)[] = [];
+    const names: string[] = [];
+    const releaseRef: { current: null | (() => void) } = { current: null };
+    const gate = new Promise<void>((resolve) => {
+      releaseRef.current = resolve;
+    });
     vi.doMock('@tauri-apps/api/event', () => ({
-      listen: (_name: string, fn: (event: { payload: unknown }) => void) => {
+      listen: (name: string, fn: (event: { payload: unknown }) => void) => {
+        names.push(name);
         handlers.push(fn);
-        return Promise.resolve(() => undefined);
+        return gate.then(() => () => undefined);
       },
       emit: () => Promise.resolve(),
     }));
@@ -388,9 +394,18 @@ describe('a cold start from a notification', () => {
     const stop = fresh.platform().onNotificationRoute((route) => routes.goTo(route));
     await Promise.resolve();
     await Promise.resolve();
+    expect(names, 'the listener names the notification event').toEqual(['client://notification']);
+    expect(
+      invoke.mock.calls.some(([command]) => command === 'client_notifications_ready'),
+      'the shell is not told before the listener attaches',
+    ).toBe(false);
+    releaseRef.current?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(invoke, 'the shell is told only after the listener attaches').toHaveBeenCalledWith(
       'client_notifications_ready',
-      { listening: true },
+      { listening: true, epoch: 0 },
     );
     const handler = handlers[0];
     if (handler === undefined) throw new Error('the click listener was not registered');
@@ -400,16 +415,48 @@ describe('a cold start from a notification', () => {
       org: OTHER.org,
       project: OTHER.project,
     });
-    handler({ payload: { ...OTHER, board: false } });
+    handler({ payload: { ...OTHER, board: false, notice_id: 42 } });
     expect(get(routes.currentRoute), 'an ask opens its seat').toEqual({
       name: 'session',
       slot: OTHER,
     });
+    expect(invoke, 'a routed click is acknowledged with its notification id').toHaveBeenCalledWith(
+      'client_notification_received',
+      { id: 42 },
+    );
     stop();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(invoke, 'a torn-down listener is announced too').toHaveBeenCalledWith(
       'client_notifications_ready',
-      { listening: false },
+      { listening: false, epoch: 0 },
     );
+    vi.doUnmock('@tauri-apps/api/event');
+  });
+
+  /// **A listener that failed to register is never announced ready**: a
+  /// queued click must wait for the next page instead of draining into one
+  /// with no listener.
+  it('does not announce a listener that failed to attach', async () => {
+    vi.resetModules();
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    const invoke = vi.fn((_command: string, _args?: unknown) => Promise.resolve(null));
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: () => Promise.reject(new Error('the event plugin refused')),
+      emit: () => Promise.resolve(),
+    }));
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fresh = await import('./platform');
+    fresh.platform().onNotificationRoute(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      invoke.mock.calls.some(([command]) => command === 'client_notifications_ready'),
+      'a failed listener is never announced ready',
+    ).toBe(false);
+    expect(warned, 'the failed listener is reported').toHaveBeenCalled();
+    warned.mockRestore();
     vi.doUnmock('@tauri-apps/api/event');
   });
 

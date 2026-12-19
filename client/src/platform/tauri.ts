@@ -55,6 +55,13 @@ let shareListening: Promise<boolean> | null = null;
  */
 let browserChordsInstalled: Promise<boolean> | null = null;
 
+/** The notification id a routed click carries back for the shell to spend. */
+function noticeIdOf(payload: unknown): number | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const id = (payload as Record<string, unknown>)['notice_id'];
+  return typeof id === 'number' ? id : null;
+}
+
 /** One notification as the shell's command carries it. */
 function noticePayloadOf(
   notice: AskNotice | WaitNotice,
@@ -93,9 +100,19 @@ export const tauriPlatform: Platform = {
   onNotificationRoute(cb: (route: Route) => void): () => void {
     let closed = false;
     let stop: UnlistenFn | null = null;
+    let epoch: number | null = null;
+    const epochReady = invoke<unknown>('client_notifications_epoch')
+      .then((value) => (typeof value === 'number' ? value : 0))
+      .catch(() => 0);
     void listen<unknown>('client://notification', (event) => {
       const route = routeFrom(event.payload);
       if (route !== null) cb(route);
+      const id = noticeIdOf(event.payload);
+      if (id !== null) {
+        void invoke('client_notification_received', { id }).catch((why: unknown) => {
+          report('the shell was not told the notification route arrived', why);
+        });
+      }
     })
       .then((off) => {
         if (closed) {
@@ -105,10 +122,17 @@ export const tauriPlatform: Platform = {
         stop = off;
         // **The shell holds clicks until this acknowledgement**: a click
         // that lands before the listener is attached waits instead of
-        // emitting into a page that would drop it.
-        void invoke('client_notifications_ready', { listening: true }).catch((why: unknown) => {
-          report('the shell was not told the notification listener is up', why);
-        });
+        // emitting into a page that would drop it, and the epoch keeps a
+        // stale page from arming a reloaded one.
+        void epochReady
+          .then((value) => {
+            epoch = value;
+            if (closed) return undefined;
+            return invoke('client_notifications_ready', { listening: true, epoch: value });
+          })
+          .catch((why: unknown) => {
+            report('the shell was not told the notification listener is up', why);
+          });
       })
       .catch((why: unknown) => {
         report('the notification click listener could not be installed', why);
@@ -116,9 +140,13 @@ export const tauriPlatform: Platform = {
     return () => {
       closed = true;
       stop?.();
-      void invoke('client_notifications_ready', { listening: false }).catch((why: unknown) => {
-        report('the shell was not told the notification listener is gone', why);
-      });
+      void epochReady
+        .then((value) =>
+          invoke('client_notifications_ready', { listening: false, epoch: epoch ?? value }),
+        )
+        .catch((why: unknown) => {
+          report('the shell was not told the notification listener is gone', why);
+        });
     };
   },
 

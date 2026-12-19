@@ -107,10 +107,15 @@ pub fn client_notify(
 /// The channel Android delivers these on.
 #[cfg(not(target_os = "macos"))]
 const CHANNEL: &str = "asks";
+/// The page event a notification route travels on.
+pub(crate) const NOTIFICATION_EVENT: &str = "client://notification";
 /// Where the notification carries the seat its click opens.
 const SEAT_EXTRA: &str = "seat";
 /// Whether the click opens the board rather than the seat's chat.
 const BOARD_EXTRA: &str = "board";
+/// The notification id a macOS route carries for the page's acknowledgement.
+#[cfg(target_os = "macos")]
+const NOTICE_EXTRA: &str = "notice_id";
 /// The action a click on the notification itself reports.
 const TAP: &str = "tap";
 
@@ -442,7 +447,7 @@ fn register(app: &AppHandle) {
         // The page owns the route, so the seat and where it opens cross as the
         // event's own payload rather than being opened here.
         seat[BOARD_EXTRA] = serde_json::json!(board_of(action));
-        let _ = handle.emit("client://notification", seat);
+        let _ = handle.emit(NOTIFICATION_EVENT, seat);
     });
     if let Err(why) = registered {
         tauri_plugin_log::log::warn!("the notification click listener was not registered: {why}");
@@ -469,7 +474,7 @@ fn open_tap(app: &AppHandle, id: i32) {
         return;
     };
     seat[BOARD_EXTRA] = serde_json::json!(target.board);
-    let _ = app.emit("client://notification", seat);
+    let _ = app.emit(NOTIFICATION_EVENT, seat);
 }
 
 /// Hand a tap the app was already running for to the notification thread.
@@ -514,14 +519,42 @@ pub fn init(app: &AppHandle) {
     let _ = jobs(app);
 }
 
+/// The page's current notification teardown epoch; a ready acknowledgement
+/// carries it so a stale page cannot arm a reloaded one.
+#[tauri::command]
+pub fn client_notifications_epoch() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        macos::epoch()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+}
+
 /// The page's notification listener was attached or torn down; macOS holds
 /// queued clicks until it is attached and drains them when it is.
 #[tauri::command]
-pub fn client_notifications_ready(listening: bool) {
+pub fn client_notifications_ready(listening: bool, epoch: u64) {
     #[cfg(target_os = "macos")]
-    macos::set_listening(listening);
+    macos::set_listening(listening, epoch);
     #[cfg(not(target_os = "macos"))]
-    let _ = listening;
+    let _ = (listening, epoch);
+}
+
+/// The page received one routed notification; its stored target is spent.
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "tauri's IPC macro hands every command argument by value; a reference is not a \
+              CommandArg"
+)]
+pub fn client_notification_received(app: AppHandle, id: i32) {
+    #[cfg(target_os = "macos")]
+    macos::received(&app, id);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, id);
 }
 
 /// Install the macOS notification delegate before the app runs, so a click
@@ -535,7 +568,13 @@ pub(crate) fn install_delegate() {
 /// new page's listener attaches.
 #[cfg(target_os = "macos")]
 pub(crate) fn listener_gone() {
-    macos::set_listening(false);
+    macos::listener_gone();
+}
+
+/// Whether the page's listener is currently acknowledged, for tests.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn listening_for_test() -> bool {
+    macos::listening_for_test()
 }
 
 /// The seat a macOS notification click named before the page asked for it.

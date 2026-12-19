@@ -150,17 +150,38 @@ impl Seats {
 /// Every launch that no notification opened answers `None`.
 pub(crate) async fn take(app: &tauri::AppHandle) -> Option<TapTarget> {
     #[cfg(target_os = "macos")]
-    if let Some(target) = crate::notify::take_activated(app) {
+    let activated = crate::notify::take_activated(app);
+    #[cfg(not(target_os = "macos"))]
+    let activated: Option<TapTarget> = None;
+    let ask = if activated.is_none() { tapped(app).await } else { None };
+    pick_target(activated, ask, Seats::open(app).as_ref())
+}
+
+/// One launch ask's answer: **a macOS click activation outranks any plugin
+/// ask**, and a plugin ask answers through the remembered seat.
+fn pick_target(
+    activated: Option<TapTarget>,
+    ask: Option<Ask>,
+    seats: Option<&Seats>,
+) -> Option<TapTarget> {
+    if let Some(target) = activated {
         return Some(target);
     }
-    let ask = tapped(app).await?;
-    asked(&ask, Seats::open(app).as_ref())
+    let ask = ask?;
+    asked(&ask, seats)
 }
 
 /// The seat one notification names, taken once by the macOS click delegate.
 #[cfg(target_os = "macos")]
 pub(crate) fn take_remembered(app: &tauri::AppHandle, id: i32) -> Option<TapTarget> {
     Seats::open(app)?.take(id)
+}
+
+/// The seat one notification names, read without consuming it: a macOS route
+/// keeps its target until the page acknowledges it.
+#[cfg(target_os = "macos")]
+pub(crate) fn peek_remembered(app: &tauri::AppHandle, id: i32) -> Option<TapTarget> {
+    Seats::open(app)?.peek(id)
 }
 
 /// What one ask answers, and what it leaves behind.
@@ -521,5 +542,29 @@ mod tests {
     #[test]
     fn one_run_s_notifications_get_apart() {
         assert_ne!(next_id(), next_id());
+    }
+
+    /// **A stored macOS click outranks any plugin ask**, and a launch with
+    /// no activation still answers through the remembered seat.
+    #[test]
+    fn an_activation_outranks_a_plugin_ask() {
+        let (_dir, seats) = store();
+        seats.record(7, &seated(orchestrator()));
+        let activated = TapTarget { seat: orchestrator(), board: true };
+        assert_eq!(
+            pick_target(
+                Some(activated.clone()),
+                Some(Ask { id: Some(7), launch: 987_654 }),
+                Some(&seats),
+            ),
+            Some(activated),
+            "the queued macOS click wins",
+        );
+        assert_eq!(
+            pick_target(None, Some(Ask { id: Some(7), launch: 987_655 }), Some(&seats)),
+            Some(seated(orchestrator())),
+            "a plugin ask still answers through the seat store",
+        );
+        assert_eq!(pick_target(None, None, Some(&seats)), None);
     }
 }
