@@ -529,9 +529,10 @@ above. Its saved place is kept while a read that may carry its row is in
 flight or owed, while a refused read still stands (reopening the seat re-asks
 it when nothing is in flight, a zero-turn refused conversation draws a retry
 control that re-asks it, the reader's next scroll or pull asks again only
-while it holds an older cursor, and a reconnect asks again - never a timed
-retry), or while older pages remain loadable, and restored once the pages
-carrying its row land; a later entry whose
+while it holds an older cursor or a newest-page trim cut stands (whose
+re-fetch asks the newest page with no cursor), and a reconnect asks again -
+never a timed retry), or while older pages remain loadable, and restored once
+the pages carrying its row land; a later entry whose
 window carries the row restores the place and clears any give-up mark. It is
 forgotten once a complete landed window
 with nothing older to load and no read owed still lacks the row. A new
@@ -828,8 +829,9 @@ re-asks it.
   re-ask follows a slow answer or a quiet link. A refused conversation is
   re-asked by reopening the seat when nothing is in flight, by a retry control
   drawn when it has no turns, by the reader's next scroll or pull only while
-  it holds an older cursor, or by a reconnect - never by a timer. A dropped
-  connection reconnects and re-subscribes the shown seat itself.
+  it holds an older cursor or a newest-page trim cut stands (whose re-fetch
+  asks the newest page with no cursor), or by a reconnect - never by a timer.
+  A dropped connection reconnects and re-subscribes the shown seat itself.
 - **A zero-turn refused conversation**: a conversation with no turns yet and a
   standing refusal draws the refusal line `This forge would not answer for
   this conversation: <why>` at the column's foot with a **Retry** control
