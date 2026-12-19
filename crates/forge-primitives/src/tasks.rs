@@ -106,7 +106,10 @@ pub struct Waiting {
     #[serde(default)]
     pub question: Option<String>,
     /// The tasks this row waits on, for a dependency wait: one or more ids,
-    /// sorted and deduplicated at write. Empty for every other wait kind.
+    /// sorted and deduplicated at write. Empty for every wait kind written
+    /// since the blocker-set shape and for a legacy dependency wait stored
+    /// with no blocker; a pre-cut non-dependency record may still carry one,
+    /// which `blocks`, the chase and the drive ignore.
     #[serde(default)]
     pub on: Vec<TaskId>,
     /// The verify gate: the board's action is approve / send back rather
