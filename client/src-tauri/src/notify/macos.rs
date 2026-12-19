@@ -796,6 +796,7 @@ mod tests {
     fn a_finish_launching_notification_queues_its_clicked_id() {
         *STATE.lock().expect("the routing state") = Routing::new();
         install_launch_observer();
+        install_launch_observer();
         let center = NSNotificationCenter::defaultCenter();
 
         // SAFETY: the notification name is an AppKit constant valid for the
@@ -837,11 +838,9 @@ mod tests {
                 Some(&info),
             );
         }
-        assert_eq!(
-            STATE.lock().expect("the routing state").queue.front(),
-            Some(&42),
-            "the launch key's notification is queued for the page",
-        );
+        let queued: Vec<i32> =
+            STATE.lock().expect("the routing state").queue.iter().copied().collect();
+        assert_eq!(queued, vec![42], "one launch notification queues its id once");
         *STATE.lock().expect("the routing state") = Routing::new();
     }
 
