@@ -17,7 +17,7 @@ writes: the target list.
 
 ## Step 2
 
-Find hover-only and keyboard-only doors. Every control acknowledges a press with visible feedback, and every gesture keeps a visible control and never blocks the system Back gesture.
+Find hover-only and keyboard-only doors. Every control acknowledges a press with visible feedback, and every gesture keeps a visible control and never blocks the system Back gesture. For the phone-web platform layer (tap highlight, dynamic viewport units, 16px inputs, touch-action, overscroll, safe areas, theme-color) use forge-mobile-native.
 
 writes: the findings.
 

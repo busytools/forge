@@ -23,7 +23,7 @@ writes: the thread row and its kick.
 
 ## Step 3
 
-Supervise with forge-board-sweep: settle waits, close epics, act on crons, route each inbound connector event to the thread whose work it touches or to the user, and triage incidents with forge-incident-triage while the triage stays quick - anything bigger becomes a debug thread in the same turn; for a scheduled codebase sweep open a thread that runs forge-tiered-audit; when a thread or run failed and the cause is not a code defect open a diagnosis thread that runs forge-session-diagnosis; when forge-skill-portfolio-review's monthly cron fires, open a thread that runs forge-skill-portfolio-review.
+Supervise with forge-board-sweep: settle waits, close epics, act on crons, route each inbound connector event to the thread whose work it touches or to the user, and triage incidents with forge-incident-triage while the triage stays quick - anything bigger becomes a debug thread in the same turn; for a scheduled codebase sweep open a thread that runs forge-tiered-audit; when a thread or run failed and the cause is not a code defect open a diagnosis thread that runs forge-session-diagnosis; when the monthly portfolio-review cron fires, open a review thread that runs the review skill its prompt names.
 
 writes: the sweep line, the routing note and the row states.
 
@@ -35,7 +35,7 @@ writes: the ruling on the cut's row.
 
 ## Step 5
 
-Anchor with forge-anchor: set the push order from the project's push-and-merge override, do the bounded look and write the anchor findings; where there is no override, take the user's word and then push and read CI. On a UI cut, the cut's thread runs forge-design-review on the rendered surface; carry its findings beside the anchor findings.
+Anchor with forge-anchor: set the push order from the project's push-and-merge override, do the bounded look and write the anchor findings; where there is no override, take the user's word and then push and read CI. On a UI cut, the cut's thread runs the forge-design-reviewer agent on the rendered surface; carry its findings beside the anchor findings.
 
 writes: the pushed SHA, the PR body, the CI verdict and the anchor findings on the row.
 

@@ -67,6 +67,7 @@ function boardWith(status: TaskStatus): BoardRead {
             },
             rollup: null,
             parent_subject: null,
+            blocks: [],
             history: [],
             history_total: 0,
           },

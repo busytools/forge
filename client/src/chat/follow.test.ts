@@ -43,6 +43,7 @@ const {
   caches,
   clear,
   element,
+  gate,
   layout,
   list,
   measured,
@@ -53,6 +54,7 @@ const {
   setElement,
   setMeasured,
   setModel,
+  stuckRangeOnce,
 } = await import('./testing/records');
 const { conversationsFor, places, releaseConversation, rowHeightsFor, splitsFor, turnSizesFor } =
   await import('./conversations');
@@ -62,8 +64,10 @@ const { subjectKey } = await import('../protocol');
 const { pileExtent } = await import('./pile-extent.svelte');
 const { followBottom } = await import('./follow-lift');
 const { default: Chat } = await import('./Chat.svelte');
+const { default: ChatProbe } = await import('./testing/ChatProbe.svelte');
 const { default: Seats } = await import('./testing/Seats.svelte');
 const { default: SeatSwitch } = await import('./testing/seat-switch.svelte');
+const { default: WakeSwitch } = await import('./testing/wake-switch.svelte');
 
 const { clearObservers, installResizeObserver, resized } = await import('./testing/viewport');
 
@@ -73,17 +77,28 @@ const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: '
 /** The seat the column is moved to, for the test that changes it under a reader. */
 const OTHER: SessionSlot = { org: 'Busytools', project: 'forge', label: 'other' };
 
-/** One turn as a page carries it. */
+/**
+ * One turn as a page carries it: one row of the reader's own words.
+ *
+ * The placeholder carries words because a turn that folds to no rows is no
+ * list item at all - the column's zero-row guard - and these cases lay the
+ * column out over turns that are rows.
+ */
 const turn = (key: string): unknown => ({
   key,
-  messages: [{ type: 'user', uuid: `u-${key}`, message: { role: 'user', content: [] } }],
+  messages: [
+    {
+      type: 'user',
+      uuid: `u-${key}`,
+      message: { role: 'user', content: [{ type: 'text', text: `${key} said` }] },
+    },
+  ],
 });
 
 /**
  * One turn carrying words, which is what draws a row the anchor can hold.
- *
- * A user message with no content draws nothing at all, so the empty `turn`
- * above has no `data-k` row to find.
+ * (The `turn` placeholder above draws the same one row; `spoken` names the
+ * intent at the call sites that anchor on the row.)
  */
 const spoken = (key: string): unknown => ({
   key,
@@ -344,6 +359,22 @@ function stub() {
         provenance: { kind: 'handoff' },
         data: {
           header: {},
+          conversation: { turns, cursor, compaction_count: 0 },
+        },
+      });
+    },
+    /**
+     * The shell's handoff record for another occupant, carrying its own page:
+     * the swap the page missed, landing in one message.
+     */
+    handoff(occupant: string, turns: unknown[], cursor: string | null = null): void {
+      send({
+        kind: 'snapshot',
+        subject: { session: ORCHESTRATOR },
+        ask: 0,
+        provenance: { kind: 'handoff' },
+        data: {
+          header: { session_id: occupant },
           conversation: { turns, cursor, compaction_count: 0 },
         },
       });
@@ -2978,9 +3009,17 @@ describe('whether the column follows the newest end', () => {
     // gate refuses (a handoff after an unpaid send is one wire path there) had
     // neither the pin nor the restore, and the column moved under them.
     const server = stub();
-    await draw(server);
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
+    expect(list(), 'precondition: the list has drawn the spoken turns').not.toBeNull();
     layOut(40);
     readerAt(50);
     await settle();
@@ -3012,11 +3051,17 @@ describe('whether the column follows the newest end', () => {
    */
   it('holds a parked reader through an equal-height reorder', async () => {
     const server = stub();
-    await draw(server);
-    // Keys of their own: `draw` has already paged t1/t2, and a page reusing
-    // those keys hands the list DOM it has already drawn.
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
+    expect(list(), 'precondition: the list has drawn the spoken turns').not.toBeNull();
     layOut(40);
     readerAt(50);
     await settle();
@@ -3121,6 +3166,59 @@ describe('whether the column follows the newest end', () => {
     expect(element.offset, "the reader's row carried them down with it").toBe(250);
   });
 
+  it('re-captures the anchor when its turn folds to zero rows', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('a'), spoken('b'), spoken('c')]);
+    await settle();
+    layOut(40);
+    readerAt(50);
+    await settle();
+    clear();
+
+    // The turn the reader holds folds to no rows: its row is gone with the
+    // turn, not waiting outside the window, so the place re-captures.
+    server.page([
+      spoken('a'),
+      {
+        key: 'b',
+        messages: [
+          {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 't-in',
+            tool_use_id: 'call-inner',
+            status: 'completed',
+            output_file: '',
+            summary: 'done',
+            uuid: 'n-b',
+            session_id: 's',
+            parent_tool_use_id: 'call-dispatch',
+          },
+        ],
+      },
+      spoken('c'),
+    ]);
+    await settle();
+    layOut(40);
+    resized();
+    await settle();
+
+    // A later move above them is carried from the re-captured place.
+    layOut(40, 240);
+    resized();
+    await settle();
+
+    expect(element.offset, "the reader's row carried them down with it").toBe(250);
+  });
+
   /**
    * **A second publish before the paint must not eat the restore.** A
    * reorder's pass is owed on the paint after the detecting run, and the
@@ -3131,9 +3229,17 @@ describe('whether the column follows the newest end', () => {
    */
   it('still restores when a second publish lands before the paint', async () => {
     const server = stub();
-    await draw(server);
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
+    expect(list(), 'precondition: the list has drawn the spoken turns').not.toBeNull();
     layOut(40);
     readerAt(50);
     await settle();
@@ -5488,6 +5594,73 @@ describe('the badge on the way back', () => {
     expect(badge(), 'the cleared count reopened with the next park').toBeNull();
   });
 
+  it('does not count a zero-row turn appended while parked', async () => {
+    const server = stub();
+    await parkedColumn(server);
+    expect(badge(), 'nothing appended yet').toBeNull();
+
+    server.page([
+      spoken('t1'),
+      spoken('t2'),
+      spoken('t3'),
+      {
+        key: 't-zero',
+        messages: [
+          {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 't-in',
+            tool_use_id: 'call-inner',
+            status: 'completed',
+            output_file: '',
+            summary: 'done',
+            uuid: 'n-zero',
+            session_id: 's',
+            parent_tool_use_id: 'call-dispatch',
+          },
+        ],
+      },
+    ]);
+    await settle();
+    expect(badge(), 'a turn with no item is not announced').toBeNull();
+  });
+
+  it('counts a zero-row turn once it draws its first row', async () => {
+    const server = stub();
+    await parkedColumn(server);
+    expect(badge(), 'nothing appended yet').toBeNull();
+
+    server.page([
+      spoken('t1'),
+      spoken('t2'),
+      spoken('t3'),
+      {
+        key: 't-zero',
+        messages: [
+          {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 't-in',
+            tool_use_id: 'call-inner',
+            status: 'completed',
+            output_file: '',
+            summary: 'done',
+            uuid: 'n-zero',
+            session_id: 's',
+            parent_tool_use_id: 'call-dispatch',
+          },
+        ],
+      },
+    ]);
+    await settle();
+    expect(badge(), 'a turn with no item is not announced').toBeNull();
+
+    // A frame that draws joins the newest turn, giving it its first row.
+    server.frame();
+    await settle();
+    expect(badge(), 'the turn is counted once it draws a row').toBe('1');
+  });
+
   it('counts a send the reader made on another client, and does not carry them to it', async () => {
     // **`source: 'you'` is every client of the reader, not this one.** The
     // press that carries a parked reader to the foot is the one made here,
@@ -7239,6 +7412,223 @@ describe('the remembered row heights and the resized viewport', () => {
     );
   });
 
+  it('hands focus from the circle through the zero-row hold box to the returning list', async () => {
+    const server = stub();
+    await parkedWith(server, 's1');
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (circle === null) throw new Error('the parked reader drew no follow circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'the circle holds focus').toBe(circle);
+
+    // The successor occupant's handoff record empties the held record: the
+    // list and its button unmount and the !loaded hold box takes the focus.
+    server.handoff('s2', []);
+    await settle();
+    const loaded = document.querySelector<HTMLElement>('.conv');
+    if (loaded === null) throw new Error('the !loaded branch drew no conversation box');
+    expect(document.querySelector('button.follow'), 'no list draws a circle').toBeNull();
+    expect(loaded.hasAttribute('tabindex'), 'the !loaded box is a focus target').toBe(true);
+    expect(document.activeElement, 'the !loaded hold box takes the handback').toBe(loaded);
+
+    // The successor's first page carries one turn that folds to no rows: the
+    // zero-row hold branch replaces the box and takes the focus on.
+    server.page([
+      {
+        key: 't-zero',
+        messages: [
+          {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 't-in',
+            tool_use_id: 'call-inner',
+            status: 'completed',
+            output_file: '',
+            summary: 'done',
+            uuid: 'n-zero',
+            session_id: 's',
+            parent_tool_use_id: 'call-dispatch',
+          },
+        ],
+      },
+    ]);
+    await settle();
+    const hold = document.querySelector<HTMLElement>('.conv');
+    if (hold === null) throw new Error('the zero-row branch drew no conversation box');
+    expect(hold, 'the zero-row branch mounted a new box').not.toBe(loaded);
+    expect(hold.textContent, 'the zero-row branch draws its hold line').toContain(
+      'Nothing to show here',
+    );
+    expect(hold.hasAttribute('tabindex'), 'the zero-row hold box is a focus target').toBe(true);
+    expect(hold.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement, 'the zero-row hold box takes the handback').toBe(hold);
+
+    // Rows return: the hold box gives its focus to the list it is replaced
+    // by, so the keyboard is not dropped on the document body.
+    server.page([spoken('t4'), spoken('t5')]);
+    await settle();
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the list re-mounted no scroller');
+    expect(conv.hasAttribute('tabindex'), 'the scroller is the focus target').toBe(true);
+    expect(document.activeElement, 'the returning list takes the handback').toBe(conv);
+
+    // The focus flag is cleared: once the reader is parked again with a
+    // circle and moves focus to another control, a later room drop must not
+    // pull focus back from that control.
+    layOut(40);
+    readerAt(50);
+    await settle();
+    expect(
+      document.querySelector('button.follow'),
+      'precondition: the re-parked reader draws the circle',
+    ).not.toBeNull();
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the reader focused another control').toBe(input);
+    const box = document.createElement('div');
+    box.className = 'conv-body';
+    conv.parentNode?.insertBefore(box, conv);
+    box.appendChild(conv);
+    try {
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 62 });
+      resized();
+      flushSync();
+      expect(document.querySelector('button.follow'), 'the short room hides the circle').toBeNull();
+      expect(document.activeElement, 'a hidden circle does not steal focus').toBe(input);
+    } finally {
+      input.remove();
+      document.body.appendChild(conv);
+      box.remove();
+    }
+  });
+
+  it('hands focus through replaced and refused hold boxes and holds nothing after a blur', async () => {
+    const server = stub();
+    await parkedWith(server, 's1');
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (circle === null) throw new Error('the parked reader drew no follow circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'the circle holds focus').toBe(circle);
+
+    // A same-occupant replacement empties the record while the reader is
+    // still parked: the !loaded hold box takes the handback.
+    server.replaced('s1');
+    await settle();
+    const loaded = document.querySelector<HTMLElement>('.conv');
+    if (loaded === null) throw new Error('the !loaded branch drew no conversation box');
+    expect(document.querySelector('button.follow'), 'no list draws a circle').toBeNull();
+    expect(loaded.hasAttribute('tabindex'), 'the !loaded box is a focus target').toBe(true);
+    expect(loaded.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement, 'the !loaded hold box takes the handback').toBe(loaded);
+
+    // A refusal with no turns replaces that box; the focused hold box hands
+    // focus on to the refusal's box.
+    server.refuse();
+    await settle();
+    const refused = document.querySelector<HTMLElement>('.conv');
+    if (refused === null) throw new Error('the refused branch drew no conversation box');
+    expect(refused, 'the refused branch mounted a new box').not.toBe(loaded);
+    expect(refused.hasAttribute('tabindex'), 'the refused box is a focus target').toBe(true);
+    expect(document.activeElement, 'the refusal hold box takes the handback').toBe(refused);
+
+    // Moving focus to another control clears the hold box's hold: a list
+    // landing then must not take focus back from that control.
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    try {
+      input.focus();
+      flushSync();
+      expect(document.activeElement, 'precondition: focus moved to another control').toBe(input);
+      server.page([spoken('t4')]);
+      await settle();
+      expect(document.querySelector('.hold'), 'the hold box went with the list landing').toBeNull();
+      expect(document.activeElement, 'a blurred hold box hands nothing back').toBe(input);
+    } finally {
+      input.remove();
+    }
+  });
+
+  it('does not hand focus back from a hold box that never held focus', async () => {
+    const server = stub();
+    await parkedWith(server, 's1');
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (circle === null) throw new Error('the parked reader drew no follow circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'the circle holds focus').toBe(circle);
+
+    // First cycle: the focused circle hands focus to the successor's hold
+    // box, which hands it on to the returning list.
+    server.handoff('s2', []);
+    await settle();
+    const hold = document.querySelector<HTMLElement>('.conv');
+    if (hold === null) throw new Error('the handoff drew no hold box');
+    expect(document.activeElement, 'precondition: the hold box holds focus').toBe(hold);
+    server.page([spoken('t4')]);
+    await settle();
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the returning list drew no scroller');
+    expect(document.activeElement, 'precondition: the returning list took focus').toBe(conv);
+
+    // The reader moves focus to another control; a later hold box that never
+    // held focus must not hand focus back when it leaves.
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    try {
+      input.focus();
+      flushSync();
+      server.replaced('s2');
+      await settle();
+      expect(document.activeElement, 'precondition: the replacement left focus alone').toBe(input);
+      server.page([spoken('t5')]);
+      await settle();
+      expect(document.activeElement, 'a never-focused hold box hands nothing back').toBe(input);
+    } finally {
+      input.remove();
+    }
+  });
+
+  it('hands focus to the waking hold box when waking replaces the empty hold', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(WakeSwitch, {
+      target: document.body,
+      props: { connection: server.connection, slot: ORCHESTRATOR },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([]);
+    await settle();
+    const empty = document.querySelector<HTMLElement>('.conv');
+    if (empty === null) throw new Error('the empty seat drew no conversation box');
+    expect(empty.textContent, 'precondition: the empty seat draws its hold line').toContain(
+      'Nothing said yet',
+    );
+    expect(empty.hasAttribute('tabindex'), 'the empty hold box is a focus target').toBe(true);
+    empty.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the empty hold box holds focus').toBe(empty);
+
+    // The seat starts waking: the waking branch replaces the hold with its own
+    // empty box, which takes the handback and draws no hold line.
+    column.flip();
+    flushSync();
+    const waking = document.querySelector<HTMLElement>('.conv');
+    if (waking === null) throw new Error('the waking branch drew no conversation box');
+    expect(waking, 'the waking branch mounted a new box').not.toBe(empty);
+    expect(waking.textContent, 'the waking branch draws no hold line').not.toContain(
+      'Nothing said yet',
+    );
+    expect(waking.hasAttribute('tabindex'), 'the waking box is a focus target').toBe(true);
+    expect(waking.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement, 'the waking hold box takes the handback').toBe(waking);
+  });
+
   it('clamps the follow circle against the room below status lines, not the whole box', async () => {
     const server = stub();
     await draw(server);
@@ -7270,6 +7660,108 @@ describe('the remembered row heights and the resized viewport', () => {
       pileExtent.clear(key);
       document.body.appendChild(conv);
       box.remove();
+    }
+  });
+});
+
+/**
+ * **A forced re-measure replaces the list under the same seat.** The keyed
+ * block is the same seat at a fresh epoch, so `listKey` moves while
+ * `shownSeat` does not; Svelte 5.58.1 defers that block's commit to the next
+ * batch, leaving the outgoing viewport attached through the rest of the
+ * flush. A resize delivery landing in that window must not pin the element
+ * the commit is about to replace.
+ */
+describe('a forced re-measure under one seat', () => {
+  it('does not pin the outgoing list while the keyed swap is deferred', () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    // The outgoing mount reports a healthy viewport but draws no rows (the
+    // stuck-range mount the forced re-measure exists for), so the check still
+    // owes its one remeasure and its callback is what moves the list epoch.
+    stuckRangeOnce();
+    setMeasured(TOTAL, VIEWPORT);
+
+    // The column's frames are captured so the remeasure chain runs inside the
+    // harness effect rather than on a later paint.
+    const realRaf = globalThis.requestAnimationFrame;
+    const realCancel = globalThis.cancelAnimationFrame;
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+      const id = nextId;
+      nextId += 1;
+      frames.set(id, fn);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      frames.delete(id);
+    });
+
+    let ran = false;
+    const observed = { pinsBefore: -1, pinsAfter: -1, topBefore: -1, topAfter: -1 };
+    const action = (): void => {
+      // The captured callback reaches checkMeasured: it advances listEpoch
+      // under the same seat while the outgoing list is still attached.
+      for (const [id, fn] of [...frames]) {
+        frames.delete(id);
+        fn(performance.now());
+      }
+      const outgoing = document.querySelector<HTMLElement>('.conv');
+      if (outgoing === null) throw new Error('the outgoing viewport is not attached');
+      observed.pinsBefore = pinned().length;
+      observed.topBefore = outgoing.scrollTop;
+      // The size observer's delivery runs the watcher's follow pass in this
+      // same effect flush, while the keyed block's commit is still deferred.
+      resized();
+      observed.pinsAfter = pinned().length;
+      observed.topAfter = outgoing.scrollTop;
+      ran = true;
+    };
+
+    try {
+      app = mount(ChatProbe, {
+        target: document.body,
+        props: { connection: server.connection, slot: ORCHESTRATOR, action },
+      });
+      flushSync();
+      server.page([turn('t1'), turn('t2')]);
+      // The first frame runs the outer half of the remeasure chain and the
+      // lift callback, leaving checkMeasured captured for the harness.
+      for (const [id, fn] of [...frames]) {
+        frames.delete(id);
+        fn(performance.now());
+      }
+      flushSync();
+
+      const outgoing = document.querySelector<HTMLElement>('.conv');
+      if (outgoing === null) throw new Error('the list did not mount');
+      expect(gate.mounts, 'the stuck mount is the outgoing list').toBe(1);
+      expect(
+        outgoing.querySelectorAll('[data-t]').length,
+        'the outgoing mount drew no rows, which is what the check measures',
+      ).toBe(0);
+      expect(element.offset, 'the column is pinned at the foot').toBe(FOOT);
+      expect(frames.size, 'one remeasure callback is left for the harness').toBe(1);
+
+      (app as unknown as { fire: () => void }).fire();
+      flushSync();
+
+      expect(ran, 'the harness effect ran').toBe(true);
+      expect(observed.pinsAfter, 'the outgoing viewport was not pinned').toBe(observed.pinsBefore);
+      expect(observed.topAfter, "the outgoing viewport's scroll did not move").toBe(
+        observed.topBefore,
+      );
+      expect(gate.mounts, 'the re-measure mounted its replacement list').toBe(2);
+      expect(outgoing.isConnected, 'the deferred commit removed the outgoing list').toBe(false);
+      expect(
+        document.querySelectorAll('.conv [data-t]').length,
+        'the new list drew the held rows',
+      ).toBe(2);
+    } finally {
+      vi.stubGlobal('requestAnimationFrame', realRaf);
+      vi.stubGlobal('cancelAnimationFrame', realCancel);
     }
   });
 });

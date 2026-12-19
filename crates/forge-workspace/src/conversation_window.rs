@@ -394,10 +394,8 @@ fn turn_counter(message: &Message) -> Option<i64> {
     let Message::ThinkingTokens { estimated_tokens_delta, extras, .. } = message else {
         return None;
     };
-    let dispatched = extras
-        .get("parent_tool_use_id")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|id| !id.trim().is_empty());
+    let dispatched =
+        crate::conversation_turns::stamped_parent(extras).is_some_and(|id| !id.trim().is_empty());
     (!dispatched).then_some(*estimated_tokens_delta)
 }
 

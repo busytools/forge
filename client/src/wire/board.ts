@@ -284,9 +284,9 @@ export function connectorsFrame(
  *
  * **The task facts come from the frame; the board's derived facts stay what
  * the last read said.** `worked_secs`, the marks, the rollup, the parent's
- * subject and the transition history are the server's own computation and no
- * frame carries them - so a row that was drawn keeps them, and a row that is
- * new draws with their empty values and a `read_at` of the frame that
+ * subject, the blocks and the transition history are the server's own
+ * computation and no frame carries them - so a row that was drawn keeps them,
+ * and a row that is new draws with their empty values and a `read_at` of the frame that
  * introduced it (`board/clock.ts`), so its worked time starts there rather
  * than at the last whole read. A row the frame does not name is DROPPED from
  * the drawn rows: the frame is the project's whole live set, so an omission
@@ -311,19 +311,38 @@ export function applyTasks(
   const held = wire.projects[at];
   if (held === undefined) return null;
   const byId = new Map(held.rows.map((row) => [row.task.id, row] as const));
+  const detail = new Map((held.detail ?? []).map((entry) => [entry.task.id, entry] as const));
   const order: string[] = [];
   for (const entry of tasks) {
     const fresh = rowFrom({ task: entry });
     const prior = byId.get(fresh.task.id);
+    const heldWhole = detail.get(fresh.task.id);
+    // **The frame carries the full task, the lanes carry window rows.** A row
+    // the page holds whole - a lane row with a brief or a move, or a copy in
+    // the drawer set - takes the frame's fresh brief (a cleared one, null,
+    // included) and the drawer copy's task is refreshed too, so a later read
+    // cannot resurrect the old words. A history-less window row stays
+    // brief-free: painting a brief onto it would make it look like a whole
+    // copy the drawer holds.
+    const whole =
+      heldWhole !== undefined ||
+      (prior !== undefined && (prior.task.detail !== null || prior.history_total > 0));
+    const task = whole ? fresh.task : { ...fresh.task, detail: null };
+    if (heldWhole !== undefined) {
+      detail.set(fresh.task.id, {
+        ...heldWhole,
+        task: { ...heldWhole.task, ...fresh.task },
+      });
+    }
     byId.set(
       fresh.task.id,
       prior === undefined
         ? // **A row the frame introduces is anchored to this frame**: its
           // worked figure is empty as of now, not as of the last whole read.
-          { ...fresh, read_at: readAt }
+          { ...fresh, task, read_at: readAt }
         : {
             ...prior,
-            task: fresh.task,
+            task,
             // **A row this frame starts running is anchored here.** Its
             // worked figure has not been accruing at the read, so counting
             // from the read would credit it with time it never ran.
@@ -339,6 +358,11 @@ export function applyTasks(
   // `tasks_for_project` and the board's rows are the same population), and a
   // row the frame introduces is appended.
   const named = new Set(order);
+  // **A row the frame omits that was in the lanes has left the live set** (a
+  // terminal move): a drawer copy of it is stale, so it goes and an open
+  // drawer re-asks for the closed row. A closed row already held in `detail`
+  // only is not in the lanes and stays.
+  const gone = new Set(held.rows.map((row) => row.task.id).filter((id) => !named.has(id)));
   const rows: BoardRow[] = [];
   for (const row of held.rows) {
     if (named.has(row.task.id)) {
@@ -353,7 +377,11 @@ export function applyTasks(
     }
   }
   const projects = [...wire.projects];
-  projects[at] = { ...held, rows };
+  projects[at] = {
+    ...held,
+    rows,
+    detail: [...detail.values()].filter((entry) => !gone.has(entry.task.id)),
+  };
   return { projects };
 }
 
@@ -446,11 +474,21 @@ export function carryDetail(previous: BoardWire | null, next: BoardWire): BoardW
       const now = fresh.get(row.task.id);
       if (now !== undefined && (now.task.detail !== null || now.history_total > 0)) return;
       const at = detail.findIndex((entry) => entry.task.id === row.task.id);
-      if (at === -1) detail.push(row);
-      else detail[at] = row;
+      if (at === -1) {
+        detail.push(row);
+      } else {
+        // **A copy with history outranks one without**: the page's detail
+        // copy is carried before the lanes', and a history-bearing whole copy
+        // must not be replaced by a history-less one for the same row.
+        const was = detail[at];
+        if (was === undefined || row.history_total >= was.history_total) detail[at] = row;
+      }
     };
     for (const row of before.detail ?? []) carry(row);
     for (const row of before.rows) {
+      // **A lane row carrying a brief or a move is a whole copy**: a
+      // `tasks_changed` frame no longer paints `detail` onto a history-less
+      // window row, so a pre-history row with a brief is real and carries.
       if (row.task.detail !== null || row.history_total > 0) carry(row);
     }
     return { ...held, detail };

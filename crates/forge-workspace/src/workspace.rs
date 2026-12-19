@@ -702,6 +702,11 @@ pub struct Workspace {
     /// exactly where the code cannot hold the task lock.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) chase_interleave: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test-only: a hook a task move runs right after it drops the tasks
+    /// lock, so a test can interleave a fresh wait in the post-lock window
+    /// and prove the released rows' transitions are already recorded.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) move_interleave: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Test-only: the instants the chase loop's pass should read, one per
     /// `sweep_now` call, so a test can drive its two captures apart and
     /// prove which one the pass stamps with.
@@ -2914,6 +2919,8 @@ impl Workspace {
             reload_pause: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             chase_interleave: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            move_interleave: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             sweep_clock: Mutex::new(std::collections::VecDeque::new()),
             #[cfg(test)]
@@ -8526,7 +8533,7 @@ impl Workspace {
                                 let back = words.as_deref().unwrap_or("");
                                 self.tell_row_owner(
                                     &task,
-                                    if back.is_empty() {
+                                    crate::chase::with_board_skill(if back.is_empty() {
                                         format!(
                                             "task board: \"{}\" came back from the user's look \
                                              with no words - resume it.",
@@ -8538,7 +8545,7 @@ impl Workspace {
                                              \"{back}\" - resume it.",
                                             task.subject,
                                         )
-                                    },
+                                    }),
                                 );
                             }
                         }
@@ -8639,10 +8646,10 @@ impl Workspace {
                             };
                             self.tell_row_owner(
                                 &task,
-                                format!(
+                                crate::chase::with_board_skill(format!(
                                     "task board: the user answered \"{}\": {said} - resume it.",
                                     task.subject,
-                                ),
+                                )),
                             );
                         }
                         Ok(None) => {
@@ -8726,10 +8733,10 @@ impl Workspace {
                         Ok(Some((task, true))) => {
                             self.tell_row_owner(
                                 &task,
-                                format!(
+                                crate::chase::with_board_skill(format!(
                                     "task board: the user re-ordered \"{}\" in its queue.",
                                     task.subject,
-                                ),
+                                )),
                             );
                         }
                         Ok(Some((_, false))) => {}
@@ -8792,11 +8799,11 @@ impl Workspace {
                             }
                             self.tell_row_owner(
                                 &task,
-                                format!(
+                                crate::chase::with_board_skill(format!(
                                     "task board: the user moved \"{}\" to {}.",
                                     task.subject,
                                     Self::lane_words(task.status),
-                                ),
+                                )),
                             );
                         }
                         Ok(None) => {
@@ -8829,12 +8836,12 @@ impl Workspace {
                         Ok(Some(task)) => {
                             self.tell_row_owner(
                                 &task,
-                                format!(
+                                crate::chase::with_board_skill(format!(
                                     "task board: the user reopened \"{}\" - the look is owed \
                                      again; when it completes it parks on the user for the \
                                      new look.",
                                     task.subject,
-                                ),
+                                )),
                             );
                         }
                         Ok(None) => self
@@ -8968,18 +8975,18 @@ impl Workspace {
                                 {
                                     let _ = self.dispatch_forged_prompt(
                                         &old,
-                                        format!(
+                                        crate::chase::with_board_skill(format!(
                                             "task board: the user took \"{}\" from you.",
                                             task.subject,
-                                        ),
+                                        )),
                                     );
                                 }
                                 self.tell_row_owner(
                                     &task,
-                                    format!(
+                                    crate::chase::with_board_skill(format!(
                                         "task board: the user gave \"{}\" to you.",
                                         task.subject,
-                                    ),
+                                    )),
                                 );
                             }
                             Ok(Some(_)) => {}
@@ -14264,7 +14271,7 @@ mod tests {
             kind: Some(WaitingKind::User),
             detail: None,
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -14581,6 +14588,221 @@ mod tests {
         let (_, text) = told_one(&mut rx);
         assert!(text.contains("moved") && text.contains("waiting"), "the landed lane: {text}");
         assert!(!text.contains("completed"), "not the asked one: {text}");
+    }
+
+    /// Every board notice to a row's owner carries the board-sweep skill cue:
+    /// the verdict send-backs, the answer, re-order, move, reopen, and both
+    /// ends of an assignment.
+    #[tokio::test]
+    async fn a_board_notice_names_the_board_sweep_skill() {
+        use forge_primitives::tasks::{Task, TaskId, TaskStatus, Verify, Waiting, WaitingKind};
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("proj");
+        let forge_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge dir");
+        fs::write(
+            forge_dir.join("forge.toml"),
+            format!(
+                r#"
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[orgs]]
+name = "TestOrg"
+accounts = ["Stargate"]
+[[orgs.projects]]
+name = "proj"
+path = "{}"
+"#,
+                path.display()
+            ),
+        )
+        .expect("write forge.toml");
+        let config = crate::config::load_from_dir(dir.path()).expect("load config");
+        let (ws, mut rx) = Workspace::testing_stub_with_config(dir.path().to_owned(), config)
+            .expect("the stub config is well-formed");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let owner = SessionSlot::new("TestOrg", "proj", "w1");
+        let next_owner = SessionSlot::new("TestOrg", "proj", "w2");
+        let _owner_routed = install_fake_session_task(&ws, &owner);
+        let _next_routed = install_fake_session_task(&ws, &next_owner);
+
+        let sample = |id: &str, status: TaskStatus, owner: Option<SessionSlot>| Task {
+            id: TaskId::from(id),
+            project_name: "proj".to_owned(),
+            subject: format!("subject {id}"),
+            active_form: None,
+            detail: None,
+            status,
+            kind: forge_primitives::tasks::TaskKind::Finite,
+            owner,
+            parent: None,
+            waiting_on: None,
+            request: None,
+            estimate: None,
+            cadence: None,
+            rank: None,
+            verify: None,
+            attested: None,
+            reserved: None,
+            links: Vec::new(),
+            evidence: Some(forge_primitives::tasks::Evidence {
+                commit: Some("test-commit".to_owned()),
+                repo: None,
+                path: None,
+                orchestrator_verified: None,
+                excerpt: None,
+                verified_at: None,
+                verified_repo: None,
+                problem: None,
+            }),
+            version: 0,
+            archived_at: None,
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+            updated_at: std::time::SystemTime::UNIX_EPOCH,
+        };
+        let wait = |verification: bool| Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            question: None,
+            on: Vec::new(),
+            verification,
+            parked: false,
+            replan: false,
+            since: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+        };
+        let check_notice = |got: &SessionSlot, text: &str, key: &SessionSlot, marker: &str| {
+            assert_eq!(got, key, "the notice goes to the row's owner");
+            assert!(text.contains("task board:"), "{text}");
+            assert!(text.contains(marker), "{marker:?} missing: {text}");
+            assert!(
+                text.contains("Run forge-board-sweep to settle it."),
+                "the notice names the board-sweep skill: {text}",
+            );
+        };
+        let told_notice =
+            |rx: &mut mpsc::UnboundedReceiver<SeatUpdate>, key: &SessionSlot, marker: &str| {
+                let (got, text) = told_one(rx);
+                check_notice(&got, &text, key, marker);
+            };
+
+        // A move.
+        ws.push_task(sample("t-move", TaskStatus::InProgress, Some(owner.clone())));
+        ws.dispatch(Command::TaskMove {
+            project: "proj".to_owned(),
+            id: "t-move".to_owned(),
+            to: TaskStatus::Pending,
+            place: None,
+        })
+        .expect("accepted");
+        told_notice(&mut rx, &owner, "moved");
+
+        // A verdict send-back with no words.
+        let mut sent_bare = sample("t-send-bare", TaskStatus::Waiting, Some(owner.clone()));
+        sent_bare.verify = Some(Verify::User);
+        sent_bare.waiting_on = Some(wait(true));
+        ws.push_task(sent_bare);
+        ws.dispatch(Command::TaskVerdict {
+            project: "proj".to_owned(),
+            id: "t-send-bare".to_owned(),
+            approve: false,
+            words: None,
+        })
+        .expect("accepted");
+        told_notice(&mut rx, &owner, "no words");
+
+        // A verdict send-back carrying the user's words.
+        let mut sent_words = sample("t-send-words", TaskStatus::Waiting, Some(owner.clone()));
+        sent_words.verify = Some(Verify::User);
+        sent_words.waiting_on = Some(wait(true));
+        ws.push_task(sent_words);
+        ws.dispatch(Command::TaskVerdict {
+            project: "proj".to_owned(),
+            id: "t-send-words".to_owned(),
+            approve: false,
+            words: Some("narrow it".to_owned()),
+        })
+        .expect("accepted");
+        told_notice(&mut rx, &owner, "narrow it");
+
+        // An answer.
+        let mut answered = sample("t-answer", TaskStatus::Waiting, Some(owner.clone()));
+        answered.waiting_on = Some(wait(false));
+        ws.push_task(answered);
+        ws.dispatch(Command::TaskAnswer {
+            project: "proj".to_owned(),
+            id: "t-answer".to_owned(),
+            choice: None,
+            text: Some("go ahead".to_owned()),
+            disposition: None,
+            lesson: None,
+            words: String::new(),
+        })
+        .expect("accepted");
+        told_notice(&mut rx, &owner, "the user answered");
+
+        // A re-order that lands the row above another in its queue.
+        let mut top = sample("t-rank-top", TaskStatus::Pending, Some(owner.clone()));
+        top.rank = Some(0);
+        ws.push_task(top);
+        ws.push_task(sample("t-rank-row", TaskStatus::Pending, Some(owner.clone())));
+        ws.dispatch(Command::TaskRank {
+            project: "proj".to_owned(),
+            id: "t-rank-row".to_owned(),
+            to: crate::protocol::RankMove::Top,
+        })
+        .expect("accepted");
+        told_notice(&mut rx, &owner, "re-ordered");
+
+        // A reopen of an attested row.
+        ws.push_task(sample("t-epic", TaskStatus::Pending, None));
+        let mut reopened = sample("t-reopen", TaskStatus::Pending, Some(owner.clone()));
+        reopened.parent = Some(TaskId::from("t-epic"));
+        reopened.verify = Some(Verify::User);
+        ws.push_task(reopened);
+        ws.update_task(
+            "proj",
+            &TaskId::from("t-reopen"),
+            forge_primitives::tasks::By::System,
+            |task| {
+                task.status = TaskStatus::Completed;
+            },
+        )
+        .expect("no refusal")
+        .expect("the row is there");
+        ws.attest_task(
+            "proj",
+            &TaskId::from("t-reopen"),
+            &SessionSlot::orchestrator("TestOrg", "proj"),
+            "looks good",
+        )
+        .expect("no refusal")
+        .expect("the row is there");
+        ws.dispatch(Command::TaskReopen { project: "proj".to_owned(), id: "t-reopen".to_owned() })
+            .expect("accepted");
+        told_notice(&mut rx, &owner, "reopened");
+
+        // An assignment tells the seat that lost the row...
+        ws.push_task(sample("t-assign", TaskStatus::InProgress, Some(owner.clone())));
+        ws.dispatch(Command::TaskAssign {
+            project: "proj".to_owned(),
+            id: "t-assign".to_owned(),
+            owner: Some("w2".to_owned()),
+        })
+        .expect("accepted");
+        let frames = told(&mut rx);
+        assert_eq!(frames.len(), 2, "both ends of the assignment hear it: {frames:?}");
+        check_notice(&frames[0].0, &frames[0].1, &owner, "took");
+        // ...and the one that got it.
+        check_notice(&frames[1].0, &frames[1].1, &next_owner, "gave");
     }
 
     /// **An assignment tells both ends of the hand-over** - the seat that

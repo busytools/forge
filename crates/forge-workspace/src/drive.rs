@@ -48,10 +48,11 @@
 //! for the next stop - this pass owns the stopped orchestrator, and nothing
 //! interrupts a turn in flight.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use forge_primitives::tasks::{DefaultIfIgnored, TaskStatus, WaitingKind};
+use forge_primitives::tasks::{DefaultIfIgnored, Task, TaskId, TaskStatus, WaitingKind};
 use tracing::Instrument;
 
 use crate::SessionSlot;
@@ -137,7 +138,7 @@ fn age_secs(since: SystemTime, now: SystemTime) -> u64 {
 /// questionless hand-over wait whose cut the orchestrator holds to its merge or close.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BlockedOnOrchestrator {
-    Row { waiting: String, blocker: String },
+    Row { waiting_id: TaskId, waiting: String, blocker: String },
     Answer { waiting: String, question: String },
     HandOver { waiting: String },
 }
@@ -164,14 +165,35 @@ fn holder(task: &forge_primitives::tasks::Task) -> Option<String> {
         .map(|owner| owner.label().to_owned())
 }
 
-/// One row waiting on another row: the waiting row's subject, its blocker's
-/// subject, and the thread holding the waiting row, for a fact that names
-/// its owner.
+/// One row waiting on another row: the waiting row's id and subject, its
+/// blocker's subject, and the thread holding the waiting row, for a fact
+/// that names its owner. The id groups a row's blocker pairs, so two rows
+/// sharing a subject stay two rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DependencyWait {
+    waiting_id: TaskId,
     waiting: String,
     blocker: String,
     holder: Option<String>,
+}
+
+/// One waiting row's dependency claims, adjacent pairs grouped by the
+/// waiting row's id and holder: the nudge renders one entry per row, and
+/// the debug log counts the same entries.
+struct DependencyClaim<'a> {
+    waiting_id: &'a TaskId,
+    waiting: &'a str,
+    blockers: Vec<&'a str>,
+    holder: Option<&'a str>,
+}
+
+/// One waiting row's orchestrator-side claims, with the blocker pairs of one
+/// waiting row grouped adjacent: the nudge renders one entry per row, and
+/// the debug log counts the same entries.
+enum OrchestratorClaim<'a> {
+    Row { waiting_id: &'a TaskId, waiting: &'a str, blockers: Vec<&'a str> },
+    Answer { waiting: &'a str, question: &'a str },
+    HandOver { waiting: &'a str },
 }
 
 /// One row waiting on a resource: its subject and the thread holding it.
@@ -247,7 +269,7 @@ impl Claims {
         }
         for blocked in &self.blocked_on_orchestrator {
             parts.push(match blocked {
-                BlockedOnOrchestrator::Row { waiting, blocker } => {
+                BlockedOnOrchestrator::Row { waiting, blocker, .. } => {
                     format!("blocked-row:{waiting}:{blocker}")
                 }
                 BlockedOnOrchestrator::Answer { waiting, question } => {
@@ -285,6 +307,64 @@ impl Claims {
         parts.join("\n")
     }
 
+    /// The dependency pairs grouped per waiting row (by id and holder), in
+    /// the order the rows first appear: the nudge's entries and the debug
+    /// log's row count both read this one grouping.
+    fn grouped_dependencies(&self) -> Vec<DependencyClaim<'_>> {
+        let mut grouped: Vec<DependencyClaim<'_>> = Vec::new();
+        for wait in &self.waiting_on_dependency {
+            if let Some(held) = grouped.last_mut()
+                && held.waiting_id == &wait.waiting_id
+                && held.holder == wait.holder.as_deref()
+            {
+                held.blockers.push(wait.blocker.as_str());
+            } else {
+                grouped.push(DependencyClaim {
+                    waiting_id: &wait.waiting_id,
+                    waiting: wait.waiting.as_str(),
+                    blockers: vec![wait.blocker.as_str()],
+                    holder: wait.holder.as_deref(),
+                });
+            }
+        }
+        grouped
+    }
+
+    /// The orchestrator-side claims grouped per waiting row, in the order
+    /// the rows first appear: the nudge's entries and the debug log's
+    /// blocked-on-yours row count both read this one grouping.
+    fn grouped_orchestrator(&self) -> Vec<OrchestratorClaim<'_>> {
+        let mut grouped: Vec<OrchestratorClaim<'_>> = Vec::new();
+        for blocked in &self.blocked_on_orchestrator {
+            match blocked {
+                BlockedOnOrchestrator::Row { waiting_id, waiting, blocker } => {
+                    if let Some(OrchestratorClaim::Row { waiting_id: held_id, blockers, .. }) =
+                        grouped.last_mut()
+                        && *held_id == waiting_id
+                    {
+                        blockers.push(blocker.as_str());
+                    } else {
+                        grouped.push(OrchestratorClaim::Row {
+                            waiting_id,
+                            waiting: waiting.as_str(),
+                            blockers: vec![blocker.as_str()],
+                        });
+                    }
+                }
+                BlockedOnOrchestrator::Answer { waiting, question } => {
+                    grouped.push(OrchestratorClaim::Answer {
+                        waiting: waiting.as_str(),
+                        question: question.as_str(),
+                    });
+                }
+                BlockedOnOrchestrator::HandOver { waiting } => {
+                    grouped.push(OrchestratorClaim::HandOver { waiting: waiting.as_str() });
+                }
+            }
+        }
+        grouped
+    }
+
     /// The nudge: the board's facts over [`DRIVE_NAMES`] named each, one
     /// ask, and the ending the orchestrator owes.
     fn nudge(&self, project: &str) -> String {
@@ -311,29 +391,37 @@ impl Claims {
             facts.push(format!("{} ready and unowned ({})", self.ready.len(), named(&self.ready)));
         }
         if !self.blocked_on_orchestrator.is_empty() {
-            let pairs: Vec<String> = self
-                .blocked_on_orchestrator
+            let grouped = self.grouped_orchestrator();
+            let pairs: Vec<String> = grouped
                 .iter()
                 .take(DRIVE_NAMES)
                 .map(|blocked| match blocked {
-                    BlockedOnOrchestrator::Row { waiting, blocker } => {
-                        format!("\"{waiting}\" on \"{blocker}\"")
+                    OrchestratorClaim::Row { waiting, blockers, .. } => {
+                        format!(
+                            "\"{waiting}\" on {}",
+                            blockers
+                                .iter()
+                                .map(|b| format!("\"{b}\""))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
                     }
-                    BlockedOnOrchestrator::Answer { waiting, question } => {
+                    OrchestratorClaim::Answer { waiting, question } => {
                         format!("\"{waiting}\" on your answer (\"{question}\")")
                     }
-                    BlockedOnOrchestrator::HandOver { waiting } => {
+                    OrchestratorClaim::HandOver { waiting } => {
                         format!(
-                            "\"{waiting}\" handed over to you, held for the cut's merge or close"
+                            "\"{waiting}\" handed over to you - anchor it with forge-anchor and \
+                             land it with forge-land, held for the cut's merge or close"
                         )
                     }
                 })
                 .collect();
-            let rest = self.blocked_on_orchestrator.len().saturating_sub(DRIVE_NAMES);
+            let rest = grouped.len().saturating_sub(DRIVE_NAMES);
             let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
             facts.push(format!(
                 "{} row(s) waiting on yours ({}{more})",
-                self.blocked_on_orchestrator.len(),
+                grouped.len(),
                 pairs.join(", ")
             ));
         }
@@ -372,25 +460,28 @@ impl Claims {
             ));
         }
         if !self.waiting_on_dependency.is_empty() {
-            let shown: Vec<String> = self
-                .waiting_on_dependency
+            let grouped = self.grouped_dependencies();
+            let shown: Vec<String> = grouped
                 .iter()
                 .take(DRIVE_NAMES)
-                .map(|wait| {
-                    let held_by = wait
-                        .holder
-                        .as_deref()
-                        .map(|label| format!(" (held by {label})"))
-                        .unwrap_or_default();
-                    format!("\"{}\" on \"{}\"{held_by}", wait.waiting, wait.blocker)
+                .map(|claim| {
+                    let held_by =
+                        claim.holder.map(|label| format!(" (held by {label})")).unwrap_or_default();
+                    let blockers = claim
+                        .blockers
+                        .iter()
+                        .map(|blocker| format!("\"{blocker}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("\"{}\" on {blockers}{held_by}", claim.waiting)
                 })
                 .collect();
-            let rest = self.waiting_on_dependency.len().saturating_sub(DRIVE_NAMES);
+            let rest = grouped.len().saturating_sub(DRIVE_NAMES);
             let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
             facts.push(format!(
                 "{} row{} waiting on another row ({}{more})",
-                self.waiting_on_dependency.len(),
-                if self.waiting_on_dependency.len() == 1 { "" } else { "s" },
+                grouped.len(),
+                if grouped.len() == 1 { "" } else { "s" },
                 shown.join(", "),
             ));
         }
@@ -467,7 +558,8 @@ impl Claims {
              park a user wait, or raise a blocked row as a user ask with `tasks__wait` \
              `kind: user` - and say why for any that stays. Every unparked, unsnoozed \
              waiting row is answered, advanced, re-surfaced or raised as a user ask, never \
-             merely annotated; a hand-over wait is held only to its cut's merge or close.",
+             merely annotated; a hand-over wait is held only to its cut's merge or close. Run \
+             forge-board-sweep to work the board.",
             facts.join("; ")
         )
     }
@@ -493,6 +585,9 @@ impl Workspace {
     /// holder.
     fn claims_on(&self, orchestrator: &SessionSlot, now: SystemTime) -> Claims {
         let tasks = self.tasks_for_project(orchestrator.project());
+        // One id index serves every blocker lookup and chain walk below, so
+        // no blocker is resolved by a scan of the project's rows.
+        let by_id: HashMap<&TaskId, &Task> = tasks.iter().map(|task| (&task.id, task)).collect();
         let mut claims = Claims::default();
         for task in &tasks {
             if task.owner.as_ref() == Some(orchestrator) && task.status == TaskStatus::InProgress {
@@ -530,6 +625,7 @@ impl Workspace {
                 && let Some(wait) = task.waiting_on.as_ref()
                 && !wait.parked
             {
+                let find = |id: &TaskId| by_id.get(id).copied();
                 match wait.kind {
                     Some(WaitingKind::User) => {
                         // A snoozed ask is quiet: the person deferred it, so
@@ -548,25 +644,36 @@ impl Workspace {
                         }
                     }
                     Some(WaitingKind::Dependency) => {
-                        if let Some(blocker_id) = wait.on.as_ref()
-                            && let Some(blocker) =
-                                tasks.iter().find(|blocker| blocker.id == *blocker_id)
-                            // A dependency on a live row the orchestrator owns is
-                            // already named by the sharper blocked-on-yours claim.
-                            && (blocker.owner.as_ref() != Some(orchestrator)
-                                || blocker.status.is_terminal())
+                        for blocker_id in &wait.on {
+                            let Some(blocker) = by_id.get(blocker_id).copied() else {
+                                continue;
+                            };
                             // A chain that ends on the user is not the
                             // orchestrator's to end; the user wait at its end is
                             // named on its own account.
-                            && !crate::tasks::chain_waits_on_user(task, |id| {
-                                tasks.iter().find(|candidate| candidate.id == *id)
-                            })
-                        {
-                            claims.waiting_on_dependency.push(DependencyWait {
-                                waiting: task.subject.clone(),
-                                blocker: blocker.subject.clone(),
-                                holder: holder(task),
-                            });
+                            if crate::tasks::chain_waits_on_user(blocker, find) {
+                                continue;
+                            }
+                            // A dependency on a live row the orchestrator owns is
+                            // named by the sharper blocked-on-yours claim, not the
+                            // dependency list; an ended blocker stays named as a
+                            // dependency the row must still resolve.
+                            if blocker.owner.as_ref() == Some(orchestrator)
+                                && !blocker.status.is_terminal()
+                            {
+                                claims.blocked_on_orchestrator.push(BlockedOnOrchestrator::Row {
+                                    waiting_id: task.id.clone(),
+                                    waiting: task.subject.clone(),
+                                    blocker: blocker.subject.clone(),
+                                });
+                            } else {
+                                claims.waiting_on_dependency.push(DependencyWait {
+                                    waiting_id: task.id.clone(),
+                                    waiting: task.subject.clone(),
+                                    blocker: blocker.subject.clone(),
+                                    holder: holder(task),
+                                });
+                            }
                         }
                     }
                     Some(WaitingKind::Resource) => {
@@ -579,25 +686,6 @@ impl Workspace {
                     // says how the orchestrator answers them.
                     _ => {}
                 }
-            }
-            if task.status == TaskStatus::Waiting
-                && let Some(wait) = task.waiting_on.as_ref()
-                && !wait.parked
-                && let Some(blocker_id) = wait.on.as_ref()
-                && let Some(blocker) = tasks.iter().find(|blocker| blocker.id == *blocker_id)
-                && blocker.owner.as_ref() == Some(orchestrator)
-                && !blocker.status.is_terminal()
-                // A chain that ends on the user is not the orchestrator's to end:
-                // the blocker is a question, or waits on one, and the
-                // answer is the person's to give.
-                && !crate::tasks::chain_waits_on_user(blocker, |id| {
-                    tasks.iter().find(|candidate| candidate.id == *id)
-                })
-            {
-                claims.blocked_on_orchestrator.push(BlockedOnOrchestrator::Row {
-                    waiting: task.subject.clone(),
-                    blocker: blocker.subject.clone(),
-                });
             }
         }
         claims.stopped_threads = self.unaccounted(orchestrator.project());
@@ -741,27 +829,29 @@ impl Workspace {
                     ReachOutKind::OrchestratorAnswer => format!(
                         "task board: \"{}\" waits on your orchestrator's answer. Message \
                          your orchestrator with `agents__send_message` about it now - a \
-                         waiting state is never a resting state - rather than sitting idle.",
+                         waiting state is never a resting state - rather than sitting idle. \
+                         Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::UserAsk => format!(
                         "task board: \"{}\" waits on the user. Message your orchestrator \
                          with `agents__send_message` so it re-surfaces the ask to the user \
                          - a waiting state is never a resting state - rather than sitting \
-                         idle.",
+                         idle. Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::UserLook => format!(
                         "task board: \"{}\" waits on the user's look. Message your \
                          orchestrator with `agents__send_message` so it re-surfaces the look \
                          to the user - a waiting state is never a resting state - rather than \
-                         sitting idle.",
+                         sitting idle. Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::StalePark => format!(
                         "task board: \"{}\" waits on a stale park. Message your orchestrator \
                          with `agents__send_message` so it clears the stale park - a waiting \
-                         state is never a resting state - rather than sitting idle.",
+                         state is never a resting state - rather than sitting idle. Run \
+                         forge-board-sweep to work the board.",
                         row.subject,
                     ),
                 }
@@ -776,7 +866,8 @@ impl Workspace {
                 format!(
                     "task board: {} rows of yours are waiting ({}{more}). Message your \
                      orchestrator with `agents__send_message` about them now - a waiting \
-                     state is never a resting state - rather than sitting idle.",
+                     state is never a resting state - rather than sitting idle. Run \
+                     forge-board-sweep to work the board.",
                     rows.len(),
                     shown.join(", "),
                 )
@@ -905,7 +996,7 @@ impl Workspace {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its deadline; the default is \
                              escalate, so it stays waiting for the user. Raise it again or withdraw \
-                             it with the reason.",
+                             it with the reason. Run forge-board-sweep to work the board.",
                             task.subject,
                         );
                         // **Only a delivered default is spent.** An orchestrator with
@@ -919,7 +1010,8 @@ impl Workspace {
                     DefaultIfIgnored::Reask => {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its deadline; the default is \
-                             reask, so ask the user again.",
+                             reask, so ask the user again. Run forge-board-sweep to work the \
+                             board.",
                             task.subject,
                         );
                         if deliver.to_seat(&orchestrator, &text).accepted() {
@@ -968,7 +1060,8 @@ impl Workspace {
             {
                 let text = format!(
                     "task board: \"{}\" was acknowledged {} ago and is still unanswered; \
-                     answer it, withdraw it with a reason, or leave it and say why.",
+                     answer it, withdraw it with a reason, or leave it and say why. Run \
+                     forge-board-sweep to work the board.",
                     task.subject,
                     fmt_secs(age_secs(acknowledged, now)),
                 );
@@ -1143,9 +1236,9 @@ impl Workspace {
                     slot = %orchestrator.display(),
                     owned_running = claims.owned_running.len(),
                     ready = claims.ready.len(),
-                    blocked_on_orchestrator = claims.blocked_on_orchestrator.len(),
+                    blocked_on_orchestrator = claims.grouped_orchestrator().len(),
                     waiting_on_user = claims.waiting_on_user.len(),
-                    waiting_on_dependency = claims.waiting_on_dependency.len(),
+                    waiting_on_dependency = claims.grouped_dependencies().len(),
                     waiting_on_resource = claims.waiting_on_resource.len(),
                     unmoved_rows = claims.unmoved_rows.len(),
                     stopped_threads = claims.stopped_threads.len(),
@@ -1354,7 +1447,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1462,6 +1555,167 @@ mod tests {
             .collect()
     }
 
+    /// The drive's prompts name the skills that work the board and the cut: the
+    /// stopped-orchestrator nudge sends it to `forge-board-sweep`, and the
+    /// hand-over custody fact names `forge-anchor` and `forge-land`.
+    #[test]
+    fn drive_prompts_name_the_board_anchor_and_land_skills() {
+        let nudge =
+            Claims { ready: vec!["subject t-1".to_owned()], ..Claims::default() }.nudge(PROJECT);
+        assert!(
+            nudge.contains("Run forge-board-sweep to work the board."),
+            "the nudge names the board-sweep skill: {nudge}",
+        );
+
+        let custody = Claims {
+            blocked_on_orchestrator: vec![BlockedOnOrchestrator::HandOver {
+                waiting: "subject t-hand-over".to_owned(),
+            }],
+            ..Claims::default()
+        }
+        .nudge(PROJECT);
+        assert!(
+            custody.contains(
+                "\"subject t-hand-over\" handed over to you - anchor it with forge-anchor and \
+                 land it with forge-land, held for the cut's merge or close"
+            ),
+            "the custody fact names forge-anchor and forge-land: {custody}",
+        );
+    }
+
+    /// Every thread reach-out nudge names the board-sweep skill: each
+    /// reach-out kind and the plural form for a thread holding several
+    /// waiting rows.
+    #[test]
+    fn thread_reach_out_prompts_name_the_board_sweep_skill() {
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let user_wait = |verification: bool| Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        };
+        let user_ask = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
+            row.waiting_on = Some(user_wait(false));
+            row
+        };
+        let user_look = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
+            row.verify = Some(forge_primitives::tasks::Verify::User);
+            row.waiting_on = Some(user_wait(true));
+            row
+        };
+        let stale_park = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
+            row.waiting_on = Some(user_wait(true));
+            row
+        };
+        let cases: Vec<(&str, &str, Vec<Task>)> = vec![
+            (
+                "orchestrator answer",
+                "waits on your orchestrator's answer",
+                vec![answer_wait("t-1", thread.clone())],
+            ),
+            ("user ask", "waits on the user.", vec![user_ask("t-1")]),
+            ("user look", "waits on the user's look", vec![user_look("t-1")]),
+            ("stale park", "waits on a stale park", vec![stale_park("t-1")]),
+            (
+                "several waits",
+                "2 rows of yours are waiting",
+                vec![answer_wait("t-1", thread.clone()), answer_wait("t-2", thread.clone())],
+            ),
+        ];
+
+        for (name, marker, rows) in cases {
+            let dir = tempdir().expect("tempdir");
+            let ws = fixture(dir.path());
+            let _rx = live_orchestrator(&ws);
+            orchestrator_in_turn(&ws);
+            live_thread(&ws, "w-1");
+            let _trx = ws.install_testing_stub(&thread);
+            for row in rows {
+                ws.seed_test_task(row);
+            }
+            let deliver = Recording::default();
+
+            assert_eq!(pass(&ws, &deliver, 1_000), 1, "{name}: {:?}", deliver.seen.lock());
+            let seen = deliver.seen.lock();
+            assert_eq!(seen[0].0, thread, "{name}: the nudge reaches the thread");
+            assert!(seen[0].1.contains(marker), "{name}: {marker:?} missing: {}", seen[0].1);
+            assert!(
+                seen[0].1.contains("Run forge-board-sweep to work the board."),
+                "{name}: the prompt names the board-sweep skill: {}",
+                seen[0].1,
+            );
+        }
+    }
+
+    /// Every ask-lifecycle nudge names the board-sweep skill: the escalate
+    /// and reask deadline defaults and the forgotten-acknowledgement nudge.
+    #[test]
+    fn ask_lifecycle_prompts_name_the_board_sweep_skill() {
+        let cases: Vec<(&str, &str, Task, u64)> = vec![
+            (
+                "escalate",
+                "default is escalate",
+                ask(
+                    "t-1",
+                    forge_primitives::tasks::AskKind::Decision,
+                    Some(deadline(500, DefaultIfIgnored::Escalate)),
+                    None,
+                    None,
+                ),
+                1_000,
+            ),
+            (
+                "reask",
+                "default is reask",
+                ask(
+                    "t-1",
+                    forge_primitives::tasks::AskKind::Clarification,
+                    Some(deadline(500, DefaultIfIgnored::Reask)),
+                    None,
+                    None,
+                ),
+                1_000,
+            ),
+            (
+                "forgotten acknowledgement",
+                "was acknowledged",
+                ask("t-1", forge_primitives::tasks::AskKind::Decision, None, Some(epoch(0)), None),
+                4 * 3_600 + 1,
+            ),
+        ];
+
+        for (name, marker, row, now) in cases {
+            let dir = tempdir().expect("tempdir");
+            let ws = fixture(dir.path());
+            let _rx = live_orchestrator(&ws);
+            orchestrator_in_turn(&ws);
+            ws.seed_test_task(row);
+            let deliver = Recording::default();
+
+            assert_eq!(pass(&ws, &deliver, now), 1, "{name}: {:?}", deliver.seen.lock());
+            let seen = deliver.seen.lock();
+            assert_eq!(seen[0].0, orchestrator(), "{name}: the nudge reaches the orchestrator");
+            assert!(seen[0].1.contains(marker), "{name}: {marker:?} missing: {}", seen[0].1);
+            assert!(
+                seen[0].1.contains("Run forge-board-sweep to work the board."),
+                "{name}: the prompt names the board-sweep skill: {}",
+                seen[0].1,
+            );
+        }
+    }
+
     /// A stopped orchestrator holding a row in progress is the first cause: the
     /// nudge names the row and asks it to continue, hand off, or say why.
     #[test]
@@ -1536,7 +1790,7 @@ mod tests {
         waiter.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from("t-blocker")),
+            on: vec![TaskId::from("t-blocker")],
             verification: false,
             parked: false,
             replan: false,
@@ -1701,7 +1955,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1736,7 +1990,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: Some("the cut's local head is ready".to_owned()),
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1752,7 +2006,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1769,7 +2023,8 @@ mod tests {
         let text = &deliver.seen.lock()[0].1;
         assert!(
             text.contains(
-                "\"subject t-hand-over\" handed over to you, held for the cut's merge or close"
+                "\"subject t-hand-over\" handed over to you - anchor it with forge-anchor and \
+                 land it with forge-land, held for the cut's merge or close"
             ),
             "{text}",
         );
@@ -1821,7 +2076,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -1851,7 +2106,7 @@ mod tests {
         waiter.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from("t-blocker")),
+            on: vec![TaskId::from("t-blocker")],
             verification: false,
             parked: true,
             replan: false,
@@ -1886,7 +2141,7 @@ mod tests {
         decision.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1903,7 +2158,7 @@ mod tests {
         look.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: true,
             parked: false,
             replan: false,
@@ -1966,7 +2221,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1993,7 +2248,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked,
             replan: false,
@@ -2020,7 +2275,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from(on)),
+            on: vec![TaskId::from(on)],
             verification: false,
             parked: false,
             replan: false,
@@ -2107,7 +2362,7 @@ mod tests {
         resource.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("the CI box".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2191,7 +2446,7 @@ mod tests {
             row.waiting_on = Some(Waiting {
                 kind: Some(WaitingKind::Resource),
                 detail: None,
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -2264,7 +2519,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2303,7 +2558,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2338,7 +2593,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -2393,7 +2648,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2430,7 +2685,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: Some("the cut's local head is ready".to_owned()),
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2463,7 +2718,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: true,
             parked: false,
             replan: false,
@@ -2499,7 +2754,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: true,
             parked: false,
             replan: false,
@@ -2531,7 +2786,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: true,
             parked: false,
             replan: false,
@@ -2617,7 +2872,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2649,7 +2904,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2748,7 +3003,7 @@ mod tests {
         asked.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -3762,7 +4017,7 @@ mod tests {
         task.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -4190,5 +4445,346 @@ mod tests {
             .and_then(|wait| wait.due)
             .expect("a deadline");
         assert!(due.at > epoch(1_060), "and re-armed ahead of now");
+    }
+
+    /// A row waiting on a set of rows, `on`.
+    fn waiting_on_rows(
+        ws: &Workspace,
+        id: &str,
+        owner: Option<SessionSlot>,
+        on: &[&str],
+        parked: bool,
+    ) {
+        let mut row = task(id, TaskStatus::Waiting, owner);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: on.iter().map(|id| TaskId::from(*id)).collect(),
+            verification: false,
+            parked,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+    }
+
+    /// A dependency wait over a set drives each chaseable blocker: one pair
+    /// per thread-owned blocker, one pair per live orchestrator-owned row,
+    /// while a blocker whose chain ends on the user is named on the user's
+    /// own account instead.
+    #[test]
+    fn a_multi_blocker_wait_drives_each_chaseable_blocker() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        for (id, label) in [("b-1", "w-1"), ("b-2", "w-2")] {
+            live_thread(&ws, label);
+            let slot = SessionSlot::thread("TestOrg", PROJECT, label);
+            let _slot_rx = ws.install_testing_stub(&slot);
+            ws.seed_test_task(task(id, TaskStatus::InProgress, Some(slot)));
+        }
+        ws.seed_test_task(task("o-1", TaskStatus::InProgress, Some(orchestrator())));
+        ws.seed_test_task(task("o-2", TaskStatus::InProgress, Some(orchestrator())));
+        waiting_on_user(&ws, "u-1", false, None);
+        waiting_on_rows(&ws, "t-w", None, &["b-1", "b-2", "o-1", "o-2", "u-1"], false);
+
+        let claims = ws.claims_on(&orchestrator(), epoch(1_000));
+        let dependency_blockers: Vec<&str> =
+            claims.waiting_on_dependency.iter().map(|wait| wait.blocker.as_str()).collect();
+        assert_eq!(
+            dependency_blockers,
+            vec!["subject b-1", "subject b-2"],
+            "one dependency claim per chaseable non-orchestrator blocker",
+        );
+        let orchestrator_blockers: Vec<&str> = claims
+            .blocked_on_orchestrator
+            .iter()
+            .filter_map(|blocked| match blocked {
+                BlockedOnOrchestrator::Row { blocker, .. } => Some(blocker.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            orchestrator_blockers,
+            vec!["subject o-1", "subject o-2"],
+            "one blocked-on-yours claim per live orchestrator-owned blocker",
+        );
+        assert!(
+            !claims.blocked_on_orchestrator.iter().any(|blocked| matches!(
+                blocked,
+                BlockedOnOrchestrator::Row { blocker, .. } if blocker.contains("u-1")
+            )),
+            "the user-chained blocker is never the orchestrator's to end",
+        );
+
+        let deliver = Recording::default();
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(
+            text.contains(
+                "1 row waiting on another row (\"subject t-w\" on \"subject b-1\", \
+                 \"subject b-2\")"
+            ),
+            "both chaseable thread blockers are named on the one waiting row: {text}",
+        );
+        assert!(
+            text.contains(
+                "1 row(s) waiting on yours (\"subject t-w\" on \"subject o-1\", \
+                 \"subject o-2\")"
+            ),
+            "both orchestrator-owned blockers are grouped on the one waiting row: {text}",
+        );
+        assert!(
+            !text.contains("\"subject t-w\" on \"subject u-1\""),
+            "the user-chained blocker is not named as a dependency or orchestrator row: {text}",
+        );
+    }
+
+    /// A multi-blocker dependency row is named once with every blocker in
+    /// its phrase, and the count is rows rather than pairs.
+    #[test]
+    fn a_multi_blocker_dependency_nudge_names_every_blocker_and_counts_one_row() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _thread_rx = ws.install_testing_stub(&thread);
+        for id in ["b-1", "b-2", "b-3"] {
+            ws.seed_test_task(task(id, TaskStatus::Completed, None));
+        }
+        waiting_on_rows(&ws, "t-w", Some(thread), &["b-1", "b-2", "b-3"], false);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(
+            text.contains(
+                "1 row waiting on another row (\"subject t-w\" on \"subject b-1\", \
+                 \"subject b-2\", \"subject b-3\" (held by w-1))"
+            ),
+            "every blocker is named and the row is counted once: {text}",
+        );
+        assert!(!text.contains("3 rows waiting on another row"), "{text}");
+    }
+
+    /// A dependency wait row on one blocker.
+    fn same_subject_wait(
+        id: &str,
+        subject: &str,
+        owner: Option<SessionSlot>,
+        blocker: &str,
+    ) -> Task {
+        let mut row = task(id, TaskStatus::Waiting, owner);
+        row.subject = subject.to_owned();
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from(blocker)],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        row
+    }
+
+    /// Two distinct waiting rows that share a subject and holder are two
+    /// rows: the nudge names both and counts two, in the dependency list
+    /// and in the blocked-on-yours list alike.
+    #[test]
+    fn two_waiting_rows_sharing_a_subject_are_counted_twice() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _thread_rx = ws.install_testing_stub(&thread);
+        for id in ["b-1", "b-2"] {
+            ws.seed_test_task(task(id, TaskStatus::InProgress, None));
+        }
+        ws.seed_test_task(same_subject_wait("t-a", "fix tests", Some(thread.clone()), "b-1"));
+        ws.seed_test_task(same_subject_wait("t-b", "fix tests", Some(thread), "b-2"));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(
+            text.contains(
+                "2 rows waiting on another row (\"fix tests\" on \"subject b-1\" (held by \
+                 w-1), \"fix tests\" on \"subject b-2\" (held by w-1))"
+            ),
+            "two rows sharing a subject are two rows, each with its own blocker: {text}",
+        );
+        assert!(!text.contains("1 row waiting on another row"), "{text}");
+
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        for id in ["o-1", "o-2"] {
+            ws.seed_test_task(task(id, TaskStatus::InProgress, Some(orchestrator())));
+        }
+        ws.seed_test_task(same_subject_wait("t-a", "fix tests", None, "o-1"));
+        ws.seed_test_task(same_subject_wait("t-b", "fix tests", None, "o-2"));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(
+            text.contains(
+                "2 row(s) waiting on yours (\"fix tests\" on \"subject o-1\", \"fix tests\" on \
+                 \"subject o-2\")"
+            ),
+            "two rows sharing a subject are two blocked-on-yours rows: {text}",
+        );
+        assert!(!text.contains("1 row(s) waiting on yours"), "{text}");
+    }
+
+    /// The claim identity stays byte-identical for one blocker and moves
+    /// when a blocker is added or removed, so an unchanged single-blocker
+    /// wait keeps its stamp and a changed set speaks again.
+    #[test]
+    fn dependency_claim_identity_holds_for_one_blocker_and_moves_with_the_set() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(task("b-1", TaskStatus::InProgress, None));
+        ws.seed_test_task(task("b-2", TaskStatus::InProgress, None));
+        waiting_on_rows(&ws, "t-w", None, &["b-1"], false);
+        let only_dependencies = |identity: String| {
+            identity
+                .lines()
+                .filter(|line| line.starts_with("waiting-dependency:"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let single = only_dependencies(ws.claims_on(&orchestrator(), epoch(1_000)).identity());
+        assert_eq!(
+            single, "waiting-dependency:subject t-w:subject b-1:None",
+            "the single-blocker identity is the pre-upgrade string byte for byte",
+        );
+        assert_eq!(
+            only_dependencies(ws.claims_on(&orchestrator(), epoch(2_000)).identity()),
+            single,
+            "the same single-blocker wait keeps its identity across passes",
+        );
+        let dependency_wait = |blocker: &str| DependencyWait {
+            waiting_id: TaskId::from("t-w"),
+            waiting: "subject t-w".to_owned(),
+            blocker: blocker.to_owned(),
+            holder: None,
+        };
+        let grown = Claims {
+            waiting_on_dependency: vec![
+                dependency_wait("subject b-1"),
+                dependency_wait("subject b-2"),
+            ],
+            ..Claims::default()
+        };
+        assert_ne!(grown.identity(), single, "adding a blocker moves the identity");
+        assert!(
+            grown.identity().contains("waiting-dependency:subject t-w:subject b-2:None"),
+            "the added blocker is its own claim pair: {}",
+            grown.identity(),
+        );
+        assert_eq!(
+            Claims {
+                waiting_on_dependency: vec![dependency_wait("subject b-1")],
+                ..Claims::default()
+            }
+            .identity(),
+            single,
+            "removing the added blocker returns to the single-blocker identity",
+        );
+    }
+
+    /// The `drive_nudged` debug record counts grouped waiting rows like the
+    /// nudge text, not blocker pairs.
+    #[test]
+    fn a_single_row_multi_blocker_wait_logs_one_dependency_row() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        for id in ["b-1", "b-2"] {
+            ws.seed_test_task(task(id, TaskStatus::InProgress, None));
+        }
+        waiting_on_rows(&ws, "t-w", None, &["b-1", "b-2"], false);
+        let deliver = Recording::default();
+        let caught = Caught::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::Registry::default(),
+            caught.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        });
+        let nudged: Vec<_> = caught
+            .0
+            .lock()
+            .expect("capture")
+            .iter()
+            .filter(|(level, target, fields)| {
+                *level == tracing::Level::DEBUG
+                    && target == "forge_workspace::drive"
+                    && fields.contains("nudged a stopped orchestrator")
+            })
+            .cloned()
+            .collect();
+        assert_eq!(nudged.len(), 1, "one drive_nudged record: {nudged:?}");
+        assert!(
+            nudged[0].2.contains("waiting_on_dependency=1"),
+            "the log counts the grouped row, not the blocker pairs: {}",
+            nudged[0].2,
+        );
+    }
+
+    /// The `drive_nudged` debug record counts grouped blocked-on-yours rows
+    /// like the nudge text, not orchestrator blocker pairs.
+    #[test]
+    fn a_single_row_multi_orchestrator_blocker_wait_logs_one_blocked_row() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        for id in ["o-1", "o-2"] {
+            ws.seed_test_task(task(id, TaskStatus::InProgress, Some(orchestrator())));
+        }
+        waiting_on_rows(&ws, "t-w", None, &["o-1", "o-2"], false);
+        let deliver = Recording::default();
+        let caught = Caught::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::Registry::default(),
+            caught.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        });
+        let nudged: Vec<_> = caught
+            .0
+            .lock()
+            .expect("capture")
+            .iter()
+            .filter(|(level, target, fields)| {
+                *level == tracing::Level::DEBUG
+                    && target == "forge_workspace::drive"
+                    && fields.contains("nudged a stopped orchestrator")
+            })
+            .cloned()
+            .collect();
+        assert_eq!(nudged.len(), 1, "one drive_nudged record: {nudged:?}");
+        assert!(
+            nudged[0].2.contains("blocked_on_orchestrator=1"),
+            "the log counts the grouped row, not the orchestrator blocker pairs: {}",
+            nudged[0].2,
+        );
     }
 }

@@ -463,8 +463,9 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
         (
             "except a hand-over wait (a `kind: orchestrator` wait with no question), \
              which is not a question - leave it waiting; report it held; advance every \
-             unparked dependency or resource wait - move its blocker or resource, or say \
-             why it stays; complete the hand-over row at the cut's merge, or cancel it with \
+             unparked dependency or resource wait - move its blocker or blockers or its \
+             resource, or say why it stays; complete the hand-over row at the cut's merge, or \
+             cancel it with \
              the close's verdict (a completed row with no children and no epic above it is \
              deleted then)",
             "a hand-over wait is not a question the sweep answers",
@@ -1032,6 +1033,26 @@ fn the_orchestrator_charter_names_the_router_and_workflows() {
             "the charter names {workflow}: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
+}
+
+/// The charter names the skills that work the cut: the anchor and merge
+/// lines name `forge-anchor` and `forge-land`.
+#[test]
+fn the_orchestrator_charter_names_the_board_sweep_anchor_and_land_skills() {
+    for skill in ["forge-anchor", "forge-land"] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(skill),
+            "the charter names {skill}: {DEFAULT_ORCHESTRATOR_CHARTER}",
+        );
+    }
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("Anchor the reviewed head with `forge-anchor`"),
+        "the anchor step names forge-anchor",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("Merge with `forge-land`"),
+        "the merge step names forge-land",
+    );
 }
 
 /// The attention rule is the orchestrator's posture toward the user, and
@@ -1807,4 +1828,16 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the orchestrator charter does not carry the cut workflow ({why}): {clause}",
         );
     }
+}
+
+/// **A dependency wait names a blocker set.** The shipped charter states
+/// the plural shape the `tasks__wait` schema requires: one or more other
+/// tasks, their ids in `on`.
+#[test]
+fn the_charter_states_the_blocker_set() {
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("`dependency` (one or more other tasks - name their ids in `on`)"),
+        "the orchestrator charter states the blocker-set shape",
+    );
 }

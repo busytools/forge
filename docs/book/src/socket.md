@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 56,
+  "version": 58,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -142,9 +142,16 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v56, which adds
-an explicit `ask` id to `subscribe` and `seat_range` and echoes it on their
-answers. It is fixed rather than
+`version` is the protocol the server speaks; this revision is v58, which makes
+a dependency wait's blockers a set and derives blocks: `waiting.on` is a JSON
+array of task ids on board snapshots, archived snapshots, `tasks_changed`
+frames and tool JSON (one id per blocker, one-element for a single blocker;
+empty for every wait kind written since the blocker-set shape and for a
+legacy dependency wait stored with no blocker; a pre-cut non-dependency
+record may still carry an id in `on`, which `blocks` and the board ignore;
+sorted and deduplicated at write), and a board row gains `blocks`, the ids
+of the live rows waiting on it directly, sorted and empty when none.
+The shape change moves the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
 number beside its own, and a difference is a fact the surface draws - the
@@ -1778,7 +1785,7 @@ the live fleet, and every seat open queued behind it.
 
 | Field      | What it is                                                                                                                                                                                                                                                               |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `projects` | Exactly one entry, the project the subscription named: `project` (its identity - `org` and `name`; the rest of a project's view is the home's), `rows` (at most 100 of the project's LIVE rows - a terminal row has left this read - ordered Waiting first, then InProgress, then the rest, each in the window's fields only: a task with its worked time, ages, owner liveness and marks, plus its rollup and its epic's subject; a row's `detail` brief and its history are `tasks__get`'s, or a `task_detail` command's when a drawer opens), `rows_total` (the live row count before that 100-row bound), `crons`, and `connectors` (this project's own gotify and slack subscription sets). |
+| `projects` | Exactly one entry, the project the subscription named: `project` (its identity - `org` and `name`; the rest of a project's view is the home's), `rows` (at most 100 of the project's LIVE rows - a terminal row has left this read - ordered Waiting first, then InProgress, then the rest, each in the window's fields only: a task with its worked time, ages, owner liveness and marks, plus its rollup, its epic's subject and its `blocks` (the ids of the live rows waiting directly on it, sorted); a row's `detail` brief and its history are `tasks__get`'s, or a `task_detail` command's when a drawer opens), `rows_total` (the live row count before that 100-row bound), `crons`, and `connectors` (this project's own gotify and slack subscription sets). |
 
 **`archived`** is the closed view, read once each time the board's
 `archived` toggle opens: one entry per project with `project` and `rows`,

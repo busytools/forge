@@ -469,7 +469,7 @@ pub fn build_forge_server(
 /// characters, so the critical half leads; the shipped-text gate (rule
 /// 17) covers the wording.
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
-The board is for work in flight. It is for running \
+The board is for running \
 work: a landed row with no children and no epic above it is deleted in the same \
 pass, never left completed; a landed \
 child of an epic - open or already terminal - is completed and left terminal so \
@@ -482,8 +482,8 @@ attach the PR. When blocked or handing over, tasks__wait: `kind` is \
 user (a question for the user, minted only by the orchestrator - a hold they \
 asked for, something ambiguous after the decision model, peers and your \
 own review, or a review they should give when they return), dependency \
-(another task - id \
-in `on`), resource (an account, CI, a machine), or orchestrator (a thread's \
+(one or more other tasks - \
+ids in `on`), resource (an account, CI, a machine), or orchestrator (a thread's \
 block on its orchestrator, or a hand-over wait held to the cut's merge or \
 close); a user ask's `ask` \
 is decision, clarification, exception or teaching. Acknowledge and snooze \
@@ -770,8 +770,13 @@ mod tests {
     #[test]
     fn the_task_instructions_name_the_board_shape() {
         assert!(
+            TASK_BOARD_INSTRUCTIONS.starts_with("The board is for running work:"),
+            "the instructions open by naming the board, so no sentence hangs on an antecedent \
+             the trim dropped: {TASK_BOARD_INSTRUCTIONS}",
+        );
+        assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "It is for running work: a landed row with no children and no epic above it \
+                "The board is for running work: a landed row with no children and no epic above it \
                  is deleted in the same pass, never left completed; a landed child of an \
                  epic - open or already terminal - is completed and left terminal so the \
                  epic can read `to close` (a verify=user child parks in waiting on the user \
@@ -812,6 +817,16 @@ mod tests {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains("Claim an unassigned row; one in progress per thread"),
             "the instructions scope the claim: {TASK_BOARD_INSTRUCTIONS}",
+        );
+    }
+
+    /// A dependency wait names a blocker set whose ids go in `on`: the
+    /// always-on block states the plural shape the schema requires.
+    #[test]
+    fn the_task_instructions_state_multi_blocker_dependency_waits() {
+        assert!(
+            TASK_BOARD_INSTRUCTIONS.contains("dependency (one or more other tasks - ids in `on`)"),
+            "the instructions state the blocker-set shape: {TASK_BOARD_INSTRUCTIONS}",
         );
     }
 

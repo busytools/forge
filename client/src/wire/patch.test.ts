@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Subject } from '../protocol';
-import type { BoardWire } from './board';
+import { boardFrom, type BoardWire } from './board';
 import type { HomeWire } from './home';
 import { applyPatchFor } from './patch';
 
@@ -260,6 +260,38 @@ describe('applying a patch', () => {
       },
     ) as BoardWire;
     expect(fresh.projects[0]?.project).toEqual({ org: 'TestOrg', name: 'proj' });
+  });
+
+  /**
+   * **A row's derived blocks list crosses the patch and the board narrowing.**
+   * The board patch carries the set row record with its `blocks` array, and
+   * `boardFrom` narrows it onto the drawn row the page reads.
+   */
+  it('carries a board row blocks list through the patch and the board narrowing', () => {
+    const patched = applyPatchFor(BOARD, aBoard(), {
+      projects: [
+        {
+          op: 'set',
+          identity: { org: 'TestOrg', name: 'proj' },
+          board: {
+            rows: [
+              {
+                op: 'set',
+                id: 't1',
+                record: {
+                  task: { id: 't1', project_name: 'proj', status: 'in_progress' },
+                  blocks: ['w1', 'w2'],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const parsed = boardFrom(patched as BoardWire);
+    if (parsed === null) throw new Error('the patched board did not narrow');
+    expect(parsed.projects[0]?.rows[0]?.task.id).toBe('t1');
+    expect(parsed.projects[0]?.rows[0]?.blocks).toEqual(['w1', 'w2']);
   });
 
   /** **A seat's patch is whole fields**, the same form the small records

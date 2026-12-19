@@ -32,7 +32,7 @@
   import Window from './Window.svelte';
   import type { BoardFieldHandle, BoardVoice } from './voice';
   import { agedBoard } from './clock';
-  import { applyMoves, boardView, DISPOSITIONS, landed } from './view';
+  import { applyMoves, boardView, DISPOSITIONS, landed, rowChildren, rowDoors } from './view';
   import type { BoardCardView, LaneView, PendingMove, WaitingView } from './view';
   import { clockOf, windowView } from './window';
   import type { ArchivedRead } from './archive';
@@ -347,28 +347,21 @@
       )?.rows ?? []
     );
   }
-  /**
-   * Every row this page holds whole: the lanes' own, plus the rows a drawer
-   * asked for read whole. The second set is how an archived shelf row's page
-   * opens - that row is not in the lanes' read at all.
-   */
-  function boardRowsOf(read: BoardRead): BoardRow[] {
+  /** A row's WHOLE copy when the page holds one: the drawer's own set is
+   *  the whole copies, and a lane row carrying a `tasks_changed` frame's
+   *  `detail` with no history must not shadow one. */
+  function wholeRowOf(read: BoardRead, id: string): BoardRow | null {
     const held = read.wire?.projects.find(
       (entry) => entry.project.org === org && entry.project.name === project,
     );
-    return [...(held?.rows ?? []), ...(held?.detail ?? [])];
-  }
-
-  /** A row's WHOLE copy when the page holds one: the lanes' bulk copy has
-   *  no brief and no history, and a carried full copy must not be shadowed
-   *  by it. */
-  function wholeRowOf(read: BoardRead, id: string): BoardRow | null {
-    const rows = boardRowsOf(read);
+    if (held === undefined) return null;
+    const detail = (held.detail ?? []).find((row) => row.task.id === id);
+    if (detail !== undefined) return detail;
+    const rows = held.rows.filter((row) => row.task.id === id);
     return (
-      rows.find(
-        (row) => row.task.id === id && (row.task.detail !== null || row.history_total > 0),
-      ) ??
-      rows.find((row) => row.task.id === id) ??
+      rows.find((row) => row.history_total > 0) ??
+      rows.find((row) => row.task.detail !== null) ??
+      rows[0] ??
       null
     );
   }
@@ -449,7 +442,7 @@
     // Enter (or Space) on a focused card is the click: the row's own page.
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      openDrawer(row.id);
+      openDrawer(row.id, event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
       return;
     }
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -542,7 +535,7 @@
    * a seat is an assignment. A press that never passes the threshold is a
    * click, and the arrows on a focused card are the keyboard's half.
    */
-  let pending: { id: string; x0: number; y0: number } | null = null;
+  let pending: { id: string; x0: number; y0: number; trigger: HTMLElement | null } | null = null;
   let dragging: { id: string; subject: string; x: number; y: number } | null = $state(null);
   let dropLane: TaskStatus | null = $state(null);
   let dropSeat: string | null = $state(null);
@@ -565,7 +558,41 @@
   /** The close that follows a jump: the target card takes the keyboard, so
       the drawer does not hand it back to the one it opened from. */
   let jumping = false;
-  const openedRow = $derived(opened === null ? null : (wholeRowOf(board, opened) ?? null));
+  const openedRow = $derived.by(() => {
+    if (opened === null) return null;
+    const whole = wholeRowOf(board, opened);
+    if (whole === null) return null;
+    // **The lanes' copy is the fresh one for the task itself**: a frame or a
+    // patch moves its status, subject, owner, links, wait and reverse list
+    // there while the page's whole copy keeps the brief and history it read.
+    // The brief falls back to the whole copy when the lane row carries none.
+    const fresh = laneRowsOf(board).find((entry) => entry.task.id === opened);
+    if (fresh === undefined) return whole;
+    return {
+      ...whole,
+      task: {
+        ...whole.task,
+        ...fresh.task,
+        detail: fresh.task.detail ?? whole.task.detail,
+      },
+      blocks: fresh.blocks,
+    };
+  });
+
+  /**
+   * The drawer's own doors, resolved from the row it draws against the fresh
+   * lane rows: the wait sentence, note, blocker doors, Blocks list and
+   * children all read one row.
+   */
+  const openedDoors = $derived.by(() => {
+    const rows = laneRowsOf(board);
+    const wait = openedRow?.task.waiting_on ?? null;
+    return {
+      tasks: openedRow === null ? [] : rowChildren(openedRow.task.id, rows),
+      blockers: wait !== null && wait.kind === 'dependency' ? rowDoors(wait.on, rows) : [],
+      blocks: openedRow === null ? [] : rowDoors(openedRow.blocks, rows),
+    };
+  });
 
   /** The waiting view of the open row, where it waits: the approve gate's
    * own instrument - `root` and `open` are the core's close rule, which the
@@ -584,16 +611,31 @@
   }
 
   /**
+   * An element usable as the keyboard's return target: a real focusable
+   * element, not the page body a click that did not focus its button leaves
+   * active.
+   */
+  function focusableOpener(el: Element | null): HTMLElement | null {
+    return el instanceof HTMLElement && el !== document.body && el !== document.documentElement
+      ? el
+      : null;
+  }
+
+  /**
    * Open the drawer on a row. The first opening takes a history entry, so
    * Android's Back closes what it opened; switching rows while open joins
-   * the entry rather than stacking a step per card.
+   * the entry rather than stacking a step per card. `trigger` is the control
+   * that opened it when a click handler hands one over: a pointer click does
+   * not focus its button on WebKit, so the active element alone cannot name
+   * the door that opened the drawer.
    */
-  function openDrawer(id: string): void {
+  function openDrawer(id: string, trigger: HTMLElement | null = null): void {
     if (opened === null) {
       // **The door that opened the drawer takes the keyboard back**: a window
-      // card, a lane card or a shelf row, whichever was pressed.
-      const from = document.activeElement;
-      opener = from instanceof HTMLElement ? from : null;
+      // card, a lane card or a shelf row, whichever was pressed. A click that
+      // did not focus its button leaves the body active (WebKit does not
+      // focus a button on mouse click), so that is no opener.
+      opener = focusableOpener(trigger) ?? focusableOpener(document.activeElement);
       history.pushState({ ...heldState(), [DRAWER_ENTRY]: true }, '', location.href);
     }
     opened = id;
@@ -648,10 +690,20 @@
     opened = null;
     if (id !== null && !jumping) {
       // The door it opened from takes the keyboard back, if it is still
-      // drawn; a lane card is the fallback for a door that is gone.
-      const from = opener !== null && opener.isConnected ? opener : null;
-      from?.focus();
-      if (from === null) boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`)?.focus();
+      // drawn; with it gone, the lane card is the fallback, then the selected
+      // face's tab or the row's own window line - never the page body a
+      // pointer click leaves active.
+      const usable = focusableOpener(opener);
+      const from = usable !== null && usable.isConnected ? usable : null;
+      if (from !== null) {
+        from.focus();
+      } else {
+        const back =
+          boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`) ??
+          boardEl?.querySelector<HTMLElement>('.w-tab[aria-selected="true"]') ??
+          boardEl?.querySelector<HTMLElement>(`.w-link[data-id="${id}"]`);
+        back?.focus();
+      }
     }
     opener = null;
     jumping = false;
@@ -724,7 +776,12 @@
     // And it takes the focus a press would have given the card with it, so
     // the arrows would only ever reach a card that Tab reached.
     if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
-    pending = { id: row.id, x0: event.clientX, y0: event.clientY };
+    pending = {
+      id: row.id,
+      x0: event.clientX,
+      y0: event.clientY,
+      trigger: event.currentTarget instanceof HTMLElement ? event.currentTarget : null,
+    };
   }
 
   function move(event: PointerEvent): void {
@@ -773,16 +830,35 @@
    * fold is holding back opens the fold first - a door onto a folded row
    * must not die on a missing element.
    */
-  async function jumpTo(id: string): Promise<void> {
+  async function jumpTo(id: string, fallback: HTMLElement | null = null): Promise<void> {
+    // **A door pressed in the window face reaches the board's cards.** The
+    // window draws no lane card, so the face switches first and the jump
+    // runs against the board's own markup.
+    if (mode !== 'board') {
+      mode = 'board';
+      await tick();
+    }
     let el = boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
     if (el === undefined || el === null) {
       const lane = foldedLaneOf(id);
-      if (lane === null) return;
-      openFolds[lane] = true;
-      await tick();
-      el = boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
+      if (lane !== null) {
+        openFolds[lane] = true;
+        await tick();
+        el = boardEl?.querySelector<HTMLElement>(`.b-card[data-id="${id}"]`);
+      }
     }
-    if (el === undefined || el === null) return;
+    if (el === undefined || el === null) {
+      // A door whose target cannot be landed on hands the keyboard back
+      // rather than leaving it on the page body: to the door's opener where
+      // it is still drawn and usable, else to the face's own tab.
+      const usable = focusableOpener(fallback);
+      const back =
+        usable !== null && usable.isConnected
+          ? usable
+          : boardEl?.querySelector<HTMLElement>('.w-tab[aria-selected="true"]');
+      back?.focus();
+      return;
+    }
     el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
     el.focus();
     el.classList.add('b-flash');
@@ -864,7 +940,7 @@
       }
     } else if (event.type === 'pointerup' && pending !== null) {
       // A press that never became a drag is the click: the row's own page.
-      openDrawer(pending.id);
+      openDrawer(pending.id, pending.trigger);
     }
     pending = null;
     dragging = null;
@@ -964,8 +1040,11 @@
                       name="check"
                     />{:else if row.status === 'failed'}<Icon name="x" />{/if}
                 </span>
-                <button type="button" class="w-link" onclick={() => openDrawer(row.id)}
-                  >{row.subject}</button
+                <button
+                  type="button"
+                  class="w-link"
+                  data-id={row.id}
+                  onclick={(event) => openDrawer(row.id, event.currentTarget)}>{row.subject}</button
                 >
                 <span class="w-why">{row.status}</span>
                 {#if row.attested !== null && row.attested !== undefined}
@@ -1246,8 +1325,8 @@
                       type="button"
                       class="b-chip blue b-epic-pill"
                       aria-label="jump to {row.epic}"
-                      onclick={() => {
-                        if (row.epicId !== null) void jumpTo(row.epicId);
+                      onclick={(event) => {
+                        if (row.epicId !== null) void jumpTo(row.epicId, event.currentTarget);
                       }}>&#8627; {row.epic}</button
                     >
                   {/if}
@@ -1266,7 +1345,7 @@
                   <span class="b-chips">
                     {#if row.rollup !== null}<span class="b-chip">{row.rollup} done</span>{/if}
                     {#each row.chips as chip (chip.label)}
-                      <span class="b-chip {chip.tone}">{chip.label}</span>
+                      <span class="b-chip {chip.tone}" title={chip.title}>{chip.label}</span>
                     {/each}
                   </span>
                 </div>
@@ -1375,11 +1454,14 @@
       onact={act}
       onclose={closeDrawer}
       {voice}
-      tasks={cardOf(openedRow.task.id)?.children ?? []}
+      tasks={openedDoors.tasks}
+      blockers={openedDoors.blockers}
+      blocks={openedDoors.blocks}
       onjump={(id: string) => {
+        const from = opener;
         jumping = true;
         closeDrawer();
-        void jumpTo(id);
+        void jumpTo(id, from);
       }}
     />
   {/if}

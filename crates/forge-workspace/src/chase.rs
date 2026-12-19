@@ -29,6 +29,7 @@
 //! chase NEVER spawns a session - the board already shows the state, and
 //! waking a project is a cost the chase does not get to spend.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -53,6 +54,14 @@ const WAIT_RESOLVED_WINDOW_SECS: u64 = 600;
 /// A re-plan ask is one-shot per estimate, its escalation once, and the
 /// rest repeat here until the state clears.
 const CHASE_CADENCE_SECS: u64 = 30 * 60;
+
+/// The skill a board prompt sends its reader to: the sweep that settles the board.
+pub(crate) const BOARD_SKILL_SUFFIX: &str = " Run forge-board-sweep to settle it.";
+
+/// Appends [`BOARD_SKILL_SUFFIX`] to a board prompt's text.
+pub(crate) fn with_board_skill(text: impl AsRef<str>) -> String {
+    format!("{}{BOARD_SKILL_SUFFIX}", text.as_ref())
+}
 
 /// What a delivery attempt found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +186,50 @@ fn due(
     last.is_none_or(|at| since_secs(at, now) >= cadence)
 }
 
+/// The newest firing per (task, rung, subject), indexed once per sweep.
+type FiredIndex<'a> = HashMap<(&'a TaskId, ChaseRung, Option<&'a str>), SystemTime>;
+
+/// Build the newest-firing index in one pass over the chase log.
+fn index_fired(fired: &[TaskChase]) -> FiredIndex<'_> {
+    let mut latest = FiredIndex::new();
+    for chase in fired {
+        let Some(id) = chase.task_id.as_ref() else { continue };
+        let slot = latest.entry((id, chase.rung, chase.subject.as_deref())).or_insert(chase.at);
+        if chase.at > *slot {
+            *slot = chase.at;
+        }
+    }
+    latest
+}
+
+/// Whether a recurring rung has waited out its cadence for one subject:
+/// the same as `due`, with the rung's subject part of its key so each
+/// blocker of a dependency wait fires on its own clock. A pre-upgrade
+/// dependency nudge logged no subject; it still counts for this row's
+/// cadence when it is at or after the wait's own start (`since`), so an
+/// upgrade does not re-fire once while a subject-less firing from an
+/// earlier wait kind (whose restate moved `since` past it) cannot suppress
+/// the new wait's first nudge.
+fn due_on(
+    latest: &FiredIndex<'_>,
+    rung: ChaseRung,
+    id: &TaskId,
+    subject: &str,
+    since: Option<SystemTime>,
+    cadence: u64,
+    now: SystemTime,
+) -> bool {
+    let within_floor = |at: &SystemTime| since.is_none_or(|floor| *at >= floor);
+    let last = [
+        latest.get(&(id, rung, Some(subject))).copied().filter(within_floor),
+        latest.get(&(id, rung, None)).copied().filter(within_floor),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    last.is_none_or(|at| since_secs(at, now) >= cadence)
+}
+
 /// When a row last died, if the history says: a row that moved and died
 /// again is a new occurrence.
 fn failed_at(history: &[TaskTransition], id: &TaskId) -> Option<SystemTime> {
@@ -248,6 +301,10 @@ pub(crate) fn crossings(
     let stamp = |at: SystemTime| {
         at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string()
     };
+    // One id index serves every blocker lookup and chain walk below, so no
+    // per-blocker row scan or per-node walk over the whole row set.
+    let by_id: HashMap<&TaskId, &Task> = rows.iter().map(|row| (&row.task.id, &row.task)).collect();
+    let latest = index_fired(fired);
     let mut out = Vec::new();
     for row in rows {
         let id = &row.task.id;
@@ -415,7 +472,14 @@ pub(crate) fn crossings(
             && !park_is_quiet
             && wait.and_then(|wait| wait.kind) == Some(WaitingKind::Resource)
             && !parked
-            && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
+            && due(
+                fired,
+                ChaseRung::WaitStall,
+                id,
+                wait.and_then(|wait| wait.since),
+                CHASE_CADENCE_SECS,
+                now,
+            )
         {
             out.push(Crossing {
                 rung: ChaseRung::WaitStall,
@@ -440,12 +504,20 @@ pub(crate) fn crossings(
         if row.marks.overdue
             && crate::tasks::parked_on_orchestrator(&row.task)
             && !parked
-            && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
+            && due(
+                fired,
+                ChaseRung::WaitStall,
+                id,
+                wait.and_then(|wait| wait.since),
+                CHASE_CADENCE_SECS,
+                now,
+            )
         {
             let text = if crate::tasks::orchestrator_hand_over_wait(&row.task) {
                 format!(
-                    "task board: \"{}\" has been handed over and waits on the landing - land \
-                     the cut, or say why it has to stay open.",
+                    "task board: \"{}\" has been handed over and waits on the landing - anchor \
+                     it with forge-anchor and land it with forge-land, or say why it has to \
+                     stay open.",
                     row.task.subject,
                 )
             } else {
@@ -468,44 +540,48 @@ pub(crate) fn crossings(
                 text,
             });
         }
-        // Signal 4, dependency: the chase goes to the BLOCKER's owner, who
-        // is the one who can end it.
+        // Signal 4, dependency: the chase goes to each open blocker's owner,
+        // who is the one who can end it; one rung per blocker, keyed by the
+        // blocker's id so each fires at its own cadence.
         if row.marks.overdue
             && wait.and_then(|wait| wait.kind) == Some(WaitingKind::Dependency)
             && !parked
-            && let Some(blocker_id) = wait.and_then(|wait| wait.on.as_ref())
-            && let Some(blocker) = rows.iter().find(|held| held.task.id == *blocker_id)
-            && !blocker.task.status.is_terminal()
-            // A chain that ends on the user is not the blocker owner's to
-            // end: the blocker is a question, or waits on one, and the
-            // answer is the person's to give. A chain that ends on the orchestrator
-            // is the same shape: only the orchestrator can release it, and the orchestrator
-            // hears the blocker through the direct rung above.
-            && !crate::tasks::chain_waits_on_user(&blocker.task, |id| {
-                rows.iter().find(|held| held.task.id == *id).map(|held| &held.task)
-            })
-            && !crate::tasks::chain_waits_on_orchestrator(&blocker.task, |id| {
-                rows.iter().find(|held| held.task.id == *id).map(|held| &held.task)
-            })
-            && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
+            && let Some(wait) = wait
         {
-            out.push(Crossing {
-                rung: ChaseRung::WaitStall,
-                task_id: Some(id.clone()),
-                subject: None,
-                seat: blocker.task.owner.clone(),
-                // No addressee: the ladder hands these words to the orchestrator
-                // when the blocker has no live owner, and "your row" would
-                // be false there. The blocker is named in the third person,
-                // as the nudge names its row.
-                text: format!(
-                    "task board: \"{}\" has waited {} on \"{}\" - end it, unblock it, or say why \
-                     it has to stay open.",
-                    row.task.subject,
-                    fmt_secs(row.task.wait_age_secs(now).unwrap_or(row.updated_secs_ago)),
-                    blocker.task.subject,
-                ),
-            });
+            let find = |id: &TaskId| by_id.get(id).copied();
+            for blocker_id in &wait.on {
+                let Some(blocker) = by_id.get(blocker_id).copied() else {
+                    continue;
+                };
+                if blocker.status.is_terminal()
+                    || crate::tasks::chain_waits_on_user(blocker, find)
+                    || crate::tasks::chain_waits_on_orchestrator(blocker, find)
+                    || !due_on(
+                        &latest,
+                        ChaseRung::WaitStall,
+                        id,
+                        blocker_id.as_str(),
+                        wait.since,
+                        CHASE_CADENCE_SECS,
+                        now,
+                    )
+                {
+                    continue;
+                }
+                out.push(Crossing {
+                    rung: ChaseRung::WaitStall,
+                    task_id: Some(id.clone()),
+                    subject: Some(blocker_id.as_str().to_owned()),
+                    seat: blocker.owner.clone(),
+                    text: format!(
+                        "task board: \"{}\" has waited {} on \"{}\" - end it, unblock it, or \
+                         say why it has to stay open.",
+                        row.task.subject,
+                        fmt_secs(row.task.wait_age_secs(now).unwrap_or(row.updated_secs_ago)),
+                        blocker.subject,
+                    ),
+                });
+            }
         }
         if row.marks.ready
             && row.task.owner.is_none()
@@ -620,6 +696,9 @@ pub(crate) fn crossings(
                 text: format!("task board: thread {label} holds no row - feed it or despawn it."),
             });
         }
+    }
+    for crossing in &mut out {
+        crossing.text = with_board_skill(std::mem::take(&mut crossing.text));
     }
     out
 }
@@ -777,7 +856,7 @@ impl Workspace {
                 "over its estimate: re-plan it - rescope, split, or close it with the reason"
                     .to_owned(),
             ),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: true,
@@ -909,7 +988,9 @@ impl Workspace {
     /// escalation logs only while its row still holds the ask. Both overrun
     /// asks write their state and their log entry in one critical section,
     /// so neither can be split from the other by a failure or a concurrent
-    /// move. Returns whether a seat was reached.
+    /// move. A `WaitStall` crossing is logged only while the wait it names
+    /// still stands, checked in that same critical section. Returns whether
+    /// a seat was reached.
     fn deliver_crossing(
         &self,
         deliver: &dyn Deliver,
@@ -931,6 +1012,9 @@ impl Workspace {
             }),
             ChaseRung::Escalate => crossing.task_id.as_ref().is_some_and(|id| {
                 self.escalate_and_log(project, id, crossing.subject.as_deref(), &chase, now)
+            }),
+            ChaseRung::WaitStall => crossing.task_id.as_ref().is_some_and(|id| {
+                self.wait_stall_and_log(project, id, crossing.subject.as_deref(), &chase)
             }),
             _ => self.record_chase(&chase),
         };
@@ -965,6 +1049,74 @@ impl Workspace {
         // A held prompt is accepted for the seat's successor: the seat was
         // reached, and the words run there.
         target.as_ref().is_some_and(|target| deliver.to_seat(target, &crossing.text).accepted())
+    }
+
+    /// Whether a `WaitStall` crossing still names a wait that stands, and
+    /// its log entry, in one critical section.
+    ///
+    /// The task lock is held from the row read through the append, the lock
+    /// every task move takes: a blocker ending or a wait restated between
+    /// the sweep's board read and this write cannot have forgotten its
+    /// `WaitStall` rows and then receive a stale firing for them. A
+    /// dependency crossing stands while the waiter is Waiting on it and the
+    /// named blocker is still in its `on` set and non-terminal; a
+    /// legacy/resource/orchestrator crossing (`subject` None) stands while
+    /// the waiter still holds that kind of wait.
+    fn wait_stall_and_log(
+        &self,
+        project: &str,
+        id: &TaskId,
+        subject: Option<&str>,
+        chase: &TaskChase,
+    ) -> bool {
+        let tasks = self.tasks.lock();
+        let Some(task) = tasks.iter().find(|task| task.project_name == project && task.id == *id)
+        else {
+            return false;
+        };
+        if task.status != TaskStatus::Waiting {
+            return false;
+        }
+        let Some(wait) = task.waiting_on.as_ref() else { return false };
+        // A wait restated after the sweep pass began carries a fresh `since`
+        // past the pass instant: the crossing was computed for the old wait.
+        let wait_precedes_pass = wait.since.is_none_or(|since| since <= chase.at);
+        let stands = wait_precedes_pass
+            && match subject {
+                Some(blocker_id) => {
+                    let blocker_id = TaskId::from(blocker_id);
+                    wait.kind == Some(WaitingKind::Dependency)
+                        && wait.on.contains(&blocker_id)
+                        && tasks
+                            .iter()
+                            .find(|held| held.project_name == project && held.id == blocker_id)
+                            .is_some_and(|blocker| !blocker.status.is_terminal())
+                }
+                None => {
+                    wait.kind == Some(WaitingKind::Resource)
+                        || crate::tasks::parked_on_orchestrator(task)
+                }
+            };
+        if !stands {
+            return false;
+        }
+        let guard = self.db.lock();
+        let Some(db) = guard.as_ref() else { return false };
+        match crate::store::task_chases::append(db, std::slice::from_ref(chase)) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(
+                    target: "forge_workspace::chase",
+                    event_name = "chase_wait_stall_write_failed",
+                    %project,
+                    task_id = %id.as_str(),
+                    subject = subject.unwrap_or("-"),
+                    %error,
+                    "persisting a wait-stall chase failed; the rung may fire again next pass",
+                );
+                false
+            }
+        }
     }
 
     /// Whether the row still holds the park a nudge wrote: the chase's
@@ -1828,7 +1980,7 @@ mod tests {
                 "over its estimate: re-plan it - rescope, split, or close it with the reason"
                     .to_owned(),
             ),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: true,
@@ -1934,7 +2086,7 @@ mod tests {
             task.waiting_on = Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("backlog at the user's word".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: true,
                 replan: false,
@@ -1994,7 +2146,7 @@ mod tests {
             task.waiting_on = Some(Waiting {
                 kind: Some(WaitingKind::Dependency),
                 detail: None,
-                on: Some(TaskId::from("t-blocker")),
+                on: vec![TaskId::from("t-blocker")],
                 verification: false,
                 parked: false,
                 replan: false,
@@ -2052,7 +2204,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2109,7 +2261,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: Some("the cut's local head is ready".to_owned()),
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2137,9 +2289,33 @@ mod tests {
             text.contains("has been handed over and waits on the landing"),
             "the rung names the custody: {text}",
         );
-        assert!(text.contains("land the cut, or say why it has to stay open"), "{text}");
+        assert!(
+            text.contains("anchor it with forge-anchor and land it with forge-land"),
+            "the landing names both skills: {text}",
+        );
+        assert!(text.contains("or say why it has to stay open"), "{text}");
+        assert!(text.contains("forge-board-sweep"), "the prompt names the board skill: {text}");
         assert!(!text.contains("on your answer"), "custody is not a question: {text}");
         assert!(!text.contains("no question stated"), "the absence is not quoted back: {text}");
+    }
+
+    /// Every task-board chase prompt names the skill that settles the board.
+    #[test]
+    fn chase_task_board_prompts_name_the_board_skill() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        thread_holding_no_row(&ws, PROJECT, "w-1");
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, 100), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        let text = &seen[0].1;
+        assert!(
+            text.contains("forge-board-sweep"),
+            "the task-board prompt names the board-sweep skill: {text}",
+        );
+        assert!(text.ends_with(BOARD_SKILL_SUFFIX), "and carries the shared suffix: {text}");
     }
 
     /// **An orchestrator wait inside its window is not chased.** The chase owns the
@@ -2156,7 +2332,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2192,7 +2368,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -2355,7 +2531,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("backlog at the user's word".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -2485,7 +2661,7 @@ mod tests {
                     task.waiting_on = Some(Waiting {
                         kind: Some(WaitingKind::Resource),
                         detail: Some("another seat's waypoint".to_owned()),
-                        on: None,
+                        on: Vec::new(),
                         verification: false,
                         parked: false,
                         replan: false,
@@ -3088,7 +3264,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("backlog at the user's word".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -3300,7 +3476,7 @@ mod tests {
                 "over its estimate: re-plan it - rescope, split, or close it with the reason"
                     .to_owned(),
             ),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: true,
@@ -3372,7 +3548,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification,
             parked: false,
             replan: false,
@@ -3398,7 +3574,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("backlog at the user's word".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -3436,7 +3612,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("needs the owner's dashboard".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -3495,7 +3671,8 @@ mod tests {
         assert_eq!(seen.len(), 1, "one WaitStall: {seen:?}");
         assert_eq!(
             seen[0].1,
-            "task board: \"subject t-1\" has waited 4h on a resource - unblock it or change its plan.",
+            "task board: \"subject t-1\" has waited 4h on a resource - unblock it or change its \
+             plan. Run forge-board-sweep to settle it.",
             "the WaitStall names the row, its age and the kind it waits on",
         );
     }
@@ -3532,7 +3709,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked,
             replan: false,
@@ -3554,7 +3731,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from(on)),
+            on: vec![TaskId::from(on)],
             verification: false,
             parked: false,
             replan: false,
@@ -3633,7 +3810,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -3897,7 +4074,7 @@ mod tests {
         waiter.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from("t-blocker")),
+            on: vec![TaskId::from("t-blocker")],
             verification: false,
             parked: false,
             replan: false,
@@ -3941,7 +4118,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -4025,7 +4202,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("backlog at the user's word".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -4346,7 +4523,7 @@ mod tests {
         plain.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("a CI run".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -4637,5 +4814,936 @@ mod tests {
                 frame.update,
             );
         }
+    }
+
+    /// A row waiting on a set of rows, `on`.
+    fn dependency_wait_on_set(
+        ws: &Workspace,
+        id: &str,
+        owner: Option<SessionSlot>,
+        on: &[&str],
+        parked: bool,
+    ) {
+        let mut row = task(id, TaskStatus::Waiting);
+        row.owner = owner;
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: on.iter().map(|id| TaskId::from(*id)).collect(),
+            verification: false,
+            parked,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+        });
+        row.updated_at = epoch(0);
+        ws.seed_test_task(row);
+    }
+
+    /// A dependency wait over a set chases each open blocker's owner, and
+    /// each blocker keeps its own cadence: b-a's logged firing holds only
+    /// b-a back, and b-b's later firing does not hold b-a back.
+    #[test]
+    fn a_multi_blocker_wait_chases_each_chaseable_blocker_on_its_own_cadence() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        for (id, label) in [("b-a", "w-a"), ("b-b", "w-b")] {
+            let slot = SessionSlot::thread("TestOrg", PROJECT, label);
+            let _rx = ws.install_testing_stub(&slot);
+            let mut blocker = task(id, TaskStatus::InProgress);
+            blocker.owner = Some(slot);
+            blocker.updated_at = epoch(WINDOW + CHASE_CADENCE_SECS);
+            ws.seed_test_task(blocker);
+        }
+        dependency_wait_on_set(&ws, "t-w", None, &["b-a", "b-b"], false);
+        {
+            let guard = ws.db.lock();
+            crate::store::task_chases::append(
+                guard.as_ref().expect("db"),
+                &[chase(ChaseRung::WaitStall, "t-w", Some("b-a"), WINDOW)],
+            )
+            .expect("seed the legacy firing");
+        }
+        let dependency_messages = |deliver: &Recording| -> Vec<(SessionSlot, String)> {
+            deliver
+                .seen
+                .lock()
+                .iter()
+                .filter(|(_, text)| text.contains("\"subject t-w\"") && text.contains("has waited"))
+                .cloned()
+                .collect()
+        };
+
+        let first = Recording::default();
+        sweep(&ws, &first, WINDOW + CHASE_CADENCE_SECS - 1);
+        let seen = dependency_messages(&first);
+        assert_eq!(seen.len(), 1, "only the blocker with no recent firing is chased: {seen:?}");
+        assert_eq!(
+            seen[0].0,
+            SessionSlot::thread("TestOrg", PROJECT, "w-b"),
+            "b-b's owner hears it",
+        );
+        assert!(seen[0].1.contains("on \"subject b-b\""), "naming b-b: {}", seen[0].1);
+        assert!(!seen[0].1.contains("subject b-a"), "and not b-a: {}", seen[0].1);
+
+        let second = Recording::default();
+        sweep(&ws, &second, WINDOW + CHASE_CADENCE_SECS);
+        let seen = dependency_messages(&second);
+        assert_eq!(seen.len(), 1, "now b-a's cadence is up and b-b's just ran: {seen:?}");
+        assert_eq!(
+            seen[0].0,
+            SessionSlot::thread("TestOrg", PROJECT, "w-a"),
+            "b-a's owner hears it",
+        );
+        assert!(seen[0].1.contains("on \"subject b-a\""), "naming b-a: {}", seen[0].1);
+        assert!(!seen[0].1.contains("subject b-b"), "and not b-b: {}", seen[0].1);
+        let logged = ws.chases_for_project(PROJECT);
+        assert!(
+            logged.iter().any(|entry| entry.rung == ChaseRung::WaitStall
+                && entry.task_id == Some(TaskId::from("t-w"))
+                && entry.subject.as_deref() == Some("b-a")),
+            "b-a's firing logs its own subject: {logged:?}",
+        );
+        assert!(
+            logged.iter().any(|entry| entry.rung == ChaseRung::WaitStall
+                && entry.task_id == Some(TaskId::from("t-w"))
+                && entry.subject.as_deref() == Some("b-b")),
+            "and b-b's logs its own: {logged:?}",
+        );
+    }
+
+    /// A partial blocker end shrinks the wait with no Waiting to Pending
+    /// transition, so no WaitResolved fires; the final release sends it once.
+    #[test]
+    fn a_partial_shrink_sends_no_wait_resolved_and_the_last_does() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let now = SystemTime::now();
+        let waiter_slot = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _waiter_rx = ws.install_testing_stub(&waiter_slot);
+        let _orchestrator_rx = live_orchestrator(&ws);
+        for id in ["b-1", "b-2"] {
+            let mut blocker = task(id, TaskStatus::Pending);
+            blocker.created_at = now;
+            blocker.updated_at = now;
+            ws.seed_test_task(blocker);
+        }
+        let mut waiter = task("t-1", TaskStatus::Waiting);
+        waiter.owner = Some(waiter_slot.clone());
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from("b-1"), TaskId::from("b-2")],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(now),
+        });
+        waiter.created_at = now;
+        waiter.updated_at = now;
+        ws.seed_test_task(waiter);
+        let deliver = Recording::default();
+
+        let released = ws.resolve_wait_on(PROJECT, &TaskId::from("b-1"));
+        assert!(released.is_empty(), "one blocker leaving of two releases nobody");
+        ws.chase_sweep(&deliver, SystemTime::now());
+        assert!(
+            deliver.seen.lock().iter().all(|(_, text)| !text.contains("was waiting")),
+            "a partial shrink sends no WaitResolved: {:?}",
+            deliver.seen.lock(),
+        );
+
+        let released = ws.resolve_wait_on(PROJECT, &TaskId::from("b-2"));
+        assert_eq!(released.len(), 1, "the last blocker leaving releases the row");
+        ws.chase_sweep(&deliver, SystemTime::now() + Duration::from_secs(1));
+        let messages: Vec<_> = deliver
+            .seen
+            .lock()
+            .iter()
+            .filter(|(_, text)| text.contains("was waiting"))
+            .cloned()
+            .collect();
+        assert_eq!(messages.len(), 1, "the final release sends WaitResolved once: {messages:?}");
+        assert_eq!(messages[0].0, waiter_slot, "to the waiter's owner");
+        assert!(messages[0].1.contains("\"subject t-1\""), "naming the waiter: {}", messages[0].1);
+
+        ws.chase_sweep(&deliver, SystemTime::now() + Duration::from_secs(2));
+        let repeats =
+            deliver.seen.lock().iter().filter(|(_, text)| text.contains("was waiting")).count();
+        assert_eq!(repeats, 1, "and it never repeats");
+    }
+
+    /// A parked dependency wait over a set is chased by nobody, however many
+    /// blockers the set names.
+    #[test]
+    fn a_parked_multi_blocker_wait_is_chased_by_nobody() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        for (id, label) in [("b-a", "w-a"), ("b-b", "w-b")] {
+            let slot = SessionSlot::thread("TestOrg", PROJECT, label);
+            let _rx = ws.install_testing_stub(&slot);
+            let mut blocker = task(id, TaskStatus::InProgress);
+            blocker.owner = Some(slot);
+            blocker.updated_at = epoch(WINDOW + CHASE_CADENCE_SECS);
+            ws.seed_test_task(blocker);
+        }
+        dependency_wait_on_set(&ws, "t-w", None, &["b-a", "b-b"], true);
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "a parked multi-blocker wait is chased by nobody");
+        assert!(
+            ws.chases_for_project(PROJECT).is_empty(),
+            "and logs no rung: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+    }
+
+    /// A dependency nudge logged before the subject key existed (no subject)
+    /// still counts for this row's blocker cadence, so an upgrade does not
+    /// re-chase an already-fired wait once.
+    #[test]
+    fn a_legacy_subject_none_wait_stall_counts_for_the_cadence() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let blocker_slot = SessionSlot::thread("TestOrg", PROJECT, "w-blocker");
+        let _blocker_rx = ws.install_testing_stub(&blocker_slot);
+        let mut blocker = task("t-blocker", TaskStatus::InProgress);
+        blocker.owner = Some(blocker_slot.clone());
+        blocker.updated_at = epoch(WINDOW + CHASE_CADENCE_SECS);
+        ws.seed_test_task(blocker);
+        dependency_wait_on(&ws, "t-waiter", None, "t-blocker");
+        {
+            let guard = ws.db.lock();
+            crate::store::task_chases::append(
+                guard.as_ref().expect("db"),
+                &[chase(ChaseRung::WaitStall, "t-waiter", None, WINDOW)],
+            )
+            .expect("seed the legacy firing");
+        }
+        let dependency_messages = |deliver: &Recording| -> Vec<(SessionSlot, String)> {
+            deliver
+                .seen
+                .lock()
+                .iter()
+                .filter(|(_, text)| {
+                    text.contains("\"subject t-waiter\"") && text.contains("has waited")
+                })
+                .cloned()
+                .collect()
+        };
+
+        let inside = Recording::default();
+        sweep(&ws, &inside, WINDOW + CHASE_CADENCE_SECS - 1);
+        assert!(
+            dependency_messages(&inside).is_empty(),
+            "the legacy subject-none firing holds the cadence: {:?}",
+            dependency_messages(&inside),
+        );
+
+        let at_cadence = Recording::default();
+        sweep(&ws, &at_cadence, WINDOW + CHASE_CADENCE_SECS);
+        let seen = dependency_messages(&at_cadence);
+        assert_eq!(seen.len(), 1, "the cadence elapses and the blocker is chased: {seen:?}");
+        assert_eq!(seen[0].0, blocker_slot, "the blocker's owner hears it");
+        assert!(
+            seen[0].1.contains("on \"subject t-blocker\""),
+            "naming the blocker: {}",
+            seen[0].1
+        );
+    }
+
+    /// A resource or orchestrator wait ignores a subject-less `WaitStall`
+    /// firing from before its own start: the wait's `since` floors both
+    /// rungs, while a firing at or after the start still holds the cadence.
+    #[test]
+    fn a_resource_or_orchestrator_wait_ignores_a_firing_before_its_start() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let since = 200u64;
+        let stale_at = 150u64;
+        let now_inside = 230u64;
+        let now_at_cadence = since + CHASE_CADENCE_SECS;
+        let seed_overdue = |id: &str, kind: WaitingKind, question: Option<&str>| {
+            let mut row = task(id, TaskStatus::Waiting);
+            row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
+            row.waiting_on = Some(Waiting {
+                kind: Some(kind),
+                detail: (kind == WaitingKind::Resource).then(|| "the CI run".to_owned()),
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                question: question.map(str::to_owned),
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: Some(epoch(since)),
+            });
+            row.updated_at = epoch(since);
+            ws.seed_test_task(row);
+            append_transition(&ws, id, TaskStatus::Pending, TaskStatus::InProgress, 0);
+            append_transition(&ws, id, TaskStatus::InProgress, TaskStatus::Waiting, 100);
+        };
+        seed_overdue("t-res", WaitingKind::Resource, None);
+        seed_overdue("t-orch", WaitingKind::Orchestrator, Some("which shape"));
+        let wait_stall_crossings = |id: &str, now: u64, fired_at: u64| {
+            let rows = ws.board_rows(PROJECT, epoch(now), 30);
+            let fired = vec![chase(ChaseRung::WaitStall, id, None, fired_at)];
+            crossings(&orchestrator, &rows, &[], &[], &fired, epoch(now))
+                .into_iter()
+                .filter(|crossing| {
+                    crossing.rung == ChaseRung::WaitStall
+                        && crossing.task_id == Some(TaskId::from(id))
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for id in ["t-res", "t-orch"] {
+            assert_eq!(
+                wait_stall_crossings(id, now_inside, stale_at).len(),
+                1,
+                "{id}: a firing before the wait's start does not suppress its first nudge",
+            );
+            assert!(
+                wait_stall_crossings(id, now_inside, since).is_empty(),
+                "{id}: a firing at the wait's start still holds the cadence",
+            );
+            assert_eq!(
+                wait_stall_crossings(id, now_at_cadence, since).len(),
+                1,
+                "{id}: and the cadence elapses from it",
+            );
+        }
+    }
+
+    /// A full release forgets the released waiter's legacy subject-less
+    /// `WaitStall` firing, and a firing that predates a later wait's start
+    /// cannot count against it: after a dependency release a resource wait's
+    /// first nudge is emitted inside the cadence rather than withheld.
+    #[test]
+    fn a_released_legacy_wait_stall_does_not_suppress_a_later_resource_nudge() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let seat = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _seat_rx = ws.install_testing_stub(&seat);
+        let t0 = 1_000u64;
+        ws.seed_test_task(task("b-1", TaskStatus::Pending));
+        let mut waiter = task("t-w", TaskStatus::Waiting);
+        waiter.owner = Some(seat.clone());
+        waiter.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from("b-1")],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(t0)),
+        });
+        waiter.updated_at = epoch(t0);
+        ws.seed_test_task(waiter);
+        {
+            let guard = ws.db.lock();
+            crate::store::task_history::append(
+                guard.as_ref().expect("db"),
+                &[
+                    TaskTransition {
+                        task_id: TaskId::from("t-w"),
+                        project_name: PROJECT.to_owned(),
+                        from: Some(TaskStatus::Pending),
+                        to: TaskStatus::InProgress,
+                        at: epoch(0),
+                        by: By::System,
+                    },
+                    TaskTransition {
+                        task_id: TaskId::from("t-w"),
+                        project_name: PROJECT.to_owned(),
+                        from: Some(TaskStatus::InProgress),
+                        to: TaskStatus::Waiting,
+                        at: epoch(100),
+                        by: By::System,
+                    },
+                ],
+            )
+            .expect("history");
+            crate::store::task_chases::append(
+                guard.as_ref().expect("db"),
+                &[chase(ChaseRung::WaitStall, "t-w", None, t0)],
+            )
+            .expect("seed the legacy subject-less firing");
+        }
+
+        // The blocker ends at t0 + 10, releasing the waiter.
+        ws.update_task(PROJECT, &TaskId::from("b-1"), By::System, |task| {
+            task.status = TaskStatus::Canceled;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+        // The owner raises a resource wait at t0 + 20.
+        ws.wait_task_at_version(
+            PROJECT,
+            &TaskId::from("t-w"),
+            &seat,
+            WaitingKind::Resource,
+            Some("the CI run".to_owned()),
+            None,
+            &[],
+            None,
+        )
+        .expect("the owner raises a resource wait");
+        // Pin the wait's start to the synthetic timeline the sweep runs on.
+        ws.update_task(PROJECT, &TaskId::from("t-w"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.since = Some(epoch(t0 + 20));
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+
+        let deliver = Recording::default();
+        sweep(&ws, &deliver, t0 + 30);
+        let seen: Vec<(SessionSlot, String)> = deliver
+            .seen
+            .lock()
+            .iter()
+            .filter(|(_, text)| text.contains("\"subject t-w\"") && text.contains("on a resource"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            seen.len(),
+            1,
+            "the resource wait is nudged inside the cadence; the released wait's stale firing \
+             does not suppress it: {:?}",
+            deliver.seen.lock(),
+        );
+        assert_eq!(
+            seen[0].0,
+            SessionSlot::orchestrator("TestOrg", PROJECT),
+            "the orchestrator hears it",
+        );
+    }
+
+    /// A subject-less `WaitStall` fired by an earlier resource wait does not
+    /// hold back the dependency nudge for a wait restated after that firing:
+    /// the legacy None match is scoped to firings at or after the wait's
+    /// own start, so the dependency chases at once rather than waiting out
+    /// the old resource firing's cadence.
+    #[test]
+    fn a_resource_wait_stall_does_not_suppress_a_restated_dependency_nudge() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let blocker_slot = SessionSlot::thread("TestOrg", PROJECT, "w-blocker");
+        let _blocker_rx = ws.install_testing_stub(&blocker_slot);
+        let resource_firing = 1_000;
+        let restated_at = 1_060;
+        let now = 1_120;
+        let mut blocker = task("t-blocker", TaskStatus::InProgress);
+        blocker.owner = Some(blocker_slot.clone());
+        blocker.updated_at = epoch(now);
+        ws.seed_test_task(blocker);
+        let mut waiter = task("t-w", TaskStatus::Waiting);
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from("t-blocker")],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(restated_at)),
+        });
+        waiter.created_at = epoch(0);
+        waiter.updated_at = epoch(restated_at);
+        ws.seed_test_task(waiter);
+        let rows = ws.board_rows(PROJECT, epoch(now), 30);
+        let fired = vec![chase(ChaseRung::WaitStall, "t-w", None, resource_firing)];
+        let crossings = crossings(&orchestrator, &rows, &[], &[], &fired, epoch(now));
+        let dependency: Vec<_> = crossings
+            .iter()
+            .filter(|crossing| {
+                crossing.rung == ChaseRung::WaitStall
+                    && crossing.subject.as_deref() == Some("t-blocker")
+            })
+            .collect();
+        assert_eq!(
+            dependency.len(),
+            1,
+            "the restated dependency wait is chased {now}s from the resource firing, under the \
+             {CHASE_CADENCE_SECS}s cadence: {crossings:?}",
+        );
+        assert_eq!(dependency[0].seat, Some(blocker_slot), "at the blocker's owner");
+        assert!(
+            dependency[0].text.contains("on \"subject t-blocker\""),
+            "naming the blocker: {}",
+            dependency[0].text,
+        );
+    }
+
+    /// A `WaitStall` firing logged under a blocker's subject before the
+    /// current wait's start does not suppress that blocker's nudge after a
+    /// restate adding a second blocker: the `since` floor applies to the
+    /// subject-keyed arm too, so both blockers are nudged shortly after the
+    /// restate.
+    #[test]
+    fn a_pre_since_subject_firing_does_not_suppress_a_restated_blocker() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let fired_at = 5_000;
+        let restated_at = 5_100;
+        let now = 5_130;
+        for (id, label) in [("b-1", "w-a"), ("b-2", "w-b")] {
+            let slot = SessionSlot::thread("TestOrg", PROJECT, label);
+            let _rx = ws.install_testing_stub(&slot);
+            let mut blocker = task(id, TaskStatus::InProgress);
+            blocker.owner = Some(slot);
+            blocker.updated_at = epoch(now);
+            ws.seed_test_task(blocker);
+        }
+        // An estimate-overdue waiting row restated onto both blockers.
+        let mut waiter = task("t-w", TaskStatus::Waiting);
+        waiter.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from("b-1"), TaskId::from("b-2")],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(restated_at)),
+        });
+        waiter.updated_at = epoch(0);
+        ws.seed_test_task(waiter);
+        {
+            let guard = ws.db.lock();
+            crate::store::task_history::append(
+                guard.as_ref().expect("db"),
+                &[
+                    TaskTransition {
+                        task_id: TaskId::from("t-w"),
+                        project_name: PROJECT.to_owned(),
+                        from: Some(TaskStatus::Pending),
+                        to: TaskStatus::InProgress,
+                        at: epoch(0),
+                        by: By::System,
+                    },
+                    TaskTransition {
+                        task_id: TaskId::from("t-w"),
+                        project_name: PROJECT.to_owned(),
+                        from: Some(TaskStatus::InProgress),
+                        to: TaskStatus::Waiting,
+                        at: epoch(100),
+                        by: By::System,
+                    },
+                ],
+            )
+            .expect("history");
+            crate::store::task_chases::append(
+                guard.as_ref().expect("db"),
+                &[chase(ChaseRung::WaitStall, "t-w", Some("b-1"), fired_at)],
+            )
+            .expect("seed the pre-restate firing");
+        }
+        let deliver = Recording::default();
+
+        sweep(&ws, &deliver, now);
+        let seen: Vec<(SessionSlot, String)> = deliver
+            .seen
+            .lock()
+            .iter()
+            .filter(|(_, text)| text.contains("\"subject t-w\"") && text.contains("has waited"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            seen.len(),
+            2,
+            "both blockers are nudged after the restate, the retained one included: {seen:?}",
+        );
+        assert!(
+            seen.iter().any(|(_, text)| text.contains("on \"subject b-1\"")),
+            "b-1's pre-since firing does not hold its nudge back: {seen:?}",
+        );
+        assert!(
+            seen.iter().any(|(_, text)| text.contains("on \"subject b-2\"")),
+            "b-2 is nudged too: {seen:?}",
+        );
+    }
+
+    /// The `since` floor passes for `Some(since)`: a subject-less firing at
+    /// or after the wait's start counts for its cadence, so no re-chase
+    /// lands inside the cadence window and the chase fires at it; a firing
+    /// exactly at `since` counts the same way.
+    #[test]
+    fn a_since_floor_passes_a_subject_none_firing_at_or_after_the_wait_start() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        ws.seed_test_task(task("t-blocker", TaskStatus::InProgress));
+        let seed_waiter = |id: &str, since: u64| {
+            let mut waiter = task(id, TaskStatus::Waiting);
+            waiter.waiting_on = Some(Waiting {
+                kind: Some(WaitingKind::Dependency),
+                detail: None,
+                on: vec![TaskId::from("t-blocker")],
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: Some(epoch(since)),
+            });
+            waiter.updated_at = epoch(since);
+            ws.seed_test_task(waiter);
+        };
+        let dependency_crossings = |id: &str, firing_at: u64, now: u64| {
+            let rows = ws.board_rows(PROJECT, epoch(now), 30);
+            let fired = vec![chase(ChaseRung::WaitStall, id, None, firing_at)];
+            crossings(&orchestrator, &rows, &[], &[], &fired, epoch(now))
+                .into_iter()
+                .filter(|crossing| {
+                    crossing.rung == ChaseRung::WaitStall
+                        && crossing.task_id == Some(TaskId::from(id))
+                        && crossing.subject.as_deref() == Some("t-blocker")
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // A firing after the wait's start: no nudge inside the cadence, one
+        // at the cadence.
+        let since = WINDOW - 60;
+        seed_waiter("t-w-after", since);
+        assert!(
+            dependency_crossings("t-w-after", WINDOW, WINDOW + CHASE_CADENCE_SECS - 1).is_empty(),
+            "a firing at or after since holds the cadence",
+        );
+        assert_eq!(
+            dependency_crossings("t-w-after", WINDOW, WINDOW + CHASE_CADENCE_SECS).len(),
+            1,
+            "and the blocker is chased once the cadence elapses",
+        );
+
+        // A firing exactly at the wait's start counts the same way.
+        seed_waiter("t-w-at", WINDOW);
+        assert!(
+            dependency_crossings("t-w-at", WINDOW, WINDOW + CHASE_CADENCE_SECS - 1).is_empty(),
+            "a firing exactly at since holds the cadence",
+        );
+        assert_eq!(
+            dependency_crossings("t-w-at", WINDOW, WINDOW + CHASE_CADENCE_SECS).len(),
+            1,
+            "and the chase fires at the cadence from it",
+        );
+    }
+
+    /// A mixed blocker set chases only the blocker an agent can end: the
+    /// branch whose chain ends on the user is skipped while the open
+    /// blocker's owner still hears its nudge.
+    #[test]
+    fn a_mixed_blocker_set_chases_only_the_chaseable_blocker() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let open_slot = SessionSlot::thread("TestOrg", PROJECT, "w-open");
+        let _open_rx = ws.install_testing_stub(&open_slot);
+        let mut open = task("t-open", TaskStatus::InProgress);
+        open.owner = Some(open_slot.clone());
+        open.updated_at = epoch(WINDOW + CHASE_CADENCE_SECS);
+        ws.seed_test_task(open);
+        let mut user_chain = task("t-user", TaskStatus::Waiting);
+        user_chain.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("which shape".to_owned()),
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(user_chain);
+        dependency_wait_on_set(&ws, "t-w", None, &["t-user", "t-open"], false);
+        let deliver = Recording::default();
+
+        sweep(&ws, &deliver, WINDOW + CHASE_CADENCE_SECS);
+        let dependency: Vec<_> = deliver
+            .seen
+            .lock()
+            .iter()
+            .filter(|(_, text)| text.contains("\"subject t-w\"") && text.contains("has waited"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            dependency.len(),
+            1,
+            "only the open blocker is chased, not the user-chained branch: {dependency:?}",
+        );
+        assert_eq!(dependency[0].0, open_slot, "the open blocker's owner hears it");
+        assert!(
+            dependency[0].1.contains("on \"subject t-open\""),
+            "naming the open blocker: {}",
+            dependency[0].1,
+        );
+        assert!(
+            !dependency[0].1.contains("subject t-user"),
+            "the user-chained blocker is not named: {}",
+            dependency[0].1,
+        );
+    }
+
+    /// A `WaitStall` crossing computed from an earlier board read is logged
+    /// and sent only while the wait it names still stands: a waiter that
+    /// moved on, a blocker that ended, and a wait of another kind all drop
+    /// the crossing with no log entry and no message.
+    #[test]
+    fn a_wait_stall_crossing_is_dropped_when_the_wait_moved_on() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let open_slot = SessionSlot::thread("TestOrg", PROJECT, "w-open");
+        let _open_rx = ws.install_testing_stub(&open_slot);
+        let mut open = task("b-open", TaskStatus::InProgress);
+        open.owner = Some(open_slot.clone());
+        ws.seed_test_task(open);
+        ws.seed_test_task(task("b-2", TaskStatus::InProgress));
+        ws.seed_test_task(task("b-done", TaskStatus::Completed));
+        let dependency = |on: &str| {
+            Some(Waiting {
+                kind: Some(WaitingKind::Dependency),
+                detail: None,
+                on: vec![TaskId::from(on)],
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: None,
+            })
+        };
+        let seed = |id: &str, status: TaskStatus, waiting_on: Option<Waiting>| {
+            let mut row = task(id, status);
+            row.waiting_on = waiting_on;
+            ws.seed_test_task(row);
+        };
+        seed("t-stale", TaskStatus::Waiting, dependency("b-2"));
+        seed("t-term", TaskStatus::Waiting, dependency("b-done"));
+        seed("t-pending", TaskStatus::Pending, None);
+        seed("t-dep-resource", TaskStatus::Waiting, dependency("b-open"));
+        seed(
+            "t-res",
+            TaskStatus::Waiting,
+            Some(Waiting {
+                kind: Some(WaitingKind::Resource),
+                detail: Some("the CI run".to_owned()),
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: None,
+            }),
+        );
+        seed("t-open", TaskStatus::Waiting, dependency("b-open"));
+        let deliver = Recording::default();
+        let crossing = |task_id: &str, subject: Option<&str>, seat: Option<SessionSlot>| Crossing {
+            rung: ChaseRung::WaitStall,
+            task_id: Some(TaskId::from(task_id)),
+            subject: subject.map(str::to_owned),
+            seat,
+            text: format!("wait-stall crossing for {task_id}"),
+        };
+        let at = epoch(1_000);
+
+        for (id, subject) in [
+            ("t-stale", Some("b-1")),
+            ("t-term", Some("b-done")),
+            ("t-pending", Some("b-open")),
+            ("t-dep-resource", None),
+        ] {
+            assert!(
+                !ws.deliver_crossing(
+                    &deliver,
+                    &orchestrator,
+                    PROJECT,
+                    &crossing(id, subject, Some(open_slot.clone())),
+                    at,
+                ),
+                "{id} crossing does not stand and is skipped",
+            );
+        }
+        assert!(
+            deliver.seen.lock().is_empty(),
+            "no stale crossing is sent: {:?}",
+            deliver.seen.lock(),
+        );
+        assert!(
+            ws.chases_for_project(PROJECT).is_empty(),
+            "and none is logged: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+
+        assert!(
+            ws.deliver_crossing(
+                &deliver,
+                &orchestrator,
+                PROJECT,
+                &crossing("t-open", Some("b-open"), Some(open_slot.clone())),
+                at,
+            ),
+            "a standing dependency crossing is delivered",
+        );
+        assert!(
+            ws.deliver_crossing(
+                &deliver,
+                &orchestrator,
+                PROJECT,
+                &crossing("t-res", None, None),
+                at,
+            ),
+            "a standing resource crossing is delivered",
+        );
+        let logged = ws.chases_for_project(PROJECT);
+        assert_eq!(logged.len(), 2, "the two standing crossings are logged: {logged:?}");
+        assert!(logged.iter().any(|chase| {
+            chase.task_id == Some(TaskId::from("t-open"))
+                && chase.subject.as_deref() == Some("b-open")
+        }));
+        assert!(logged.iter().any(|chase| {
+            chase.task_id == Some(TaskId::from("t-res")) && chase.subject.is_none()
+        }));
+        let sent = deliver.seen.lock().clone();
+        assert_eq!(sent.len(), 2, "both standing crossings are sent: {sent:?}");
+    }
+
+    /// A `WaitStall` crossing computed from a pass before a wait's latest
+    /// restate is dropped: the new wait's `since` is past the pass instant,
+    /// so the pre-restate crossing cannot log or send; a pass at or after the
+    /// restate still delivers it.
+    #[test]
+    fn a_wait_stall_crossing_restated_after_the_pass_began_is_dropped() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let waiter_slot = SessionSlot::thread("TestOrg", PROJECT, "w-waiter");
+        let _waiter_rx = ws.install_testing_stub(&waiter_slot);
+        let blocker_slot = SessionSlot::thread("TestOrg", PROJECT, "w-open");
+        let _blocker_rx = ws.install_testing_stub(&blocker_slot);
+        let mut blocker = task("b-open", TaskStatus::InProgress);
+        blocker.owner = Some(blocker_slot.clone());
+        ws.seed_test_task(blocker);
+        let mut waiter = task("t-open", TaskStatus::Waiting);
+        waiter.owner = Some(waiter_slot.clone());
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from("b-open")],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(900)),
+        });
+        waiter.updated_at = epoch(900);
+        ws.seed_test_task(waiter);
+
+        // The wait is restated after a pass read the old one at epoch(1_000).
+        ws.wait_task_at_version(
+            PROJECT,
+            &TaskId::from("t-open"),
+            &waiter_slot,
+            WaitingKind::Dependency,
+            Some("restated words".to_owned()),
+            None,
+            &[TaskId::from("b-open")],
+            Some(0),
+        )
+        .expect("the restate lands");
+        let crossing = Crossing {
+            rung: ChaseRung::WaitStall,
+            task_id: Some(TaskId::from("t-open")),
+            subject: Some("b-open".to_owned()),
+            seat: Some(blocker_slot.clone()),
+            text: "task board: \"subject t-open\" has waited 5m on \"subject b-open\" - end it, \
+                   unblock it, or say why it has to stay open."
+                .to_owned(),
+        };
+        let deliver = Recording::default();
+
+        assert!(
+            !ws.deliver_crossing(&deliver, &orchestrator, PROJECT, &crossing, epoch(1_000)),
+            "the pre-restate crossing is dropped",
+        );
+        assert!(
+            deliver.seen.lock().is_empty(),
+            "no pre-restate crossing is sent: {:?}",
+            deliver.seen.lock(),
+        );
+        assert!(
+            ws.chases_for_project(PROJECT).is_empty(),
+            "nor logged: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+
+        let later = SystemTime::now() + Duration::from_secs(1);
+        assert!(
+            ws.deliver_crossing(&deliver, &orchestrator, PROJECT, &crossing, later),
+            "a pass after the restate still delivers the crossing",
+        );
+        assert_eq!(deliver.seen.lock().len(), 1, "the crossing is sent once");
+        assert_eq!(
+            ws.chases_for_project(PROJECT).len(),
+            1,
+            "and logged once: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
     }
 }

@@ -74,7 +74,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   bounded backoff, refuses to resurrect a deliberate stop, and answers a
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
-- **`forge-skills`** - the shipped assets and nothing else: the 92 skills,
+- **`forge-skills`** - the shipped assets and nothing else: the 97 skills,
   the 30 agent definitions, the handoff skill, the wizard's skill and
   template, the review-loop skill and the orchestrator charter, with the
   `ShippedSkill`/`ShippedAgent` tables that name them. Data only - no

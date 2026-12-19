@@ -51,6 +51,7 @@ function row(task: Task, over: Partial<BoardRow> = {}): BoardRow {
     marks: { ready: false, in_review: false, overdue: false, stale: false, to_close: false },
     rollup: null,
     parent_subject: null,
+    blocks: [],
     history: [],
     history_total: 0,
     ...over,
@@ -83,7 +84,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: NOW - 120, nanos_since_epoch: 0 },
       },
@@ -119,7 +120,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
       },
@@ -152,7 +153,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
       },
@@ -178,7 +179,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
       },
@@ -204,7 +205,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
       },
@@ -231,7 +232,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: true,
         since: { secs_since_epoch: NOW - 10, nanos_since_epoch: 0 },
       },
@@ -240,7 +241,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: NOW - 500, nanos_since_epoch: 0 },
       },
@@ -250,7 +251,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
       },
@@ -267,7 +268,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       },
@@ -309,7 +310,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'user',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       },
@@ -319,7 +320,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'orchestrator',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       },
@@ -357,7 +358,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'dependency',
         detail: null,
-        on: 'target',
+        on: ['target'],
         verification: false,
         since: { secs_since_epoch: NOW - 7_200, nanos_since_epoch: 0 },
       },
@@ -366,7 +367,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'orchestrator',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
       },
@@ -375,7 +376,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'resource',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
       },
@@ -393,7 +394,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'dependency',
         detail: null,
-        on: 'elsewhere',
+        on: ['elsewhere'],
         verification: false,
         since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       },
@@ -402,7 +403,7 @@ describe('the window', () => {
       waiting_on: {
         kind: 'dependency',
         detail: null,
-        on: null,
+        on: [],
         verification: false,
         since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       },
@@ -412,9 +413,48 @@ describe('the window', () => {
     expect(byId.get('t2')?.waits).toBe('waiting on another row');
   });
 
+  it('names every blocker and owner of a multi-blocker wait', () => {
+    const fleet = { org: ORG, project: PROJECT, label: 'fleet' };
+    const steward = { org: ORG, project: PROJECT, label: 'steward' };
+    const board = task('b1', 'in_progress', { subject: 'the board read', owner: fleet });
+    const split = task('b2', 'pending', { subject: 'the store split', owner: steward });
+    const policy = task('b3', 'pending', { subject: 'the policy note' });
+    const waiter = task('w1', 'waiting', {
+      waiting_on: {
+        kind: 'dependency',
+        detail: null,
+        on: ['b1', 'b3', 'b2'],
+        verification: false,
+        since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      },
+    });
+    const line = viewOf([row(board), row(split), row(policy), row(waiter)]).blocked.find(
+      (entry) => entry.id === 'w1',
+    );
+    expect(line?.waits).toBe(
+      'waiting on the board read (fleet), the policy note, the store split (steward)',
+    );
+  });
+
+  it('falls back to the raw id for the blocker the board does not carry', () => {
+    const fleet = { org: ORG, project: PROJECT, label: 'fleet' };
+    const board = task('b1', 'in_progress', { subject: 'the board read', owner: fleet });
+    const waiter = task('w1', 'waiting', {
+      waiting_on: {
+        kind: 'dependency',
+        detail: null,
+        on: ['b1', 'known-missing'],
+        verification: false,
+        since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      },
+    });
+    const line = viewOf([row(board), row(waiter)]).blocked.find((entry) => entry.id === 'w1');
+    expect(line?.waits).toBe('waiting on the board read (fleet), known-missing');
+  });
+
   it('resolves a dependency by unique prefix and refuses an ambiguous one', () => {
     const seat = { org: ORG, project: PROJECT, label: 'builder' };
-    const wait = (id: string, on: string) =>
+    const wait = (id: string, on: string[]) =>
       task(id, 'waiting', {
         waiting_on: {
           kind: 'dependency',
@@ -430,8 +470,8 @@ describe('the window', () => {
         row(target),
         row(task('alpha-1', 'in_progress', { subject: 'one' })),
         row(task('alpha-2', 'in_progress', { subject: 'two' })),
-        row(wait('w1', 'gam')),
-        row(wait('w2', 'alpha')),
+        row(wait('w1', ['gam'])),
+        row(wait('w2', ['alpha'])),
       ]).blocked.map((line) => [line.id, line]),
     );
     expect(byId.get('w1')?.waits).toBe('waiting on the window store (builder)');
@@ -708,7 +748,7 @@ describe('the window', () => {
           waiting_on: {
             kind: 'user',
             detail: null,
-            on: null,
+            on: [],
             verification: false,
             since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
           },
@@ -728,7 +768,7 @@ describe('the window', () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since: { secs_since_epoch: 100, nanos_since_epoch: 0 },
           snoozed: {
@@ -747,7 +787,7 @@ describe('the window', () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since: { secs_since_epoch: 100, nanos_since_epoch: 0 },
           snoozed: { until: 'activity', since: { secs_since_epoch: 500, nanos_since_epoch: 0 } },
@@ -763,7 +803,7 @@ describe('the window', () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
           acknowledged_at: { secs_since_epoch: 10, nanos_since_epoch: 0 },

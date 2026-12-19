@@ -1,11 +1,11 @@
 ---
 name: forge-pytest-config
-description: "Sets up or audits a Python test suite's pytest configuration - one config source, shared fixtures with explicit scope, the markers the suite uses, and a CI invocation that runs the same selection locally. Use when a Python project has no pytest config, when fixtures or markers duplicate, or when the user says pytest setup. Not for judging test quality (forge-testing-quality-standards), not for the coverage verdict (forge-test-review)."
+description: "Sets up or audits a Python test suite's pytest configuration - one config source, shared fixtures with explicit scope, the markers the suite uses, and a CI invocation that runs the same selection locally. Use when a Python project has no pytest config, when fixtures or markers duplicate, or when the user says pytest setup. Not for judging test quality or the coverage verdict (forge-test-reviewer)."
 ---
 
 # forge-pytest-config
 
-Not for judging test quality (forge-testing-quality-standards), not for the coverage verdict (forge-test-review).
+Not for judging test quality or the coverage verdict (forge-test-reviewer).
 
 Board: none.
 

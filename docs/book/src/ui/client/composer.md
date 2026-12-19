@@ -335,20 +335,24 @@ tool row carries the refusal with the words that say what ran - nothing, when no
 write was applied, or that a success reply could not be read and a retry must check first.
 
 **A held vault batch is one card for an ordered list of actions.** A `vault__batch` call parks
-one card whose head reads `vault · vault__batch` and carries the action count, with the count
-line - `N vault actions, applied in order`, or `1 vault action, applied in order` for one
-action - as its headline; the head's chevron folds the whole card to one bar like every other
-ask. A batch whose every action is an already-cached read by the same seat while the session
-stays unlocked draws no card, runs directly and audits every row `cached`; any other
-batch parks a card listing every action. Approving it runs the actions in order, caches each
-read action that ran and succeeded under the lock generation captured at its prepare (a
-card whose wait crossed a lock runs its reads but seeds nothing) and never a write, and
-audits every row `approve`; a
-decline or send-back runs nothing and audits every row `decline` or `send_back` with result
-`not run`. The body is a bordered,
-read-only list of numbered rows in the agent's order, each row
-carrying the tool's wire name, the core's one-line summary and the same detail lines a single
-card draws - item and id on an open-session card (a locked card's row shows the id in place
+one card whose head carries the needs-you tag, the title `Vault batch`, the action count and
+the fold chevron, with the count line - `N vault actions, applied in order`, or `1 vault
+action, applied in order` for one action - as its headline; the head's chevron folds the
+whole card to one bar like every other ask. A batch whose every action is an already-cached
+read by the same seat while the session stays unlocked draws no card, runs directly and
+audits every row `cached`; any other batch parks a card listing every action. Approving it
+runs the actions in order, caches each read action that ran and succeeded under the lock
+generation captured at its prepare (a card whose wait crossed a lock runs its reads but
+seeds nothing) and never a write, and audits every row `approve`; a decline or send-back
+runs nothing and audits every row `decline` or `send_back` with result `not run`. The body
+is a bordered, read-only list of numbered rows in the agent's order, each row carrying a
+human verb chip for the action's tool (`search`, `read`, `update`, `trash`, `upload`, `save
+file`, `new folder`, `rename folder`, `delete folder`, `list folders`, `create`, `fill`,
+`restore`; the destructive chips `trash` and `delete folder` draw in the failure tone; a
+tool not in the list draws its name with the `vault__` prefix dropped and underscores read
+as spaces, and an empty tool name draws no chip), the core's one-line summary and the same
+detail lines a single card draws - item and id on an open-session card (a locked card's row
+shows the id in place
 of the decrypted name for an existing item or folder, its summary naming the id; create and
 folder-create rows draw the caller-supplied name, folder-update the folder id and new name,
 and a search row its query, with field, destination, masked diff and fill origin still
@@ -626,7 +630,7 @@ refusal is logged at debug.
 | A command in flight | `Running <name>` for the slash command the turn is still working on, the sweep |
 | Waking | `Waking up agent...` while the orchestrator's seat comes up, the sweep |
 | Not running | `not running` and the seat's own reason: a thread's seat has no spawn coming, and says so |
-| Reading | `Reading the conversation...` while the seat's first page is still out, with the sweep, no field |
+| Reading | `Reading the conversation...` while the seat's first page is still out or an empty tail window's older history is still to be read (a below-floor read from the transcript; [the session page](./session.md) defines the tail window, its floor and the read), with the sweep, no field; it ends when rows land, the read is refused, or the floor ends - an empty below-floor read (no rows) answers no cursor or repeats the cursor it was asked with. A repeated-cursor page that carries rows does not end the floor |
 | A take that does not come up | the body stays, with the line above it: the microphone did not come up, or the device layer's own named failure |
 | A take that failed | the field comes back with the notice above it, no recording band and no stop control: the take produced no words, so the reader is told to re-speak rather than discover it |
 | A take that landed with a gap | the words land with the notice above the field, `this is what fitted · part of the take is missing`: the take hit its cap, a segment ran out of decode budget or stopped on a repetition loop, or a segment failed after words landed, so the reader knows part of what they said did not land rather than that they stopped speaking |
@@ -641,12 +645,20 @@ about a turn the reader caused.
 
 **The read wait is one of them.** A seat whose first page is still out says
 `Reading the conversation...` and holds the body like every other narrative
-state: there is nothing to type into until the page lands, so the line takes
-the box rather than sitting above a live field - a row above the field grew
-the composer and shrank it again before the chat appeared. A take in flight or
-a parked ask takes the body ahead of it, because both are the reader's own
-surface; while the read wait holds the box the push-to-talk key begins
-nothing, since the field is not on screen to receive the words. A row the column already
+state: there is nothing to type into until the page lands or the read is
+refused, so the line takes the box rather than sitting above a live field - a
+row above the field grew the composer and shrank it again before the chat
+appeared. It holds the same way while an empty tail window's older history is
+still being read from the transcript through its floor cursor (a below-floor
+read; [the session page](./session.md) defines the tail window, its floor and
+the read). The column walks the window's cursor, and the line ends when rows
+land, the read is refused, or the floor ends - an empty below-floor read (no
+rows) answers no cursor or repeats the cursor it was asked with. A
+repeated-cursor page that carries rows does not end the floor. A take in flight
+or a parked ask takes the body ahead of it, because
+both are the reader's own surface; while the read wait holds the box the
+push-to-talk key begins nothing, since the field is not on screen to receive
+the words. A row the column already
 holds - a send carried across a reload, or one the takeover bar sent - still
 draws above as the reader's own, so those words are never lost. A command the
 core answers itself draws no row: its answer is the feedback.

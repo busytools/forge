@@ -23,6 +23,7 @@
     HISTORY_WINDOW_BYTES,
     NOTHING,
     beingWritten,
+    floorWaiting,
     inFlight,
     headMoved,
     type Conversation,
@@ -49,14 +50,20 @@
     firstRowOf,
     rowOfCall,
     rowOfKey,
-    SPLIT_AT,
     wholeTurnKeys,
     type ChatRow,
   } from './rows';
   import Turn from './Turn.svelte';
   import { turnOfDispatch } from './dispatch-jump';
   import { callRow, reachableIds, reveal, subagents } from './subagents.svelte';
-  import { pageFactsOf, turnFold, type PageFacts, type TurnInfo } from './units';
+  import {
+    heldFacts,
+    NO_FACTS,
+    pageFactsOf,
+    turnFold,
+    type PageFacts,
+    type TurnInfo,
+  } from './units';
 
   /**
    * The conversation: whole turns, virtualised.
@@ -90,8 +97,11 @@
     /** The waiting prompts, drawn above the pinned row: the page owns the
      *  queue's data, and its place is the column's foot. */
     queue?: Snippet | undefined;
-    /** Report of the column's own `loaded` flag, which the band's read wait
-     *  is drawn from. */
+    /** Report of whether the column's read wait is over: false while the
+     *  first page has not loaded, or while a zero-turn window above a floor
+     *  has its below-floor read still owed and not refused; true once rows
+     *  land, the floor ends empty, or the read is refused. The band draws its
+     *  wait from it. */
     onloaded?: (loaded: boolean) => void;
   } = $props();
 
@@ -163,11 +173,12 @@
    */
   let held = $state.raw<Conversation>(NOTHING);
 
-  // **The column reports its own `loaded` flag.** The band draws the read
-  // wait from it, and this column is the only thing that knows when the first
-  // page landed.
+  // **The column reports whether its read wait is over.** The band draws the
+  // read wait from it, and this column is the only thing that knows when the
+  // first page landed. An empty window above a floor is still a read wait:
+  // its history is below the floor and the floor walk has not landed it yet.
   $effect(() => {
-    onloaded(held.loaded);
+    onloaded(held.loaded && !floorWaiting(held));
   });
   /**
    * The element that scrolls, which is the list's own viewport.
@@ -177,6 +188,12 @@
    * this update, and the element's own `scrollHeight` does not.
    */
   let viewport: HTMLElement | null = $state(null);
+  /**
+   * The list key the attached viewport belongs to, so a pin can tell the
+   * current list's element from the one still standing while a keyed list
+   * swap has not committed yet.
+   */
+  let viewportKey: string | null = null;
   /**
    * The conversation viewport's height in pixels, as the scroll viewport
    * measures it; `null` until the viewport attaches or its observer first
@@ -365,6 +382,9 @@
    */
   const shownSeat = $derived(heldSeat ?? seat);
 
+  /** The seat and remeasure epoch the mounted list is keyed by. */
+  const listKey = $derived(`${shownSeat}:${listEpoch}`);
+
   /** The newest turn, which is the one a running row is folded for. */
   const newestTurn = $derived(
     held.turns.length === 0 ? null : (held.turns[held.turns.length - 1] ?? null),
@@ -374,29 +394,40 @@
    * fold: a job started in one prompt and stopped in the next has its stop in
    * a LATER turn than the call it ends, and a sub-agent's ending arrives after
    * the turn that dispatched it, so no single turn can see both.
+   *
+   * **Kept at one object identity while their content holds**, so an unchanged
+   * turn's memo hit compares them as one object rather than walking the sets
+   * on every arriving frame.
    */
-  const facts = $derived(pageFactsOf(held.turns));
+  let keptFacts: PageFacts = NO_FACTS;
+  const facts = $derived.by((): PageFacts => {
+    keptFacts = heldFacts(keptFacts, pageFactsOf(held.turns));
+    return keptFacts;
+  });
   /** The newest turn's key: the row the carried beat and the reader's echo ride. */
   const newest = $derived(newestTurn?.key ?? null);
   /**
-   * How many messages a turn carries before the column folds it to see whether
-   * the list must take it apart.
+   * The list's items: one per turn that draws any rows, except a turn too tall
+   * to draw whole, whose units become items of their own (`chat/rows.ts`).
    *
-   * **Folding is not free and a page may hold megabytes of turns**, so the
-   * column does not fold every turn it holds: folding is what the turn's own
-   * component does when it is drawn, and the column only pays it early for a
-   * turn that could be taller than a reader scrolls in one pass. A turn under
-   * this is handed to the list whole, exactly as it always was.
+   * **Every turn is folded here now, and the memo keeps that cheap.** The
+   * guard asks the fold whether the turn draws anything: a turn that folds to
+   * zero units would otherwise be handed to the list as an item with nothing
+   * in it, which `.turn`'s 24px floor seats as a blank band between turns.
+   * There is no cheap proxy for that answer - the frames a sub-agent turn
+   * holds look like content and every one is either skipped or drawn
+   * elsewhere - so the fold itself decides, and `turnFold` answers an unchanged
+   * turn from its memo: a publish pays for the turns that moved and nothing
+   * for the rest, and `Turn` draws from the same memo. The one event that
+   * re-folds a held turn that did not grow is a change in the page's task
+   * facts (a dispatch opening or a stop settling), which is resolved across
+   * the page. The open pays one fold per held turn, as it must to know what
+   * draws; every publish after it is the memo. The zero-row guard is the
+   * fold's contract, not a second copy of its rules.
    *
-   * **Messages are the cheap proxy for rows**, and rows are what the split
-   * measures: a turn's rows are cut from its frames, so a turn of fewer
-   * frames than the split is a turn of few rows and is not worth folding to
-   * find out. The count costs nothing to read; counting rows costs the fold.
-   */
-  const FOLD_AT = SPLIT_AT;
-  /**
-   * The list's items: one per turn, except a turn too tall to draw whole,
-   * whose units become items of their own (`chat/rows.ts`).
+   * **A held row is the one turn handed over without that question**: the
+   * queue's emptied prompt row keeps its item and its measured reserve on
+   * purpose (#1890), drawing nothing until the drain fills it.
    *
    * **A turn taller than any reader scrolls in one pass must not be one
    * item**, because the list virtualises ITEMS: one 90,000-pixel turn is one
@@ -413,12 +444,14 @@
    * after, a part whose only unit was that row renders with nothing in it and
    * still seats `.turn`'s 24px floor: an empty band at the foot for as long as
    * a long turn is being written. Filtering first is what keeps the list from
-   * ever being handed an item that draws nothing. `Turn` stands the same row
-   * aside for a turn drawn whole, where the item keeps its other units.
+   * ever being handed an item that draws nothing; a whole turn whose only unit
+   * is the carried row filters to none and is skipped the same way. `Turn`
+   * stands the same row aside for a turn drawn whole, where the item keeps its
+   * other units.
    */
   const rows = $derived(
     chatRows(held.turns, (turn) => {
-      if (turn.messages.length < FOLD_AT) return null;
+      if (turn.held === true) return null;
       const units = turnFold(turn, slot, inFlight(turn), !inFlight(turn), facts);
       const carried = turn.key === newest ? carriedKey : null;
       return carried === null ? units : units.filter((unit) => unit.key !== carried);
@@ -946,17 +979,60 @@
   const followHidden = $derived(
     boxHeight !== null && boxHeight > 0 && roomHeight !== null && roomHeight < 63,
   );
-  /** Whether the follow button holds keyboard focus, so hiding it (the room
-   * dropping below its minimum, or the button's own activation unmounting it)
-   * can hand focus back to the conversation instead of dropping it on the
-   * document body. */
+  /** Whether the follow button is drawn: parked, with room for it, over a
+   * list that draws items. The zero-row hold branch has no list and no
+   * button, so this covers that unmount as well as the short room and the
+   * reader's own activation. */
+  const followShown = $derived(parked && !followHidden && rows.length > 0);
+  /** The non-list conversation box, a programmatic focus target (tabindex
+   * -1, not a Tab stop): where focus returns when the list and its scroller
+   * have unmounted. */
+  let holdBox = $state<HTMLElement | null>(null);
+  /** Whether the non-list hold box holds keyboard focus, so its own
+   * replacement (a list returning, or another hold branch) takes the same
+   * handback the follow circle's unmount does. */
+  let holdFocused = $state(false);
+  function holdBoxAttach(node: HTMLElement): () => void {
+    node.tabIndex = -1;
+    holdBox = node;
+    const onFocus = () => (holdFocused = true);
+    const onBlur = () => (holdFocused = false);
+    node.addEventListener('focus', onFocus);
+    node.addEventListener('blur', onBlur);
+    return () => {
+      node.removeEventListener('focus', onFocus);
+      node.removeEventListener('blur', onBlur);
+      if (holdBox === node) holdBox = null;
+      if (holdFocused) {
+        holdFocused = false;
+        handback = true;
+      }
+    };
+  }
+  /** Whether the follow button holds keyboard focus, so hiding or unmounting
+   * it (the room dropping below its minimum, the button's own activation, or
+   * a zero-row update replacing the list branch) can hand focus back to the
+   * conversation instead of dropping it on the document body. */
   let followFocused = $state(false);
+  /** A focus handback owed to the conversation when its target is ready: the
+   * replacing branch's box attaches either side of this component's effects,
+   * so the handback waits for whichever box that branch has. */
+  let handback = $state(false);
   $effect(() => {
     if (!followFocused) return;
-    if (followHidden || !parked) {
+    if (!followShown) {
       followFocused = false;
-      viewport?.focus();
+      handback = true;
     }
+  });
+  $effect(() => {
+    if (!handback) return;
+    // The list branch owns the scroller; a branch without a list owns its
+    // hold box.
+    const target = rows.length > 0 ? viewport : holdBox;
+    if (target === null) return;
+    handback = false;
+    target.focus();
   });
 
   /** Stop the glide in flight, if any, without touching where it reached. */
@@ -1270,6 +1346,7 @@
   }
 
   function scrollViewport(node: HTMLElement): () => void {
+    viewportKey = untrack(() => listKey);
     viewport = node;
     // Programmatic focus target for the follow circle's handback: WebKit does
     // not focus a plain scroll container, and -1 keeps this element out of
@@ -1524,6 +1601,7 @@
       // A glide aimed at the element that is going must not write into it.
       stopGlide();
       viewport = null;
+      viewportKey = null;
       viewHeight = null;
       boxHeight = null;
       bandHeight = 0;
@@ -1696,6 +1774,10 @@
       // reader's place to a row they never chose. Only a turn the list has
       // DRAWN but a row it no longer carries is the re-key a capture heals.
       const turn = held.turns.find((one) => turnHasRow(one, place.key));
+      // **A turn that folds to zero rows has no list item at all now.** Its
+      // row is gone with the turn, not waiting in an undrawn window, so the
+      // place re-captures from the viewport like any other row taken away.
+      if (turn !== undefined && firstRowOf(rows, turn.key) < 0) return captureAnchor();
       const drawn =
         turn !== undefined && viewport.querySelector(`[data-t="${CSS.escape(turn.key)}"]`) !== null;
       if (!drawn) {
@@ -2309,8 +2391,8 @@
       if (at >= 0) {
         restoreAsked = at;
         restoreList = handle;
+        handle.scrollToIndex(at, { align: 'start' });
       }
-      handle.scrollToIndex(at, { align: 'start' });
       restoreFrame = requestAnimationFrame(placeRestored);
     });
   }
@@ -2472,9 +2554,26 @@
    */
   function terminalState(): Parameters<typeof noteDrawn>[0] | null {
     if (held.turns.length === 0 && (waking || spawning)) return 'waking';
-    if (held.turns.length === 0 && held.refused !== null) return 'refused';
+    if (held.refused !== null && rows.length === 0) return 'refused';
     if (!held.loaded) return null;
-    return held.turns.length === 0 ? 'empty' : 'conversation';
+    // **A zero-turn window above a floor is still a read wait**: its history
+    // is below the floor and the below-floor read has not landed yet.
+    if (floorWaiting(held)) return null;
+    if (rows.length > 0) return 'conversation';
+    // **No item is only the settled empty state once nothing is owed.** While
+    // an older page can still land, or a running turn's report is held in the
+    // pin, the open stays unmarked so the rows that follow draw the
+    // conversation mark and its painted mark rather than closing at the hold
+    // line.
+    if (
+      pinned !== null ||
+      outstanding > 0 ||
+      working?.readOwed() === true ||
+      (held.cursor !== null && held.cursor !== held.askedFor)
+    ) {
+      return null;
+    }
+    return 'empty';
   }
 
   /**
@@ -2488,7 +2587,10 @@
    *
    * **`rows` counts the list's items**, which is one per turn except where a
    * turn was taken apart for height: the mark says the column drew something,
-   * and the item count is the honest size of what it drew.
+   * and the item count is the honest size of what it drew. A conversation
+   * whose turns all fold to zero rows marks as `empty` above once its fill
+   * has settled (or `refused` while a refusal stands), so a `conversation`
+   * mark with `rows: 0` over a viewport is the black-column fault.
    */
   function drawnGeometry(): DrawnGeometry {
     // **No list is a reading, not an absence.** A conversation mark with no
@@ -2533,7 +2635,9 @@
   /**
    * Force the measure when a list mounted over turns drew no rows (#2830),
    * with room to draw them. One mount per open, so a list still empty after it
-   * is not re-mounted on a loop.
+   * is not re-mounted on a loop. A column with no item to draw at all - every
+   * held turn a zero-row one - is not that case: there is no row a remount
+   * could produce.
    *
    * **A drawn row is the only healthy answer, not a reported viewport.**
    * `virtua` answers its last range while a scroll correction is parked, and a
@@ -2550,6 +2654,10 @@
     // yet, and the size that gives it room re-arms this check through the
     // watcher below.
     if (viewport.clientHeight <= 0) return;
+    // **No item is not an unmeasured list.** A conversation whose turns all
+    // fold to zero rows draws no `[data-t]` by design, and remounting the
+    // list cannot make one.
+    if (rows.length === 0) return;
     if (viewport.querySelectorAll('[data-t]').length > 0) return;
     remeasured = true;
     listEpoch += 1;
@@ -2892,6 +3000,13 @@
    */
   function land(force = false): number {
     if (viewport === null) return 0;
+    // **Never pin the element a keyed list is replacing.** Svelte 5.58.1
+    // defers a keyed block's DOM commit to the next batch in synchronous
+    // mode, so a follow effect woken in the same flush can run while the
+    // outgoing list's element is still attached. A pin there is a write
+    // nobody sees; the new list's attachment sets `viewport` again and the
+    // effect runs for it once.
+    if (viewportKey !== untrack(() => listKey)) return 0;
     // **The pin may move the reader only where they stand at the foot, or
     // where their own send armed the follow.** Every other arm of the follow -
     // a handoff's successor, a turn landing, a new row - is an arrival, and an
@@ -3132,7 +3247,8 @@
         // call is matched by its tool_use id, not by a name spelled from it:
         // the fold's own naming carries the occurrence, and a spelled name
         // would silently stop matching it.
-        list?.scrollToIndex(rowOfCall(rows, turn.key, wanted), { align: 'start' });
+        const item = rowOfCall(rows, turn.key, wanted);
+        if (item >= 0) list?.scrollToIndex(item, { align: 'start' });
         // The row mounts with the turn, and a tall turn takes real time to
         // draw: the chase runs on a wall-clock budget rather than frames, so
         // a slow mount is not mistaken for a dispatch that is not there.
@@ -3207,7 +3323,8 @@
       // A compaction boundary sits where the conversation was cut, so the cut
       // is a row of the turn the search names; the turn's first item is the
       // nearest item to it, and the reader's own walk to the row follows.
-      list?.scrollToIndex(firstRowOf(rows, cut.key), { align: 'start' });
+      const item = firstRowOf(rows, cut.key);
+      if (item >= 0) list?.scrollToIndex(item, { align: 'start' });
       return;
     }
     if (!loadOlder(MORE_TURNS)) asking = false;
@@ -3256,6 +3373,38 @@
   });
 
   /**
+   * The turn keys the list draws, as one Set per `rows` array.
+   *
+   * **Keyed on the array, not rebuilt per reader.** `rows` is a fresh array on
+   * every publish, and the fit fill asks whether a turn has an item - one walk
+   * per `rows` identity rather than one per call and per measuring row.
+   */
+  const listedOf = new WeakMap<readonly ChatRow<HeldTurn>[], ReadonlySet<string>>();
+  function listedTurns(rows: readonly ChatRow<HeldTurn>[]): ReadonlySet<string> {
+    const known = listedOf.get(rows);
+    if (known !== undefined) return known;
+    const built = new Set<string>(rows.map((row) => row.turn.key));
+    listedOf.set(rows, built);
+    return built;
+  }
+
+  /**
+   * The badge's last count, keyed on what can move it.
+   *
+   * **A live turn growing its frames does not change the count**: the turn
+   * list's length and last key, the rows' length and the parked-after turn
+   * stay as they were, so a counter storm re-uses the last answer instead of
+   * rebuilding the newer-turn list per frame.
+   */
+  let badgeSeen: {
+    turns: number;
+    last: string | null;
+    rows: number;
+    from: string | null;
+    value: number;
+  } | null = null;
+
+  /**
    * The badge: every turn appended since the reader parked, capped at nine.
    *
    * The mark is the turn the reader parked after, taken on the first parked
@@ -3267,11 +3416,13 @@
     if (!parked) {
       badgeFrom = null;
       badge = 0;
+      badgeSeen = null;
       return;
     }
     if (badgeFrom === null) {
       badgeFrom = turns[turns.length - 1]?.key ?? null;
       badge = 0;
+      badgeSeen = null;
       return;
     }
     const at = turns.findIndex((turn) => turn.key === badgeFrom);
@@ -3283,9 +3434,43 @@
       // that one restarts the count rather than guessing at it.
       badgeFrom = null;
       badge = 0;
+      badgeSeen = null;
       return;
     }
-    badge = turns.length - 1 - at;
+    const last = turns[turns.length - 1]?.key ?? null;
+    if (
+      badgeSeen !== null &&
+      badgeSeen.turns === turns.length &&
+      badgeSeen.last === last &&
+      badgeSeen.rows === rows.length &&
+      badgeSeen.from === badgeFrom
+    ) {
+      badge = badgeSeen.value;
+      return;
+    }
+    if (at >= turns.length - 1) {
+      badge = 0;
+      badgeSeen = { turns: turns.length, last, rows: rows.length, from: badgeFrom, value: 0 };
+      return;
+    }
+    // **Only a turn the list draws is announced.** A zero-row turn appended
+    // while the reader is parked draws no item, so counting it would promise
+    // a new turn the press to the foot cannot show. The newer turns are few
+    // (usually the live one), so walk the drawn rows from the foot while
+    // their turn is one of them:
+    const newer = turns.slice(at + 1).map((turn) => turn.key);
+    let unseen = 0;
+    let previous: string | null = null;
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const key = rows[index]?.turn.key ?? null;
+      if (key === null || key === previous) continue;
+      previous = key;
+      if (!newer.includes(key)) break;
+      unseen += 1;
+      if (unseen >= 9) break;
+    }
+    badge = unseen;
+    badgeSeen = { turns: turns.length, last, rows: rows.length, from: badgeFrom, value: unseen };
   });
 
   /**
@@ -3306,7 +3491,6 @@
     // **A seat being entered pays no page fetch** (`entering`): the fit is
     // read again once the entry's own draw has painted.
     if (entering) return;
-    if (viewport === null || viewport.scrollHeight === 0) return;
     // **A refused conversation is its own retry's to recover.** A refusal
     // publishes; without this the fill re-asks on every refusal at the frame
     // cadence, where `retryAsk` already owns the recovery (#2411).
@@ -3317,17 +3501,29 @@
     // socket and a swap all free the fill, and an empty page leaves the
     // beat's own timer pacing the same cursor's retry.
     if (held.cursor !== null && held.cursor === held.askedFor) return;
+    // **No item to draw is a column that fits.** There is no row to measure
+    // and no scroll to reach the top with; while a cursor names history above
+    // (a newest page holding only zero-row turns), ask for it directly rather
+    // than stranding the column on its hold line.
+    if (rows.length === 0) {
+      loadOlder(pageTurns());
+      return;
+    }
+    if (viewport === null || viewport.scrollHeight === 0) return;
     // Above the loop, so an overflowing column pays one read, not one per
     // turn before it learns there is nothing to fill.
     if (!holdsEverything()) return;
-    // **Every held turn has to have reported its height.** A list still
-    // drawing its rows reads short, and one read short takes a page it does
-    // not need; a window that fits is a window whose every row was drawn, so
-    // the measured set is the honest test of "there is nothing left to
-    // scroll". A held row draws nothing and reports nothing until its drain,
-    // so it is skipped.
+    // **Every held turn that draws an item has to have reported its height.**
+    // A list still drawing its rows reads short, and one read short takes a
+    // page it does not need; a window that fits is a window whose every row
+    // was drawn, so the measured set is the honest test of "there is nothing
+    // left to scroll". A held row draws nothing and reports nothing until its
+    // drain, and a turn that folds to zero rows is no item at all - neither
+    // ever measures, so both are skipped.
+    const listed = listedTurns(rows);
     for (const turn of held.turns) {
       if (turn.held === true) continue;
+      if (!listed.has(turn.key)) continue;
       if (rowSizes.sizeOf(turn.key) === undefined) return;
     }
     loadOlder(pageTurns());
@@ -3369,7 +3565,10 @@
   $effect(() => {
     const edge = fills;
     const element = viewport;
-    if (edge === '' || element === null) return;
+    // **A column with no item has no list element to wait for**: a page whose
+    // turns all fold to zero rows draws the hold line, and the fill reads the
+    // fit from its own state (see fillFittingRoom).
+    if (edge === '' || (element === null && rows.length > 0)) return;
     return untrack(() => {
       if (held.refused !== null) return;
       if (held.reaskAt !== null) {
@@ -3869,7 +4068,7 @@
   <!-- Each state below is the column in that state, so each carries the
        column's own rules: without them the copy is the one thing on the page
        drawn at no padding and no gutter, while the list beside it is not. -->
-  <div class="conv">
+  <div class="conv" {@attach holdBoxAttach}>
     <!-- **Every narrative hold is the composer band's**, one draw with only
          the text changing: a seat coming up says so there, on either side of
          the roster noticing (a spawn the core is running, or the
@@ -3889,7 +4088,7 @@
        to the ask rather than to the conversation - replacing the list would
        take the reader's own history away and unmount the thing whose scroll
        asks again. -->
-  <div class="conv">
+  <div class="conv" {@attach holdBoxAttach}>
     <p class="hold off">This forge would not answer for this conversation: {held.refused}</p>
   </div>
 {:else if !held.loaded}
@@ -3897,13 +4096,37 @@
        wait** - every narrative state speaks there - so the column draws no
        line of its own. A send still on its way draws in the pile above the
        box, which is the one home it has until the core answers. -->
-  <div class="conv"></div>
-{:else if held.turns.length === 0}
-  <div class="conv">
-    <div class="hold">
-      Nothing said yet
-      <span class="sub">this seat has no history: what is said here starts it</span>
-    </div>
+  <div class="conv" {@attach holdBoxAttach}></div>
+{:else if floorWaiting(held)}
+  <!-- A window above a floor, not an empty seat: the below-floor read is on
+       its way and the band draws the read wait. The settled empty branches
+       below are for an empty seat or turns that draw no rows. -->
+  <div class="conv" {@attach holdBoxAttach}></div>
+{:else if rows.length === 0}
+  <div class="conv" {@attach holdBoxAttach}>
+    {#if held.refused !== null}
+      <!-- A refusal over a held conversation whose turns draw no rows: the
+           server's words still draw, as they do above a list. -->
+      <p class="refused">This forge would not answer for this conversation: {held.refused}</p>
+    {/if}
+    {#if held.turns.length === 0}
+      <div class="hold">
+        Nothing said yet
+        <span class="sub">this seat has no history: what is said here starts it</span>
+      </div>
+    {:else}
+      <!-- Held turns that all fold to zero rows (a page of sub-agent frames,
+           or the wire's no-turn fallback) are no list item at all: the column
+           says so rather than drawing a blank pane. The fill still runs and
+           asks for the page above while a cursor remains. -->
+      <div class="hold">
+        Nothing to show here
+        <span class="sub">this conversation's turns draw no chat rows</span>
+      </div>
+    {/if}
+    {#if outstanding > 0}
+      <div class="older-loading" role="status">Loading older messages…</div>
+    {/if}
   </div>
 {:else}
   {#if held.refused !== null}
@@ -3923,14 +4146,14 @@
   <!-- A key a forced re-measure moves (#2825): the list has no measure call,
        so a fresh mount is the measurement, and the mount is what re-registers
        the ResizeObserver that failed to report. -->
-  {#key `${shownSeat}:${listEpoch}`}
+  {#key listKey}
     <VList
       class="conv"
       style="display:flex;flex-direction:column"
       data={rows}
       keepMounted={mountedForSeed}
       getKey={(row: ChatRow<HeldTurn>) => row.key}
-      cache={cacheSeedFor(`${shownSeat}:${listEpoch}`)}
+      cache={cacheSeedFor(listKey)}
       itemProps={() => ({
         // **A row the list has not measured is drawn, not hidden.** virtua
         // paints the slot and sets `visibility: hidden` until a row reports its
@@ -3991,7 +4214,7 @@
        a reader parked with the follow still on has no other door, and the
        click is the whole way back - at the foot and following again, in one
        move. -->
-  {#if parked && !followHidden}
+  {#if followShown}
     <button
       class="follow"
       type="button"
@@ -4002,7 +4225,10 @@
             badge === 1 ? 'turn' : 'turns'
           }`}
       style={followLift}
-      onfocus={() => (followFocused = true)}
+      onfocus={() => {
+        handback = false;
+        followFocused = true;
+      }}
       onblur={() => (followFocused = false)}
       onclick={() => {
         // The press is a jump, so the finish the column was gliding to is not

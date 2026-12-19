@@ -1,11 +1,11 @@
 ---
 name: forge-ui-build
-description: "Builds UI by composing the existing components first - semantic tokens, the project's component library, every interactive state drawn, and the shipped text-input control for text input. Use when the user says build the component, style this, or when a build slice is UI. Not for the design direction (forge-design-direction), not for the mock (forge-drawing-first), not for the review (forge-ux-review, forge-design-review)."
+description: "Builds UI by composing the existing components first - semantic tokens, the project's component library, every interactive state drawn, and the shipped text-input control for text input. Use when the user says build the component, style this, or when a build slice is UI. Not for the design direction (forge-design-direction), not for the mock (forge-drawing-first), not for the review (forge-ux-review, forge-design-reviewer)."
 ---
 
 # forge-ui-build
 
-Not for the design direction (forge-design-direction), not for the mock (forge-drawing-first), not for the review (forge-ux-review, forge-design-review).
+Not for the design direction (forge-design-direction), not for the mock (forge-drawing-first), not for the review (forge-ux-review, forge-design-reviewer).
 
 Board: the build evidence on the row.
 
@@ -23,7 +23,7 @@ writes: the markup and styles.
 
 ## Step 3
 
-Draw every state: idle, focus, working with the press acknowledged, done, error, disabled and empty. A control that does nothing visible when used, or that shows only on hover, is unfinished.
+Draw every state: idle, focus, working with the press acknowledged, done, error, disabled and empty. Press feedback uses `scale(0.97)` on `:active` over 100-160ms; hover motion is gated under `@media (hover: hover) and (pointer: fine)`; popovers and menus set `transform-origin` at their trigger; every animation ships its `prefers-reduced-motion` variant. See forge-animate and forge-design-eng. A control that does nothing visible when used, or that shows only on hover, is unfinished.
 
 writes: the state proofs.
 

@@ -524,6 +524,7 @@ impl Workspace {
             reload_serial: Mutex::new(()),
             reload_pause: Mutex::new(None),
             chase_interleave: Mutex::new(None),
+            move_interleave: Mutex::new(None),
             sweep_clock: Mutex::new(std::collections::VecDeque::new()),
             #[cfg(test)]
             task_row_clones: std::sync::atomic::AtomicUsize::new(0),

@@ -7,11 +7,13 @@
   import BoardField from './BoardField.svelte';
   import {
     artifactOf,
+    blockerNote,
     DISPOSITIONS,
     fmtSecs,
     waitAskWords,
     waitOnUser,
     waitSentence,
+    type RowDoor,
     type WaitingView,
   } from './view';
   import type { BoardVoice } from './voice';
@@ -34,6 +36,8 @@
     onact,
     onclose,
     tasks = [],
+    blockers = [],
+    blocks = [],
     onjump = null,
     voice = null,
   }: {
@@ -52,6 +56,10 @@
     onclose: () => void;
     /** A parent's own tasks, each labelled with its lane's word; empty for a row without children. */
     tasks?: { id: string; label: string }[];
+    /** The rows this row's dependency wait names, each a door onto its card. */
+    blockers?: RowDoor[];
+    /** The live rows waiting directly on this row, each a door onto its card. */
+    blocks?: RowDoor[];
     /** The board's jump, so picking one of those tasks lands on its card. */
     onjump?: ((id: string) => void) | null;
     /** The page's own take, for this row's word boxes; `null` without one. */
@@ -95,6 +103,11 @@
   /** The row's prose is the ask itself when the wait states none. */
   const detailIsAsk = $derived(
     task.waiting_on !== null && rowAsk !== '' && waitAskWords(task) === rowAsk,
+  );
+
+  /** A parent's own tasks as doors; they carry no owner. */
+  const childDoors = $derived(
+    tasks.map((child) => ({ id: child.id, label: child.label, who: null, opens: true })),
   );
 
   /** How many moves the row's own carry withholds, from its whole count. */
@@ -186,6 +199,27 @@
 </script>
 
 <svelte:window onkeydown={keydown} />
+
+{#snippet doorLink(door: RowDoor)}
+  {#if door.opens}
+    <button
+      type="button"
+      class="dr-kid"
+      onclick={() => onjump?.(door.id)}
+      aria-label={door.who === null
+        ? `jump to ${door.label}`
+        : `jump to ${door.label} (${door.who})`}
+    >
+      <span class="l">{door.label}</span>
+      {#if door.who !== null}<span class="who">{door.who}</span>{/if}
+      <span class="go" aria-hidden="true">&rarr;</span>
+    </button>
+  {:else}
+    <span class="dr-kid dr-kid-plain">
+      <span class="l">{door.label}</span>
+    </span>
+  {/if}
+{/snippet}
 
 <div class="dr-scrim" onclick={onclose} role="presentation"></div>
 <div
@@ -292,16 +326,8 @@
     {#if tasks.length > 0}
       <h3>Its tasks</h3>
       <div class="dr-kids">
-        {#each tasks as child (child.id)}
-          <button
-            type="button"
-            class="dr-kid"
-            onclick={() => onjump?.(child.id)}
-            aria-label="jump to {child.label}"
-          >
-            <span class="l">{child.label}</span>
-            <span class="go" aria-hidden="true">&rarr;</span>
-          </button>
+        {#each childDoors as child (child.id)}
+          {@render doorLink(child)}
         {/each}
       </div>
     {/if}
@@ -350,6 +376,16 @@
             <a class="b-door" href={lookArtifact.href} target="_blank" rel="noreferrer"
               >look at <span class="nm">{lookArtifact.label}</span></a
             >
+          </div>
+        {/if}
+        {#if task.waiting_on.kind === 'dependency' && task.waiting_on.on.length > 1}
+          <div class="from">{blockerNote(task.waiting_on.on.length)}</div>
+        {/if}
+        {#if blockers.length > 0}
+          <div class="dr-asks">
+            {#each blockers as blocker (blocker.id)}
+              {@render doorLink(blocker)}
+            {/each}
           </div>
         {/if}
         {#if waitOnUser(task)}
@@ -471,6 +507,15 @@
         {#if seatHref !== null}
           <a class="dr-ses" href={seatHref}>or open the session &rarr;</a>
         {/if}
+      </div>
+    {/if}
+
+    {#if blocks.length > 0}
+      <h3>Blocks</h3>
+      <div class="dr-kids">
+        {#each blocks as blocked (blocked.id)}
+          {@render doorLink(blocked)}
+        {/each}
       </div>
     {/if}
 

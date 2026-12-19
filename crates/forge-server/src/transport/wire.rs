@@ -6171,6 +6171,35 @@ mod patches {
         );
     }
 
+    /// **A blocks-only movement is a row change.** `blocks` is derived on
+    /// read, so a row that gains or loses a waiter crosses alone in the patch
+    /// rather than staying stale until another field moves.
+    #[test]
+    fn a_blocks_only_change_re_sends_that_row() {
+        let mut old = a_board();
+        old["projects"][0]["rows"][0]["blocks"] = serde_json::json!(["t2"]);
+        let mut new = old.clone();
+        new["projects"][0]["rows"][0]["blocks"] = serde_json::json!(["t2", "t3"]);
+        let patch = patch_for_record(&board_subject(), &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "projects": [{
+                    "op": "set",
+                    "identity": { "org": "TestOrg", "name": "proj" },
+                    "board": {
+                        "rows": [{
+                            "op": "set",
+                            "id": "t1",
+                            "record": new["projects"][0]["rows"][0],
+                        }],
+                    },
+                }],
+            }),
+            "a blocks-only movement re-sends that row under its task id",
+        );
+    }
+
     /// **A clock reading is not a change.** The board's ages are re-derived at
     /// draw time from the row's own anchor (`client/src/board/clock.ts`), and
     /// all three move on every encode, so diffing them made every board patch
@@ -6259,6 +6288,7 @@ mod patches {
                 marks: forge_workspace::board::Marks::default(),
                 rollup: Some((1, 1)),
                 parent_subject: Some("epic".to_owned()),
+                blocks: Vec::new(),
                 history: Vec::new(),
                 history_total: 0,
             }
@@ -6281,6 +6311,160 @@ mod patches {
         assert_eq!(
             moved, masked,
             "a field derived at the instant is the mask's to name, not the diff's to compare",
+        );
+    }
+
+    /// **A dependency wait's blockers cross as a JSON array, and a row's
+    /// derived `blocks` list does too.** Both are arrays of ids on the wire;
+    /// a `null` or a bare string for either is a client drawing no wait or
+    /// no reverse edge.
+    #[test]
+    fn a_board_row_carries_an_array_on_and_blocks() {
+        let at = std::time::UNIX_EPOCH;
+        let row = forge_workspace::board::BoardRow {
+            task: forge_primitives::tasks::Task {
+                id: "t-waiter".into(),
+                project_name: "proj".to_owned(),
+                subject: "a multi-blocker waiter".to_owned(),
+                active_form: None,
+                detail: None,
+                status: forge_primitives::tasks::TaskStatus::Waiting,
+                kind: forge_primitives::tasks::TaskKind::Finite,
+                owner: None,
+                parent: None,
+                waiting_on: Some(forge_primitives::tasks::Waiting {
+                    kind: Some(forge_primitives::tasks::WaitingKind::Dependency),
+                    detail: None,
+                    question: None,
+                    on: vec![
+                        forge_primitives::tasks::TaskId::from("t-2"),
+                        forge_primitives::tasks::TaskId::from("t-3"),
+                    ],
+                    verification: false,
+                    parked: false,
+                    replan: false,
+                    since: None,
+                    due: None,
+                    acknowledged_at: None,
+                    snoozed: None,
+                    expired_at: None,
+                }),
+                request: None,
+                estimate: None,
+                cadence: None,
+                rank: None,
+                verify: None,
+                attested: None,
+                reserved: None,
+                links: Vec::new(),
+                evidence: None,
+                version: 1,
+                archived_at: None,
+                created_at: at,
+                updated_at: at,
+            },
+            worked_secs: 0,
+            updated_secs_ago: 0,
+            owner_live: true,
+            wait_secs: None,
+            marks: forge_workspace::board::Marks::default(),
+            rollup: None,
+            parent_subject: None,
+            blocks: vec![
+                forge_primitives::tasks::TaskId::from("t-4"),
+                forge_primitives::tasks::TaskId::from("t-5"),
+            ],
+            history: Vec::new(),
+            history_total: 0,
+        };
+        let encoded = super::window_row(&row);
+        assert_eq!(
+            encoded["task"]["waiting_on"]["on"],
+            serde_json::json!(["t-2", "t-3"]),
+            "a dependency wait's blockers cross as a JSON array of ids",
+        );
+        assert!(
+            encoded["task"]["waiting_on"]["on"].is_array(),
+            "on is an array, not a string or null",
+        );
+        assert_eq!(
+            encoded["blocks"],
+            serde_json::json!(["t-4", "t-5"]),
+            "the derived blocks list crosses as a JSON array of ids",
+        );
+        assert!(encoded["blocks"].is_array(), "blocks is an array, not a string or null");
+    }
+
+    /// **A non-dependency wait crosses with `on` as an empty JSON array**,
+    /// never omitted or null: a client narrowing `on` reads an array for
+    /// every wait kind.
+    #[test]
+    fn a_user_wait_row_carries_an_empty_on_array() {
+        let at = std::time::UNIX_EPOCH;
+        let row = forge_workspace::board::BoardRow {
+            task: forge_primitives::tasks::Task {
+                id: "t-user".into(),
+                project_name: "proj".to_owned(),
+                subject: "a user wait".to_owned(),
+                active_form: None,
+                detail: None,
+                status: forge_primitives::tasks::TaskStatus::Waiting,
+                kind: forge_primitives::tasks::TaskKind::Finite,
+                owner: None,
+                parent: None,
+                waiting_on: Some(forge_primitives::tasks::Waiting {
+                    kind: Some(forge_primitives::tasks::WaitingKind::User),
+                    detail: Some("which shape?".to_owned()),
+                    question: Some("Which shape?".to_owned()),
+                    on: Vec::new(),
+                    verification: false,
+                    parked: false,
+                    replan: false,
+                    since: None,
+                    due: None,
+                    acknowledged_at: None,
+                    snoozed: None,
+                    expired_at: None,
+                }),
+                request: None,
+                estimate: None,
+                cadence: None,
+                rank: None,
+                verify: None,
+                attested: None,
+                reserved: None,
+                links: Vec::new(),
+                evidence: None,
+                version: 1,
+                archived_at: None,
+                created_at: at,
+                updated_at: at,
+            },
+            worked_secs: 0,
+            updated_secs_ago: 0,
+            owner_live: true,
+            wait_secs: Some(0),
+            marks: forge_workspace::board::Marks::default(),
+            rollup: None,
+            parent_subject: None,
+            blocks: Vec::new(),
+            history: Vec::new(),
+            history_total: 0,
+        };
+        let encoded = super::window_row(&row);
+        assert_eq!(
+            encoded["task"]["waiting_on"]["kind"],
+            serde_json::json!("user"),
+            "the row's user wait crosses as itself",
+        );
+        assert_eq!(
+            encoded["task"]["waiting_on"]["on"],
+            serde_json::json!([]),
+            "a user wait crosses with an empty on array",
+        );
+        assert!(
+            encoded["task"]["waiting_on"]["on"].is_array(),
+            "on is an array for a user wait too, not omitted or null",
         );
     }
 
@@ -7806,6 +7990,53 @@ mod tests {
         assert_eq!(page.cursor, None, "with nothing above it, which is the one honest null");
     }
 
+    /// A page opens no turn at a sub-agent's own task notification. The
+    /// tracker parents the frame to the dispatch, so its frames ride the turn
+    /// that is already open - and a conversation holding nothing else keeps
+    /// the existing single no-turn fallback rather than gaining a turn per
+    /// notification.
+    ///
+    /// **Decoded as live wire frames, not seeded to a transcript.** The
+    /// transcript read drops any parented row and the `task_notification`
+    /// subtype before the fold sees them, so a seeded conversation cannot
+    /// carry the frame the tracker stamps on the live stream.
+    #[test]
+    fn a_dispatched_task_notification_pages_inside_the_enclosing_turn() {
+        let notification = r#"{"type":"system","subtype":"task_notification","task_id":"t1","tool_use_id":"call-inner","status":"completed","output_file":"","summary":"done","uuid":"n1","session_id":"s","parent_tool_use_id":"call-dispatch"}"#;
+        let child = r#"{"type":"assistant","uuid":"a-child","session_id":"s","parent_tool_use_id":"call-dispatch","message":{"id":"m-child","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"child"}]}}"#;
+        let result = r#"{"type":"result","uuid":"r1","subtype":"success","duration_ms":1,"duration_api_ms":1,"is_error":false,"num_turns":1,"session_id":"s"}"#;
+        let messages: Vec<Message> = [
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"},"session_id":"s"}"#,
+            notification,
+            child,
+            result,
+            r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"next"},"session_id":"s"}"#,
+        ]
+        .map(a_frame)
+        .to_vec();
+        let rendered = crate::transcript::render(&messages, false);
+        assert_eq!(rendered.turns.len(), 2, "the prompts open the only two turns");
+
+        let first = page(&messages, &rendered, 0, 0, None, 10);
+        assert_eq!(first.turns.len(), 2, "the page carries the two prompt turns");
+        assert_eq!(
+            first.turns[0].messages.len(),
+            4,
+            "the notification and the child frame ride the turn that was already open",
+        );
+        assert_eq!(first.cursor, None);
+
+        // A conversation of nothing but the sub-agent's frames has no turn
+        // opening at all: it rides the existing single fallback turn, which
+        // the client folds to zero rows and omits.
+        let only: Vec<Message> = [notification, child].map(a_frame).to_vec();
+        let rendered = crate::transcript::render(&only, false);
+        assert!(rendered.turns.is_empty(), "no turn opens at the notification");
+        let fallback = page(&only, &rendered, 0, 0, None, 10);
+        assert_eq!(fallback.turns.len(), 1, "the no-turn fallback serves it as one turn");
+        assert_eq!(fallback.turns[0].messages.len(), only.len());
+    }
+
     /// A user row carrying two blocks opens one turn, not two.
     ///
     /// Two blocks that each open a turn would put two spans at one message. A
@@ -8747,7 +8978,7 @@ provider = "anthropic"
                 waiting_on: Some(forge_primitives::tasks::Waiting {
                     kind: Some(forge_primitives::tasks::WaitingKind::User),
                     detail: Some("sign this off".to_owned()),
-                    on: None,
+                    on: Vec::new(),
                     verification: false,
                     parked: false,
                     replan: false,

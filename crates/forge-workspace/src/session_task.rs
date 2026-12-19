@@ -2950,9 +2950,7 @@ impl SessionTask {
                 // already-stamped one names the dispatch. The agent is the
                 // task id the roster opened a dispatch's call with.
                 forge_primitives::Message::PermissionDenied { extras, .. } => {
-                    let parent = extras
-                        .get("parent_tool_use_id")
-                        .and_then(serde_json::Value::as_str)
+                    let parent = crate::conversation_turns::stamped_parent(extras)
                         .filter(|id| !id.trim().is_empty());
                     let owner = match parent {
                         Some(parent) => tracker.owning_dispatch(parent),
@@ -3023,7 +3021,10 @@ impl SessionTask {
             | forge_primitives::Message::TaskProgress { extras, .. }
             | forge_primitives::Message::TaskUpdated { extras, .. }
             | forge_primitives::Message::TaskNotification { extras, .. } => {
-                extras.insert("parent_tool_use_id".to_owned(), serde_json::Value::String(owner));
+                extras.insert(
+                    crate::conversation_turns::DISPATCH_PARENT.to_owned(),
+                    serde_json::Value::String(owner),
+                );
             }
             _ => {}
         }
@@ -3913,10 +3914,7 @@ impl SessionTask {
 /// frame the CLI or a later wire starts stamping keeps that statement rather
 /// than being re-resolved here.
 fn already_attributed(extras: &forge_primitives::messages::Extras) -> bool {
-    extras
-        .get("parent_tool_use_id")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|id| !id.trim().is_empty())
+    crate::conversation_turns::stamped_parent(extras).is_some_and(|id| !id.trim().is_empty())
 }
 
 /// Drop hook: on SessionTask exit (any reason - graceful close,
@@ -4883,7 +4881,7 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         // (a sub-agent's call is not this seat's row) and the CLI's own
         // backgrounding, which a consumer reads off the hold. A frame that
         // states neither is a session call the CLI did not background.
-        let dispatched = extras.get("parent_tool_use_id").and_then(serde_json::Value::as_str);
+        let dispatched = crate::conversation_turns::stamped_parent(extras);
         let backgrounded =
             extras.get("is_backgrounded").and_then(serde_json::Value::as_bool).unwrap_or(false);
         if task_type.as_deref() == Some("local_bash")

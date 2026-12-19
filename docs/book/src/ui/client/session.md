@@ -227,12 +227,24 @@ of its own.
   information - and its status word is the row's chip. **When the dispatch
   row is on the page but the turn where the ending lands would otherwise be
   blank**, the ending draws back as that turn's marker, with its label and
-  its level, rather than leaving the 24px band. **A background command's
+  its level, so the ending's words are not lost with a turn the rule below
+  would otherwise omit from the list. **A background command's
   completion is a turn head**, and its `Background command ...` line is the
   head's row: a reloaded conversation shows the stretch where the command
   woke the session as its own turn. The live wire carries that completion as
   a system frame rather than the notice row a page holds, and the two draw
-  the same line, so both paths cut the same boundary. **A foreground call's
+  the same line, so both paths cut the same boundary.
+  **A task notification for a task a sub-agent started or ran opens no turn
+  once it carries a non-blank `parent_tool_use_id`** - the server stamps the
+  owning dispatch's call id there, and a frame the wire already parented is
+  read the same way. The notification and the agent frames around it draw
+  inside that dispatch call row's expansion in the conversation (reached from
+  the agents strip), never as rows of the session's own turn; the
+  notification folds onto the call it names and adds no line of its own. A
+  sub-agent's notification the server could not attribute to any dispatch,
+  carrying no parent, opens its turn as a background command's completion
+  does; an agent's own ending stays its dispatch row's finish (above). **A
+  foreground call's
   own ending folds into its row while that row is still in the run**: a call
   that outlives the CLI's task threshold ends with a system frame whose
   summary is the call's own description, which the row already says, so no
@@ -483,16 +495,36 @@ remembered turn sizes against the turns the held conversation carries and row
 heights against the rows it keeps, and dropping a whole turn's remembered row
 height when that turn splits into parts.
 
+**A turn that draws nothing is not a list item.** The column folds each turn
+to ask what it draws: a turn whose fold answers no rows - most often a
+sub-agent's own frames and the CLI status frames the chat draws nothing for
+(`thinking_tokens`, a dispatch's `task_progress`, `background_tasks_changed`),
+or text blocks with no words unless they carry a file, and thinking blocks
+with no words - never reaches the list, so no empty item sits at the turn's
+24px floor as a blank band between turns. When a conversation with turns has
+no item to list - its held turns all fold to no rows, or its newest turn's
+only row is the running report held on the composer's live row - the column
+draws the hold line `Nothing to show here` in place of the list rather than a
+blank pane, and still asks for the page above while one exists; a seat with no
+turns and no floor cursor keeps its own `Nothing said yet` line. The held row is the one
+exception: while the queue holds a queued prompt, the prompt's emptied row
+stays as an item at the height it measured (#1890) so the list keeps the
+row's height on the send and does not flash when the queue drain hands the
+words back to it, and the drain refills that same row. `turnFold`'s memo
+answers an unchanged turn, so asking this on a publish costs the turns that
+moved and nothing for the rest; a change in the page's task facts (a dispatch
+opening or a stop settling) re-folds only the turns that name the changed
+call, and the rest reuse their fold.
+
 **A turn too tall to draw as one item is drawn as several.** The list
 virtualises its items, so a turn of tens of thousands of pixels handed over
 as one item is laid out in full whenever any part of it is on screen, which
 is the whole of a long turn built in one frame and the black a reader meets
-scrolling up through it. The column reads two thresholds: a turn carrying at
-least as many frames as the split is folded, and one whose fold then draws
-more rows than the split reaches the list as slices of those rows, each its
-own item of about thirty rows, so the list draws the slices around the reader
-and the rest stays data. A turn under the frame count is handed over whole
-and drawn as before. Each slice of those rows is the part, the item the list
+scrolling up through it. The column reads the fold's row count: a turn whose
+fold draws more than 120 rows reaches the list as slices of those rows, each
+its own item of at most thirty rows, so the list draws the slices around the
+reader and the rest stays data; a turn whose fold draws at most 120 rows is
+one item drawn whole. Each slice of those rows is the part, the item the list
 virtualises, and the slices keep the turn's own spacing at its head and foot.
 A split turn's part zeroes the `.leaves` run's margins on every unit, and the
 work's own seam rules zero the first and last unit's outer margin, the same
@@ -503,12 +535,15 @@ settled turn's report row `details.turninfo` (margin 6px 0 2px) matches no
 seam rule, so its foot pays 2px margin and 2px cushion, 4px. Nothing is
 dropped: the same rows in the same order, however tall the turn.
 
-**A running turn's report row is stood aside before the split.** The pin
-above the box draws it, so it is taken out of the fold ahead of the slice
-rather than after it: a last slice holding only that row would draw nothing
-and still seat the turn's 24px floor, an empty band between the last chat row
-and the composer for as long as a long turn is being written. The turn takes
-the row back the moment the pin lets go, and it draws there again.
+**A running turn's report row is stood aside before the split.** The pin -
+the newest turn's running report row, drawn on the composer's live row (the
+first line of its card) and held there for a short beat once the turn ends -
+draws it, so it is taken out of the fold ahead of the slice rather than after
+it: a last slice holding only that row would draw nothing and still seat the
+turn's 24px floor, an empty band between the last chat row and the composer
+for as long as a long turn is being written. A turn whose fold holds nothing
+else is the same case: its row is omitted from the list while the pin holds
+its only unit, and the row draws there again the moment the pin releases it.
 
 **A conversation with a saved place opens at it; everything else opens at
 the latest.** A place is the row the reader held and how far into it they
@@ -523,9 +558,37 @@ current - header, strip and file index - and starts from the newest
 conversation page the client already holds. It asks one newest-page read to
 catch up what arrived while it was not folding; when that starting page
 carries at most one drawn row (whatever its state) and a cursor for older
-history, the column first asks for the page above it. A return to such a seat
-may show rows a moment later than a held seat, and scrolling pages the history
-above. Its saved place is kept while a read that may carry its row is in
+history, the column first asks for the page above it. A loaded page with no
+drawn row, holding no turns and carrying a cursor for older history, is not an
+empty seat. That page is the server's tail window: the server's held copy of the seat, either rebuilt from a window
+whose front is a cut, served from the server's bounded recent-frame ring kept
+per seat, after memory eviction over the budget, after the server discarded a
+held copy whose update fold panicked while keeping its recent-frame ring, or
+because the copy fell behind that window's reach, needing frames the window no
+longer holds - or never rebuilt, the copy's own retained window having shed its
+front over the server's window cap; either way
+the page carries a floor cursor, and a handoff, catch-up or evicted return
+delivers that cursor-bearing page to the column. It holds only frames from that
+point on, and a page reaching its front carries a cursor naming the history
+below instead of the `null` that marks the conversation's first page. That
+cursor names the server floor, the tail window's oldest edge. History older
+than the floor lives only in the session transcript and draws above the tail
+window in the column; the server calls the read below the floor because its
+frame numbering increases with time. The column walks that cursor - a
+below-floor read, the client's `more` with `before=<floor cursor>`, answered by
+the server from the transcript's newest rows. While the client holds a loaded
+zero-turn window with a non-null cursor and no refusal - floor-waiting - the
+column draws the loading column, its state mark is not `empty`, and the
+composer band draws the read wait, `Reading the conversation...`. The read wait
+ends when rows land, the read is refused, or the floor ends - an empty
+below-floor read (no rows) answers no cursor or repeats the cursor it was asked
+with. A repeated-cursor page that carries rows does not end the floor, even
+when its rows draw nothing and the window stays at zero turns. Only a loaded
+page with no turns and no cursor draws the empty copy, `Nothing said yet`: a
+page whose turns all fold to no rows draws `Nothing to show here` instead, and
+a floor-waiting window draws the loading column rather than either. A
+return to such a seat may show rows a moment later than a held seat, and
+scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
 flight, owed, or refused and retried, or while older pages remain loadable,
 and restored once the pages carrying its row land; a later entry whose
 window carries the row restores the place and clears any give-up mark. It is
@@ -716,7 +779,8 @@ with no cursor returns the newest page again (bounded by `more_page_cap_kb`
 like any page), so the dropped turns come back in place, and the cursor walk
 above the page reaches the rest. The first page left carries the cursor that
 re-fetches the stretch above it - the one its page was asked with, or, when
-the kept top is a page's floor, that page's own handle. A cut inside the
+the kept top is the page floor (the top of a rendered page, not the server
+floor defined above), that page's own handle. A cut inside the
 newest page is different: the kept top's handle names the place above the
 whole page, so the cursor walk cannot reach the cut rows - the no-cursor ask
 above is what re-fetches them, and a failed one is paced by the empty-page
@@ -872,12 +936,13 @@ loading; a later version gap draws it beside the catching-up line.
   again.
 
 **The band is where every narrative state speaks.** A seat coming up, the
-first page still out, a command in flight, a compaction, a handoff and a
-thread's `not running` all draw one line in the composer's band, with the same
-sweep and only the text changing; the column draws none of them, and the
-composer's own page describes that draw. The column keeps one thing for the
-read wait: a send made before the page arrived is drawn there as the reader's
-own row, so words already on their way are never invisible.
+first page still out (or an empty tail window's history below its floor still
+to land), a command in flight, a compaction, a handoff and a thread's `not
+running` all draw one line in the composer's band, with the same sweep and
+only the text changing; the column draws none of them, and the composer's own
+page describes that draw. The column keeps one thing for the read wait: a
+send made before the page arrived is drawn there as the reader's own row, so
+words already on their way are never invisible.
 
 ## The two widths
 

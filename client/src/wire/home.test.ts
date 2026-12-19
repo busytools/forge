@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyFleetCounts, homeFrom, type HomeWire } from './home';
+import { applyFleetCounts, homeFrom, rowFrom, type HomeWire } from './home';
 
 function wire(fleet: HomeWire['fleet']): HomeWire {
   return {
@@ -52,7 +52,7 @@ describe('the fleet row a task frame carries', () => {
         waiting_on: {
           kind: 'user',
           detail: null,
-          on: null,
+          on: [],
           verification: false,
           parked: false,
         },
@@ -87,13 +87,13 @@ describe('the fleet row a task frame carries', () => {
       {
         id: 't1',
         status: 'waiting',
-        waiting_on: { kind: 'user', verification: true, detail: null, on: null },
+        waiting_on: { kind: 'user', verification: true, detail: null, on: [] },
         verify: 'user',
       },
       {
         id: 't2',
         status: 'waiting',
-        waiting_on: { kind: 'user', verification: true, detail: null, on: null },
+        waiting_on: { kind: 'user', verification: true, detail: null, on: [] },
         verify: null,
       },
     ]);
@@ -150,5 +150,109 @@ describe('the fleet row a task frame carries', () => {
     };
     const read = homeFrom({ ...wire([]), projects: [project] } as unknown as HomeWire);
     expect(read.projects[0]?.chip?.state).toBe('normal');
+  });
+});
+
+describe('a board row with a dependency set and a blocks list', () => {
+  const row = (over: Record<string, unknown>) =>
+    rowFrom({
+      task: {
+        id: 't-1',
+        project_name: 'proj',
+        subject: 'a blocking row',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      },
+      worked_secs: 0,
+      updated_secs_ago: 0,
+      owner_live: true,
+      marks: { ready: false, in_review: false, overdue: false, stale: false, to_close: false },
+      rollup: null,
+      parent_subject: null,
+      history: [],
+      history_total: 0,
+      ...over,
+    });
+
+  it('narrows a waiting on array and reads absent blocks as empty', () => {
+    const listed = row({
+      task: {
+        id: 't-1',
+        project_name: 'proj',
+        subject: 'a blocking row',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        waiting_on: {
+          kind: 'dependency',
+          detail: null,
+          on: ['t-9', 7, 't-10'],
+          verification: false,
+        },
+      },
+      blocks: ['w-1', null, 'w-2'],
+    });
+    expect(listed.task.waiting_on?.on, 'the string ids of the array survive').toEqual([
+      't-9',
+      't-10',
+    ]);
+    expect(listed.blocks, 'the string ids of blocks survive').toEqual(['w-1', 'w-2']);
+
+    const legacy = row({
+      task: {
+        id: 't-1',
+        project_name: 'proj',
+        subject: 'a legacy row',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        waiting_on: { kind: 'dependency', detail: null, on: 't-9', verification: false },
+      },
+    });
+    expect(legacy.task.waiting_on?.on, 'a non-array legacy id reads as no blockers').toEqual([]);
+    expect(legacy.blocks, 'absent blocks read as empty').toEqual([]);
+
+    const malformed = row({
+      task: {
+        id: 't-1',
+        project_name: 'proj',
+        subject: 'a malformed row',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        waiting_on: { kind: 'dependency', detail: null, on: 5, verification: false },
+      },
+      blocks: 'not-a-list',
+    });
+    expect(malformed.task.waiting_on?.on).toEqual([]);
+    expect(malformed.blocks).toEqual([]);
+  });
+
+  it('dedupes repeated ids in a wait set and a blocks list, preserving the first order', () => {
+    const repeated = row({
+      task: {
+        id: 't-1',
+        project_name: 'proj',
+        subject: 'a repeated row',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        waiting_on: {
+          kind: 'dependency',
+          detail: null,
+          on: ['t-9', 't-9', 't-10', 't-9'],
+          verification: false,
+        },
+      },
+      blocks: ['w-1', 'w-2', 'w-1', 'w-2'],
+    });
+    expect(repeated.task.waiting_on?.on).toEqual(['t-9', 't-10']);
+    expect(repeated.blocks).toEqual(['w-1', 'w-2']);
   });
 });

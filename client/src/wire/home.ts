@@ -106,8 +106,14 @@ interface WaitingWire {
    * words ride `detail` (and, for an ask on the person, `request`).
    */
   question?: string | null;
-  /** The task it waits on, for a dependency. */
-  on: string | null;
+  /**
+   * The tasks it waits on, for a dependency: one or more ids, sorted and
+   * deduplicated at write. Empty for every other wait kind written since the
+   * blocker-set shape and for a legacy dependency wait stored with no
+   * blocker; a pre-cut non-dependency record may still carry one, which
+   * `blocks` and the board ignore.
+   */
+  on: string[];
   /** The verify gate: the board's action is approve / send back. */
   verification: boolean;
   /** The orchestrator parked the wait by design: the chase leaves it alone. */
@@ -290,6 +296,11 @@ export interface BoardRow {
   rollup: [number, number] | null;
   /** A child's parent subject. */
   parent_subject: string | null;
+  /**
+   * The ids of the live rows waiting directly on this row, sorted. Derived
+   * on read; empty when none or on a payload older than the field.
+   */
+  blocks: string[];
   /**
    * The row's own transitions. **The board's bulk read no longer carries
    * them** - they load on demand (`tasks__get`) - so a frame-applied row
@@ -775,6 +786,16 @@ export function rowFrom(entry: unknown): BoardRow {
   return stable(entry, () => rowBuilt(entry));
 }
 
+/**
+ * An id list from the wire: the strings of an array, anything else as none.
+ * Repeated ids collapse to their first occurrence, so a keyed list keyed by
+ * id never sees a duplicate.
+ */
+function idList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((id): id is string => typeof id === 'string'))];
+}
+
 /** One raw row as the board draws it, with no reuse of its own. */
 function rowBuilt(entry: unknown): BoardRow {
   const raw = (entry ?? {}) as Record<string, unknown>;
@@ -820,6 +841,7 @@ function rowBuilt(entry: unknown): BoardRow {
     // Narrowed like every other string on the row: the backlog names a group
     // from it, and a non-string must read as none rather than reach a trim.
     parent_subject: typeof raw['parent_subject'] === 'string' ? raw['parent_subject'] : null,
+    blocks: idList(raw['blocks']),
     // A capture or a server older than the field carries none: an empty
     // history draws the drawer without the section rather than throwing.
     history,
@@ -1071,8 +1093,9 @@ function waitingFrom(raw: unknown): WaitingWire | null {
     detail: typeof held.detail === 'string' ? held.detail : null,
     question: typeof held.question === 'string' ? held.question : null,
     // The fields this client words on a line are narrowed here too: a
-    // malformed `on` would otherwise draw `waiting on undefined`.
-    on: typeof held.on === 'string' ? held.on : null,
+    // malformed or legacy `on` (a lone string, a number) reads as no blockers
+    // rather than `waiting on undefined`.
+    on: idList(held.on),
     verification: held.verification === true,
     parked: held.parked === true,
     // **The stamped sub-objects are narrowed at the boundary as well.** The

@@ -149,13 +149,17 @@ pub use error::WorkspaceError;
 pub use forge_gateway::{LoadingState, UsageFetchStatus};
 // The shipped assets' tables reach boot and the installer through this
 // facade, so forge-server reads them under the workspace's name.
-pub use forge_skills::{ShippedAgent, ShippedSkill, shipped_agents, shipped_skills};
+pub use forge_skills::{
+    ShippedAgent, ShippedSkill, retired_skills, shipped_agents, shipped_skills,
+};
 // The normalizer's prompt axes reach a view only through this
 // re-export: no view depends on a forge-dictate crate of its own.
 pub use forge_dictate::normalize::{Context, Structure, Styling};
 #[cfg(any(test, feature = "testing"))]
 pub use handoff::log_brief_built_for_test;
-pub use handoff::{InstallOutcome, install_skill, skill_dir, skill_path};
+pub use handoff::{
+    InstallOutcome, RetireOutcome, install_skill, retire_skill, skill_dir, skill_path,
+};
 pub use protocol::{
     Command, DictateOutcome, DispatchError, FileDecl, LifecycleSource, NoticeSeverity,
     PromptSource, PromptState, QueueEnding, SessionUpdate, TurnErrorClass,
