@@ -4,7 +4,7 @@
 //! the reader's approval, unless an identical repeat read by the same seat
 //! while the vault stays unlocked reuses its approval (audited `cached`), and
 //! a batch whose every action is an already-cached read runs with no card.
-//! Writes always park a card. The blocked handler parks a `VaultDraft` (or
+//! Valid write calls always park a card. The blocked handler parks a `VaultDraft` (or
 //! one `VaultBatchDraft` for a batch) in the family's registry, the dock draws
 //! it, and no held operation runs in the vault unless the answer approved it.
 //! The card never carries a secret value, and neither does a result: a read
