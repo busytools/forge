@@ -316,6 +316,29 @@ mod mobile_failure {
     }
 }
 
+/// Handle a WKWebView content-process termination: clear the page's keyboard
+/// claim, then reload the webview.
+///
+/// **Supplying the builder's termination hook replaces Tauri's default
+/// handler**, which reloads the webview after a content-process crash. The
+/// reload is put back here so a crashed page recovers instead of leaving a
+/// blank window, and both endings leave a line with an `event_name`: a
+/// reloaded webview is `info`, a failed reload is `warn` with the error.
+#[cfg(target_os = "macos")]
+fn on_web_content_process_terminate_with(label: &str, reload: impl FnOnce() -> Result<(), String>) {
+    crate::chords::reset_keyboard();
+    match reload() {
+        Ok(()) => tauri_plugin_log::log::info!(
+            "the webview content process terminated and the webview was reloaded (event_name \
+             client_webview_terminated_reloaded, webview {label})"
+        ),
+        Err(why) => tauri_plugin_log::log::warn!(
+            "the webview content process terminated and the webview could not be reloaded \
+             (event_name client_webview_reload_failed, webview {label}): {why}"
+        ),
+    }
+}
+
 /// The app, as a library: the Android target links it as a native library, and
 /// the desktop binary in `main.rs` runs the same builder.
 ///
@@ -334,10 +357,13 @@ pub fn run() -> u8 {
     // **A WKWebView content-process crash does not destroy the window or exit
     // the app**, so neither run-event reset fires: the page that reported the
     // keyboard is gone, and a stale claim would keep the monitor claiming the
-    // app's chords with nothing listening.
+    // app's chords with nothing listening. Supplying this hook replaces
+    // Tauri's default reload, so the hook reloads the webview itself.
     #[cfg(target_os = "macos")]
-    let builder = builder.on_web_content_process_terminate(|_webview| {
-        crate::chords::reset_keyboard();
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        on_web_content_process_terminate_with(webview.label(), || {
+            webview.reload().map_err(|err| err.to_string())
+        });
     });
 
     // The updater plugin stops at the desktop; the phone's fetch, download,
@@ -1082,6 +1108,58 @@ mod tests {
         assert!(!releases_page_keyboard(&tauri::RunEvent::MainEventsCleared));
         assert!(destroyed_window(&tauri::WindowEvent::Destroyed));
         assert!(!destroyed_window(&tauri::WindowEvent::Focused(true)));
+    }
+
+    /// **A terminated webview content process reloads the webview and says
+    /// so**: supplying the builder's hook replaces Tauri's default reload, so
+    /// a successful reload leaves an `info` line naming the webview.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_successful_webview_reload_is_logged() {
+        use tauri_plugin_log::log::Level;
+
+        use super::on_web_content_process_terminate_with;
+
+        let _held = crate::log_capture::capture();
+        let reloaded = std::cell::Cell::new(false);
+        on_web_content_process_terminate_with("main", || {
+            reloaded.set(true);
+            Ok(())
+        });
+        assert!(reloaded.get(), "the termination hook runs the reload");
+        let lines = crate::log_capture::records();
+        let line = lines
+            .iter()
+            .find(|line| line.message.contains("event_name client_webview_terminated_reloaded"))
+            .expect("a successful reload leaves a line");
+        assert_eq!(line.level, Level::Info, "a successful reload is not a warning");
+        assert!(
+            line.message.contains("webview main"),
+            "the line names the webview it reloaded: {line:?}"
+        );
+    }
+
+    /// **A reload that fails leaves a `warn` line carrying the error**, so a
+    /// blank window is diagnosable from `forge.log` instead of silent.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_webview_reload_is_logged_with_the_error() {
+        use tauri_plugin_log::log::Level;
+
+        use super::on_web_content_process_terminate_with;
+
+        let _held = crate::log_capture::capture();
+        on_web_content_process_terminate_with("main", || Err("the view is gone".to_owned()));
+        let lines = crate::log_capture::records();
+        let line = lines
+            .iter()
+            .find(|line| line.message.contains("event_name client_webview_reload_failed"))
+            .expect("a failed reload leaves a line");
+        assert_eq!(line.level, Level::Warn, "a failed reload claims a problem");
+        assert!(
+            line.message.contains("the view is gone"),
+            "the line carries the reload error: {line:?}"
+        );
     }
 
     /// **A blur is the moment the rule must look again**, and no frame

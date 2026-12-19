@@ -397,6 +397,22 @@ mod tests {
         assert!(!claims(true, false, PAGE_KEYBOARD.load(Ordering::Relaxed)));
     }
 
+    /// **The content-process termination hook clears the page keyboard before
+    /// it reloads the webview**: the crashed page can no longer release the
+    /// monitor, and the reload must start from a released claim.
+    #[test]
+    fn the_terminate_hook_clears_the_keyboard_before_reloading() {
+        let _held = crate::log_capture::capture();
+        PAGE_KEYBOARD.store(true, Ordering::Relaxed);
+        let mut keyboard_active_at_reload = true;
+        crate::on_web_content_process_terminate_with("main", || {
+            keyboard_active_at_reload = PAGE_KEYBOARD.load(Ordering::Relaxed);
+            Ok(())
+        });
+        assert!(!keyboard_active_at_reload, "the page keyboard is cleared before the reload runs");
+        assert!(!PAGE_KEYBOARD.load(Ordering::Relaxed), "and stays cleared afterwards");
+    }
+
     /// **The installed flag reports the monitor's installation, not an
     /// intention**: a monitor that was refused or never installed reads
     /// `false`, and only an accepted monitor reads `true`.
