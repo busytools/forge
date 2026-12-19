@@ -24,7 +24,8 @@ moved**: a row's ages are the page's own clock, so a re-encode that only
 advanced them sends nothing, and the row keeps ticking from the write that
 last carried it. The record carries only the window's fields: a
 row's worked time, its ages, whether its owner is live, its marks, its wait,
-its rollup and its epic's subject. The row's `detail` brief and its transition
+its rollup, its epic's subject and its `blocks` (the ids of the live rows
+waiting directly on it, sorted). The row's `detail` brief and its transition
 history are **not** in that read - they load on demand through the
 `task_detail` command when a drawer opens, and come back as a `task_detail`
 update for that one row - so a board read is bounded by its row count rather
@@ -282,8 +283,9 @@ three beside the same row's state word:
 | Failed | a cross | it ended in failure |
 | Canceled | a dim bar | withdrawn, kept for the record |
 
-The chips, in words. The five marks and the evidence verdict are the
-server's own derivation; the wait's kind and its age, `owner gone` and
+The chips, in words. The five marks, the evidence verdict and `blocks` (the
+ids of the live rows waiting directly on this row, sorted) are the server's
+own derivation; the wait's kind and its age, `owner gone` and
 `reserved for you` are read here from the row's fields:
 
 | Chip | Tone | Means |
