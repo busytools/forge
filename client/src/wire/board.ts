@@ -358,6 +358,11 @@ export function applyTasks(
   // `tasks_for_project` and the board's rows are the same population), and a
   // row the frame introduces is appended.
   const named = new Set(order);
+  // **A row the frame omits that was in the lanes has left the live set** (a
+  // terminal move): a drawer copy of it is stale, so it goes and an open
+  // drawer re-asks for the closed row. A closed row already held in `detail`
+  // only is not in the lanes and stays.
+  const gone = new Set(held.rows.map((row) => row.task.id).filter((id) => !named.has(id)));
   const rows: BoardRow[] = [];
   for (const row of held.rows) {
     if (named.has(row.task.id)) {
@@ -372,7 +377,11 @@ export function applyTasks(
     }
   }
   const projects = [...wire.projects];
-  projects[at] = { ...held, rows, detail: [...detail.values()] };
+  projects[at] = {
+    ...held,
+    rows,
+    detail: [...detail.values()].filter((entry) => !gone.has(entry.task.id)),
+  };
   return { projects };
 }
 

@@ -2456,6 +2456,83 @@ describe("the row's own page", () => {
   });
 
   /**
+   * **A row the frame omits has left the live set.** A whole copy carried
+   * into `detail` from the lanes is stale once the row ends: the frame
+   * drops it, the drawer closes, the page re-asks once, and the closed
+   * answer draws the terminal status.
+   */
+  it('re-asks and draws the closed row when a frame omits a live row after carryDetail', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const wait = { kind: 'dependency' as const, detail: null, on: ['b1'], verification: false };
+    const blocker = row(task('b1', 'the board read', 'in_progress'));
+    const seed = row(task('w1', 'the waiting row', 'waiting', { waiting_on: wait }));
+    const initial = wireWith([blocker, seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    const asked = applyDetail(
+      initial.board,
+      project,
+      row(task('w1', 'the waiting row', 'waiting', { waiting_on: wait }), {
+        history: [
+          {
+            from: 'pending',
+            to: 'waiting',
+            at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 1,
+      }),
+    );
+    if (asked === null) throw new Error('the detail answer did not apply');
+    const carried = carryDetail(asked, wireWith([blocker, seed]).board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+    expect(document.querySelector('.dr-state')?.textContent?.trim()).toBe('waiting');
+    const detailAsks = () => acts.filter((command) => command['task_detail'] !== undefined).length;
+    const asksBefore = detailAsks();
+
+    // The frame omits w1: a terminal move.
+    const moved = applyTasks(carried, project, [blocker.task], Date.now());
+    if (moved === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: moved });
+    flushSync();
+    expect(document.querySelector('.dr'), 'the stale drawer stayed open').toBeNull();
+    expect(detailAsks(), 'the absent row did not re-ask for its closed copy').toBe(asksBefore + 1);
+
+    // The closed detail answer lands in `detail` and draws the terminal status.
+    const closed = applyDetail(
+      moved,
+      project,
+      row(task('w1', 'the waiting row', 'completed'), {
+        history: [
+          {
+            from: 'waiting',
+            to: 'completed',
+            at: { secs_since_epoch: 200, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 2,
+      }),
+    );
+    if (closed === null) throw new Error('the closed answer did not apply');
+    frame.set({ home: initial.home, board: closed });
+    flushSync();
+    expect(
+      document.querySelector('.dr'),
+      'the closed answer did not reopen the drawer',
+    ).not.toBeNull();
+    expect(document.querySelector('.dr-state')?.textContent?.trim()).toBe('done');
+    const state = [...document.querySelectorAll('.dr-fields dt')]
+      .find((dt) => dt.textContent?.trim() === 'state')
+      ?.nextElementSibling?.textContent?.trim();
+    expect(state).toBe('completed');
+  });
+
+  /**
    * **A row the capped read dropped from the lanes is still held in
    * `detail`**: its drawer draws the same sentence, doors, note and Blocks
    * list from that one copy.
