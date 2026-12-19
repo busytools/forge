@@ -6066,13 +6066,7 @@ mod tests {
         assert_eq!(history_of(&ws, "proj").len(), history_before, "no history row is written");
 
         let raised_again = ws
-            .raise_user_wait_at_version(
-                "proj",
-                &TaskId::from("t-1"),
-                &orchestrator,
-                Some(4),
-                now2,
-            )
+            .raise_user_wait_at_version("proj", &TaskId::from("t-1"), &orchestrator, Some(4), now2)
             .expect("no refusal")
             .expect("the row is there");
         assert_eq!(
