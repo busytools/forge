@@ -5658,6 +5658,59 @@ mod tests {
         );
     }
 
+    /// A wait on the task, the world or the orchestrator is not the person's:
+    /// the re-raise door refuses every non-user wait kind, even on an
+    /// orchestrator-owned row.
+    #[test]
+    fn raise_refuses_a_non_user_wait_kind() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-raise-kind");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        let kinds = [WaitingKind::Dependency, WaitingKind::Resource, WaitingKind::Orchestrator];
+        for (index, kind) in kinds.into_iter().enumerate() {
+            let id = format!("t-{index}");
+            let mut row = sample_task(&id, "proj");
+            row.status = TaskStatus::Waiting;
+            row.owner = Some(orchestrator.clone());
+            row.waiting_on = Some(Waiting {
+                kind: Some(kind),
+                detail: Some("not the person's wait".to_owned()),
+                question: None,
+                on: if kind == WaitingKind::Dependency {
+                    vec![TaskId::from("blocker")]
+                } else {
+                    Vec::new()
+                },
+                verification: false,
+                parked: false,
+                replan: false,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: Some(raise_now()),
+                raised_at: None,
+            });
+            ws.push_task(row);
+            assert_eq!(
+                ws.raise_user_wait("proj", &TaskId::from(id.as_str()), &orchestrator, raise_now()),
+                Err(MoveError::RaiseNotUserWait),
+                "a {kind:?} wait is not the person's to re-raise",
+            );
+            let stored = ws
+                .tasks_for_project("proj")
+                .into_iter()
+                .find(|task| task.id == TaskId::from(id.as_str()))
+                .expect("the row");
+            assert_eq!(
+                stored.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+                None,
+                "the refused raise stamps nothing on a {kind:?} wait",
+            );
+        }
+    }
+
     #[test]
     fn raise_refuses_a_parked_wait() {
         let dir = tempdir().expect("tempdir");
