@@ -229,8 +229,8 @@ pub mod env {
     pub mod git_diff {
         pub use forge_env::git_diff::*;
     }
-    pub mod lsp_path {
-        pub use forge_env::lsp_path::*;
+    pub mod path_lookup {
+        pub use forge_env::path_lookup::*;
     }
     pub mod processes {
         pub use forge_env::processes::*;

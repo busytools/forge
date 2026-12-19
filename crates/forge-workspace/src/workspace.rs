@@ -2143,7 +2143,7 @@ impl crate::ConversationEvictor for WorkspaceRingEvictor {
 /// for a project no longer in the config cannot launch and is not counted.
 /// Those seats' spawns all fail on such a machine, and the first spawn's
 /// error is a poor place to learn it. The check reuses the PATH scan helper
-/// in `forge_env::lsp_path`, so a non-executable file does not suppress the
+/// in `forge_env::path_lookup`, so a non-executable file does not suppress the
 /// warning; the spawn's own error stays the authority on whether the
 /// binary runs.
 fn warn_if_built_in_engine_binary_is_absent(workspace: &Workspace) {
@@ -2160,7 +2160,7 @@ fn warn_engine_binary_absent(workspace: &Workspace, path: Option<&std::ffi::OsSt
         return;
     }
     let path = path.map(|path| path.to_string_lossy());
-    if crate::env::lsp_path::lsp_binary_on_path(binary, path.as_deref()) {
+    if crate::env::path_lookup::binary_on_path(binary, path.as_deref()) {
         return;
     }
     tracing::warn!(

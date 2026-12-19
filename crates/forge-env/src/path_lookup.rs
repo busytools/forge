@@ -6,7 +6,7 @@
 /// Whether `binary` resolves on `path_var`: some directory on the path
 /// holds it as an executable file. `path_var` is injected so tests need not
 /// touch the process environment.
-pub fn lsp_binary_on_path(binary: &str, path_var: Option<&str>) -> bool {
+pub fn binary_on_path(binary: &str, path_var: Option<&str>) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let Some(path_var) = path_var else { return false };
     path_var.split(':').any(|dir| {
@@ -26,8 +26,8 @@ mod tests {
     fn a_missing_binary_is_not_on_the_path() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().to_string_lossy().into_owned();
-        assert!(!lsp_binary_on_path("definitely-not-here-xyz", Some(&path)));
-        assert!(!lsp_binary_on_path("definitely-not-here-xyz", None));
+        assert!(!binary_on_path("definitely-not-here-xyz", Some(&path)));
+        assert!(!binary_on_path("definitely-not-here-xyz", None));
     }
 
     /// A file that exists but is not executable does not count.
@@ -41,12 +41,12 @@ mod tests {
             .expect("chmod 644");
         let path = dir.path().to_string_lossy().into_owned();
         assert!(
-            !lsp_binary_on_path("probe-ls", Some(&path)),
+            !binary_on_path("probe-ls", Some(&path)),
             "a non-executable file must not read as on PATH"
         );
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
             .expect("chmod 755");
-        assert!(lsp_binary_on_path("probe-ls", Some(&path)));
+        assert!(binary_on_path("probe-ls", Some(&path)));
     }
 
     /// The walk covers every `:`-separated directory, not just the first: a
@@ -62,7 +62,7 @@ mod tests {
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let path = format!("{}:{}", first.path().display(), second.path().display());
         assert!(
-            lsp_binary_on_path("late-binary", Some(&path)),
+            binary_on_path("late-binary", Some(&path)),
             "a directory after the first is walked like the first"
         );
     }
