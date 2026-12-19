@@ -170,8 +170,8 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v60, which
-removes the Extensions surface from v59. From v57: a `snapshot` carries
+`version` is the protocol the server speaks; this revision is v60. v59
+combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
 and the `call_output_watch` frame tails a running call's output. From v58: a
