@@ -2238,7 +2238,7 @@ fn add_slide_parses_presentation_by_namespace() {
         "RELATIONSHIP_NS",
         "events=(\"start-ns\",)",
         "import defusedxml.ElementTree as ET",
-        "if prefix else local",
+        "def _qualify(prefix: str, local: str) -> str:",
         "{{{PRESENTATION_NS}}}sldIdLst",
         "{pres_path} not found - is this an unpacked PPTX?",
         "{layout_path} not found",
