@@ -11103,8 +11103,12 @@ describe('the conversation the chat draws', () => {
         },
       ],
     });
-    expect(words(chat)).not.toContain('below pushed record');
-    expect(words(chat)).toContain('above pushed record');
+    expect(words(chat), 'a repair below the pushed record was folded').not.toContain(
+      'below pushed record',
+    );
+    expect(words(chat), 'a repair above the pushed record was skipped').toContain(
+      'above pushed record',
+    );
     stop();
   });
 
@@ -11130,8 +11134,12 @@ describe('the conversation the chat draws', () => {
         },
       ],
     });
-    expect(words(chat)).not.toContain('below new occupant');
-    expect(words(chat)).toContain('above new occupant');
+    expect(words(chat), 'a repair below the new occupant was folded').not.toContain(
+      'below new occupant',
+    );
+    expect(words(chat), 'a repair above the new occupant was skipped').toContain(
+      'above new occupant',
+    );
     stop();
   });
 
@@ -11453,8 +11461,12 @@ describe('the conversation the chat draws', () => {
         },
       ],
     });
-    expect(words(chat)).not.toContain('below seeded page');
-    expect(words(chat)).toContain('above seeded page');
+    expect(words(chat), 'a repair below the seeded page was folded').not.toContain(
+      'below seeded page',
+    );
+    expect(words(chat), 'a repair above the seeded page was skipped').toContain(
+      'above seeded page',
+    );
     stop();
   });
 

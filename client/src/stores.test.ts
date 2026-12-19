@@ -229,8 +229,8 @@ describe('the stores one connection holds', () => {
     expect(store.snapshot(), 'spawning wiped the seat record').toBe(record);
     expect(store.state(), 'spawning put the seat store back to loading').toEqual({ kind: 'ready' });
 
-    // The spawn fails before any `connected`: the failure folds onto the
-    // record the seat still holds, never onto a store left empty.
+    // The spawn fails before any `connected`: the store keeps the record it
+    // already held rather than wiping it to loading.
     store.push({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } });
     expect(store.snapshot(), 'the failed spawn left the seat without its record').toBe(record);
     expect(store.state(), 'the failed spawn put the seat back to loading').toEqual({
