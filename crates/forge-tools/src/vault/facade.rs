@@ -3529,8 +3529,7 @@ impl ProdVaultFacade {
                 }
                 if current != tab {
                     return approved.fail(VaultToolError::Message(
-                        "the tab's origin moved while the card waited; nothing was typed"
-                            .to_owned(),
+                        "the tab's origin changed; nothing was typed".to_owned(),
                     ));
                 }
                 if let Err(error) = approved.cached_guard() {
@@ -23797,17 +23796,14 @@ mod tests {
         *workspace.origin.lock() = "https://other.example".to_owned();
         approve(&workspace, &caller, draft.id);
         let error = call.await.expect("finishes").expect_err("the moved tab is refused");
-        assert_eq!(
-            error.to_string(),
-            "the tab's origin moved while the card waited; nothing was typed",
-        );
+        assert_eq!(error.to_string(), "the tab's origin changed; nothing was typed",);
         assert!(workspace.fills.lock().is_empty(), "nothing was typed");
         assert!(!session.test_has_seat_approvals(&caller), "the refused fill is not cached");
         let lines = tool_audit_lines(&dir);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["decision"], "approve");
         let result = lines[0]["result"].as_str().expect("a result");
-        assert!(result.contains("origin moved"), "{result}");
+        assert!(result.contains("origin changed"), "{result}");
     }
 
     #[tokio::test]
@@ -23843,17 +23839,14 @@ mod tests {
         *workspace.origin.lock() = "https://other.example".to_owned();
         release_tx.send(()).expect("the origin read is released");
         let error = call.await.expect("finishes").expect_err("the moved tab is refused");
-        assert_eq!(
-            error.to_string(),
-            "the tab's origin moved while the card waited; nothing was typed",
-        );
+        assert_eq!(error.to_string(), "the tab's origin changed; nothing was typed",);
         assert_eq!(workspace.fills.lock().len(), 1, "the cached fill typed nothing");
         assert_no_card_frames(&mut rx);
         let lines = tool_audit_lines(&dir);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[1]["decision"], "cached");
         let result = lines[1]["result"].as_str().expect("a result");
-        assert!(result.contains("origin moved"), "{result}");
+        assert!(result.contains("origin changed"), "{result}");
     }
 
     #[tokio::test]
