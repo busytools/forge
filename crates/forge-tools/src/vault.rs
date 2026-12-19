@@ -1,6 +1,9 @@
 //! The vault family: the Vaultwarden connector, its process-wide session,
-//! the thirteen single held tools plus `vault__batch`, and the parked calls
-//! they raise.
+//! the thirteen single tools plus `vault__batch` (every uncached call held
+//! for the reader's approval, with an identical repeat read by the same seat
+//! while the vault stays unlocked reusing its approval, audited `cached`;
+//! valid write calls always park a card, and a batch whose every action is already
+//! cached runs with no card), and the parked calls a held operation raises.
 //!
 //! The module owns the wire shapes ([`models`]), the encryption primitives
 //! ([`crypto`]), the HTTP client ([`client`]), the session's tokens and
@@ -21,6 +24,7 @@
 //! workspace type.
 
 pub mod ask;
+pub mod cache;
 pub mod client;
 pub mod crypto;
 pub mod facade;

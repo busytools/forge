@@ -39,7 +39,7 @@ forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends 
 | `forge-gateway`      | The account pool: one backend per provider token (credential resolution, the usage probe's HTTP and payload mapping), plus account selection by declared models, account health, probe scheduling and backoff. Depends on forge-primitives only; the `claude --version` user agent and TLS-trust plumbing arrive through the host port forge-agent implements.                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `forge-mcp`          | The MCP tool-provider seam: a tool's description (name, description, input schema), the output it answers with, the `ToolProvider` trait a crate owning a tool family implements, and the composition a host uses to ask its providers in order. A leaf: it depends on no forge-* crate and knows nothing about a server, a transport or the CLI subprocess, so an owning crate brings its own tools without depending on forge-sdk. |
 | `forge-paths`        | The machine-local path helpers: forge's app-support base (the logs, the single-instance lock and the state store sit under it), the config-dir digests the lock and the store key on, and the CLI layout's `projects/` join for a caller that already holds a resolved `config_dir`. A leaf: it depends on no forge-* crate, and nothing here reads the launch directory (hard rule 14). |
-| `forge-tools`        | One module per integration: the Gotify and Slack connectors, the cron scheduler's family, the outbound Vaultwarden client, and the vault family's own session, fourteen tools (thirteen single held tools plus `vault__batch`) and parked calls. The settings and documents MCP families live here too, each a `ToolProvider` over a facade trait whose host side the workspace keeps in its `mcp_host` module. Depends on forge-primitives and forge-mcp; Gotify's workspace state and message dispatch arrive through the host port forge-workspace implements. The Slack family's clients, subscriptions, durable records, pumps, held drafts, facade and fifteen tools live here behind `SlackStore`, `SlackEmit`, the shared `AskSink` and `SlackFacadeHost`, which the workspace implements. The cron family's durable schedules, mutation policy, fire pass and three tools live here behind `CronStore`, `CronEmit`, `CronHost` and `CronFacadeHost`, which the workspace implements. The vault family owns its tool descriptions, its ask registry and the policy behind answering one; the workspace keeps the machine-wide `[vault]` session and the registry handle, implements `VaultHost` and `VaultEmit`, and registers the family's `ToolProvider` and `AskSource`. |
+| `forge-tools`        | One module per integration: the Gotify and Slack connectors, the cron scheduler's family, the outbound Vaultwarden client, and the vault family's own session, fourteen tools (thirteen single tools plus `vault__batch`) and parked calls. Every vault operation requires one approval (a batch `get` whose reveal destination moved under its card takes one additional confirmation card, and a partly cached single `vault__get` whose cached fields lose their approval while its card waits re-parks a fresh full-field card and takes that approval; a declined or sent-back call is refused rather than approved), and an identical repeat read by the same seat while the vault session is unlocked reuses that approval with no card and no ask frame, audited `cached`; an all-cached read-only batch runs with no card, audited `cached` per row; writes are never cached; every valid write call parks a card. The settings and documents MCP families live here too, each a `ToolProvider` over a facade trait whose host side the workspace keeps in its `mcp_host` module. Depends on forge-primitives and forge-mcp; Gotify's workspace state and message dispatch arrive through the host port forge-workspace implements. The Slack family's clients, subscriptions, durable records, pumps, held drafts, facade and fifteen tools live here behind `SlackStore`, `SlackEmit`, the shared `AskSink` and `SlackFacadeHost`, which the workspace implements. The cron family's durable schedules, mutation policy, fire pass and three tools live here behind `CronStore`, `CronEmit`, `CronHost` and `CronFacadeHost`, which the workspace implements. The vault family owns its tool descriptions, its ask registry and the policy behind answering one; the workspace keeps the machine-wide `[vault]` session and the registry handle, implements `VaultHost` and `VaultEmit`, and registers the family's `ToolProvider` and `AskSource`. |
 | `forge-sdk`          | The agent subprocess: the certified `claude-headless` port, or the `claude` CLI when the `cli` engine is named. Stream-json codec, transport, control dispatch, the in-process MCP host, and the options builder.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `forge-env`          | Live environment probes: the git diff scanner and state reader, the CLI version probe, the config watch, the file index, the process tree, timezone, token usage and pricing, worktrees, and the TLS trust a probe inherits (`NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE`, matching the reference CLI). Depends on primitives and sdk. Distinct from `forge-paths`: a path helper joins what a config dir already names, while this crate runs the commands and walks the machine. |
 | `forge-userdata`     | On-disk Claude user data: the sessions catalog and its mutations, settings documents, memory files, plugins and their marketplace, and the transcript replay synthesizer. Depends on primitives, `forge-env` (its `git_command` constructor, which removes `GIT_DIR` / `GIT_WORK_TREE` / `GIT_COMMON_DIR` from a child's environment so an exported value cannot redirect the spawn) and sdk (its error type and the `projects/` join). |
@@ -357,9 +357,51 @@ document hand-off included: `documents__hand_off` crosses as
 `settings` and `terminal` are registered for every session; `systemone`
 joins them when `[systemone]` is configured and enabled, `voice` joins them
 when `[tts]` is on, and `vault` joins them when `[vault]` is configured.
-Every `vault__*` call is held for the reader's approval - the thirteen single
+Every `vault__*` call requires one approval - the thirteen single
 tools one card each, and `vault__batch` one card for up to 50 actions in the
-agent's order - and the shared
+agent's order. An identical repeat read by the same seat while the shared
+session stays unlocked reuses its approval: it runs live against Vaultwarden
+with no card, no ask frame and no pending bump (the seat's
+`pending_request_seq` counter does not move), audited `cached`; an all-cached
+read-only `vault__batch` runs with no card and audits its rows `cached`. Two
+paths take one more approval: a batch `get` whose reveal destination moved
+under its card takes an additional confirmation card, and a partly cached
+single `vault__get` whose cached fields lose their approval while its card
+waits re-parks a fresh full-field card and takes that approval. A declined or
+sent-back call is refused rather than approved. Writes are never cached; every
+valid write call parks a card;
+a vault lock, a `[vault]` reload that rebuilds the
+session and a process restart clear the whole cache; a despawn, a close, a
+cascade and a failed transition that releases the slot always clear that
+seat's entries. A spawn or heal attempt that fails before the seat connects
+also clears them, unless a live replacement already owns the slot (a new
+session already spawned for that seat and not yet released); a failed task
+records the failure on the seat before it releases the slot - when it exits
+before connecting, or in Drop before answering its teardown - so a racing
+spawn that registers first still clears at registration. A spawn refused
+before it is admitted - its label already live, its previous despawn still
+cleaning up, the project's thread cap reached, or its worktree already claimed
+or shared with another project - leaves them alone; admission completes once
+those four checks pass. An admitted spawn refused or failed before connecting
+clears them, including a later refusal when git cannot create the thread's
+worktree (the worktree-obstacle refusal). A fresh spawn (a new occupant
+rather than a resume) for the same label after a crash clears the seat's
+entries as it starts, before the new occupant can be seen on the seat, so
+even a crashed occupant that still owns the slot cannot pass its approvals on.
+`/new` and `/resume` on a live seat keep them, as do a connected occupant's
+crash exit while a heal is pending and the heal's resume spawn; a `/new` on a
+seat with no running session (including a handoff's fresh start naming its
+successor id, a new thread conversation a handoff starts under that explicit
+id rather than a resume of the stored one) is a fresh spawn and clears them,
+while a `/resume` on a seat with no running session keeps them. A death forge
+will not heal (healing off, a seat that cannot be healed such as an ad-hoc
+seat with no stored row of its own, or during shutdown, attempts used up, or
+the seat's project no longer configured) clears them only while the dying task
+still owns the slot (a stale death from a superseded task clears nothing, and
+a stopped seat's death - a seat deliberately stopped by a close or despawn -
+clears nothing), so a stale death cannot clear a live successor's own cached
+approvals; what stops a replacement occupant inheriting them is the
+fresh-spawn registration clear above. The shared
 session asks for the master password in the dock's masked field on the
 first call after a start. A group's tools live with the crate that owns
 them: the vault, Slack and cron families and `settings` and `documents`

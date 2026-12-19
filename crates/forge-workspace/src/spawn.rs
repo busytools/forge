@@ -248,7 +248,13 @@ pub(crate) fn handle_spawn_project(
     project_name: &str,
     launch_settings: SessionLaunchSettings,
 ) -> Result<(), String> {
-    spawn_project_inner(workspace, project_name, launch_settings, true)
+    spawn_project_inner(
+        workspace,
+        project_name,
+        launch_settings,
+        true,
+        crate::workspace::SpawnFreshness::Inferred,
+    )
 }
 
 /// The heal's resume: the same spawn as [`handle_spawn_project`], but it
@@ -259,7 +265,31 @@ pub(crate) fn handle_heal_project_spawn(
     project_name: &str,
     launch_settings: SessionLaunchSettings,
 ) -> Result<(), String> {
-    spawn_project_inner(workspace, project_name, launch_settings, false)
+    spawn_project_inner(
+        workspace,
+        project_name,
+        launch_settings,
+        false,
+        crate::workspace::SpawnFreshness::Resume,
+    )
+}
+
+/// Spawn a project's orchestrator as the replacement a task-less `/new` or
+/// `/resume` names: `fresh` selects a fresh occupant (whose cached
+/// approvals clear at registration) or a resume of the stored conversation
+/// (whose approvals stay).
+pub(crate) fn handle_spawn_project_as(
+    workspace: &Arc<Workspace>,
+    project_name: &str,
+    launch_settings: SessionLaunchSettings,
+    fresh: bool,
+) -> Result<(), String> {
+    let freshness = if fresh {
+        crate::workspace::SpawnFreshness::Fresh
+    } else {
+        crate::workspace::SpawnFreshness::Resume
+    };
+    spawn_project_inner(workspace, project_name, launch_settings, true, freshness)
 }
 
 fn spawn_project_inner(
@@ -267,6 +297,7 @@ fn spawn_project_inner(
     project_name: &str,
     mut launch_settings: SessionLaunchSettings,
     reopen: bool,
+    freshness: crate::workspace::SpawnFreshness,
 ) -> Result<(), String> {
     let Some(project) = workspace.find_project_view_by_name(project_name) else {
         tracing::warn!(
@@ -314,18 +345,19 @@ fn spawn_project_inner(
             // No spawn will happen, so record what this project's orchestrator
             // has parked rather than leaving it for a connect that never
             // comes.
+            let slot = crate::SessionSlot::orchestrator(&project.org, &project.name);
             workspace.expire_parked_for_slot(
-                &crate::SessionSlot::orchestrator(&project.org, &project.name),
+                &slot,
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
             );
+            // The attempt never reached a session task, so its ending clears
+            // the seat's cached vault approvals here rather than in a task.
+            workspace.clear_vault_seat_approvals_after_failed_attempt(&slot);
             let message = format!("agent spawn failed: {err}");
             try_emit(
                 workspace,
                 "spawn_project::ConnectionFailed",
-                SessionUpdate::ConnectionFailed {
-                    key: SessionSlot::orchestrator(&project.org, &project.name),
-                    message: message.clone(),
-                },
+                SessionUpdate::ConnectionFailed { key: slot, message: message.clone() },
             );
             return Err(message);
         }
@@ -342,6 +374,7 @@ fn spawn_project_inner(
         Some(session_key.clone()),
         &crate::protocol::SpawnRole::Orchestrator,
         reopen,
+        freshness,
     ) {
         Ok(_handle) => {
             tracing::info!(
@@ -390,6 +423,10 @@ fn spawn_project_inner(
                 &crate::SessionSlot::orchestrator(&project.org, &project.name),
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
             );
+            // The failed attempt ended before any session task existed, so
+            // clear the seat's cached vault approvals here, fenced on a live
+            // replacement being absent.
+            workspace.clear_vault_seat_approvals_after_failed_attempt(&session_key);
             // The only record of the failure for the same reason: a view
             // reading the slot afterwards would otherwise see a project
             // that never started and no way to say why.
@@ -1617,7 +1654,14 @@ pub(crate) fn handle_spawn_thread(
     // The thread's slot, and the id it runs under. A fresh spawn mints
     // and records the id here; a resume adopts the one being resumed, so
     // the row names the occupant the child will actually run as.
-    let is_resume = resume_existing.is_some();
+    //
+    // **A task-less fresh start may still name its explicit id** (a
+    // handoff's `NewSession`): the marker tells this spawn apart from an
+    // explicit `/resume` of the stored conversation, which carries an id
+    // too but continues the same occupant.
+    let fresh_start = resume_existing
+        .is_some_and(|id| workspace.take_fresh_thread_start(&project_key, label, id));
+    let is_resume = resume_existing.is_some() && !fresh_start;
     let slot = SessionSlot::thread(&view.org, &view.name, label);
     let session_id = match resume_existing {
         Some(resuming) => forge_primitives::SessionId::new(resuming),
@@ -1765,6 +1809,10 @@ pub(crate) fn handle_spawn_thread(
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
             );
         }
+        // The row is rolled back or marked Failed and no session task was
+        // built, so the seat's cached vault approvals clear here, fenced on
+        // a live replacement being absent.
+        workspace.clear_vault_seat_approvals_after_failed_attempt(&slot);
         // The obstacle text reads as one sentence, so the MCP tool's
         // "worktree creation failed:" label lands on top of it as one
         // statement rather than two.
@@ -1914,7 +1962,7 @@ pub(crate) fn handle_spawn_thread(
         extra_args: build_thread_extra_args(is_git, label, interactive),
         ..Default::default()
     };
-    let target = if resume_existing.is_some() {
+    let target = if is_resume {
         SessionTarget::Session(slot.clone())
     } else {
         SessionTarget::FreshInProject {
@@ -1923,6 +1971,19 @@ pub(crate) fn handle_spawn_thread(
             // child starts where they say it runs.
             cwd: cwd.as_deref().map(std::path::PathBuf::from),
         }
+    };
+    // **A fresh spawn starts with an empty approval cache.** A crashed
+    // occupant's exit keeps the seat's cached vault read approvals for its
+    // heal resume; a fresh (non-resume) spawn admitted for the same label
+    // is a replacement occupant, not that resume, so it must not inherit
+    // them. The clear rides the successor's registration in
+    // `get_agent_handle_at_key`, under the pool lock, so a dying occupant
+    // that still owns the slot at admission cannot fence it off. A heal's
+    // resume spawn keeps them.
+    let freshness = if is_resume {
+        crate::workspace::SpawnFreshness::Resume
+    } else {
+        crate::workspace::SpawnFreshness::Fresh
     };
     match workspace.get_agent_handle_at_key(
         target,
@@ -1944,6 +2005,7 @@ pub(crate) fn handle_spawn_thread(
         // A thread spawn is an opening door like the orchestrator's: it starts the
         // seat it names.
         true,
+        freshness,
     ) {
         Ok(handle) => {
             tracing::info!(
@@ -2024,6 +2086,10 @@ pub(crate) fn handle_spawn_thread(
                 &slot,
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
             );
+            // No session task was built for this attempt, so the seat's
+            // cached vault approvals clear here, fenced on a live
+            // replacement being absent.
+            workspace.clear_vault_seat_approvals_after_failed_attempt(&slot);
             if let Some(mut rolled) = removed {
                 // The last-known snapshot is carried for symmetry, so the
                 // reason rides it too: a view that renders the event's
@@ -2529,10 +2595,12 @@ pub(crate) fn handle_despawn_thread_within(
         workspace.stop_slack_subsystem_if_idle();
         workspace.delete_crons_for_thread(project_key, label);
         if let Some(view) = project_view.as_ref() {
+            let slot = SessionSlot::thread(&view.org, &view.name, label);
             workspace.expire_parked_for_slot(
-                &SessionSlot::thread(&view.org, &view.name, label),
+                &slot,
                 crate::peers::PeerFailureReason::TargetConnectionFailed,
             );
+            workspace.clear_vault_seat_approvals(&slot);
         }
         tracing::info!(
             target: "forge_workspace::spawn",
@@ -3605,6 +3673,7 @@ provider = "anthropic"
                 Some(key.clone()),
                 &crate::protocol::SpawnRole::Orchestrator,
                 true,
+                crate::workspace::SpawnFreshness::Inferred,
             )
             .expect("the spawn rebuilds rather than handing back a dead handle");
 
@@ -7049,6 +7118,7 @@ heal_stable = "30s"
                 engine: None,
             },
             true,
+            crate::workspace::SpawnFreshness::Inferred,
         );
 
         assert!(result.is_err(), "a target mapping to no project is refused");
@@ -7539,6 +7609,12 @@ heal_stable = "30s"
         // for the sweep to re-offer (#3284).
         let slot = crate::SessionSlot::thread("Default", "forge", "reviewer");
         workspace.park_slack_for_test(&slot, vec![slack_msg("parked while spawning")]);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let other = crate::SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
 
         let err = spawn_reply(&workspace, &key, "reviewer", false)
             .await
@@ -7555,6 +7631,15 @@ heal_stable = "30s"
             workspace.thread_rows_for_project(&key).is_empty(),
             "and nothing durable survives to re-spawn it on the next boot"
         );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the refused spawn clears the seat's cached vault approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
         let (pending, held) = workspace.slack.slack_delivery_claim(
             "forge",
             Some("reviewer"),
@@ -7765,6 +7850,54 @@ provider = "anthropic"
             err.contains("already live") && !err.contains("thread limit reached"),
             "the collision wins over the cap: {err}"
         );
+    }
+
+    /// **A fresh spawn refused at admission leaves the seat's cached vault
+    /// approvals intact.** The refusal happens before any occupant registers,
+    /// so an earlier occupant's approvals survive the refused attempt.
+    #[tokio::test]
+    async fn a_spawn_refused_at_the_cap_leaves_the_seats_cached_approvals() {
+        let (workspace, _config_dir) = stub_with_project_cap(1);
+        let project = seeded_project(&workspace);
+        workspace.insert_live_thread(&project, fake_thread_entry("w1", "w1"));
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::thread("Default", "forge", "w2");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&seat), "precondition: the seat is cached");
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle_spawn_thread(
+            &workspace,
+            project,
+            ThreadSpawnArgs {
+                label: "w2".to_owned(),
+                charter: "charter".to_owned(),
+                kick: None,
+                resume_kick: None,
+                interactive: false,
+                mcp_families: None,
+                cwd: None,
+                engine: None,
+            },
+            SessionSlot::from_str_for_test("orchestrator"),
+            None,
+            false,
+            tx,
+        );
+        let err = rx.await.expect("reply").expect_err("the at-cap fresh spawn is refused");
+        assert!(err.contains("thread limit reached"), "names the refusal: {err}");
+        assert!(
+            session.test_has_seat_approvals(&seat),
+            "a spawn refused before admission leaves the seat's cached approvals alone",
+        );
+        assert!(
+            session.test_has_item_approval(&seat, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
     }
 
     /// The cap is PER PROJECT: the gate counts only the spawning
@@ -8305,6 +8438,1641 @@ provider = "anthropic"
             "the despawn announces the release ahead of the removal: {frames:?}",
         );
         assert_eq!(frames[0].1, frames[1].1, "and both name the seat that went");
+    }
+
+    /// **A live despawn clears the despawning seat's cached vault approvals**
+    /// and leaves every other seat's alone.
+    #[tokio::test]
+    async fn a_despawn_clears_the_threads_cached_approvals() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = ProjectKey::new("forge");
+        let entry = fake_thread_entry("r1", "thread-1");
+        let thread_seat = entry.slot.clone();
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&thread_seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", Some("password"), "rev-2");
+        workspace.insert_live_thread(&project, entry);
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "r1", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the live despawn lands: {result:?}",
+        );
+
+        assert!(
+            !session.test_has_seat_approvals(&thread_seat),
+            "the despawned thread's cached approvals are gone",
+        );
+        assert!(
+            !session.test_has_item_approval(&thread_seat, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+        assert!(
+            session.test_has_item_approval(&other, "item-2", Some("password")),
+            "including the item entry it holds",
+        );
+    }
+
+    /// **A stranded-row despawn clears the seat's cached vault approvals too**,
+    /// even though no live entry was left to announce a release for.
+    #[tokio::test]
+    async fn a_stranded_despawn_clears_the_threads_cached_approvals() {
+        let StoreBackedStub { workspace, project, .. } = store_backed_stub();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let seat = SessionSlot::thread("TestOrg", "proj-x", "stranded");
+        let other = SessionSlot::orchestrator("TestOrg", "proj-x");
+        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        workspace
+            .record_thread_row(
+                &project,
+                "stranded",
+                "stranded-id",
+                "charter",
+                Some("kick"),
+                None,
+                false,
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
+                None,
+                None,
+            )
+            .expect("seed the row whose live thread is gone");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "stranded", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the stranded despawn lands: {result:?}",
+        );
+
+        assert!(
+            !session.test_has_seat_approvals(&seat),
+            "the stranded seat's cached approvals are cleared by the despawn",
+        );
+        assert!(
+            !session.test_has_item_approval(&seat, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+    }
+
+    async fn await_slot_connected(
+        updates: &mut tokio::sync::mpsc::UnboundedReceiver<SeatUpdate>,
+        slot: &SessionSlot,
+    ) {
+        tokio::time::timeout(spawn_wait(), async {
+            while let Some(seat) = updates.recv().await {
+                if matches!(&*seat.update, SessionUpdate::Connected { key, .. } if key == slot) {
+                    return;
+                }
+            }
+            panic!("the update stream closed before the thread's session connected");
+        })
+        .await
+        .expect("the thread's session reaches Connected");
+    }
+
+    /// **A re-spawned label does not inherit cached approvals**: the despawn
+    /// cleared the seat, and the new occupant starts with an empty cache.
+    #[tokio::test]
+    async fn a_respawned_label_does_not_inherit_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "tester");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        forge_agent::set_test_sdk_binary(Some(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../forge-sdk/tests/fixtures/mock_claude.sh")
+                .to_owned(),
+        ));
+        let mut updates = workspace.subscribe_mirror();
+
+        spawn_reply(&workspace, &project, "tester", false)
+            .await
+            .expect("reply channel")
+            .expect("the first spawn is admitted");
+        await_slot_connected(&mut updates, &slot).await;
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the first thread's despawn lands: {result:?}",
+        );
+        assert!(!session.test_has_seat_approvals(&slot), "the despawn cleared the seat");
+
+        spawn_reply(&workspace, &project, "tester", false)
+            .await
+            .expect("reply channel")
+            .expect("the same label spawns again");
+        await_slot_connected(&mut updates, &slot).await;
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the re-spawned label starts without the previous occupant's approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and none of its cached item entries",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the respawned thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A fresh same-label spawn admitted before a crashed seat's heal
+    /// clears the seat's cached vault approvals.** The crash keeps them
+    /// while the heal is pending; a fresh spawn is a replacement occupant,
+    /// not the heal's resume, so it must not inherit them. The heal's own
+    /// tombstone goes with the spawn that supersedes it.
+    #[tokio::test]
+    async fn a_fresh_spawn_after_a_crash_clears_cached_approvals_before_heal() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "tester");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        workspace.seed_test_thread_row(&project, "tester");
+        let mut restarting = fake_thread_entry("tester", "crash-slot");
+        restarting.slot = slot.clone();
+        restarting.status = forge_primitives::ThreadLiveness::Restarting;
+        workspace.insert_live_thread(&project, restarting);
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the connected crash keeps the seat's cached approvals for heal",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        spawn_reply(&workspace, &project, "tester", false)
+            .await
+            .expect("reply channel")
+            .expect("the fresh same-label spawn is admitted before the heal fires");
+        await_slot_connected(&mut updates, &slot).await;
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the fresh occupant does not inherit the crashed occupant's approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and none of its cached item entries",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the fresh thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A fresh same-label spawn admitted while the crashed connected
+    /// occupant still owns the slot clears the cached approvals.** The
+    /// occupant's task marks the seat Restarting before it releases its pool
+    /// entry and command sender; a fresh spawn admitted in that window must
+    /// still start with an empty cache once the occupant releases and the
+    /// successor registers.
+    #[tokio::test]
+    async fn a_fresh_spawn_admitted_while_the_crashed_occupant_still_owns_the_slot_clears_approvals()
+     {
+        use forge_agent::client::SpawnFailureKind;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "tester");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        workspace.seed_test_thread_row(&project, "tester");
+        let mut restarting = fake_thread_entry("tester", "crash-slot");
+        restarting.slot = slot.clone();
+        restarting.status = forge_primitives::ThreadLiveness::Restarting;
+        workspace.insert_live_thread(&project, restarting);
+
+        // The connected occupant owns the slot while its crash is being
+        // handled: pooled handle, command sender and teardown signal still
+        // held, and its task not yet released.
+        let dying = connected_crash_task(&workspace, &slot);
+        let dying = Arc::new(parking_lot::Mutex::new(Some(dying)));
+        let ran = Arc::new(AtomicBool::new(false));
+        let probe_dying = Arc::clone(&dying);
+        let probe_ran = Arc::clone(&ran);
+        *workspace.spawn_lookup_probe.lock() = Some(Arc::new(move || {
+            let Some(mut task) = probe_dying.lock().take() else { return };
+            assert!(
+                !task.translate_event(forge_agent::client::AgentEvent::ConnectionFailed {
+                    message: "the child exited".to_owned(),
+                    kind: SpawnFailureKind::Unclassified,
+                }),
+                "the connected crash ends the occupant's task",
+            );
+            drop(task);
+            probe_ran.store(true, Ordering::SeqCst);
+        }));
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let reply = spawn_reply(&workspace, &project, "tester", false)
+            .await
+            .expect("reply channel")
+            .expect("the fresh same-label spawn is admitted while the crash is in flight");
+        assert!(
+            ran.load(Ordering::SeqCst),
+            "the dying occupant's crash ran in the admission window",
+        );
+        await_slot_connected(&mut updates, &slot).await;
+        *workspace.spawn_lookup_probe.lock() = None;
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the fresh occupant does not inherit the crashed occupant's approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and none of its cached item entries",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        assert_eq!(
+            workspace.running_session_id_for(&slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the successor registered under its own id",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the fresh thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A pre-connect task dropped in the window between answering its
+    /// teardown and releasing its pool entry still clears the seat's cached
+    /// vault approvals when a racing spawn reaps the stale entry.** The
+    /// crashed occupant's kept approvals do not survive the failed attempt
+    /// into the rebuilding spawn.
+    #[tokio::test]
+    async fn a_pre_connect_task_reaped_mid_drop_clears_cached_approvals() {
+        use forge_agent::Agent;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "racer");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        // The pre-connect task's pool entry, sender, domain and teardown are
+        // still held while its Drop is mid-flight: the teardown is already
+        // answered, so a racing spawn's fast path treats the pooled handle
+        // as stale and reaps it.
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "failed-attempt-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (cmd_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(slot.clone(), cmd_tx);
+        let teardown = workspace.mint_session_teardown(&slot).expect("a task's teardown signal");
+        teardown.send_replace(true);
+        let task = crate::session_task::SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: Some(teardown),
+        };
+        let dying = Arc::new(parking_lot::Mutex::new(Some(task)));
+        let ran = Arc::new(AtomicBool::new(false));
+        let probe_dying = Arc::clone(&dying);
+        let probe_ran = Arc::clone(&ran);
+        *workspace.spawn_rebuild_probe.lock() = Some(Arc::new(move || {
+            let Some(task) = probe_dying.lock().take() else { return };
+            drop(task);
+            probe_ran.store(true, Ordering::SeqCst);
+        }));
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let resumed_id = "11111111-2222-3333-4444-555555555555";
+        let (tx, reply) = tokio::sync::oneshot::channel();
+        handle_spawn_thread(
+            &workspace,
+            project.clone(),
+            ThreadSpawnArgs {
+                label: "racer".to_owned(),
+                charter: "charter".to_owned(),
+                kick: None,
+                resume_kick: None,
+                interactive: false,
+                mcp_families: None,
+                cwd: None,
+                engine: None,
+            },
+            SessionSlot::from_str_for_test("orchestrator"),
+            Some(resumed_id),
+            false,
+            tx,
+        );
+        let reply =
+            reply.await.expect("reply channel").expect("the resume spawn rebuilds the stale seat");
+        assert!(ran.load(Ordering::SeqCst), "the racing spawn reaped the mid-Drop task");
+        await_slot_connected(&mut updates, &slot).await;
+        *workspace.spawn_rebuild_probe.lock() = None;
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the failed attempt's cached approvals are gone even though the racing spawn reaped it",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        assert_eq!(
+            workspace.running_session_id_for(&slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the rebuilding spawn registered its successor",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "racer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the rebuilt thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A pre-connect task's failed attempt still clears the seat's cached
+    /// approvals when a resume spawn reaps it and registers its successor
+    /// before the dying task reaches its own clear.** The failure travels
+    /// with the seat, recorded before the teardown answer, so the successor's
+    /// registration consumes it under the pool lock; the dying task's later
+    /// fenced clear sees a live successor and skips without leaving the
+    /// crashed occupant's approvals behind.
+    #[tokio::test]
+    async fn a_resume_spawn_registered_before_the_pre_connect_drop_clears_cached_approvals() {
+        use forge_agent::Agent;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "racer");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        // The pre-connect task owns the seat: pooled handle, command sender,
+        // domain and an unanswered teardown signal.
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "failed-attempt-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (cmd_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(slot.clone(), cmd_tx);
+        let teardown = workspace.mint_session_teardown(&slot).expect("a task's teardown signal");
+        let task = crate::session_task::SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: Some(teardown),
+        };
+
+        // The resume spawn runs inside the dying task's Drop, after the
+        // teardown is answered and before the task releases or clears.
+        let resumed_id = "11111111-2222-3333-4444-555555555555";
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        let probe_tx = Arc::new(parking_lot::Mutex::new(Some(reply_tx)));
+        let probe_workspace = Arc::clone(&workspace);
+        let probe_project = project.clone();
+        let probe_ran = Arc::new(AtomicBool::new(false));
+        let probe_ran_flag = Arc::clone(&probe_ran);
+        *workspace.session_drop_probe.lock() = Some(Arc::new(move || {
+            let Some(tx) = probe_tx.lock().take() else { return };
+            handle_spawn_thread(
+                &probe_workspace,
+                probe_project.clone(),
+                ThreadSpawnArgs {
+                    label: "racer".to_owned(),
+                    charter: "charter".to_owned(),
+                    kick: None,
+                    resume_kick: None,
+                    interactive: false,
+                    mcp_families: None,
+                    cwd: None,
+                    engine: None,
+                },
+                SessionSlot::from_str_for_test("orchestrator"),
+                Some(resumed_id),
+                false,
+                tx,
+            );
+            probe_ran_flag.store(true, Ordering::SeqCst);
+        }));
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        drop(task);
+        let reply = reply_rx
+            .await
+            .expect("reply channel")
+            .expect("the resume spawn rebuilds the stale seat");
+        assert!(probe_ran.load(Ordering::SeqCst), "the spawn ran inside the dying task's Drop");
+        await_slot_connected(&mut updates, &slot).await;
+        *workspace.session_drop_probe.lock() = None;
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the failed attempt's cached approvals are gone despite the successor registering first",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        assert_eq!(
+            workspace.running_session_id_for(&slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the resume spawn registered its successor",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "racer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the rebuilt thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    struct PreConnectReleaseFixture {
+        workspace: Arc<Workspace>,
+        project: ProjectKey,
+        slot: SessionSlot,
+        other: SessionSlot,
+        session: Arc<forge_tools::vault::VaultSession>,
+    }
+
+    fn pre_connect_release_fixture(
+        config_dir: &std::path::Path,
+        project_path: &std::path::Path,
+    ) -> PreConnectReleaseFixture {
+        write_forge_toml_with_long_heal_backoff(config_dir, &project_path.to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(config_dir.to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "racer");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        PreConnectReleaseFixture { workspace, project, slot, other, session }
+    }
+
+    /// A task that owns `slot` without having connected: pooled handle,
+    /// domain, command sender and an unanswered teardown signal.
+    fn pre_connect_task(
+        workspace: &Arc<Workspace>,
+        slot: &SessionSlot,
+        session_id: &str,
+    ) -> crate::session_task::SessionTask {
+        let (handle, _agent_cmds) = forge_agent::Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: session_id.to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (cmd_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(slot.clone(), cmd_tx);
+        let teardown = workspace.mint_session_teardown(slot).expect("a task's teardown signal");
+        crate::session_task::SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: Some(teardown),
+        }
+    }
+
+    /// Install a resume spawn of `label` to run in the dying pre-connect
+    /// task's exit gap, after its release and before its fenced clear.
+    fn resume_spawn_in_exit_gap(
+        workspace: &Arc<Workspace>,
+        project: &ProjectKey,
+        label: &str,
+        resumed_id: &str,
+    ) -> (
+        Arc<std::sync::atomic::AtomicBool>,
+        tokio::sync::oneshot::Receiver<Result<ThreadSpawnReply, String>>,
+    ) {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        let probe_tx = Arc::new(parking_lot::Mutex::new(Some(reply_tx)));
+        let probe_workspace = Arc::clone(workspace);
+        let probe_project = project.clone();
+        let label = label.to_owned();
+        let resumed_id = resumed_id.to_owned();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let probe_ran = Arc::clone(&ran);
+        *workspace.pre_connect_release_probe.lock() = Some(Arc::new(move || {
+            let Some(tx) = probe_tx.lock().take() else { return };
+            handle_spawn_thread(
+                &probe_workspace,
+                probe_project.clone(),
+                ThreadSpawnArgs {
+                    label: label.clone(),
+                    charter: "charter".to_owned(),
+                    kick: None,
+                    resume_kick: None,
+                    interactive: false,
+                    mcp_families: None,
+                    cwd: None,
+                    engine: None,
+                },
+                SessionSlot::from_str_for_test("orchestrator"),
+                Some(resumed_id.as_str()),
+                false,
+                tx,
+            );
+            probe_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        (ran, reply_rx)
+    }
+
+    /// **A resume spawn registering right after a pre-connect task's
+    /// `ConnectionFailed` release still clears the seat's cached approvals
+    /// at registration.** The dying task records the failed attempt before
+    /// releasing the slot, so the successor wears the record and clears
+    /// under the pool lock; the dying task's fenced clear then sees a live
+    /// successor and skips without leaving the failed attempt's cache behind.
+    #[tokio::test]
+    async fn a_resume_spawn_registered_after_a_connection_failed_pre_connect_release_clears_cached_approvals()
+     {
+        use std::sync::atomic::Ordering;
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        let fixture = pre_connect_release_fixture(dir.path(), project_dir.path());
+        let workspace = &fixture.workspace;
+        let mut task = pre_connect_task(workspace, &fixture.slot, "failed-attempt-session");
+        let (ran, reply_rx) = resume_spawn_in_exit_gap(
+            workspace,
+            &fixture.project,
+            "racer",
+            "11111111-2222-3333-4444-555555555555",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let continues = task.translate_event(forge_agent::client::AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: forge_agent::client::SpawnFailureKind::Unclassified,
+        });
+        assert!(!continues, "the pre-connect ConnectionFailed ends the task");
+        assert!(ran.load(Ordering::SeqCst), "the resume spawn ran in the exit gap");
+        drop(task);
+        let reply =
+            reply_rx.await.expect("reply channel").expect("the resume spawn rebuilds the seat");
+        await_slot_connected(&mut updates, &fixture.slot).await;
+        *workspace.pre_connect_release_probe.lock() = None;
+
+        assert!(
+            !fixture.session.test_has_seat_approvals(&fixture.slot),
+            "the failed attempt's approvals are gone even though the successor registered first",
+        );
+        assert!(
+            !fixture.session.test_has_item_approval(&fixture.slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(
+            fixture.session.test_has_seat_approvals(&fixture.other),
+            "another seat keeps its entries",
+        );
+        assert_eq!(
+            workspace.running_session_id_for(&fixture.slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the resume spawn registered its successor",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(workspace, &fixture.project, "racer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the rebuilt thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A resume spawn registering right after a pre-connect task's run-tail
+    /// release still clears the seat's cached approvals at registration.**
+    /// The event channel closes before any connect, so `run` hands the
+    /// failed attempt to the seat before releasing it; the successor's
+    /// registration consumes the record while the dying task is still
+    /// awaiting its disconnect.
+    #[tokio::test]
+    async fn a_resume_spawn_registered_after_a_run_tail_pre_connect_release_clears_cached_approvals()
+     {
+        use std::sync::atomic::Ordering;
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        let fixture = pre_connect_release_fixture(dir.path(), project_dir.path());
+        let workspace = &fixture.workspace;
+        let task = pre_connect_task(workspace, &fixture.slot, "failed-attempt-session");
+        let (ran, reply_rx) = resume_spawn_in_exit_gap(
+            workspace,
+            &fixture.project,
+            "racer",
+            "11111111-2222-3333-4444-555555555555",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        task.run().await;
+        assert!(ran.load(Ordering::SeqCst), "the resume spawn ran in the exit gap");
+        let reply =
+            reply_rx.await.expect("reply channel").expect("the resume spawn rebuilds the seat");
+        await_slot_connected(&mut updates, &fixture.slot).await;
+        *workspace.pre_connect_release_probe.lock() = None;
+
+        assert!(
+            !fixture.session.test_has_seat_approvals(&fixture.slot),
+            "the failed attempt's approvals are gone even though the successor registered first",
+        );
+        assert!(
+            !fixture.session.test_has_item_approval(&fixture.slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(
+            fixture.session.test_has_seat_approvals(&fixture.other),
+            "another seat keeps its entries",
+        );
+        assert_eq!(
+            workspace.running_session_id_for(&fixture.slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the resume spawn registered its successor",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(workspace, &fixture.project, "racer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the rebuilt thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A resume spawn registering right after a pre-connect task exits on
+    /// an already-taken event receiver still clears the seat's cached
+    /// approvals at registration.** That exit releases the slot before the
+    /// dying task's Drop runs, so the failure must travel with the seat just
+    /// as the ConnectionFailed and run-tail exits do.
+    #[tokio::test]
+    async fn a_resume_spawn_registered_after_a_taken_receiver_release_clears_cached_approvals() {
+        use std::sync::atomic::Ordering;
+
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        let fixture = pre_connect_release_fixture(dir.path(), project_dir.path());
+        let workspace = &fixture.workspace;
+        let task = pre_connect_task(workspace, &fixture.slot, "failed-attempt-session");
+        let _taken = task.handle.take_events().expect("the first take");
+        let (ran, reply_rx) = resume_spawn_in_exit_gap(
+            workspace,
+            &fixture.project,
+            "racer",
+            "11111111-2222-3333-4444-555555555555",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        task.run().await;
+        assert!(ran.load(Ordering::SeqCst), "the resume spawn ran in the exit gap");
+        let reply =
+            reply_rx.await.expect("reply channel").expect("the resume spawn rebuilds the seat");
+        await_slot_connected(&mut updates, &fixture.slot).await;
+        *workspace.pre_connect_release_probe.lock() = None;
+
+        assert!(
+            !fixture.session.test_has_seat_approvals(&fixture.slot),
+            "the failed attempt's approvals are gone even though the successor registered first",
+        );
+        assert!(
+            !fixture.session.test_has_item_approval(&fixture.slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(
+            fixture.session.test_has_seat_approvals(&fixture.other),
+            "another seat keeps its entries",
+        );
+        assert_eq!(
+            workspace.running_session_id_for(&fixture.slot).as_deref(),
+            Some(reply.session_id.as_str()),
+            "the resume spawn registered its successor",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(workspace, &fixture.project, "racer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the rebuilt thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// occupant and clears the crashed seat's cached vault approvals.** The
+    /// connected crash keeps them for a heal resume; a fresh `/new` on the
+    /// dead seat is a replacement occupant, not that resume, so it must not
+    /// inherit them.
+    #[tokio::test]
+    async fn a_task_less_new_on_a_crashed_orchestrator_clears_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "other-seat");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crashed orchestrator keeps its cached approvals for heal",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let cwd = project_dir.path().to_string_lossy().to_string();
+        workspace
+            .dispatch(Command::NewSession {
+                key: slot.clone(),
+                cwd,
+                launch_settings: SessionLaunchSettings::default(),
+                session_id: None,
+                handoff_build: false,
+            })
+            .expect("the task-less /new routes to the orchestrator's wake");
+        await_slot_connected(&mut updates, &slot).await;
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the fresh orchestrator occupant does not inherit the crashed occupant's approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and none of its cached item entries",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        assert!(
+            workspace.running_session_id_for(&slot).is_some_and(|id| id != "crash-session"),
+            "the fresh orchestrator registered under its new session id",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A task-less `/resume` on a crashed orchestrator keeps the seat's
+    /// cached vault approvals.** Resuming the stored conversation is the
+    /// same seat continuing, not a fresh occupant.
+    #[tokio::test]
+    async fn a_task_less_resume_on_a_crashed_orchestrator_keeps_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "other-seat");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crashed orchestrator keeps its cached approvals for heal",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let cwd = project_dir.path().to_string_lossy().to_string();
+        workspace
+            .dispatch(Command::ResumeSession {
+                key: slot.clone(),
+                session_id: "22222222-2222-3333-4444-555555555555".to_owned(),
+                cwd,
+                launch_settings: SessionLaunchSettings::default(),
+            })
+            .expect("the task-less /resume routes to the orchestrator's wake");
+        await_slot_connected(&mut updates, &slot).await;
+
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "the resumed orchestrator keeps the seat's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A task-less handoff's `NewSession` on a crashed thread seat is a
+    /// fresh occupant and clears the crashed seat's cached vault approvals.**
+    /// The handoff names its successor's new id explicitly; that is not a
+    /// resume of the stored conversation, so registration clears the seat
+    /// before the successor connects.
+    #[tokio::test]
+    async fn a_task_less_handoff_on_a_crashed_thread_clears_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "tester");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        workspace.seed_test_thread_row(&project, "tester");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crashed thread seat keeps its cached approvals for heal",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let cwd = project_dir.path().to_string_lossy().to_string();
+        let successor_id = "33333333-2222-3333-4444-555555555555";
+        workspace
+            .dispatch(Command::NewSession {
+                key: slot.clone(),
+                cwd,
+                launch_settings: SessionLaunchSettings::default(),
+                session_id: Some(successor_id.to_owned()),
+                handoff_build: true,
+            })
+            .expect("the task-less handoff routes to the thread's restore spawn");
+        await_slot_connected(&mut updates, &slot).await;
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the fresh handoff occupant does not inherit the crashed occupant's approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and none of its cached item entries",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        assert_eq!(
+            workspace.running_session_id_for(&slot).as_deref(),
+            Some(successor_id),
+            "the fresh handoff occupant runs under the explicit successor id",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the handoff thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A task-less `/resume` on a crashed thread seat keeps its cached vault
+    /// approvals.** Resuming the named stored conversation is the same seat
+    /// continuing, not a fresh occupant.
+    #[tokio::test]
+    async fn a_task_less_resume_on_a_crashed_thread_keeps_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "tester");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        workspace.seed_test_thread_row(&project, "tester");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crashed thread seat keeps its cached approvals for heal",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let cwd = project_dir.path().to_string_lossy().to_string();
+        workspace
+            .dispatch(Command::ResumeSession {
+                key: slot.clone(),
+                session_id: "22222222-2222-3333-4444-555555555555".to_owned(),
+                cwd,
+                launch_settings: SessionLaunchSettings::default(),
+            })
+            .expect("the task-less /resume routes to the thread's restore spawn");
+        await_slot_connected(&mut updates, &slot).await;
+
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "the resumed thread seat keeps its cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the resumed thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A task-less `/new` on a crashed thread seat starts a fresh occupant
+    /// and clears the crashed seat's cached vault approvals.** The thread
+    /// route dispatches a fresh `SpawnThread` (no resume id), so registration
+    /// clears before the successor connects.
+    #[tokio::test]
+    async fn a_task_less_new_on_a_crashed_thread_clears_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "tester");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        workspace.seed_test_thread_row(&project, "tester");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crashed thread seat keeps its cached approvals for heal",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let cwd = project_dir.path().to_string_lossy().to_string();
+        workspace
+            .dispatch(Command::NewSession {
+                key: slot.clone(),
+                cwd,
+                launch_settings: SessionLaunchSettings::default(),
+                session_id: None,
+                handoff_build: false,
+            })
+            .expect("the task-less /new routes to the thread's restore spawn");
+        await_slot_connected(&mut updates, &slot).await;
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the fresh thread occupant does not inherit the crashed occupant's approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and none of its cached item entries",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+        assert!(
+            workspace.running_session_id_for(&slot).is_some_and(|id| id != "crash-session"),
+            "the fresh thread registered under its new session id",
+        );
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the fresh thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A heal's resume spawn keeps the crashed seat's cached vault
+    /// approvals.** The resumed occupant is the same seat continuing, not a
+    /// replacement, and its approvals stand until a lock or despawn.
+    #[tokio::test]
+    async fn a_heal_resume_spawn_keeps_cached_approvals() {
+        let _binary = MOCK_BINARY.lock().await;
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        workspace.seed_test_ready_account("Stargate");
+        workspace.seed_test_gateway_ready(true);
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("fixture project")
+            .key;
+        let slot = SessionSlot::thread("Default", "forge", "healer");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        let resumed_id = "11111111-2222-3333-4444-555555555555";
+        workspace
+            .record_thread_row(
+                &project,
+                "healer",
+                resumed_id,
+                "charter",
+                None,
+                None,
+                false,
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
+                None,
+                None,
+            )
+            .expect("seed the thread row the heal resumes");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the connected crash keeps the seat's cached approvals for heal",
+        );
+
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let mut updates = workspace.subscribe_mirror();
+        let (tx, reply) = tokio::sync::oneshot::channel();
+        handle_spawn_thread(
+            &workspace,
+            project.clone(),
+            ThreadSpawnArgs {
+                label: "healer".to_owned(),
+                charter: "charter".to_owned(),
+                kick: None,
+                resume_kick: None,
+                interactive: false,
+                mcp_families: None,
+                cwd: None,
+                engine: None,
+            },
+            SessionSlot::orchestrator("Default", "forge"),
+            Some(resumed_id),
+            false,
+            tx,
+        );
+        reply.await.expect("reply channel").expect("the heal's resume spawn is admitted");
+        await_slot_connected(&mut updates, &slot).await;
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "the resumed seat keeps its cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+
+        let (tx, resp_rx) = tokio::sync::oneshot::channel();
+        handle_despawn_thread(&workspace, &project, "healer", false, tx);
+        let result = resp_rx.await.expect("despawn result");
+        assert!(
+            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+            "the resumed thread's despawn lands: {result:?}",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A crash exit the supervisor will not heal clears the seat's cached
+    /// vault approvals.** With healing turned off there is no resume coming
+    /// to inherit them, so the dead seat's cache goes with it, and another
+    /// seat's stays.
+    #[tokio::test]
+    async fn a_crash_exit_with_heal_disabled_clears_cached_approvals() {
+        let dir = tempdir().expect("config tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml(dir.path(), &project_dir.path().to_string_lossy());
+        let path = forge_toml_path(dir.path());
+        let raw = fs::read_to_string(&path).expect("read forge.toml");
+        fs::write(&path, format!("{raw}\n[sessions]\nheal = false\n"))
+            .expect("write sessions section");
+        let workspace =
+            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::thread("Default", "forge", "other-seat");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        crash_connected_occupant(&workspace, &slot);
+
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "a death the supervisor will not heal clears the seat's cached approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+    }
+
+    /// Drive a connected occupant's crash exit on `slot`: its task had
+    /// connected, so `ConnectionFailed` ends it and releases the seat while
+    /// leaving the seat's cached vault approvals for heal. The task owns its
+    /// slot the way a live one does - pooled handle, routable command sender
+    /// and an unanswered teardown signal - and carries the session id its
+    /// `Connected` stamped.
+    fn crash_connected_occupant(workspace: &Arc<Workspace>, slot: &SessionSlot) {
+        use forge_agent::client::SpawnFailureKind;
+        let mut task = connected_crash_task(workspace, slot);
+        let continues = task.translate_event(forge_agent::client::AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: SpawnFailureKind::Unclassified,
+        });
+        assert!(!continues, "the connected crash ends the occupant's task");
+    }
+
+    /// A connected occupant's task on `slot`, owning the slot the way a
+    /// live one does - pooled handle, routable command sender, domain and
+    /// unanswered teardown signal - before its crash reaches the supervisor.
+    fn connected_crash_task(
+        workspace: &Arc<Workspace>,
+        slot: &SessionSlot,
+    ) -> crate::session_task::SessionTask {
+        use forge_agent::Agent;
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "crash-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        domain.lock().session_id = Some(forge_primitives::SessionId::new("crash-session"));
+        let (cmd_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(slot.clone(), cmd_tx);
+        let teardown = workspace.mint_session_teardown(slot).expect("a task's teardown signal");
+        crate::session_task::SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: true,
+            workspace: Arc::downgrade(workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: Some(teardown),
+        }
+    }
+
+    /// Write the fixture config with a long heal backoff, so a crashed
+    /// occupant's pending heal cannot fire during a test that is about what
+    /// happens before the timer.
+    fn write_forge_toml_with_long_heal_backoff(dir: &std::path::Path, project_path: &str) {
+        write_forge_toml(dir, project_path);
+        let path = forge_toml_path(dir);
+        let raw = fs::read_to_string(&path).expect("read forge.toml");
+        fs::write(&path, format!("{raw}\n[sessions]\nheal_backoff = [\"1h\"]\n"))
+            .expect("write sessions section");
+    }
+
+    /// The mock `claude` reporting the session id the spawn named, rather
+    /// than the fixture's fixed non-UUID one: the tag write validates the
+    /// id, and a non-UUID would roll the thread back instead of leaving it
+    /// running.
+    fn id_preserving_mock(dir: &std::path::Path) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fixture =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../forge-sdk/tests/fixtures/mock_claude.sh");
+        let path = dir.join("mock_claude_id.sh");
+        fs::write(
+            &path,
+            format!(
+                r#"#!/bin/sh
+id=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--resume" ] || [ "$prev" = "--session-id" ]; then
+    id="$arg"
+  fi
+  prev="$arg"
+done
+if [ -z "$id" ]; then id="mock-session-001"; fi
+"{fixture}" "$@" | awk -v id="$id" '{{ gsub("mock-session-001", id); print; fflush() }}'
+"#
+            ),
+        )
+        .expect("write the id-preserving mock");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod the mock");
+        path.to_string_lossy().into_owned()
+    }
+
+    /// **An orchestrator spawn that fails at slot resolution clears the
+    /// seat's cached vault approvals** and leaves another seat's alone.
+    #[tokio::test]
+    async fn an_orchestrator_spawn_failing_at_slot_resolution_clears_cached_vault_approvals() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        workspace.seed_test_project("proj-x", "/tmp/proj-x");
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::orchestrator("TestOrg", "proj-x");
+        let other = SessionSlot::thread("TestOrg", "proj-x", "other-seat");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let err = handle_spawn_project(&workspace, "proj-x", SessionLaunchSettings::default())
+            .expect_err("the test overlay is not in forge.toml, so slot resolution refuses");
+        assert!(
+            err.contains("agent spawn failed"),
+            "the refusal is reported as a failed spawn: {err}",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the pre-task spawn failure clears the seat's cached approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+    }
+
+    /// **A failed heal of a crashed orchestrator clears the seat's cached
+    /// vault approvals.** The connected occupant's crash exit keeps them for
+    /// heal; the heal attempt then fails before any session task exists (the
+    /// boot gate is shut), and that pre-task failure clears them.
+    #[tokio::test]
+    async fn a_failed_heal_of_a_crashed_orchestrator_clears_cached_vault_approvals() {
+        let dir = tempdir().expect("tempdir");
+        write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::orchestrator("Default", "forge");
+        let other = SessionSlot::orchestrator("Default", "other");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the connected crash exit keeps the seat's cached approvals for heal",
+        );
+        // The dead occupant's own teardown signal can still be unanswered
+        // while its task drops, after the pool entry is already gone. It no
+        // longer owns the slot, so it must not fence the clear.
+        let _predecessor_teardown =
+            workspace.mint_session_teardown(&slot).expect("a dead task's teardown signal");
+
+        // A shut boot gate is the cheapest pre-task heal failure: the spawn
+        // refuses before get_agent_handle_at_key ever builds a session task.
+        workspace.seed_test_gateway_ready(false);
+        let err = handle_heal_project_spawn(&workspace, "forge", SessionLaunchSettings::default())
+            .expect_err("the heal attempt fails before a session task exists");
+        assert!(err.contains("boot gate is shut"), "the refusal names the gate: {err}");
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the failed heal attempt clears the seat's cached approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+    }
+
+    /// **A thread resume/heal spawn that fails before any session task exists
+    /// clears the seat's cached vault approvals**, after the connected crash
+    /// exit kept them for the heal.
+    #[tokio::test]
+    async fn a_failed_thread_resume_spawn_clears_cached_vault_approvals() {
+        let dir = tempdir().expect("tempdir");
+        let project_dir = tempdir().expect("project tempdir");
+        write_forge_toml(dir.path(), &project_dir.path().to_string_lossy());
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let project = workspace.list_projects().into_iter().next().expect("fixture project").key;
+        let slot = SessionSlot::thread("Default", "forge", "healer");
+        let other = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        // A connected thread is a durable seat: its row is what makes the
+        // crash heal-eligible rather than an ad-hoc death.
+        workspace.seed_test_thread_row(&project, "healer");
+
+        crash_connected_occupant(&workspace, &slot);
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crash keeps the seat's cached approvals for heal",
+        );
+
+        workspace.seed_test_gateway_ready(false);
+        let (tx, reply) = tokio::sync::oneshot::channel();
+        handle_spawn_thread(
+            &workspace,
+            project,
+            ThreadSpawnArgs {
+                label: "healer".to_owned(),
+                charter: "charter".to_owned(),
+                kick: None,
+                resume_kick: None,
+                interactive: false,
+                mcp_families: None,
+                cwd: None,
+                engine: None,
+            },
+            SessionSlot::orchestrator("Default", "forge"),
+            Some("heal-session"),
+            false,
+            tx,
+        );
+        let err = reply
+            .await
+            .expect("reply channel")
+            .expect_err("the resume fails before a session task exists");
+        assert!(err.contains("boot gate is shut"), "the refusal names the gate: {err}");
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "the failed resume spawn clears the seat's cached approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(session.test_has_seat_approvals(&other), "another seat keeps its cached approvals");
+    }
+
+    /// **A live replacement's cached vault approvals are not cleared by a
+    /// failed spawn attempt on the same slot.** The guard fences the clear on
+    /// a pooled handle with a running task and a routable command sender, so
+    /// the replacement keeps its approvals.
+    #[tokio::test]
+    async fn a_live_replacement_keeps_cached_vault_approvals_when_a_spawn_fails() {
+        let dir = tempdir().expect("tempdir");
+        write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::orchestrator("Default", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        // A live replacement owns the slot: pooled handle, unanswered teardown
+        // signal, and a routable command sender.
+        let (live, _live_commands) = Workspace::testing_stub_handle();
+        let live = Arc::new(live);
+        let _teardown = workspace.mint_session_teardown(&slot).expect("a live task's teardown");
+        let (commands, _command_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(slot.clone(), commands);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: live,
+                account: forge_gateway::AccountKey("Stargate".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "live-replacement".to_owned(),
+            },
+        );
+
+        workspace.seed_test_gateway_ready(false);
+        assert!(
+            handle_heal_project_spawn(&workspace, "forge", SessionLaunchSettings::default())
+                .is_err(),
+            "the failed attempt refuses at the shut gate",
+        );
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "a live replacement owns the slot, so the failed attempt leaves its approvals alone",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
     }
 
     /// **A spawned seat warms the browser it resolves to.** The call is off
