@@ -297,7 +297,8 @@ clears on any vault lock, a `[vault]` reload that rebuilds the session, a
 process restart, and any session release (a despawn, a close, a cascade, a
 failed transition that releases the slot, or a failed spawn before the seat
 connects); a crash-and-heal or `/new`/`/resume`
-keeps a seat's approvals until lock or despawn. A fill's origin check is the other case: an unlocked
+keeps a seat's approvals until lock or despawn. Unlike a cached repeat, a
+fill's origin check refuses without a card: an unlocked
 session refuses an origin that differs from the item's URI before any card
 exists, while a locked session defers the check until unlock and runs it
 before typing (a mismatch types nothing, leaves the session unlocked and
