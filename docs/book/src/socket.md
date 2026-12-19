@@ -293,10 +293,11 @@ resolved path with ` (given as <spelling>)` when the spelling differs: two
 spellings of the same path are distinct keys, and a changed resolved path
 re-approves). Writes are never cached and
 clear the entries they could affect just before their server send. The cache
-clears on any vault lock, a `[vault]` reload that rebuilds the session, a
-process restart, and any session release (a despawn, a close, a cascade, a
+clears on any vault lock, a `[vault]` reload that rebuilds the session, and a
+process restart. Any session release (a despawn, a close, a cascade, a
 failed transition that releases the slot, or a spawn or heal attempt that
-fails before the seat connects). `/new` and `/resume`
+fails before the seat connects) clears that seat's entries, unless a live
+session task already owns the slot. `/new` and `/resume`
 keep a seat's approvals, and a connected occupant's crash exit keeps them while
 it heals; a heal attempt that fails before connecting clears them. A fill's
 origin check refuses a mismatch: an unlocked session refuses an origin that

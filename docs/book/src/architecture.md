@@ -374,7 +374,7 @@ a vault lock, a `[vault]` reload that rebuilds the
 session and a process restart clear the whole cache; any session release (a
 despawn, a close, a cascade, a failed transition that releases the slot, or a
 spawn or heal attempt that fails before the seat connects) clears that seat's
-entries. `/new` and `/resume` keep them, and a connected occupant's crash exit
+entries, unless a live session task already owns the slot. `/new` and `/resume` keep them, and a connected occupant's crash exit
 keeps them while it heals; a heal attempt that fails before connecting clears
 them. The shared
 session asks for the master password in the dock's masked field on the

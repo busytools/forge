@@ -895,7 +895,7 @@ command, idle timeout, failed refresh or key rotation - when a `[vault]`
 reload rebuilds the session, and when forge restarts. Any session release
 clears that seat's entries (despawn, close, cascade, a failed transition that
 releases the slot, or a spawn or heal attempt that fails before the seat
-connects). A cascade
+connects), unless a live session task already owns the slot. A cascade
 close - closing a project's orchestrator - clears the orchestrator seat's
 approvals and the approvals of every thread-row seat in that project, live or
 stranded (a thread row with no live session). `/new` and `/resume` keep them,
