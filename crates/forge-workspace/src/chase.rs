@@ -1078,21 +1078,25 @@ impl Workspace {
             return false;
         }
         let Some(wait) = task.waiting_on.as_ref() else { return false };
-        let stands = match subject {
-            Some(blocker_id) => {
-                let blocker_id = TaskId::from(blocker_id);
-                wait.kind == Some(WaitingKind::Dependency)
-                    && wait.on.contains(&blocker_id)
-                    && tasks
-                        .iter()
-                        .find(|held| held.project_name == project && held.id == blocker_id)
-                        .is_some_and(|blocker| !blocker.status.is_terminal())
-            }
-            None => {
-                wait.kind == Some(WaitingKind::Resource)
-                    || crate::tasks::parked_on_orchestrator(task)
-            }
-        };
+        // A wait restated after the sweep pass began carries a fresh `since`
+        // past the pass instant: the crossing was computed for the old wait.
+        let wait_precedes_pass = wait.since.is_none_or(|since| since <= chase.at);
+        let stands = wait_precedes_pass
+            && match subject {
+                Some(blocker_id) => {
+                    let blocker_id = TaskId::from(blocker_id);
+                    wait.kind == Some(WaitingKind::Dependency)
+                        && wait.on.contains(&blocker_id)
+                        && tasks
+                            .iter()
+                            .find(|held| held.project_name == project && held.id == blocker_id)
+                            .is_some_and(|blocker| !blocker.status.is_terminal())
+                }
+                None => {
+                    wait.kind == Some(WaitingKind::Resource)
+                        || crate::tasks::parked_on_orchestrator(task)
+                }
+            };
         if !stands {
             return false;
         }
@@ -5642,5 +5646,92 @@ mod tests {
         }));
         let sent = deliver.seen.lock().clone();
         assert_eq!(sent.len(), 2, "both standing crossings are sent: {sent:?}");
+    }
+
+    /// A `WaitStall` crossing computed from a pass before a wait's latest
+    /// restate is dropped: the new wait's `since` is past the pass instant,
+    /// so the pre-restate crossing cannot log or send; a pass at or after the
+    /// restate still delivers it.
+    #[test]
+    fn a_wait_stall_crossing_restated_after_the_pass_began_is_dropped() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let waiter_slot = SessionSlot::thread("TestOrg", PROJECT, "w-waiter");
+        let _waiter_rx = ws.install_testing_stub(&waiter_slot);
+        let blocker_slot = SessionSlot::thread("TestOrg", PROJECT, "w-open");
+        let _blocker_rx = ws.install_testing_stub(&blocker_slot);
+        let mut blocker = task("b-open", TaskStatus::InProgress);
+        blocker.owner = Some(blocker_slot.clone());
+        ws.seed_test_task(blocker);
+        let mut waiter = task("t-open", TaskStatus::Waiting);
+        waiter.owner = Some(waiter_slot.clone());
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from("b-open")],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(900)),
+        });
+        waiter.updated_at = epoch(900);
+        ws.seed_test_task(waiter);
+
+        // The wait is restated after a pass read the old one at epoch(1_000).
+        ws.wait_task_at_version(
+            PROJECT,
+            &TaskId::from("t-open"),
+            &waiter_slot,
+            WaitingKind::Dependency,
+            Some("restated words".to_owned()),
+            None,
+            &[TaskId::from("b-open")],
+            Some(0),
+        )
+        .expect("the restate lands");
+        let crossing = Crossing {
+            rung: ChaseRung::WaitStall,
+            task_id: Some(TaskId::from("t-open")),
+            subject: Some("b-open".to_owned()),
+            seat: Some(blocker_slot.clone()),
+            text: "task board: \"subject t-open\" has waited 5m on \"subject b-open\" - end it, \
+                   unblock it, or say why it has to stay open."
+                .to_owned(),
+        };
+        let deliver = Recording::default();
+
+        assert!(
+            !ws.deliver_crossing(&deliver, &orchestrator, PROJECT, &crossing, epoch(1_000)),
+            "the pre-restate crossing is dropped",
+        );
+        assert!(
+            deliver.seen.lock().is_empty(),
+            "no pre-restate crossing is sent: {:?}",
+            deliver.seen.lock(),
+        );
+        assert!(
+            ws.chases_for_project(PROJECT).is_empty(),
+            "nor logged: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+
+        let later = SystemTime::now() + Duration::from_secs(1);
+        assert!(
+            ws.deliver_crossing(&deliver, &orchestrator, PROJECT, &crossing, later),
+            "a pass after the restate still delivers the crossing",
+        );
+        assert_eq!(deliver.seen.lock().len(), 1, "the crossing is sent once");
+        assert_eq!(
+            ws.chases_for_project(PROJECT).len(),
+            1,
+            "and logged once: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
     }
 }
