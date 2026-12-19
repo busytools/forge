@@ -3458,8 +3458,7 @@ mod session_update_variants {
         );
         for name in &subjects {
             let wire = snake_case(name);
-            let listed =
-                flat.contains(&format!("`{wire}`")) || flat.contains(&format!("`{wire} "));
+            let listed = flat.contains(&format!("`{wire}`")) || flat.contains(&format!("`{wire} "));
             assert!(listed, "the book's subject list omits `{wire}`");
         }
     }
