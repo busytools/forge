@@ -2281,6 +2281,7 @@ fn add_slide_parses_presentation_by_namespace() {
         "pres_prefix, rel_prefix = _presentation_prefixes(xml)",
         "_pres_prefix, rel_prefix = _presentation_prefixes(pres_xml)",
         r#"re.findall(rf'\b{re.escape(rel_id_attr)}="rId(\d+)"', pres_xml)"#,
+        r#"rf'<{re.escape(sld_id_tag)}\b[^>]*{re.escape(rel_id_attr)}="{re.escape(rid)}"[^>]*>'"#,
     ] {
         assert!(add_slide.contains(needle), "forge-pptx/scripts/add_slide.py drops '{needle}'");
     }
@@ -2363,6 +2364,7 @@ fn add_slide_parses_presentation_by_namespace() {
         "</p:sldId>",
         r"<p:sldId\b",
         r"<p:sldId[",
+        r"<p:sldId\s",
         r"<p:sldIdLst\s*/>",
     ] {
         assert!(
