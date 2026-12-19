@@ -2265,6 +2265,24 @@ fn add_slide_parses_presentation_by_namespace() {
             "forge-pptx/scripts/add_slide.py matches the raw p: tag '{raw}'"
         );
     }
+    assert!(
+        !add_slide.contains("\"<p:sldIdLst>\" in"),
+        "forge-pptx/scripts/add_slide.py matches the literal open tag in a condition"
+    );
+    assert!(
+        !add_slide.contains("\"<p:sldMasterIdLst>\" in"),
+        "forge-pptx/scripts/add_slide.py matches the literal master open tag in a condition"
+    );
+    assert_eq!(
+        add_slide.matches("<p:sldIdLst>").count(),
+        7,
+        "the <p:sldIdLst> count is docstring and message wording only, not tag matching"
+    );
+    assert_eq!(
+        add_slide.matches("<p:sldMasterIdLst>").count(),
+        2,
+        "the <p:sldMasterIdLst> count is docstring and message wording only, not tag matching"
+    );
     assert!(!add_slide.contains("lxml"), "forge-pptx/scripts/add_slide.py adds an lxml dependency");
 }
 
