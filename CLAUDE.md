@@ -135,7 +135,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   repeat read by the same seat while the vault session is unlocked reuses
   that approval with no card and no ask frame, audited `cached`, and an
   all-cached read-only batch runs with no card; writes are never cached;
-  every valid call parks a card). Depends on
+  every valid write call parks a card). Depends on
   forge-primitives and forge-mcp. Two of the small MCP families live here
   with their facades - settings and documents - each a `ToolProvider` over
   a facade trait its host implements; the workspace keeps only the host
