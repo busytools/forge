@@ -160,12 +160,11 @@ impl VaultSession {
     }
 
     /// Clear the seat's cached read approvals on any seat release: a despawn,
-    /// a close, a cascade, a failed transition, or a spawn or heal attempt
-    /// that fails before the seat connects (with or without a session task).
-    /// `/new` and `/resume` keep them. A connected occupant's crash exit keeps
-    /// them while it heals, unless the death will not be healed or a fresh
-    /// same-label spawn is admitted; a heal attempt that fails before
-    /// connecting clears them like any failed spawn before connect.
+    /// a close, a cascade, or a failed transition. Also cleared on a failed
+    /// spawn or heal attempt before the seat connects, but only when no live
+    /// replacement already owns the slot. `/new` and `/resume` on a live seat
+    /// keep them. A connected occupant's crash exit keeps them while a heal is
+    /// pending; a fresh same-label spawn after a crash clears them.
     pub fn clear_seat_approvals(&self, seat: &SessionSlot) {
         self.approval_cache.clear_seat(seat);
     }
