@@ -14093,7 +14093,7 @@ mod tests {
             kind: Some(WaitingKind::User),
             detail: None,
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,

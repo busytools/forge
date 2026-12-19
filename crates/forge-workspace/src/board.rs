@@ -1023,7 +1023,7 @@ mod tests {
         waiting.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1053,7 +1053,7 @@ mod tests {
         let wait = |parked: bool| Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("needs the owner's dashboard".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked,
             replan: false,
@@ -1209,7 +1209,7 @@ mod tests {
         held.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1308,7 +1308,7 @@ mod tests {
             row.waiting_on = Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: None,
-                on: None,
+                on: Vec::new(),
                 verification: true,
                 parked: false,
                 replan: false,
@@ -1348,7 +1348,7 @@ mod tests {
         decision.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("sign this off".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1364,7 +1364,7 @@ mod tests {
         resource.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("a CI run".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1402,7 +1402,7 @@ mod tests {
         decision.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("sign this off".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1437,7 +1437,7 @@ mod tests {
         decision.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("sign this off".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1469,7 +1469,7 @@ mod tests {
         blank.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("   ".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1487,7 +1487,7 @@ mod tests {
         look.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: true,
             parked: false,
             replan: false,
@@ -1504,7 +1504,7 @@ mod tests {
         bare.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1524,7 +1524,7 @@ mod tests {
         nameless.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1690,7 +1690,7 @@ mod tests {
         held.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("a question only the person can answer".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,

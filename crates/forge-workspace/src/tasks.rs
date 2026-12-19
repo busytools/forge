@@ -270,7 +270,7 @@ pub(crate) fn look_park(at: SystemTime) -> Waiting {
     Waiting {
         kind: Some(WaitingKind::User),
         detail: None,
-        on: None,
+        on: Vec::new(),
         verification: true,
         parked: false,
         replan: false,
@@ -443,7 +443,7 @@ fn chain_ends_on<'a>(
         if wait.kind != Some(WaitingKind::Dependency) {
             return false;
         }
-        let Some(next) = wait.on.as_ref().and_then(&find) else { return false };
+        let Some(next) = wait.on.first().and_then(&find) else { return false };
         current = next;
     }
 }
@@ -459,7 +459,7 @@ fn wait_words(wait: Option<&Waiting>) -> String {
         Some(WaitingKind::Resource) => "a resource",
         None => "a wait",
     };
-    match &wait.on {
+    match wait.on.first() {
         Some(id) => format!("{what} on {}", id.as_str()),
         None => what.to_owned(),
     }
@@ -2656,7 +2656,7 @@ impl Workspace {
                     && wait.kind == Some(kind)
                     && wait.detail.as_deref() == detail.as_deref()
                     && wait.question.as_deref() == question.as_deref()
-                    && wait.on.as_ref() == on.as_ref()
+                    && wait.on.first() == on.as_ref()
                     && !wait.verification
                     && request.as_ref().map(|r| (r.kind, r.question.as_str(), &r.options, &r.class))
                         == tasks[index]
@@ -2691,7 +2691,7 @@ impl Workspace {
             tasks[index].waiting_on = Some(Waiting {
                 kind: Some(kind),
                 detail,
-                on,
+                on: on.into_iter().collect(),
                 verification: false,
                 // The same wait restated keeps its start and its markers: a
                 // re-plan park the owner re-states is still the chase's, and
@@ -2756,7 +2756,7 @@ impl Workspace {
                     continue;
                 }
                 let waits_on_blocker =
-                    task.waiting_on.as_ref().and_then(|w| w.on.as_ref()) == Some(blocker);
+                    task.waiting_on.as_ref().is_some_and(|w| w.on.first() == Some(blocker));
                 if !waits_on_blocker {
                     continue;
                 }
@@ -3416,7 +3416,7 @@ mod tests {
         let dep = |on: &str| Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from(on)),
+            on: vec![TaskId::from(on)],
             verification: false,
             parked: false,
             replan: false,
@@ -3452,7 +3452,7 @@ mod tests {
         let dep = |on: &str| Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from(on)),
+            on: vec![TaskId::from(on)],
             verification: false,
             parked: false,
             replan: false,
@@ -3475,7 +3475,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -3975,7 +3975,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("which shape".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -4074,7 +4074,7 @@ mod tests {
         assert!(!park.parked, "not the person's deferral");
         assert!(!park.replan, "not the chase's");
         assert_eq!(park.detail, None, "a look carries no words of its own");
-        assert_eq!(park.on, None);
+        assert_eq!(park.on, Vec::<TaskId>::new());
         assert_eq!(park.question, None);
         assert_eq!(park.acknowledged_at, None);
         assert_eq!(park.snoozed, None);
@@ -4109,7 +4109,7 @@ mod tests {
         waiting.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -4151,7 +4151,7 @@ mod tests {
         held.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: Some("the blocker lands first".to_owned()),
-            on: Some(TaskId::from("t-plain")),
+            on: vec![TaskId::from("t-plain")],
             verification: false,
             parked: false,
             replan: false,
@@ -4322,7 +4322,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("keep the window raise".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -5301,8 +5301,8 @@ mod tests {
             .expect("the owner may wait its own row");
         assert_eq!(waited.id, TaskId::from("7ed0bbbb-0000-4000-8000-000000000002"));
         assert_eq!(
-            waited.waiting_on.as_ref().and_then(|wait| wait.on.clone()),
-            Some(TaskId::from("7ed0aaaa-0000-4000-8000-000000000001")),
+            waited.waiting_on.as_ref().map(|wait| wait.on.clone()),
+            Some(vec![TaskId::from("7ed0aaaa-0000-4000-8000-000000000001")]),
             "the blocker is stored as the row its prefix named",
         );
 
@@ -5528,7 +5528,7 @@ mod tests {
         assert_eq!(row.status, TaskStatus::Waiting, "the row keeps the status it held");
         let held = row.waiting_on.as_ref().expect("the wait it held");
         assert_eq!(
-            (held.kind, held.detail.as_deref(), held.on.as_ref(), held.verification, held.parked),
+            (held.kind, held.detail.as_deref(), held.on.first(), held.verification, held.parked),
             (
                 Some(WaitingKind::Dependency),
                 Some("the board read has to land first"),
@@ -5604,7 +5604,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::Dependency),
                 detail: None,
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -5648,7 +5648,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: None,
-                on: None,
+                on: Vec::new(),
                 verification: true,
                 parked: false,
                 replan: false,
@@ -5744,7 +5744,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("sign this off".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -5806,7 +5806,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("sign this off".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -5883,7 +5883,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("sign this off".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -5948,7 +5948,7 @@ mod tests {
                 "over its estimate: re-plan it - rescope, split, or close it with the reason"
                     .to_owned(),
             ),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: true,
@@ -6142,7 +6142,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("pick the shape".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: true,
                 replan: false,
@@ -6251,7 +6251,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("pick the shape".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -6319,7 +6319,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("pick the shape".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: true,
                 replan: false,
@@ -6366,7 +6366,7 @@ mod tests {
     /// caller learns what it is sitting on and not merely that it waits.
     #[test]
     fn the_wait_refusal_words_name_each_wait() {
-        let wait = |kind: Option<WaitingKind>, on: Option<TaskId>| Waiting {
+        let wait = |kind: Option<WaitingKind>, on: Vec<TaskId>| Waiting {
             kind,
             detail: None,
             on,
@@ -6381,20 +6381,23 @@ mod tests {
             since: None,
         };
         assert_eq!(wait_words(None), "a wait", "no stored wait");
-        assert_eq!(wait_words(Some(&wait(None, None))), "a wait", "a legacy unstated wait");
+        assert_eq!(wait_words(Some(&wait(None, Vec::new()))), "a wait", "a legacy unstated wait");
         assert_eq!(
-            wait_words(Some(&wait(Some(WaitingKind::User), None))),
+            wait_words(Some(&wait(Some(WaitingKind::User), Vec::new()))),
             "a question for the user",
             "the wait on the person a row can be parked on",
         );
         assert_eq!(
-            wait_words(Some(&wait(Some(WaitingKind::Orchestrator), None))),
+            wait_words(Some(&wait(Some(WaitingKind::Orchestrator), Vec::new()))),
             "a question for the orchestrator",
             "the wait on the orchestrator's answer names no row",
         );
-        assert_eq!(wait_words(Some(&wait(Some(WaitingKind::Resource), None))), "a resource");
+        assert_eq!(wait_words(Some(&wait(Some(WaitingKind::Resource), Vec::new()))), "a resource");
         assert_eq!(
-            wait_words(Some(&wait(Some(WaitingKind::Dependency), Some(TaskId::from("blocker"))))),
+            wait_words(Some(&wait(
+                Some(WaitingKind::Dependency),
+                vec![TaskId::from("blocker")],
+            ))),
             "a dependency on blocker",
             "a dependency names its blocker",
         );
@@ -6409,7 +6412,7 @@ mod tests {
         let with_question = |question: Option<&str>| Waiting {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -6476,7 +6479,7 @@ mod tests {
             Some("ship the additive shape?"),
             "the question lands trimmed",
         );
-        assert_eq!(wait.on, None, "an orchestrator wait names no row");
+        assert_eq!(wait.on, Vec::<TaskId>::new(), "an orchestrator wait names no row");
 
         let refused = ws
             .wait_task_at_version(
@@ -6780,7 +6783,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: None,
-                on: None,
+                on: Vec::new(),
                 verification: true,
                 parked: false,
                 replan: false,
@@ -7057,7 +7060,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::Dependency),
                 detail: Some("the blocker lands first".to_owned()),
-                on: Some(TaskId::from("blocker")),
+                on: vec![TaskId::from("blocker")],
                 verification: false,
                 parked: false,
                 replan: false,
@@ -7239,7 +7242,7 @@ mod tests {
         let wait = moved.waiting_on.expect("the wait is the verify gate");
         assert_eq!(
             (wait.kind, wait.detail, wait.on, wait.verification, wait.parked),
-            (Some(WaitingKind::User), None, None, true, false),
+            (Some(WaitingKind::User), None, Vec::new(), true, false),
             "the wait is the verify gate, which the board draws as approve / send back",
         );
         assert!(wait.since.is_some(), "the wait is stamped as it begins");

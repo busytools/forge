@@ -473,7 +473,7 @@ pub(crate) fn crossings(
         if row.marks.overdue
             && wait.and_then(|wait| wait.kind) == Some(WaitingKind::Dependency)
             && !parked
-            && let Some(blocker_id) = wait.and_then(|wait| wait.on.as_ref())
+            && let Some(blocker_id) = wait.and_then(|wait| wait.on.first())
             && let Some(blocker) = rows.iter().find(|held| held.task.id == *blocker_id)
             && !blocker.task.status.is_terminal()
             // A chain that ends on the user is not the blocker owner's to
@@ -777,7 +777,7 @@ impl Workspace {
                 "over its estimate: re-plan it - rescope, split, or close it with the reason"
                     .to_owned(),
             ),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: true,
@@ -1828,7 +1828,7 @@ mod tests {
                 "over its estimate: re-plan it - rescope, split, or close it with the reason"
                     .to_owned(),
             ),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: true,
@@ -1934,7 +1934,7 @@ mod tests {
             task.waiting_on = Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("backlog at the user's word".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: true,
                 replan: false,
@@ -1994,7 +1994,7 @@ mod tests {
             task.waiting_on = Some(Waiting {
                 kind: Some(WaitingKind::Dependency),
                 detail: None,
-                on: Some(TaskId::from("t-blocker")),
+                on: vec![TaskId::from("t-blocker")],
                 verification: false,
                 parked: false,
                 replan: false,
@@ -2052,7 +2052,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2109,7 +2109,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: Some("the cut's local head is ready".to_owned()),
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2156,7 +2156,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2192,7 +2192,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -2355,7 +2355,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("backlog at the user's word".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -2485,7 +2485,7 @@ mod tests {
                     task.waiting_on = Some(Waiting {
                         kind: Some(WaitingKind::Resource),
                         detail: Some("another seat's waypoint".to_owned()),
-                        on: None,
+                        on: Vec::new(),
                         verification: false,
                         parked: false,
                         replan: false,
@@ -3088,7 +3088,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("backlog at the user's word".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -3300,7 +3300,7 @@ mod tests {
                 "over its estimate: re-plan it - rescope, split, or close it with the reason"
                     .to_owned(),
             ),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: true,
@@ -3372,7 +3372,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification,
             parked: false,
             replan: false,
@@ -3398,7 +3398,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("backlog at the user's word".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -3436,7 +3436,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("needs the owner's dashboard".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -3532,7 +3532,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked,
             replan: false,
@@ -3554,7 +3554,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from(on)),
+            on: vec![TaskId::from(on)],
             verification: false,
             parked: false,
             replan: false,
@@ -3633,7 +3633,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -3897,7 +3897,7 @@ mod tests {
         waiter.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from("t-blocker")),
+            on: vec![TaskId::from("t-blocker")],
             verification: false,
             parked: false,
             replan: false,
@@ -3941,7 +3941,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -4025,7 +4025,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("backlog at the user's word".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -4346,7 +4346,7 @@ mod tests {
         plain.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("a CI run".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,

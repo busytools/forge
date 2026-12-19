@@ -548,7 +548,7 @@ impl Workspace {
                         }
                     }
                     Some(WaitingKind::Dependency) => {
-                        if let Some(blocker_id) = wait.on.as_ref()
+                        if let Some(blocker_id) = wait.on.first()
                             && let Some(blocker) =
                                 tasks.iter().find(|blocker| blocker.id == *blocker_id)
                             // A dependency on a live row the orchestrator owns is
@@ -583,7 +583,7 @@ impl Workspace {
             if task.status == TaskStatus::Waiting
                 && let Some(wait) = task.waiting_on.as_ref()
                 && !wait.parked
-                && let Some(blocker_id) = wait.on.as_ref()
+                && let Some(blocker_id) = wait.on.first()
                 && let Some(blocker) = tasks.iter().find(|blocker| blocker.id == *blocker_id)
                 && blocker.owner.as_ref() == Some(orchestrator)
                 && !blocker.status.is_terminal()
@@ -1354,7 +1354,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1536,7 +1536,7 @@ mod tests {
         waiter.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from("t-blocker")),
+            on: vec![TaskId::from("t-blocker")],
             verification: false,
             parked: false,
             replan: false,
@@ -1701,7 +1701,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1736,7 +1736,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: Some("the cut's local head is ready".to_owned()),
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1752,7 +1752,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1821,7 +1821,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -1851,7 +1851,7 @@ mod tests {
         waiter.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from("t-blocker")),
+            on: vec![TaskId::from("t-blocker")],
             verification: false,
             parked: true,
             replan: false,
@@ -1886,7 +1886,7 @@ mod tests {
         decision.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1903,7 +1903,7 @@ mod tests {
         look.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: true,
             parked: false,
             replan: false,
@@ -1966,7 +1966,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -1993,7 +1993,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked,
             replan: false,
@@ -2020,7 +2020,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
-            on: Some(TaskId::from(on)),
+            on: vec![TaskId::from(on)],
             verification: false,
             parked: false,
             replan: false,
@@ -2107,7 +2107,7 @@ mod tests {
         resource.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("the CI box".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2191,7 +2191,7 @@ mod tests {
             row.waiting_on = Some(Waiting {
                 kind: Some(WaitingKind::Resource),
                 detail: None,
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -2264,7 +2264,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2303,7 +2303,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2338,7 +2338,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: true,
             replan: false,
@@ -2393,7 +2393,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2430,7 +2430,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: Some("the cut's local head is ready".to_owned()),
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2463,7 +2463,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: true,
             parked: false,
             replan: false,
@@ -2499,7 +2499,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: true,
             parked: false,
             replan: false,
@@ -2531,7 +2531,7 @@ mod tests {
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: true,
             parked: false,
             replan: false,
@@ -2617,7 +2617,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2649,7 +2649,7 @@ mod tests {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -2748,7 +2748,7 @@ mod tests {
         asked.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -3762,7 +3762,7 @@ mod tests {
         task.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,

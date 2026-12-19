@@ -895,7 +895,7 @@ fn waiting_json(
 ) -> serde_json::Value {
     let mut waiting = serde_json::json!({
         "kind": wait.kind.map(waiting_kind_str),
-        "on": wait.on.as_ref().map(TaskId::as_str),
+        "on": wait.on.first().map(TaskId::as_str),
         "verification": wait.verification,
         "parked": wait.parked,
     });
@@ -2442,14 +2442,14 @@ mod tests {
         let facade = Arc::new(MockTasksFacade::default());
         *facade.wait_result.lock() = Some(Ok(Task {
             status: TaskStatus::Waiting,
-            waiting_on: Some(Waiting { on: Some(TaskId::from("t-9")), ..dependency_wait() }),
+            waiting_on: Some(Waiting { on: vec![TaskId::from("t-9")], ..dependency_wait() }),
             ..sample_task()
         }));
         let out = Wait { facade, slot: orchestrator_slot() }
             .call(input(serde_json::json!({
                 "id": "t-1",
                 "kind": "dependency",
-                "on": "t-9",
+                "on": ["t-9"],
                 "version": 0,
             })))
             .await;
@@ -2457,7 +2457,7 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(text_of(&out)).expect("the result is the task record");
         assert_eq!(json["waiting"]["kind"], "dependency", "the wait rides the echo: {json}");
-        assert_eq!(json["waiting"]["on"], "t-9", "with the blocker the call named");
+        assert_eq!(json["waiting"]["on"], serde_json::json!(["t-9"]), "with the blocker the call named");
     }
 
     /// Every write names the version it read, so an update that names none
@@ -2636,7 +2636,7 @@ mod tests {
                     .call(input(serde_json::json!({
                         "id": "t-1",
                         "kind": "dependency",
-                        "on": "t-2",
+                        "on": ["t-2"],
                         "version": 0,
                         "pr": "p",
                     })))
@@ -4178,7 +4178,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
                 detail: Some("the words the user answers".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: true,
                 parked: false,
                 replan: false,
@@ -4229,7 +4229,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::Dependency),
                 detail: Some("the blocker".to_owned()),
-                on: Some(TaskId::from("t-9")),
+                on: vec![TaskId::from("t-9")],
                 verification: false,
                 parked: true,
                 replan: false,
@@ -4447,7 +4447,7 @@ mod tests {
                 "waiting",
                 serde_json::json!({
                     "kind": "dependency",
-                    "on": "t-9",
+                    "on": ["t-9"],
                     "verification": false,
                     "parked": true,
                     // The one timestamp the compact row keeps: a deadline is
@@ -4597,7 +4597,7 @@ mod tests {
             kind: Some(WaitingKind::Dependency),
             detail: None,
             question: None,
-            on: Some(TaskId::from("t-9")),
+            on: vec![TaskId::from("t-9")],
             verification: false,
             parked: false,
             replan: false,
@@ -4617,7 +4617,7 @@ mod tests {
             kind: Some(WaitingKind::User),
             detail: None,
             question: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
@@ -6013,7 +6013,7 @@ mod tests {
                 "id": "t-1",
                 "kind": "dependency",
                 "detail": "the board read has to land first",
-                "on": "t-9",
+                "on": ["t-9"],
                 "version": 0,
             })))
             .await;
@@ -6033,7 +6033,7 @@ mod tests {
                 kind: Some(WaitingKind::Orchestrator),
                 detail: None,
                 question: Some("ship the additive shape?".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -6285,7 +6285,7 @@ mod tests {
     #[tokio::test]
     async fn a_dependency_wait_refuses_a_question() {
         for (kind, extra) in
-            [("dependency", serde_json::json!({"on": "t-2"})), ("resource", serde_json::json!({}))]
+            [("dependency", serde_json::json!({"on": ["t-2"]})), ("resource", serde_json::json!({}))]
         {
             let facade = Arc::new(MockTasksFacade::default());
             let mut payload = serde_json::json!({
@@ -6321,7 +6321,7 @@ mod tests {
     #[tokio::test]
     async fn a_dependency_or_resource_wait_refuses_the_timer_fields() {
         for (kind, extra, refusal) in [
-            ("dependency", serde_json::json!({"on": "t-2"}), DEPENDENCY_WAIT_TIMER_REFUSAL),
+            ("dependency", serde_json::json!({"on": ["t-2"]}), DEPENDENCY_WAIT_TIMER_REFUSAL),
             ("resource", serde_json::json!({}), RESOURCE_WAIT_TIMER_REFUSAL),
         ] {
             for timer in [

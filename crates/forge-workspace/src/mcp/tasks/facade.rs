@@ -2671,7 +2671,7 @@ mod prod_facade_tests {
             task.waiting_on = Some(Waiting {
                 kind: None,
                 detail: Some("stored before kinds".to_owned()),
-                on: None,
+                on: Vec::new(),
                 verification: false,
                 parked: false,
                 replan: false,
@@ -3908,7 +3908,7 @@ mod prod_facade_tests {
             .expect("with the owner set, the row states its wait");
         let wait = waited.waiting_on.as_ref().expect("the row holds the wait it stated");
         assert_eq!(wait.kind, Some(WaitingKind::Dependency), "the stated kind: {waited:?}");
-        assert_eq!(wait.on, Some(TaskId::from("blocker")), "on the blocker it named");
+        assert_eq!(wait.on, vec![TaskId::from("blocker")], "on the blocker it named");
     }
 
     /// The verify=user mint is every write's (#3260 review): a pre-fix
@@ -4483,7 +4483,7 @@ mod prod_facade_tests {
         waiting.waiting_on = Some(forge_primitives::tasks::Waiting {
             kind: Some(forge_primitives::tasks::WaitingKind::User),
             detail: None,
-            on: None,
+            on: Vec::new(),
             verification: false,
             parked: false,
             replan: false,
