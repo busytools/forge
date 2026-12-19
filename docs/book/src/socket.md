@@ -457,8 +457,8 @@ on a search line, so a non-search line keeps exactly those eight base keys;
 `ok`, `not run` or a failure string, so the line records the name, not a
 summary; a batch card restamped by another call's unlock keeps its as-parked
 rows), and a deferred check that fails at run - a fill's origin mismatch, a
-tab moved away from the origin its card named (`the tab's origin changed;
-nothing was typed`), or an item with no URI among them - fails only that item
+tab whose origin moved to another of the item's origins than the card named
+(`the tab's origin changed; nothing was typed`), or an item with no URI among them - fails only that item
 while the rest still run. Approving a batch card runs the actions in the listed order, caches
 each read action that ran and succeeded under the lock generation captured at
 its prepare (a card whose wait crossed a lock runs its reads but seeds
