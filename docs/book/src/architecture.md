@@ -376,8 +376,8 @@ despawn, a close, a cascade, a failed transition that releases the slot, or an
 admitted spawn or heal attempt that fails before the seat connects) clears
 that seat's entries, unless a live session task already owns the slot; a spawn
 refused before admission leaves them alone. `/new` and `/resume` keep them, as
-do a connected occupant's crash exit while it heals and the heal's resume
-spawn. A failed heal attempt, a death the supervisor will not heal, and a
+do a connected occupant's crash exit while a heal is pending and the heal's
+resume spawn. A failed heal attempt, a death the supervisor will not heal, and a
 fresh spawn admitted under the same label after a crash all clear them, so a
 replacement occupant never inherits them. The shared
 session asks for the master password in the dock's masked field on the
