@@ -19,6 +19,7 @@
   import Document from '../doc/Document.svelte';
   import Home from '../home/Home.svelte';
   import type { HomeRead } from '../home/live';
+  import type { HomeWire } from '../wire/home';
   import type { BoardRead } from '../wire/board';
   import Models from '../models/Models.svelte';
   import { notePerfSurface, perfSurface } from '../perf';
@@ -103,6 +104,20 @@
    * board must not pay for one.
    */
   let board = $state.raw<BoardRead>({ wire: null, refused: null });
+
+  /**
+   * The last home wire drawn.
+   *
+   * Svelte 5.58.1 defers a block's DOM commit in synchronous mode, so the
+   * child Home still mounted in a leaving branch can receive its prop update
+   * after `home.wire` turns null and before that branch is removed. Handing
+   * it the wire it was already drawing keeps the child mounted on a real
+   * record until the commit removes it.
+   */
+  let lastHomeWire = $state.raw<HomeWire | null>(null);
+  $effect(() => {
+    if (home.wire !== null) lastHomeWire = home.wire;
+  });
 
   /** The project whose board a route draws, `null` for a route that draws none. */
   function boardProjectOf(at: Route): { org: string; name: string } | null {
@@ -280,7 +295,7 @@
            says the figures may be a beat behind while one whole read lands. -->
       <p class="pending">Catching up with the server...</p>
     {/if}
-    <Home wire={home.wire} {address} mark={settings.mark} {connection} />
+    <Home wire={home.wire ?? lastHomeWire} {address} mark={settings.mark} {connection} />
   {:else if home.refused}
     <!-- The server turned the subscription down, in its own words. Handing
          the door back here would say the address was wrong, which is the one
