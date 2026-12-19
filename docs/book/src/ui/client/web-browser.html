@@ -245,7 +245,9 @@
     has the monitor. Android is a Tauri shell without that monitor: its DOM path claims only the
     editing chords too, and its bar buttons and hardware Back are the doors. The page clears the
     shell's claim when the window loses focus, on pagehide, before a native picker or save dialog,
-    and at boot; the shell resets it when the window is destroyed. Cmd+Option+Up and
+    and at boot; the shell resets it when the window is destroyed or the app exits, and on the
+    macOS shell when the webview's content process terminates, where it also reloads the
+    webview. Cmd+Option+Up and
     Cmd+Option+Down hand the keyboard between the page field and the bar, also from body focus
     while the surface is live and controlled, and while the page field actually holds the
     keyboard - live surface, this viewer holding control, field and window focused - the bar

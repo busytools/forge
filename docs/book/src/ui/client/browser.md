@@ -331,7 +331,9 @@ keep their own Command chords, and while the bar or the composer has focus,
 or the takeover is closed, Cmd+W still closes the window and the Edit chords
 still edit a field. The page clears the shell's claim when the window loses
 focus, on pagehide, before it opens a native picker or save dialog, and at
-boot; the shell resets it when the window is destroyed. **Android is a Tauri
+boot; the shell resets it when the window is destroyed or the app exits, and
+on the macOS shell when the webview's content process terminates, where it
+also reloads the webview. **Android is a Tauri
 shell without the monitor**: its DOM path claims only the editing chords
 too, and the bar's buttons and the hardware Back are the doors. The bar
 advertises the chord titles `(Cmd+[)` and `(Cmd+])` only when the page asks
