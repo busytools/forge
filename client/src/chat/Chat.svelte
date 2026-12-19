@@ -178,6 +178,12 @@
    */
   let viewport: HTMLElement | null = $state(null);
   /**
+   * The list key the attached viewport belongs to, so a pin can tell the
+   * current list's element from the one still standing while a keyed list
+   * swap has not committed yet.
+   */
+  let viewportKey: string | null = null;
+  /**
    * The conversation box's height in pixels, as the scroll viewport measures
    * it. Zero until the viewport attaches or reports; the follow lift stays
    * unclamped while it is zero, so a column with no layout yet keeps the plain
@@ -351,6 +357,9 @@
    * effect has handed any conversation over).
    */
   const shownSeat = $derived(heldSeat ?? seat);
+
+  /** The seat and remeasure epoch the mounted list is keyed by. */
+  const listKey = $derived(`${shownSeat}:${listEpoch}`);
 
   /** The newest turn, which is the one a running row is folded for. */
   const newestTurn = $derived(
@@ -1239,6 +1248,7 @@
   }
 
   function scrollViewport(node: HTMLElement): () => void {
+    viewportKey = untrack(() => listKey);
     viewport = node;
     viewHeight = node.clientHeight;
     padTop = Number.parseFloat(getComputedStyle(node).paddingTop) || 0;
@@ -1482,6 +1492,7 @@
       // A glide aimed at the element that is going must not write into it.
       stopGlide();
       viewport = null;
+      viewportKey = null;
       viewHeight = 0;
     };
   }
@@ -2848,6 +2859,13 @@
    */
   function land(force = false): number {
     if (viewport === null) return 0;
+    // **Never pin the element a keyed list is replacing.** Svelte 5.58.1
+    // defers a keyed block's DOM commit to the next batch in synchronous
+    // mode, so a follow effect woken in the same flush can run while the
+    // outgoing list's element is still attached. A pin there is a write
+    // nobody sees; the new list's attachment sets `viewport` again and the
+    // effect runs for it once.
+    if (viewportKey !== untrack(() => listKey)) return 0;
     // **The pin may move the reader only where they stand at the foot, or
     // where their own send armed the follow.** Every other arm of the follow -
     // a handoff's successor, a turn landing, a new row - is an arrival, and an
@@ -3882,14 +3900,14 @@
   <!-- A key a forced re-measure moves (#2825): the list has no measure call,
        so a fresh mount is the measurement, and the mount is what re-registers
        the ResizeObserver that failed to report. -->
-  {#key `${shownSeat}:${listEpoch}`}
+  {#key listKey}
     <VList
       class="conv"
       style="display:flex;flex-direction:column"
       data={rows}
       keepMounted={mountedForSeed}
       getKey={(row: ChatRow<HeldTurn>) => row.key}
-      cache={cacheSeedFor(`${shownSeat}:${listEpoch}`)}
+      cache={cacheSeedFor(listKey)}
       itemProps={() => ({
         // **A row the list has not measured is drawn, not hidden.** virtua
         // paints the slot and sets `visibility: hidden` until a row reports its
