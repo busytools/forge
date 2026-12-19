@@ -186,18 +186,10 @@ fn due(
     last.is_none_or(|at| since_secs(at, now) >= cadence)
 }
 
-/// Whether a recurring rung has waited out its cadence for one subject:
-/// the same as `due`, with the rung's subject part of its key so each
-/// blocker of a dependency wait fires on its own clock. A pre-upgrade
-/// dependency nudge logged no subject; it still counts for this row's
-/// cadence when it is at or after the wait's own start (`since`), so an
-/// upgrade does not re-fire once while a subject-less firing from an
-/// earlier wait kind (whose restate moved `since` past it) cannot suppress
-/// the new wait's first nudge.
-/// The newest firing per (task, rung, subject) from the chase log: one pass
-/// over `fired` answers every per-blocker cadence check.
+/// The newest firing per (task, rung, subject), indexed once per sweep.
 type FiredIndex<'a> = HashMap<(&'a TaskId, ChaseRung, Option<&'a str>), SystemTime>;
 
+/// Build the newest-firing index in one pass over the chase log.
 fn index_fired(fired: &[TaskChase]) -> FiredIndex<'_> {
     let mut latest = FiredIndex::new();
     for chase in fired {
@@ -210,6 +202,14 @@ fn index_fired(fired: &[TaskChase]) -> FiredIndex<'_> {
     latest
 }
 
+/// Whether a recurring rung has waited out its cadence for one subject:
+/// the same as `due`, with the rung's subject part of its key so each
+/// blocker of a dependency wait fires on its own clock. A pre-upgrade
+/// dependency nudge logged no subject; it still counts for this row's
+/// cadence when it is at or after the wait's own start (`since`), so an
+/// upgrade does not re-fire once while a subject-less firing from an
+/// earlier wait kind (whose restate moved `since` past it) cannot suppress
+/// the new wait's first nudge.
 fn due_on(
     latest: &FiredIndex<'_>,
     rung: ChaseRung,
