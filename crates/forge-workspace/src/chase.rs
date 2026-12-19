@@ -974,7 +974,9 @@ impl Workspace {
     /// escalation logs only while its row still holds the ask. Both overrun
     /// asks write their state and their log entry in one critical section,
     /// so neither can be split from the other by a failure or a concurrent
-    /// move. Returns whether a seat was reached.
+    /// move. A `WaitStall` crossing is logged only while the wait it names
+    /// still stands, checked in that same critical section. Returns whether
+    /// a seat was reached.
     fn deliver_crossing(
         &self,
         deliver: &dyn Deliver,
@@ -996,6 +998,9 @@ impl Workspace {
             }),
             ChaseRung::Escalate => crossing.task_id.as_ref().is_some_and(|id| {
                 self.escalate_and_log(project, id, crossing.subject.as_deref(), &chase, now)
+            }),
+            ChaseRung::WaitStall => crossing.task_id.as_ref().is_some_and(|id| {
+                self.wait_stall_and_log(project, id, crossing.subject.as_deref(), &chase)
             }),
             _ => self.record_chase(&chase),
         };
@@ -1030,6 +1035,66 @@ impl Workspace {
         // A held prompt is accepted for the seat's successor: the seat was
         // reached, and the words run there.
         target.as_ref().is_some_and(|target| deliver.to_seat(target, &crossing.text).accepted())
+    }
+
+    /// Whether a `WaitStall` crossing still names a wait that stands, and
+    /// its log entry, in one critical section.
+    ///
+    /// The task lock is held from the row read through the append, the lock
+    /// every task move takes: a blocker ending or a wait restated between
+    /// the sweep's board read and this write cannot have forgotten its
+    /// `WaitStall` rows and then receive a stale firing for them. A
+    /// dependency crossing stands while the waiter is Waiting on it and the
+    /// named blocker is still in its `on` set and non-terminal; a
+    /// legacy/resource/orchestrator crossing (`subject` None) stands while
+    /// the waiter still holds that kind of wait.
+    fn wait_stall_and_log(
+        &self,
+        project: &str,
+        id: &TaskId,
+        subject: Option<&str>,
+        chase: &TaskChase,
+    ) -> bool {
+        let tasks = self.tasks.lock();
+        let Some(task) = tasks.iter().find(|task| task.project_name == project && task.id == *id)
+        else {
+            return false;
+        };
+        if task.status != TaskStatus::Waiting {
+            return false;
+        }
+        let Some(wait) = task.waiting_on.as_ref() else { return false };
+        let stands = match subject {
+            Some(blocker_id) => {
+                let blocker_id = TaskId::from(blocker_id);
+                wait.kind == Some(WaitingKind::Dependency)
+                    && wait.on.contains(&blocker_id)
+                    && tasks
+                        .iter()
+                        .find(|held| held.project_name == project && held.id == blocker_id)
+                        .is_some_and(|blocker| !blocker.status.is_terminal())
+            }
+            None => {
+                wait.kind == Some(WaitingKind::Resource)
+                    || crate::tasks::parked_on_orchestrator(task)
+            }
+        };
+        if !stands {
+            return false;
+        }
+        let guard = self.db.lock();
+        let Some(db) = guard.as_ref() else { return false };
+        match crate::store::task_chases::append(db, std::slice::from_ref(chase)) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(
+                    target: "forge_workspace::chase",
+                    %error,
+                    "persisting a wait-stall chase failed; the rung may fire again next pass",
+                );
+                false
+            }
+        }
     }
 
     /// Whether the row still holds the park a nudge wrote: the chase's
@@ -5191,5 +5256,137 @@ mod tests {
             "the user-chained blocker is not named: {}",
             dependency[0].1,
         );
+    }
+
+    /// A `WaitStall` crossing computed from an earlier board read is logged
+    /// and sent only while the wait it names still stands: a waiter that
+    /// moved on, a blocker that ended, and a wait of another kind all drop
+    /// the crossing with no log entry and no message.
+    #[test]
+    fn a_wait_stall_crossing_is_dropped_when_the_wait_moved_on() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let open_slot = SessionSlot::thread("TestOrg", PROJECT, "w-open");
+        let _open_rx = ws.install_testing_stub(&open_slot);
+        let mut open = task("b-open", TaskStatus::InProgress);
+        open.owner = Some(open_slot.clone());
+        ws.seed_test_task(open);
+        ws.seed_test_task(task("b-2", TaskStatus::InProgress));
+        ws.seed_test_task(task("b-done", TaskStatus::Completed));
+        let dependency = |on: &str| {
+            Some(Waiting {
+                kind: Some(WaitingKind::Dependency),
+                detail: None,
+                on: vec![TaskId::from(on)],
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: None,
+            })
+        };
+        let seed = |id: &str, status: TaskStatus, waiting_on: Option<Waiting>| {
+            let mut row = task(id, status);
+            row.waiting_on = waiting_on;
+            ws.seed_test_task(row);
+        };
+        seed("t-stale", TaskStatus::Waiting, dependency("b-2"));
+        seed("t-term", TaskStatus::Waiting, dependency("b-done"));
+        seed("t-pending", TaskStatus::Pending, None);
+        seed("t-dep-resource", TaskStatus::Waiting, dependency("b-open"));
+        seed(
+            "t-res",
+            TaskStatus::Waiting,
+            Some(Waiting {
+                kind: Some(WaitingKind::Resource),
+                detail: Some("the CI run".to_owned()),
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: None,
+            }),
+        );
+        seed("t-open", TaskStatus::Waiting, dependency("b-open"));
+        let deliver = Recording::default();
+        let crossing = |task_id: &str, subject: Option<&str>, seat: Option<SessionSlot>| Crossing {
+            rung: ChaseRung::WaitStall,
+            task_id: Some(TaskId::from(task_id)),
+            subject: subject.map(str::to_owned),
+            seat,
+            text: format!("wait-stall crossing for {task_id}"),
+        };
+        let at = epoch(1_000);
+
+        for (id, subject) in [
+            ("t-stale", Some("b-1")),
+            ("t-term", Some("b-done")),
+            ("t-pending", Some("b-open")),
+            ("t-dep-resource", None),
+        ] {
+            assert!(
+                !ws.deliver_crossing(
+                    &deliver,
+                    &orchestrator,
+                    PROJECT,
+                    &crossing(id, subject, Some(open_slot.clone())),
+                    at,
+                ),
+                "{id} crossing does not stand and is skipped",
+            );
+        }
+        assert!(
+            deliver.seen.lock().is_empty(),
+            "no stale crossing is sent: {:?}",
+            deliver.seen.lock(),
+        );
+        assert!(
+            ws.chases_for_project(PROJECT).is_empty(),
+            "and none is logged: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+
+        assert!(
+            ws.deliver_crossing(
+                &deliver,
+                &orchestrator,
+                PROJECT,
+                &crossing("t-open", Some("b-open"), Some(open_slot.clone())),
+                at,
+            ),
+            "a standing dependency crossing is delivered",
+        );
+        assert!(
+            ws.deliver_crossing(
+                &deliver,
+                &orchestrator,
+                PROJECT,
+                &crossing("t-res", None, None),
+                at,
+            ),
+            "a standing resource crossing is delivered",
+        );
+        let logged = ws.chases_for_project(PROJECT);
+        assert_eq!(logged.len(), 2, "the two standing crossings are logged: {logged:?}");
+        assert!(logged.iter().any(|chase| {
+            chase.task_id == Some(TaskId::from("t-open"))
+                && chase.subject.as_deref() == Some("b-open")
+        }));
+        assert!(logged.iter().any(|chase| {
+            chase.task_id == Some(TaskId::from("t-res")) && chase.subject.is_none()
+        }));
+        let seen = deliver.seen.lock().clone();
+        assert_eq!(seen.len(), 2, "both standing crossings are sent: {seen:?}");
     }
 }
