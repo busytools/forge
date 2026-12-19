@@ -373,10 +373,10 @@ valid write call parks a card;
 a vault lock, a `[vault]` reload that rebuilds the
 session and a process restart clear the whole cache; any session release (a
 despawn, a close, a cascade, a failed transition that releases the slot, or a
-spawn or heal attempt that fails with `ConnectionFailed` before the seat
-connects) clears that seat's entries. `/new` and `/resume` keep them, and a
-connected occupant's crash exit keeps them while it heals; a heal attempt that
-fails before connecting clears them. The shared
+spawn or heal attempt that fails before the seat connects) clears that seat's
+entries. `/new` and `/resume` keep them, and a connected occupant's crash exit
+keeps them while it heals; a heal attempt that fails before connecting clears
+them. The shared
 session asks for the master password in the dock's masked field on the
 first call after a start. A group's tools live with the crate that owns
 them: the vault, Slack and cron families and `settings` and `documents`
