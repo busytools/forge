@@ -562,14 +562,19 @@
     if (opened === null) return null;
     const whole = wholeRowOf(board, opened);
     if (whole === null) return null;
-    // **The lanes' copy is the fresh one for the wait and its reverse
-    // list**: a frame or a patch moves them there while the page's whole
-    // copy keeps the brief and history it read. One row for the drawer.
+    // **The lanes' copy is the fresh one for the task itself**: a frame or a
+    // patch moves its status, subject, owner, links, wait and reverse list
+    // there while the page's whole copy keeps the brief and history it read.
+    // The brief falls back to the whole copy when the lane row carries none.
     const fresh = laneRowsOf(board).find((entry) => entry.task.id === opened);
     if (fresh === undefined) return whole;
     return {
       ...whole,
-      task: { ...whole.task, waiting_on: fresh.task.waiting_on },
+      task: {
+        ...whole.task,
+        ...fresh.task,
+        detail: fresh.task.detail ?? whole.task.detail,
+      },
       blocks: fresh.blocks,
     };
   });

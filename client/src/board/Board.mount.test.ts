@@ -2140,6 +2140,95 @@ describe("the row's own page", () => {
   });
 
   /**
+   * **The drawer's task facts follow the lane row.** Once a whole read moves
+   * the page's whole copy into `detail`, a later `tasks_changed` frame moves
+   * the row's status, subject and owner in the lanes only: the header badge,
+   * the state and owner fields and the title must follow that fresh row,
+   * with the brief and history kept from the whole copy.
+   */
+  it('follows a frame that changes status, owner and subject after the whole copy moved into detail', () => {
+    const project = { org: 'TestOrg', name: 'proj' };
+    const dependency = () => ({
+      kind: 'dependency' as const,
+      detail: null,
+      on: ['b1'],
+      verification: false,
+    });
+    const fleet = { org: 'TestOrg', project: 'proj', label: 'fleet' };
+    const blocker = row(task('b1', 'the board read', 'in_progress'));
+    const seed = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', { waiting_on: dependency() }),
+    );
+    const initial = wireWith([blocker, seed]);
+    const frame = summonFrames(initial);
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no waiter card');
+    press(card);
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe('Waiting on b1.');
+
+    // The detail answer lands whole: its brief and move are the page's copy.
+    const whole = row(
+      task('w1', 'wire the multi-blocker wait', 'waiting', {
+        detail: 'the brief',
+        waiting_on: dependency(),
+      }),
+      {
+        history: [
+          {
+            from: 'pending',
+            to: 'waiting',
+            at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+            by: 'user',
+          },
+        ],
+        history_total: 1,
+      },
+    );
+    const asked = applyDetail(initial.board, project, whole);
+    if (asked === null) throw new Error('the detail answer did not apply');
+    frame.set({ home: initial.home, board: asked });
+    flushSync();
+    expect(document.querySelector('.dr .dr-ask .q')?.textContent?.trim()).toBe('the brief');
+    expect(document.querySelector('.dr-hist')?.textContent).toContain('moved to waiting by you');
+
+    // A whole read lands window rows; the drawer's whole copy survives in
+    // `detail`.
+    const reread = wireWith([blocker, seed]);
+    const carried = carryDetail(asked, reread.board);
+    frame.set({ home: initial.home, board: carried });
+    flushSync();
+
+    // The frame moves the row to in progress, renames and assigns it: the
+    // lanes and the open drawer must both read the fresh task.
+    const moved = applyTasks(
+      carried,
+      project,
+      [blocker.task, task('w1', 'wire the blocker set', 'in_progress', { owner: fleet })],
+      Date.now(),
+    );
+    if (moved === null) throw new Error('the task frame did not apply');
+    frame.set({ home: initial.home, board: moved });
+    flushSync();
+    expect(document.querySelector('.dr-state')?.textContent?.trim(), 'the header badge').toBe(
+      'in progress',
+    );
+    const field = (label: string): string | undefined =>
+      [...document.querySelectorAll('.dr-fields dt')]
+        .find((dt) => dt.textContent?.trim() === label)
+        ?.nextElementSibling?.textContent?.trim();
+    expect(field('state'), 'the state field').toBe('in progress');
+    expect(field('owner'), 'the owner field').toBe('fleet');
+    expect(document.querySelector('.dr-title .t')?.textContent).toBe('wire the blocker set');
+    expect(document.querySelector('.dr .dr-ask'), 'the wait section did not drop').toBeNull();
+    expect(document.querySelector('.dr-detail')?.textContent, 'the brief was lost').toBe(
+      'the brief',
+    );
+    expect(document.querySelector('.dr-hist')?.textContent, 'the history was lost').toContain(
+      'moved to waiting by you',
+    );
+  });
+
+  /**
    * **A row the capped read dropped from the lanes is still held in
    * `detail`**: its drawer draws the same sentence, doors, note and Blocks
    * list from that one copy.
