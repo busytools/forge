@@ -2243,6 +2243,7 @@ fn add_slide_parses_presentation_by_namespace() {
         "def _closing_tag(xml: str, tag: str) -> re.Match | None:",
         "def _self_closing_tag(xml: str, tag: str) -> re.Match | None:",
         "</{re.escape(tag)}\\s*>",
+        "</{re.escape(sld_id_tag)}\\s*>",
         "<{re.escape(tag)}\\b[^>]*/>",
         "def _mask_xml_comments(xml: str) -> str:",
         "re.sub(r\"<!--.*?-->\", lambda match: \" \" * len(match.group(0)), xml, flags=re.DOTALL)",
