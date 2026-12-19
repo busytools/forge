@@ -283,8 +283,9 @@ while the shared session stays unlocked, which reuses its cached approval
 with no card, no `vault_ask_pending` frame and no pending-request bump (the
 seat's `pending_request_seq` counter rises for every parked ask; a cached read
 adds no pending entry and does not move it), runs live against Vaultwarden,
-and audits `cached`. Identity is per key: search by normalized query,
-effective limit and `detail`; folder list one per seat; get metadata and each
+and audits `cached`. Identity is per key: search by normalized query
+(trimmed and lowercased), effective limit (default 20, clamped 1 to 100) and
+`detail`; folder list one per seat; get metadata and each
 field separately; fill by item, field and matched tab origin;
 attachment_get by item, attachment and destination (the caller's spelling
 together with the resolved destination path the card draws, which shows the

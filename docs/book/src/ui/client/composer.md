@@ -196,7 +196,8 @@ A cached repeat read draws no card: the same seat repeating an identical read wh
 session stays unlocked reuses its approval, runs live, and the conversation's tool row carries
 the result with no dock card, ask frame or pending bump (the seat's `pending_seq` /
 `pending_request_seq` counter rises for every parked ask; a cached read adds no pending entry
-and does not move it). Identity is per key: search by normalized query, effective limit and
+and does not move it). Identity is per key: search by normalized query (trimmed and
+lowercased), effective limit (default 20, clamped 1 to 100) and
 `detail`; folder list one per seat; get metadata and each field separately; fill by item,
 field and matched tab origin; attachment_get by item, attachment and destination (the
 caller's spelling together with the resolved destination path the card draws, which shows
