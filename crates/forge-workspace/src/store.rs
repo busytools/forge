@@ -16,7 +16,7 @@
 //! identities ([`sessions`]), review threads ([`review`]), forge state
 //! ([`state`], the account-usage cache), the
 //! usage scan's per-file token summaries ([`token_usage`]), cached
-//! model pricing ([`pricing`]), plugin update history ([`plugins`]),
+//! model pricing ([`pricing`]),
 //! and the catalog's per-file thread-tag scans ([`session_tags`]).
 //!
 //! The tables this build retired - the thread table from before threads
@@ -41,7 +41,6 @@ pub mod cron_names;
 pub mod dictate_models;
 pub mod gotify;
 pub mod handoffs;
-pub mod plugins;
 pub mod policy;
 pub mod pricing;
 pub mod reserved_label;

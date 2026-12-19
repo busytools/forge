@@ -4471,12 +4471,6 @@ pub(crate) fn execute_command_via_handle(
         | Command::TaskReserve { .. }
         | Command::TaskRestore { .. }
         | Command::TaskDetail { .. }
-        | Command::PluginInstall { .. }
-        | Command::PluginUpdate { .. }
-        | Command::PluginUpdateAll
-        | Command::PluginCheckUpdates
-        | Command::MarketplaceAdd { .. }
-        | Command::MarketplaceRepair { .. }
         | Command::RespondSettingsWrite { .. }
         | Command::VoiceMode { .. }
         | Command::BiometricRewrite { .. }

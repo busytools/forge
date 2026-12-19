@@ -67,14 +67,6 @@ pub enum Subject {
     /// them. Unlike `Usage` it does hear updates: a check landing, boot's
     /// or a page's own, arrives as `SessionUpdate::DictateModelsChanged`.
     DictateModels,
-    /// The Extensions page's read: the plugin inventory, the marketplace
-    /// health and the last update run.
-    ///
-    /// A subject of its own for `DictateModels`' reason - only the
-    /// Extensions page draws any of it - and it hears the whole `Plugins*`
-    /// family: an action's outcome, a failed refresh, and a run's progress
-    /// and finish are all news about what this subscription is showing.
-    Extensions,
     /// One client's dictation: the take frames of the connection that
     /// subscribed, and nothing else.
     ///
@@ -116,13 +108,6 @@ impl Subject {
     /// subscribe for the life of the connection. The account pool is a home
     /// field too, but its announcement is also a fleet redraw, so it
     /// arrives through the first arm.
-    ///
-    /// **That arm is wider than the client's read rule, by the plugin
-    /// family.** The plugin records cross to a home subscriber only because
-    /// they name no seat; no field of the home snapshot carries them, their
-    /// reader is the `extensions` subject, and `coversHome`
-    /// (`client/src/wire/fleet.ts`) declines the home read for them on
-    /// purpose. Delivery here is the superset.
     pub fn covers(&self, update: &SessionUpdate) -> bool {
         match self {
             // **The board's own variants are not the home's.** A cron or a
@@ -199,18 +184,6 @@ impl Subject {
             Self::DictateModels => matches!(
                 update,
                 SessionUpdate::DictateModelsChanged { .. } | SessionUpdate::DictateAvailability
-            ),
-            // The whole `Plugins*` family: every one is news about what
-            // this subscription draws - an action's outcome, a run's rows
-            // moving, a failed refresh. The family belongs to no seat, so
-            // nothing else routes here.
-            Self::Extensions => matches!(
-                update,
-                SessionUpdate::PluginsInventoryRefreshFailed { .. }
-                    | SessionUpdate::PluginsCliActionSucceeded { .. }
-                    | SessionUpdate::PluginsCliActionFailed { .. }
-                    | SessionUpdate::PluginsUpdateRunProgress { .. }
-                    | SessionUpdate::PluginsUpdateRunFinished { .. }
             ),
         }
     }
@@ -1745,70 +1718,6 @@ mod tests {
             !Subject::Home.covers(&update),
             "and the home is not: no row draws a conversation's words, and the slot-less arm \
              would take it if the key went",
-        );
-    }
-
-    /// **The Extensions page hears the whole `Plugins` family and nothing
-    /// else.** A variant dropped from the arm leaves the page drawing a run
-    /// that ended, or an inventory an action already moved, with no way to
-    /// tell it has fallen behind; a variant added to the arm would hand the
-    /// page a seat's own news.
-    #[test]
-    fn extensions_covers_the_plugins_family_and_no_seat_news() {
-        for update in [
-            SessionUpdate::PluginsInventoryRefreshFailed {
-                cwd_raw: "/tmp/proj".to_owned(),
-                message: "no".to_owned(),
-                trigger: forge_primitives::plugins::PluginUpdateTrigger::Manual,
-            },
-            SessionUpdate::PluginsCliActionSucceeded {
-                cwd_raw: "/tmp/proj".to_owned(),
-                result: forge_primitives::plugins::PluginsCliActionSuccess {
-                    snapshot: forge_primitives::plugins::PluginsInventorySnapshot::default(),
-                    message: "done".to_owned(),
-                    claude_path: std::path::PathBuf::from("claude"),
-                },
-                dispatch_id: Some(1),
-            },
-            SessionUpdate::PluginsCliActionFailed {
-                cwd_raw: "/tmp/proj".to_owned(),
-                message: "no".to_owned(),
-                dispatch_id: None,
-            },
-            SessionUpdate::PluginsUpdateRunProgress {
-                cwd_raw: "/tmp/proj".to_owned(),
-                run: forge_primitives::plugins::PluginUpdateRun {
-                    trigger: forge_primitives::plugins::PluginUpdateTrigger::Manual,
-                    finished: false,
-                    rows: Vec::new(),
-                },
-            },
-            SessionUpdate::PluginsUpdateRunFinished {
-                cwd_raw: "/tmp/proj".to_owned(),
-                run: forge_primitives::plugins::PluginUpdateRun {
-                    trigger: forge_primitives::plugins::PluginUpdateTrigger::Manual,
-                    finished: true,
-                    rows: Vec::new(),
-                },
-                snapshot: None,
-                claude_path: None,
-            },
-        ] {
-            assert!(
-                Subject::Extensions.covers(&update),
-                "the Extensions page must hear {update:?}; a dropped arm leaves it stale",
-            );
-        }
-
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        let session_news = SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None };
-        assert!(
-            !Subject::Extensions.covers(&session_news),
-            "a seat's own news is not the Extensions page's",
-        );
-        assert!(
-            !Subject::Extensions.covers(&SessionUpdate::CatalogLoaded),
-            "and neither is the catalog's",
         );
     }
 

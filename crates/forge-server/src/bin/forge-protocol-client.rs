@@ -209,7 +209,7 @@ fn parse_line(line: &str, reply_to: &mut u64, ask: &mut u64) -> anyhow::Result<C
 }
 
 /// `home`, `board <org>/<project>`, `usage`, `dictate_models`,
-/// `extensions`, `dictate`, or `session <org>/<project>/<label>`.
+/// `dictate`, or `session <org>/<project>/<label>`.
 fn subject(rest: &str) -> anyhow::Result<Subject> {
     if rest == "home" {
         return Ok(Subject::Home);
@@ -230,16 +230,13 @@ fn subject(rest: &str) -> anyhow::Result<Subject> {
     if rest == "dictate_models" {
         return Ok(Subject::DictateModels);
     }
-    if rest == "extensions" {
-        return Ok(Subject::Extensions);
-    }
     if rest == "dictate" {
         return Ok(Subject::Dictate);
     }
     let Some(seat) = rest.strip_prefix("session ") else {
         anyhow::bail!(
             "a subject is `home`, `board <org>/<project>`, `usage`, `dictate_models`, \
-             `extensions`, `dictate` or `session <org>/<project>/<label>`, not `{rest}`"
+             `dictate` or `session <org>/<project>/<label>`, not `{rest}`"
         );
     };
     let mut parts = seat.split('/');
@@ -293,5 +290,12 @@ mod tests {
             parse_line("subscribe board", &mut reply_to, &mut ask).is_err(),
             "a board subject with no project is refused",
         );
+    }
+
+    #[test]
+    fn an_extensions_subject_is_refused() {
+        let error = super::subject("extensions").expect_err("the subject is gone");
+        assert!(error.to_string().contains("not `extensions`"), "{error}");
+        assert!(error.to_string().contains("dictate_models"), "names the valid subjects: {error}");
     }
 }

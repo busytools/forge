@@ -829,17 +829,6 @@ pub struct Workspace {
     /// `Command::DictateInstall`, read by the models page through
     /// `dictate_install`.
     pub(crate) dictate_install: Mutex<crate::install::InstallState>,
-    /// How a plugin action reaches `claude` plus the disk scan the actions
-    /// and the Extensions read share. Real in production; a test swaps it
-    /// so a whole action runs without shelling out or touching `~/.claude`.
-    pub(crate) plugin_cli: Mutex<crate::plugins::PluginCli>,
-    /// The last plugin update run or check, in flight or finished: what a
-    /// view attaching mid-run reads, and the guard that keeps one run at a
-    /// time (a second press is refused while this is unfinished).
-    pub(crate) plugin_run: Mutex<Option<forge_primitives::plugins::PluginUpdateRun>>,
-    /// One plugin CLI action at a time; cleared when its task ends, panic
-    /// included, so a crashed task never wedges the surface.
-    pub(crate) plugin_action_running: std::sync::atomic::AtomicBool,
     /// Where the last model activation got to. Set by
     /// `Command::DictateActivate`, read by the models page through
     /// `dictate_activate`.
@@ -2153,8 +2142,8 @@ impl crate::ConversationEvictor for WorkspaceRingEvictor {
 /// `forge` for a project the config still declares resolves it too; a row
 /// for a project no longer in the config cannot launch and is not counted.
 /// Those seats' spawns all fail on such a machine, and the first spawn's
-/// error is a poor place to learn it. The check reuses the extensions
-/// page's PATH scan, so a non-executable file does not suppress the
+/// error is a poor place to learn it. The check reuses the PATH scan helper
+/// in `forge_env::lsp_path`, so a non-executable file does not suppress the
 /// warning; the spawn's own error stays the authority on whether the
 /// binary runs.
 fn warn_if_built_in_engine_binary_is_absent(workspace: &Workspace) {
@@ -2954,9 +2943,6 @@ impl Workspace {
             document_handoffs,
             dictate_catalogue: Mutex::new(crate::catalogue::CatalogueState::default()),
             dictate_install: Mutex::new(crate::install::InstallState::default()),
-            plugin_cli: Mutex::new(crate::plugins::PluginCli::real()),
-            plugin_run: Mutex::new(None),
-            plugin_action_running: std::sync::atomic::AtomicBool::new(false),
             dictate_activate: Mutex::new(crate::install::ActivateState::default()),
             dictate_bench: Mutex::new(crate::bench::BenchState::default()),
             dictate_bench_cancel: std::sync::atomic::AtomicBool::new(false),
@@ -3646,33 +3632,6 @@ impl Workspace {
     /// absent every Cmd chord would otherwise pop an error.
     pub fn dictate_enabled(&self) -> bool {
         self.config_arc().dictate.enabled
-    }
-
-    /// Remember plugin updates applied by a pane run: the visible record
-    /// of what moved, from where. One transaction for the whole batch. A
-    /// no-op with a warn when the store is closed.
-    pub fn record_plugin_updates(&self, records: &[forge_primitives::plugins::PluginUpdateRecord]) {
-        if let Some(db) = self.db.lock().as_ref()
-            && let Err(error) = crate::store::plugins::record_updates(db, records)
-        {
-            tracing::warn!(
-                target: "forge_workspace::workspace",
-                count = records.len(),
-                error = %error,
-                "failed to persist the plugin update records",
-            );
-        }
-    }
-
-    /// Every remembered plugin update, latest write per installed
-    /// entry. Empty when the store is closed or unreadable.
-    pub fn plugin_update_records(&self) -> Vec<forge_primitives::plugins::PluginUpdateRecord> {
-        self.db
-            .lock()
-            .as_ref()
-            .and_then(|db| crate::store::plugins::update_records(db).ok())
-            .map(|records| records.into_values().collect())
-            .unwrap_or_default()
     }
 
     /// The projects a boot opens, in forge.toml order.
@@ -8309,24 +8268,6 @@ impl Workspace {
                 }
                 Command::DictateCatalogueCheck => {
                     return self.check_dictate_catalogue();
-                }
-                Command::PluginInstall { plugin_id, scope, project } => {
-                    return self.start_plugin_install(plugin_id, scope, project.as_deref());
-                }
-                Command::PluginUpdate { plugin_id, scope } => {
-                    return self.start_plugin_update(plugin_id, scope);
-                }
-                Command::PluginUpdateAll => {
-                    return self.start_plugin_update_all();
-                }
-                Command::PluginCheckUpdates => {
-                    return self.start_plugin_check();
-                }
-                Command::MarketplaceAdd { source, dispatch_id } => {
-                    return self.start_marketplace_add(source, dispatch_id);
-                }
-                Command::MarketplaceRepair { name } => {
-                    return self.start_marketplace_repair(name);
                 }
                 Command::DictateInstall { variant } => {
                     return self.start_install(variant);

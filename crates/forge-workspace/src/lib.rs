@@ -90,7 +90,6 @@ mod mcp_host;
 pub mod output_tail;
 mod parked;
 mod peers;
-mod plugins;
 pub mod progress;
 pub mod prompt;
 pub mod protocol;
