@@ -203,8 +203,9 @@ pub struct AttentionItem {
     /// When the wait began, stamped as it is raised; a stored row without
     /// one falls back to its creation.
     pub at: SystemTime,
-    /// When the orchestrator last re-raised the wait to the person; absent
-    /// until re-raised. The wait's own age still runs from `at`.
+    /// When the orchestrator last re-raised the wait to the person: `None`
+    /// (null on the wire) until re-raised. The wait's own age still runs
+    /// from `at`.
     #[serde(default)]
     pub raised_at: Option<SystemTime>,
 }
