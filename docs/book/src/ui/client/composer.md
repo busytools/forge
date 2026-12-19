@@ -246,8 +246,10 @@ unlock before typing: a mismatch refuses with `the tab is on X but the item's UR
 Y; nothing was typed` when the item has one distinct origin, or `the tab is on X but the
 item's URIs are Y, Z; nothing was typed` when it has several (origins are deduplicated, so
 URIs naming the same origin count once); an item with no URI refuses with `the item has no
-URI, so there is nothing to check the tab against`; it types nothing, leaves the session
-unlocked and draws no card. Where the
+URI, so there is nothing to check the tab against`; a carded fill whose tab moved away from
+the origin the card named (even to another of the item's origins) refuses with `the tab's
+origin changed; nothing was typed`; it types nothing, leaves the session unlocked and draws
+no card. Where the
 device holds a biometric enrolment the locked card leads with the gesture - `Unlock and
 approve with this device`, or `Unlock and approve with the device password` where the gate's
 fallback is the password - with `use the Vaultwarden password` one link beneath it; the
@@ -391,9 +393,11 @@ the audit JSONL lines' `item_name` fields (a fill row's summary also carries the
 origins as `(the item's URI is X)` for one distinct origin or `(the item's URIs are X, Y)` for
 several; an item with no URI fails with `the item has no URI, so there is nothing to check
 the tab against`; actions with no decryptable item stay as they were), while the headline
-stays the count line; a fill whose
-tab origin does not match the item's distinct URI origins after unlock, or whose item has no
-URI, fails only that item while the rest still run. A locally refused platform gesture
+stays the count line; a fill that fails at run - a
+tab origin that does not match the item's distinct URI origins after unlock, a tab that
+moved away from the origin the card named (even to another of the item's origins; `the
+tab's origin changed; nothing was typed`), or an item with no URI - fails only that item
+while the rest still run. A locally refused platform gesture
 (cancelled or unavailable) sends nothing and leaves the batch card standing with the reason
 inside the unlock block, under the control and its link and before the helper line, and the
 password one link away; on a card that draws no unlock block a refusal or failed send
