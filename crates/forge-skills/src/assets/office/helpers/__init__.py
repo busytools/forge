@@ -31,14 +31,20 @@ def refuse_package_symlinks(root: Path) -> None:
     pending = [root]
     while pending:
         directory = pending.pop()
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                path = Path(entry.path)
-                if entry.is_symlink():
-                    relative = path.relative_to(root).as_posix()
-                    raise ValueError(f"package contains a symlink: {one_line(relative, 200)}")
-                if entry.is_dir(follow_symlinks=False):
-                    pending.append(path)
+        relative = directory.relative_to(root).as_posix() or "."
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    if entry.is_symlink():
+                        rel = path.relative_to(root).as_posix()
+                        raise ValueError(f"package contains a symlink: {one_line(rel, 200)}")
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(path)
+        except OSError as e:
+            raise ValueError(
+                f"cannot read package directory: {one_line(relative, 200)} ({e.strerror or e})"
+            ) from e
 
 
 def slide_list_rids(
@@ -48,10 +54,11 @@ def slide_list_rids(
 ) -> list[str] | None:
     """rIds in presentation.xml's sldIdLst.
 
-    None when sldIdLst is missing or duplicated, or any sldId entry lacks a
-    non-empty r:id; [] for a present, empty sldIdLst.
+    None when sldIdLst is missing or appears more than once anywhere in the
+    tree, or any sldId entry lacks a non-empty r:id; [] for a present, empty
+    sldIdLst.
     """
-    lists = root.findall(f"{{{ns}}}sldIdLst")
+    lists = list(root.iter(f"{{{ns}}}sldIdLst"))
     if len(lists) != 1:
         return None
     rids: list[str] = []

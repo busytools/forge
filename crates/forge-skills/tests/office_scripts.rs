@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -222,6 +222,25 @@ fn assert_refused(output: &Output, label: &str, code: i32, needles: &[&str]) -> 
         }
     }
     assert_stderr_clean_error(output, label)?;
+    Ok(())
+}
+
+fn assert_stderr_line(stderr: &str, line: &str) -> TestResult<()> {
+    if stderr.lines().any(|candidate| candidate == line) {
+        return Ok(());
+    }
+    Err(format!("stderr lacks exact line {line:?}: {stderr:?}").into())
+}
+
+fn assert_stderr_line_starting_with(stderr: &str, prefix: &str) -> TestResult<()> {
+    if stderr.lines().any(|candidate| candidate.starts_with(prefix)) {
+        return Ok(());
+    }
+    Err(format!("stderr lacks a line starting with {prefix:?}: {stderr:?}").into())
+}
+
+fn set_mode(path: &Path, mode: u32) -> TestResult<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     Ok(())
 }
 
@@ -490,6 +509,22 @@ import add_slide
 print(add_slide.create_slide_from_layout(Path(sys.argv[2]), 'evil"name.xml'))
 "#;
 
+const ADD_SLIDE_ESCAPE_PART_PATH: &str = r#"
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import add_slide
+
+deck = Path(sys.argv[2])
+codes = []
+for call in (add_slide.create_slide_from_layout, add_slide.duplicate_slide):
+    try:
+        call(deck, "../../../outside.xml")
+    except SystemExit as e:
+        codes.append(e.code)
+print(codes)
+"#;
+
 const PARSE_RELS_TARGETS: &str = r#"
 import sys
 import xml.etree.ElementTree as ET
@@ -535,6 +570,8 @@ fn add_slide_refuses_traversal_and_nonconforming_sources() -> TestResult<()> {
         ("empty", String::new()),
         ("txt", "slide1.txt".to_owned()),
         ("bak", "slideLayout1.xml.bak".to_owned()),
+        ("digitless_slide", "slide.xml".to_owned()),
+        ("digitless_layout", "slideLayout.xml".to_owned()),
         ("quote", evil_name().to_owned()),
     ];
     let presentation =
@@ -546,6 +583,8 @@ fn add_slide_refuses_traversal_and_nonconforming_sources() -> TestResult<()> {
         write_file(&deck, &format!("ppt/slideLayouts/{}", evil_name()), LAYOUT)?;
         write_file(&deck, "ppt/slides/slide1.txt", "DECOY")?;
         write_file(&deck, "ppt/slideLayouts/slideLayout1.xml.bak", "DECOY")?;
+        write_file(&deck, "ppt/slides/slide.xml", "DECOY")?;
+        write_file(&deck, "ppt/slideLayouts/slideLayout.xml", "DECOY")?;
         let before_deck = snapshot(&deck)?;
         let before_outside = snapshot(&outside)?;
         let deck_s = path_str(&deck)?;
@@ -560,7 +599,12 @@ fn add_slide_refuses_traversal_and_nonconforming_sources() -> TestResult<()> {
         if snapshot(&outside)? != before_outside {
             return Err(format!("case {case} mutated outside files").into());
         }
-        for decoy in ["ppt/slides/slide1.txt", "ppt/slideLayouts/slideLayout1.xml.bak"] {
+        for decoy in [
+            "ppt/slides/slide1.txt",
+            "ppt/slideLayouts/slideLayout1.xml.bak",
+            "ppt/slides/slide.xml",
+            "ppt/slideLayouts/slideLayout.xml",
+        ] {
             if fs::read_to_string(deck.join(decoy))? != "DECOY" {
                 return Err(format!("case {case} touched decoy {decoy}").into());
             }
@@ -631,6 +675,29 @@ fn add_slide_refuses_traversal_and_nonconforming_sources() -> TestResult<()> {
     if !targets.lines().any(|line| line == "../slideLayouts/evil\"name.xml") {
         return Err(format!("parsed rels target wrong: {targets}").into());
     }
+    let part_deck = base.join("part-escape-deck");
+    write_deck(&part_deck, &presentation, true)?;
+    write_file(&base, "outside.xml", "<x/>")?;
+    let before_part_deck = snapshot(&part_deck)?;
+    let part_deck_s = path_str(&part_deck)?;
+    let output = o.code(ADD_SLIDE_ESCAPE_PART_PATH, &[&scripts_s, &part_deck_s], &base)?;
+    assert_ok(&output, "add_slide part path escape")?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.contains("resolves outside the package") {
+        return Err(format!("add_slide part escape stderr: {}", combined(&output)).into());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.contains("[1, 1]") {
+        return Err(format!("add_slide part escape codes: {}", combined(&output)).into());
+    }
+    if snapshot(&part_deck)? != before_part_deck {
+        return Err("add_slide part escape mutated the package".into());
+    }
+    if part_deck.join("ppt/slides/slide2.xml").exists()
+        || part_deck.join("ppt/slides/_rels/slide2.xml.rels").exists()
+    {
+        return Err("add_slide part escape wrote slide2 or its rels".into());
+    }
     Ok(())
 }
 
@@ -639,12 +706,12 @@ fn add_slide_refuses_unreadable_slide_lists_for_slides_on_disk() -> TestResult<(
     let o = Office::new()?;
     let base = o.work("m20_add_slide")?;
     let ambiguous = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<q:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:q="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <q:sldMasterIdLst><q:sldMasterId id="2147483648" r:id="rId1"/></q:sldMasterIdLst>
-  <q:sldIdLst><q:sldId id="256" r:id="rId2"/><p:sldIdLst/></q:sldIdLst>
-  <q:sldSz cx="9144000" cy="6858000"/>
-  <q:notesSz cx="6858000" cy="9144000"/>
-</q:presentation>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:r2="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
+  <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+  <p:sldSz r2:id="probe" cx="9144000" cy="6858000"/>
+  <p:notesSz cx="6858000" cy="9144000"/>
+</p:presentation>
 "#;
     let cases = [
         ("empty", presentation_default("<sldIdLst/>"), "presentation.xml has no readable sldIdLst"),
@@ -672,10 +739,17 @@ fn add_slide_refuses_unreadable_slide_lists_for_slides_on_disk() -> TestResult<(
             ),
             "presentation.xml has no readable sldIdLst",
         ),
+        (
+            "nested_duplicate",
+            presentation_default(
+                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldIdLst><sldId id=\"257\" r:id=\"rId9\"/></sldIdLst></sldIdLst>",
+            ),
+            "presentation.xml has no readable sldIdLst",
+        ),
         ("missing_list", presentation_default(""), "presentation.xml has no readable sldIdLst"),
         ("malformed", "<p:presentation".to_owned(), "presentation.xml is unreadable"),
         ("dtd_entity", presentation_dtd(), "presentation.xml is unreadable"),
-        ("ambiguous", ambiguous.to_owned(), "ambiguous presentationml namespace prefixes"),
+        ("ambiguous", ambiguous.to_owned(), "ambiguous relationship namespace prefixes"),
         ("missing_presentation", String::new(), "is this an unpacked PPTX?"),
     ];
     for (index, (name, presentation, needle)) in cases.iter().enumerate() {
@@ -716,6 +790,12 @@ fn clean_refuses_unreadable_slide_lists_and_deletes_nothing() -> TestResult<()> 
                 "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst><sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>",
             ),
         ),
+        (
+            "nested_duplicate",
+            presentation_default(
+                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldIdLst><sldId id=\"257\" r:id=\"rId9\"/></sldIdLst></sldIdLst>",
+            ),
+        ),
         ("missing_list", presentation_default("")),
         ("malformed", "<p:presentation".to_owned()),
         ("dtd_entity", presentation_dtd()),
@@ -742,6 +822,7 @@ fn clean_refuses_unreadable_slide_lists_and_deletes_nothing() -> TestResult<()> 
         let output = o.script(&o.pptx_script("clean.py"), &[&deck_s], &deck)?;
         let needles: &[&str] = if *name == "zero_match" {
             &[
+                "sldIdLst lists 1 slide(s)",
                 "Refusing to delete them all - this is a parse failure, not an empty deck.",
                 "Nothing was deleted.",
             ]
@@ -799,6 +880,8 @@ fn add_slide_refuses_symlinked_package() -> TestResult<()> {
             _ => return Err("unknown case".into()),
         };
         assert_refused(&output, case, 1, &["Error: package contains a symlink:", symlink_path])?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_stderr_line(&stderr, &format!("Error: package contains a symlink: {symlink_path}"))?;
         if snapshot(&deck)? != before_deck || snapshot(&outside)? != before_outside {
             return Err(format!("case {case} mutated files").into());
         }
@@ -883,6 +966,9 @@ fn clean_refuses_symlinked_package() -> TestResult<()> {
             1,
             &["Error: package contains a symlink:", symlink_path, "Nothing was deleted."],
         )?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_stderr_line(&stderr, &format!("Error: package contains a symlink: {symlink_path}"))?;
+        assert_stderr_line(&stderr, "Nothing was deleted.")?;
         if snapshot(&deck)? != before_deck || snapshot(&outside)? != before_outside {
             return Err(format!("case {case} mutated files").into());
         }
@@ -927,6 +1013,8 @@ fn comment_refuses_symlinked_package() -> TestResult<()> {
             _ => return Err("unknown case".into()),
         };
         assert_refused(&output, case, 1, &["Error: package contains a symlink:", symlink_path])?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_stderr_line(&stderr, &format!("Error: package contains a symlink: {symlink_path}"))?;
         if snapshot(&doc)? != before_doc || snapshot(&outside)? != before_outside {
             return Err(format!("case {case} mutated files").into());
         }
@@ -956,6 +1044,8 @@ fn merge_runs_refuses_symlinked_package() -> TestResult<()> {
         1,
         &["Error: package contains a symlink: word/document.xml"],
     )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_stderr_line(&stderr, "Error: package contains a symlink: word/document.xml")?;
     if snapshot(&doc)? != before_doc || snapshot(&outside)? != before_outside {
         return Err("merge_runs mutated files".into());
     }
@@ -982,9 +1072,7 @@ fn validate_refuses_symlinked_package_without_lxml() -> TestResult<()> {
         return Err(format!("validate must exit 2 on refusal: {}", combined(&output)).into());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.contains("Error: package contains a symlink: word/document.xml") {
-        return Err(format!("validate refusal lacks path: {}", combined(&output)).into());
-    }
+    assert_stderr_line(&stderr, "Error: package contains a symlink: word/document.xml")?;
     assert_stderr_clean_error(&output, "validate docx symlink")?;
     if snapshot(&doc)? != before_doc || snapshot(&outside)? != before_outside {
         return Err("validate mutated files".into());
@@ -1020,9 +1108,7 @@ fn validate_refuses_symlinked_package_without_lxml() -> TestResult<()> {
         return Err(format!("validate xlsx symlink must exit 2: {}", combined(&output)).into());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.contains("Error: package contains a symlink: xl/link.xml") {
-        return Err(format!("validate xlsx refusal lacks path: {}", combined(&output)).into());
-    }
+    assert_stderr_line(&stderr, "Error: package contains a symlink: xl/link.xml")?;
     assert_stderr_clean_error(&output, "validate xlsx symlink")?;
     if snapshot(&xlsx)? != before_xlsx || snapshot(&xlsx_outside)? != before_xlsx_outside {
         return Err("validate xlsx mutated files".into());
@@ -1043,9 +1129,7 @@ fn validate_refuses_symlinked_package_without_lxml() -> TestResult<()> {
         return Err(format!("validate pptx symlink must exit 2: {}", combined(&output)).into());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.contains("Error: package contains a symlink: ppt/presentation.xml") {
-        return Err(format!("validate pptx refusal lacks path: {}", combined(&output)).into());
-    }
+    assert_stderr_line(&stderr, "Error: package contains a symlink: ppt/presentation.xml")?;
     assert_stderr_clean_error(&output, "validate pptx symlink")?;
     if snapshot(&pptx_dir)? != before_pptx || snapshot(&outside)? != before_outside_pptx {
         return Err("validate pptx mutated files".into());
@@ -1123,6 +1207,12 @@ fn thumbnail_slide_info_reads_and_refuses_unreadable_lists_without_pillow() -> T
             ),
         ),
         (
+            "nested_duplicate",
+            presentation_default(
+                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldIdLst><sldId id=\"257\" r:id=\"rId9\"/></sldIdLst></sldIdLst>",
+            ),
+        ),
+        (
             "zero_match",
             presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId99\"/></sldIdLst>"),
         ),
@@ -1142,6 +1232,9 @@ fn thumbnail_slide_info_reads_and_refuses_unreadable_lists_without_pillow() -> T
             return Err(format!("thumbnail {name} refusal text: {stdout}").into());
         }
         if *name == "dtd_entity" && !stdout.contains("presentation.xml is unreadable") {
+            return Err(format!("thumbnail {name} refusal text: {stdout}").into());
+        }
+        if *name == "zero_match" && !stdout.contains("sldIdLst lists 1 slide(s)") {
             return Err(format!("thumbnail {name} refusal text: {stdout}").into());
         }
     }
@@ -1255,6 +1348,34 @@ fn add_slide_creates_first_slide_on_a_genuine_empty_deck() -> TestResult<()> {
         assert_ok(&output, name)?;
         if !deck.join("ppt/slides/slide1.xml").exists() {
             return Err(format!("{name} did not create slide1.xml").into());
+        }
+        let pres = fs::read_to_string(deck.join("ppt/presentation.xml"))?;
+        if !pres.contains("<sldId id=\"256\" r:id=\"rId4\"/>") {
+            return Err(format!("{name} presentation missing new sldId: {pres}").into());
+        }
+        let master_end = pres.find("</sldMasterIdLst>").ok_or("master list end")?;
+        let list_start = pres.find("<sldIdLst").ok_or("sldIdLst start")?;
+        if list_start <= master_end {
+            return Err(
+                format!("{name} sldIdLst does not begin after sldMasterIdLst: {pres}").into()
+            );
+        }
+        let ct = fs::read_to_string(deck.join("[Content_Types].xml"))?;
+        if !ct.contains("PartName=\"/ppt/slides/slide1.xml\"") {
+            return Err(format!("{name} content types missing slide1: {ct}").into());
+        }
+        let pres_rels = fs::read_to_string(deck.join("ppt/_rels/presentation.xml.rels"))?;
+        if !pres_rels.contains("Id=\"rId4\"") || !pres_rels.contains("Target=\"slides/slide1.xml\"")
+        {
+            return Err(format!("{name} presentation rels missing slide1: {pres_rels}").into());
+        }
+        let slide_rels_path = deck.join("ppt/slides/_rels/slide1.xml.rels");
+        if !slide_rels_path.exists() {
+            return Err(format!("{name} did not create slide1.xml.rels").into());
+        }
+        let slide_rels = fs::read_to_string(&slide_rels_path)?;
+        if !slide_rels.contains("Target=\"../slideLayouts/slideLayout1.xml\"") {
+            return Err(format!("{name} slide1 rels target wrong: {slide_rels}").into());
         }
     }
     Ok(())
@@ -1439,9 +1560,80 @@ fn office_scripts_run_without_lxml() -> TestResult<()> {
         return Err(format!("validate without lxml: {}", combined(&output)).into());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.contains("Error: package contains a symlink: word/document.xml") {
-        return Err(format!("validate without lxml refusal: {}", combined(&output)).into());
-    }
+    assert_stderr_line(&stderr, "Error: package contains a symlink: word/document.xml")?;
     assert_stderr_clean_error(&output, "validate without lxml")?;
+    Ok(())
+}
+
+#[test]
+fn package_unreadable_directory_is_refused() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("unreadable_directory")?;
+    let presentation =
+        presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
+
+    let deck = base.join("clean-deck");
+    write_deck(&deck, &presentation, true)?;
+    fs::create_dir_all(deck.join("ppt/theme"))?;
+    let before_deck = snapshot(&deck)?;
+    set_mode(&deck.join("ppt/theme"), 0o000)?;
+    let deck_s = path_str(&deck)?;
+    let output = o.script(&o.pptx_script("clean.py"), &[&deck_s], &base)?;
+    set_mode(&deck.join("ppt/theme"), 0o755)?;
+    assert_refused(
+        &output,
+        "clean unreadable directory",
+        1,
+        &["cannot read package directory: ppt/theme", "Nothing was deleted."],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_stderr_line_starting_with(&stderr, "Error: cannot read package directory: ppt/theme (")?;
+    assert_stderr_line(&stderr, "Nothing was deleted.")?;
+    if snapshot(&deck)? != before_deck {
+        return Err("clean unreadable directory mutated the package".into());
+    }
+
+    let doc = base.join("comment-doc");
+    write_docx(&doc)?;
+    fs::create_dir_all(doc.join("word/locked"))?;
+    let before_doc = snapshot(&doc)?;
+    set_mode(&doc.join("word/locked"), 0o000)?;
+    let doc_s = path_str(&doc)?;
+    let output = o.script(&o.docx_script("comment.py"), &[&doc_s, "injected"], &base)?;
+    set_mode(&doc.join("word/locked"), 0o755)?;
+    assert_refused(
+        &output,
+        "comment unreadable directory",
+        1,
+        &["cannot read package directory: word/locked"],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_stderr_line_starting_with(
+        &stderr,
+        "Error: cannot read package directory: word/locked (",
+    )?;
+    if snapshot(&doc)? != before_doc {
+        return Err("comment unreadable directory mutated the document".into());
+    }
+
+    let unpacked = base.join("deck.pptx");
+    write_deck(&unpacked, &presentation, true)?;
+    fs::create_dir_all(unpacked.join("ppt/theme"))?;
+    let before_unpacked = snapshot(&unpacked)?;
+    set_mode(&unpacked.join("ppt/theme"), 0o000)?;
+    let unpacked_s = path_str(&unpacked)?;
+    let output = o.script(&o.validate_script(), &[&unpacked_s], &base)?;
+    set_mode(&unpacked.join("ppt/theme"), 0o755)?;
+    if output.status.code() != Some(2) {
+        return Err(
+            format!("validate unreadable directory must exit 2: {}", combined(&output)).into()
+        );
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_stderr_line_starting_with(&stderr, "Error: cannot read package directory: ppt/theme (")?;
+    assert_stderr_clean_error(&output, "validate unreadable directory")?;
+    if snapshot(&unpacked)? != before_unpacked {
+        return Err("validate unreadable directory mutated the package".into());
+    }
     Ok(())
 }
