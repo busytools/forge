@@ -2739,6 +2739,15 @@ fn awaited_by_reader(watching: &Watching, slot: &SessionSlot) -> bool {
     watching.streams.contains_key(&subject) || watching.reading.contains(&subject)
 }
 
+/// Whether a numbered seal is superseded by one this connection already
+/// handled, so it is skipped frame and push alike.
+fn seal_is_superseded(
+    watching: &Watching,
+    seal: Option<&(SessionSlot, forge_primitives::SessionId, u64)>,
+) -> bool {
+    seal.is_some_and(|(slot, _, epoch)| watching.seal_superseded(slot, *epoch))
+}
+
 /// Request one pushed whole record for `slot`, coalescing with a push already
 /// owed. Answers whether a new request was queued.
 ///
@@ -2872,6 +2881,9 @@ where
     if watched {
         return Ok(());
     }
+    // **The seat's last watch is gone**, so its remembered seal epoch goes
+    // with it rather than accumulating for the connection's life.
+    watching.seal_epochs.remove(slot);
     let Some(push) = watching.pushes.remove(slot) else {
         return Ok(());
     };
@@ -2943,10 +2955,10 @@ where
     if watching.seal_superseded(slot, epoch) {
         return Ok(());
     }
-    watching.note_seal_epoch(slot, epoch);
     if !owes_push(watching, slot) {
         return Ok(());
     }
+    watching.note_seal_epoch(slot, epoch);
     if settles.in_flight.contains(slot) {
         // **The seal is buffered behind a settled-turn delta.** Queue the push
         // now; it starts when the delta has crossed the seal, before any later
@@ -3878,7 +3890,9 @@ where
                 // rather than deep-cloning: a seal can carry a windowed
                 // history and a file-index update a whole walked list.
                 let seal = numbered_seal(&update, frame.seq, epoch);
-                if forwards(&update, watching, me, rotation_visible)
+                let superseded_seal = seal_is_superseded(watching, seal.as_ref());
+                if !superseded_seal
+                    && forwards(&update, watching, me, rotation_visible)
                     && !reading_session
                 {
                     let client = match client_update {
@@ -3898,8 +3912,12 @@ where
                 }
                 // **A numbered seal a watched seat crossed owes it a pushed
                 // record after the frame.** Never on `spawning`, and never to a
-                // connection that does not watch the seat.
-                if let Some((slot, occupant, epoch)) = seal {
+                // connection that does not watch the seat. **A seal minted in
+                // an epoch already superseded is skipped frame and push alike**,
+                // matching every replay path.
+                if let Some((slot, occupant, epoch)) = seal
+                    && !superseded_seal
+                {
                     handle_seal(
                         socket,
                         state,
@@ -16140,6 +16158,23 @@ mod tests {
             MAX_WAITING_SUBSCRIBES,
             "the overflowing wait was not added",
         );
+    }
+
+    /// **A numbered seal already superseded by a newer epoch is skipped on
+    /// the heard lane**, frame and push alike, while the current epoch
+    /// crosses. The production stream mints epochs monotonically, so this
+    /// pins the guard directly.
+    #[test]
+    fn a_superseded_seal_on_the_heard_lane_is_skipped() {
+        let mut watching = Watching::default();
+        let seat = orchestrator();
+        watching.note_seal_epoch(&seat, 2);
+        let update = a_session_replaced(&seat, "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c");
+        let older = numbered_seal(&update, Some(3), 1);
+        let current = numbered_seal(&update, Some(3), 2);
+        assert!(seal_is_superseded(&watching, older.as_ref()), "an older epoch is skipped");
+        assert!(!seal_is_superseded(&watching, current.as_ref()), "the current epoch crosses");
+        assert!(!seal_is_superseded(&watching, None), "a non-seal is never skipped");
     }
 
     /// **An unsettled seat copy is waited on, not refused.** The subscribe
