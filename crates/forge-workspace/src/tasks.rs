@@ -6030,6 +6030,60 @@ mod tests {
         assert_eq!(raised.updated_at, now, "and stamps the row's touch with the raise clock");
     }
 
+    /// A second raise moves the stamp again: the re-raise identity is the
+    /// latest raise time, not the first one.
+    #[test]
+    fn a_raise_moves_an_existing_stamp() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-raise-moves-stamp");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_699_000_000);
+        let now = raise_now();
+        let now2 = now + std::time::Duration::from_secs(60);
+        let mut row = user_waiting("t-1", "sign this off", old);
+        row.owner = Some(orchestrator.clone());
+        row.version = 3;
+        row.updated_at = old;
+        if let Some(wait) = row.waiting_on.as_mut() {
+            wait.raised_at = Some(old);
+        }
+        ws.push_task(row);
+        let history_before = history_of(&ws, "proj").len();
+
+        let raised = ws
+            .raise_user_wait_at_version("proj", &TaskId::from("t-1"), &orchestrator, Some(3), now)
+            .expect("no refusal")
+            .expect("the row is there");
+        assert_eq!(
+            raised.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            Some(now),
+            "the raise moves the existing stamp to the new raise time",
+        );
+        assert_eq!(raised.version, 4, "the raise bumps the seeded version");
+        assert_eq!(raised.updated_at, now, "and stamps the row's touch with the raise clock");
+        assert_eq!(raised.status, TaskStatus::Waiting, "the raise is no transition");
+        assert_eq!(history_of(&ws, "proj").len(), history_before, "no history row is written");
+
+        let raised_again = ws
+            .raise_user_wait_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &orchestrator,
+                Some(4),
+                now2,
+            )
+            .expect("no refusal")
+            .expect("the row is there");
+        assert_eq!(
+            raised_again.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            Some(now2),
+            "a second raise moves the stamp again rather than keeping the first",
+        );
+        assert_eq!(raised_again.version, 5, "the second raise bumps the version again");
+        assert_eq!(raised_again.updated_at, now2, "and stamps the touch with the second clock");
+    }
+
     #[test]
     fn raise_works_on_a_verify_user_look_park() {
         let dir = tempdir().expect("tempdir");
