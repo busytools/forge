@@ -2154,12 +2154,17 @@ function waitChip(input: unknown, record: TaskRecord): ForgeChip {
   if (kind === 'dependency') {
     // **A recorded transcript predates the array shape**: its `on` is one
     // id string, which reads as a one-blocker list rather than as none.
-    const on =
-      typeof held.on === 'string'
-        ? [held.on]
-        : Array.isArray(held.on)
-          ? held.on.filter((id): id is string => typeof id === 'string')
-          : [];
+    // Repeated ids collapse like the stored set, so the count matches the
+    // board's own narrowing.
+    const on = [
+      ...new Set(
+        typeof held.on === 'string'
+          ? [held.on]
+          : Array.isArray(held.on)
+            ? held.on.filter((id): id is string => typeof id === 'string')
+            : [],
+      ),
+    ];
     const label = on.length > 1 ? `on ${on.length} rows` : `on ${on[0] ?? 'another row'}`;
     return { text: label, tone: 'warn' };
   }

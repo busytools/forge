@@ -1078,6 +1078,12 @@ describe('the tasks card', () => {
     expect(chip(['t-9', 't-10']), 'several blockers are a count').toEqual([
       { text: 'on 2 rows', tone: 'warn' },
     ]);
+    expect(chip(['t-9', 't-9']), 'a repeated blocker is one blocker').toEqual([
+      { text: 'on t-9', tone: 'warn' },
+    ]);
+    expect(chip(['t-9', 't-10', 't-9']), 'duplicates do not inflate the count').toEqual([
+      { text: 'on 2 rows', tone: 'warn' },
+    ]);
     expect(chip([]), 'an empty array names no blocker').toEqual([
       { text: 'on another row', tone: 'warn' },
     ]);
