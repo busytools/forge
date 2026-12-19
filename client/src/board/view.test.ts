@@ -960,6 +960,54 @@ describe("one project's board", () => {
         'A decision is waiting on you.',
       ],
       ['subject-only', ask('subject-only', 'the parser', null, null, null), 'the parser'],
+      [
+        'look-feff-subject',
+        look('look-feff-subject', '\u{feff}board mock\u{feff}', 'ledger', []),
+        'Approve board mock or say what to change',
+      ],
+      [
+        'look-nel-subject',
+        look('look-nel-subject', '\u0085board mock\u0085', 'ledger', []),
+        'Approve \u0085board mock\u0085 or say what to change',
+      ],
+      [
+        'ask-feff-question',
+        ask('ask-feff-question', 'the row subject', 'row detail', 'why it needs you', {
+          kind: 'decision',
+          question: '\u{feff}Open them?\u{feff}',
+          options: [],
+        }),
+        'Open them?',
+      ],
+      [
+        'ask-nel-question',
+        ask('ask-nel-question', 'the row subject', 'row detail', 'why it needs you', {
+          kind: 'decision',
+          question: '\u0085Open them?\u0085',
+          options: [],
+        }),
+        '\u0085Open them?\u0085',
+      ],
+      [
+        'legacy-detail-feff',
+        ask('legacy-detail-feff', 'the row subject', null, '\u{feff}sign this off\u{feff}', null),
+        'sign this off',
+      ],
+      [
+        'legacy-detail-nel',
+        ask('legacy-detail-nel', 'the row subject', null, '\u0085sign this off\u0085', null),
+        '\u0085sign this off\u0085',
+      ],
+      [
+        'legacy-row-detail-feff',
+        ask('legacy-row-detail-feff', 'the row subject', '\u{feff}row detail\u{feff}', null, null),
+        'row detail',
+      ],
+      [
+        'legacy-row-detail-nel',
+        ask('legacy-row-detail-nel', 'the row subject', '\u0085row detail\u0085', null, null),
+        '\u0085row detail\u0085',
+      ],
     ];
     for (const [name, row, expected] of cases) {
       expect(waitAsk(row), name).toBe(expected);

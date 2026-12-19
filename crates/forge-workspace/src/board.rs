@@ -348,18 +348,20 @@ fn attention_words(task: &Task) -> String {
     if let Some(question) = task
         .request
         .as_ref()
-        .map(|request| request.question.trim())
+        .map(|request| request.question.trim_matches(client_space))
         .filter(|question| !question.is_empty())
     {
         return question.to_owned();
     }
     let said = wait.and_then(|wait| wait.detail.as_deref());
     for words in [said, task.detail.as_deref()] {
-        if let Some(words) = words.map(str::trim).filter(|words| !words.is_empty()) {
+        if let Some(words) =
+            words.map(|words| words.trim_matches(client_space)).filter(|words| !words.is_empty())
+        {
             return words.to_owned();
         }
     }
-    let subject = task.subject.trim();
+    let subject = task.subject.trim_matches(client_space);
     if subject.is_empty() {
         // Nothing requires a subject to be non-empty; the board words a
         // detail-less decision the same way rather than drawing a blank.
@@ -374,7 +376,7 @@ fn attention_words(task: &Task) -> String {
 /// what to change. The artifact is the first followable PR or path link.
 fn look_ask(task: &Task) -> String {
     let looked = look_artifact_label(task).unwrap_or_else(|| {
-        let subject = task.subject.trim();
+        let subject = task.subject.trim_matches(client_space);
         if subject.is_empty() { "this row".to_owned() } else { subject.to_owned() }
     });
     format!("Approve {looked} or say what to change")
@@ -391,9 +393,9 @@ fn look_artifact_label(task: &Task) -> Option<String> {
 }
 
 /// Mirrors the ECMAScript `\s` set and `String.prototype.trim` that the
-/// client's `followable` uses: Rust's `char::is_whitespace` differs at
-/// exactly U+0085 (Rust whitespace, not ECMAScript) and U+FEFF (ECMAScript,
-/// not Rust).
+/// client's ask words and `followable` check use: Rust's
+/// `char::is_whitespace` differs at exactly U+0085 (Rust whitespace, not
+/// ECMAScript) and U+FEFF (ECMAScript, not Rust).
 fn client_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
 }
@@ -2055,6 +2057,63 @@ mod tests {
         subject_only.waiting_on = Some(user_wait(None));
         ws.seed_test_task(subject_only);
 
+        let mut look_feff_subject =
+            look_task("look-feff-subject", "\u{feff}board mock\u{feff}", Vec::new());
+        look_feff_subject.detail = Some("ledger".to_owned());
+        ws.seed_test_task(look_feff_subject);
+        let mut look_nel_subject =
+            look_task("look-nel-subject", "\u{0085}board mock\u{0085}", Vec::new());
+        look_nel_subject.detail = Some("ledger".to_owned());
+        ws.seed_test_task(look_nel_subject);
+
+        let mut ask_feff_question = task("ask-feff-question", TaskStatus::Waiting);
+        ask_feff_question.subject = "the row subject".to_owned();
+        ask_feff_question.detail = Some("row detail".to_owned());
+        ask_feff_question.waiting_on = Some(user_wait(Some("why it needs you")));
+        ask_feff_question.request = Some(Request {
+            kind: AskKind::Decision,
+            question: "\u{feff}Open them?\u{feff}".to_owned(),
+            options: Vec::new(),
+            class: None,
+            answer: None,
+        });
+        ws.seed_test_task(ask_feff_question);
+
+        let mut ask_nel_question = task("ask-nel-question", TaskStatus::Waiting);
+        ask_nel_question.subject = "the row subject".to_owned();
+        ask_nel_question.detail = Some("row detail".to_owned());
+        ask_nel_question.waiting_on = Some(user_wait(Some("why it needs you")));
+        ask_nel_question.request = Some(Request {
+            kind: AskKind::Decision,
+            question: "\u{0085}Open them?\u{0085}".to_owned(),
+            options: Vec::new(),
+            class: None,
+            answer: None,
+        });
+        ws.seed_test_task(ask_nel_question);
+
+        let mut legacy_detail_feff = task("legacy-detail-feff", TaskStatus::Waiting);
+        legacy_detail_feff.subject = "the row subject".to_owned();
+        legacy_detail_feff.waiting_on = Some(user_wait(Some("\u{feff}sign this off\u{feff}")));
+        ws.seed_test_task(legacy_detail_feff);
+
+        let mut legacy_detail_nel = task("legacy-detail-nel", TaskStatus::Waiting);
+        legacy_detail_nel.subject = "the row subject".to_owned();
+        legacy_detail_nel.waiting_on = Some(user_wait(Some("\u{0085}sign this off\u{0085}")));
+        ws.seed_test_task(legacy_detail_nel);
+
+        let mut legacy_row_detail_feff = task("legacy-row-detail-feff", TaskStatus::Waiting);
+        legacy_row_detail_feff.subject = "the row subject".to_owned();
+        legacy_row_detail_feff.detail = Some("\u{feff}row detail\u{feff}".to_owned());
+        legacy_row_detail_feff.waiting_on = Some(user_wait(None));
+        ws.seed_test_task(legacy_row_detail_feff);
+
+        let mut legacy_row_detail_nel = task("legacy-row-detail-nel", TaskStatus::Waiting);
+        legacy_row_detail_nel.subject = "the row subject".to_owned();
+        legacy_row_detail_nel.detail = Some("\u{0085}row detail\u{0085}".to_owned());
+        legacy_row_detail_nel.waiting_on = Some(user_wait(None));
+        ws.seed_test_task(legacy_row_detail_nel);
+
         for (id, expected) in [
             ("look-pr", "Approve PR #3475 or say what to change"),
             ("look-url", "Approve board.html or say what to change"),
@@ -2071,6 +2130,14 @@ mod tests {
             ("legacy-row-detail", "row detail"),
             ("blank-subject", "A decision is waiting on you."),
             ("subject-only", "the parser"),
+            ("look-feff-subject", "Approve board mock or say what to change"),
+            ("look-nel-subject", "Approve \u{0085}board mock\u{0085} or say what to change"),
+            ("ask-feff-question", "Open them?"),
+            ("ask-nel-question", "\u{0085}Open them?\u{0085}"),
+            ("legacy-detail-feff", "sign this off"),
+            ("legacy-detail-nel", "\u{0085}sign this off\u{0085}"),
+            ("legacy-row-detail-feff", "row detail"),
+            ("legacy-row-detail-nel", "\u{0085}row detail\u{0085}"),
         ] {
             assert_eq!(words_of(&ws, id), expected, "the words for {id} follow the shared table");
         }
