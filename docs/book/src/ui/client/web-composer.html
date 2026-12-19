@@ -1034,7 +1034,8 @@ on the folded bar.</p>
       card. On the password form <code>Approve</code> waits, drawn unavailable, until the password
       is entered. The draft carries no secret value; the password rides only the unlock. The item's
       name is decrypted after the unlock for the audit JSONL line's <span class="mono">item_name</span>
-      (the line's fields are at, caller, tool, item_id, item_name, field, decision and result - never
+      (the line's fields are at, caller, tool, item_id, item_name, field, decision and result - with
+      query added on a search line and cached recorded as the decision for a cardless run - never
       a summary) and the operation's result where the tool returns an item name (get, update,
       trash, restore, search, folder_list and folder_delete carry names; fill returns
       <span class="mono">{filled, field}</span>, attachment_get

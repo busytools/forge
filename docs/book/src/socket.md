@@ -276,9 +276,16 @@ declining writes nothing. A `settings_write_resolved` names the ending, so
 a view that did not answer it can close the dock.
 
 **A vault call parks the same way.** Every single-tool `vault__*` call parks
-as `vault_ask_pending` on the seat - bar the refusals that need no person: a
+as `vault_ask_pending` on the seat, bar the refusals that need no person (a
 `custom:` field with no name and a field that cannot be typed are refused
-before any card exists. A fill's origin check is the other case: an unlocked
+before any card exists) and bar an identical repeat read by the same seat
+while the shared session stays unlocked, which reuses its cached approval
+with no card, no `vault_ask_pending` frame and no pending-request bump, runs
+live against Vaultwarden, and audits `cached`. Writes are never cached and
+clear the entries they could affect just before their server send. The cache
+clears on any vault lock, a `[vault]` reload that rebuilds the session, a
+process restart, and the seat's despawn or close; `/new` and `/resume` keep a
+seat's approvals. A fill's origin check is the other case: an unlocked
 session refuses an origin that differs from the item's URI before any card
 exists, while a locked session defers the check until unlock and runs it
 before typing (a mismatch types nothing, leaves the session unlocked and
@@ -309,7 +316,9 @@ as above; the field, masked diff, destination, attachment local name and
 size, and a fill's tab origin). The item's name is decrypted after the
 unlock, so the audit JSONL line records it in `item_name` (the line's fields
 are `at`, `caller`, `tool`, `item_id`, `item_name`, `field`, `decision` and
-`result`, so the decrypted name reaches the audit line, never a summary), and
+`result`, with `query` added on a search line and `cached` recorded as the
+decision for a cardless run, so the decrypted name reaches the audit line,
+never a summary), and
 the operation's own result carries it where the tool returns an item name
 (for example `vault__get`, `vault__update`, `vault__trash`, `vault__restore`,
 `vault__search`, `vault__folder_list` and `vault__folder_delete` carry names;
@@ -350,10 +359,17 @@ session in place and runs the operation. An approval carrying no unlock
 material on a card parked locked answers with the `Locked` error (`the vault
 session is locked; the next call asks for the master password`) and runs
 nothing. A second relock after that retry fails the call with the same
-`Locked` error. A single `vault__get` whose reveal root a lock cleared while
-the card waited is not re-prepared: the write fails with `the vault locked
-while the card waited; nothing was written` (only batch reveal slots are
-re-prepared and confirmed). A `[vault]` reload during or after the unlock fails the call
+`Locked` error. A single uncached `vault__get` whose reveal root a lock
+cleared while the card waited is not re-prepared: the write fails with `the
+vault locked while the card waited; nothing was written` (only batch reveal
+slots are re-prepared and confirmed). A partly cached reveal card is the
+exception: when it was parked while unlocked and the session locked while it
+waited (whether it is still locked or an unlock opened it again in the
+meantime), the gate discards the answer, including any unlock material it
+carried, without running, re-parks a fresh card covering every requested field
+against a fresh reveal destination, and only that card's approval runs the
+operation and caches all fields; a cardless cached reveal cannot cross a lock
+because the lock clears the cache. A `[vault]` reload during or after the unlock fails the call
 with `the vault configuration changed while the call was parked; nothing ran`
 (the `SESSION_CHANGED` error) and runs nothing. A card id is
 spent as its answer lands, so a late or duplicate answer is refused and
@@ -380,8 +396,11 @@ boundary, so a vault answer is only meaningful over loopback or the private
 network the config names.
 
 **A batch of vault calls parks as one card.** A `vault__batch` call - up to 50
-actions, each one of the thirteen single tools - is validated and prepared
-whole before any card exists: every action's arguments are parsed against its
+actions, each one of the thirteen single tools - whose every action is an
+already-cached read by the same seat while the shared session stays unlocked
+runs with no card and no `vault_batch_ask_pending` frame, audits every action
+`cached`, and returns the normal `{results:[...]}`; any other batch is
+validated and prepared whole before any card exists: every action's arguments are parsed against its
 own tool's closed schema, its secret file routes and attachment upload file
 are resolved and read, its reveal destination is resolved, and the create
 type-field check, reveal field validation and attachment checks run (a
@@ -404,11 +423,14 @@ carries the refilled (decrypted) summary and each action's `result` is that
 tool's own payload (carrying the item name only where that tool returns one,
 as the single-call paragraph states), and the audit JSONL lines record
 the decrypted `item_name` (their fields are `at`, `caller`, `tool`,
-`item_id`, `item_name`, `field`, `decision` and `result`, so the line
-records the name, not a summary; a batch card restamped by another call's
+`item_id`, `item_name`, `field`, `decision` and `result`, with `query` added
+on a search line and `cached` recorded as the decision for a cardless run, so
+the line records the name, not a summary; a batch card restamped by another call's
 unlock keeps its as-parked rows), and a deferred check that fails at run - a fill's origin
 mismatch or an item with no URI among them - fails only that item while the
-rest still run. A
+rest still run. Approving a batch card caches each read action it ran and
+never a write, and every row of a carded batch audits `approve`; a decline or
+send-back runs and caches nothing. A
 valid batch parks as `vault_batch_ask_pending` on the seat, carrying one
 `VaultBatchDraft`: the `id` the answer is addressed by, the headline
 `summary` (the count line `N vault actions, applied in order`, or `1 vault

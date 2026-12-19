@@ -126,7 +126,10 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
 - **`forge-tools`** - one module per integration: the Gotify and Slack
   connectors, the cron scheduler's family, the outbound Vaultwarden
   client, and the vault family's own session, fourteen tools: thirteen
-  single held tools plus `vault__batch`, and parked calls. Depends on
+  single tools plus `vault__batch`, and parked calls (every vault operation
+  is approved once; an identical repeat read by the same seat while the
+  vault session is unlocked reuses that approval with no card and no ask
+  frame, audited `cached`). Depends on
   forge-primitives and forge-mcp. Two of the small MCP families live here
   with their facades - settings and documents - each a `ToolProvider` over
   a facade trait its host implements; the workspace keeps only the host

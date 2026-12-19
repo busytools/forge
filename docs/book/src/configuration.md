@@ -799,7 +799,7 @@ headroom.
 
 ## `[vault]`
 
-Optional. Absent means the vault family - the thirteen single held tools
+Optional. Absent means the vault family - the thirteen single tools
 (`vault__search`, `vault__get`, `vault__create`, `vault__update`,
 `vault__trash`, `vault__restore`, `vault__fill`, `vault__attachment_get`,
 `vault__attachment_put` and the four `vault__folder_*` tools) plus
@@ -844,8 +844,47 @@ again; `idle_minutes` adds the unused-session lock above. A reload that
 changes this section rebuilds the session, which locks it; a reload that
 leaves the section alone keeps it unlocked.
 
-`vault__batch` submits up to 50 of those single tools in one held call under
-one approval card: an ordered `actions` list of `{tool, args}` entries, where
+Every vault operation is approved once. A read the seat already had approved,
+repeated identically while the shared session stays unlocked, reuses that
+approval and runs live against Vaultwarden with no card, no `vault_ask_pending`
+frame and no pending bump; its audit line records the decision `cached`. All
+six reads cache: `vault__search` per normalized query, effective limit and
+`detail` flag; `vault__get` metadata and each revealed field separately;
+`vault__fill` per item, field and matched tab origin; `vault__attachment_get`
+per item, attachment and drawn destination; and `vault__folder_list`. Writes
+are never cached and always park a card.
+
+The cache never serves stale data: every hit is validated against the live
+fetch the call already makes. Item reads compare the item's `revisionDate`
+and deleted state, and search and folder list compare a vault or folder
+fingerprint; a mismatch drops the entry and parks the normal card rebuilt
+from live data, including edits made in the Vaultwarden web UI. A write
+clears what it could affect just before its server send: an item write
+clears that item's entries across every seat and all searches, a create
+clears searches, and a folder write clears searches and folder lists. The
+whole cache is cleared when the vault locks - by command, idle timeout,
+failed refresh or key rotation - when a `[vault]` reload rebuilds the
+session, and when forge restarts; `/new` and `/resume` keep the seat's
+approvals, while despawning or closing the seat, including a cascade close,
+clears them.
+
+A partly cached `vault__get` with `fields` parks only the uncached fields,
+and its card names only those; the result and the audit `field` list still
+carry every requested field. If the session locks while that partial card
+waits, the gate discards the answer and re-parks a fresh card covering every
+requested field, whether the session is still locked or an unlock opened it
+again in the meantime. A single uncached `vault__get` whose reveal root a lock
+cleared while the card waited is still not re-prepared.
+
+`vault__search` takes an optional `detail` boolean (default false).
+`detail: true` merges the `vault__get` metadata object into each hit beside
+the default seven keys (`id`, `name`, `username`, `uris`, `folder`,
+`collection`, `updated_at`), never a secret value; the search card and its
+summary are unchanged, and `detail` is part of the cache key.
+
+`vault__batch` submits up to 50 of those single tools in one call under
+one approval card (or with no card when every action is an already-cached
+read): an ordered `actions` list of `{tool, args}` entries, where
 `args` is exactly the object that tool takes. The secret file keys
 (`password_file`, `notes_file`, `totp_file`, `number_file`, `code_file`,
 `custom_fields_files`) and the `generate` flag (a boolean that mints the
@@ -882,14 +921,19 @@ item names: the result rows' `summary` carries the refilled summary and each
 action's `result` is that tool's own payload (carrying the name only where
 the tool returns one), and the
 audit JSONL lines record `item_name` (their fields are `at`, `caller`,
-`tool`, `item_id`, `item_name`, `field`, `decision` and `result`, never a
-summary); a batch card restamped by another call's unlock keeps its
+`tool`, `item_id`, `item_name`, `field`, `decision` and `result`, with
+`query` added on a search line and `cached` recorded as the decision for a
+cardless run, never a summary); a batch card restamped by another call's unlock keeps its
 as-parked rows; and a deferred check that fails at run fails only that item
 while the rest still run.
 
 The batch card lists every action in the agent's order, with the count line
 - `N vault actions, applied in order`, or `1 vault action, applied in order`
-for one action - as its headline. One approval runs the actions in that
+for one action - as its headline. A batch whose every action is an
+already-cached read by the same seat while the session stays unlocked runs
+with no card and audits every action `cached`; any other batch parks the
+card, and approving it caches each read it ran and never a write, with every
+row audited `approve`. One approval runs the actions in that
 order, one after another; one decline or send-back runs none and audits every
 action `not run`. If an action fails the rest still run, and the tool result
 is `{results: [{index, tool, summary, outcome, result|error}]}` in that
@@ -988,10 +1032,13 @@ post-unlock refill)
 parks the destination confirmation card above; when no destination changed
 there is no second card.
 
-Every vault operation is held for the reader's approval and appends one line
+Every vault operation is approved once and appends one line
 to `<app-support>/vault/audit-<config-dir-store-key>.jsonl` - when, who,
 which tool, which item and field, the decision and the outcome, never a
-value. Every action of a batch that is approved, declined, sent back or
+value. The fields are `at`, `caller`, `tool`, `item_id`, `item_name`,
+`field`, `decision` and `result`; a search line adds `query`, and a cardless
+execution records the decision `cached` (a card-answered call records
+`approve`, `decline` or `send_back`). Every action of a batch that is approved, declined, sent back or
 fails after it is parked appends its own line on the same terms (a batch
 refused at prepare writes none; one whose seat is torn down after prepare but
 before its card is shown writes a failed line for each action; and one

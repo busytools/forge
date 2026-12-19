@@ -181,7 +181,8 @@ size, and a fill's tab origin (create and folder-create carry the caller-supplie
 folder-update the folder id and new name, and search the query) - and draws no decrypted
 name. The item's name is decrypted after the unlock: it reaches the audit JSONL
 line in `item_name` (the line's fields are `at`, `caller`, `tool`, `item_id`, `item_name`,
-`field`, `decision` and `result`, so the line records the decrypted name, never a summary) and
+`field`, `decision` and `result`, with `query` added on a search line and `cached`
+recorded as the decision for a cardless run, so the line records the decrypted name, never a summary) and
 the operation's own result where the tool returns an item name (for example `vault__get`,
 `vault__update`, `vault__trash`, `vault__restore`, `vault__search`, `vault__folder_list` and
 `vault__folder_delete` carry names; `vault__fill` returns `{filled, field}`,
@@ -189,6 +190,11 @@ the operation's own result where the tool returns an item name (for example `vau
 file's own name only, so none of those three carries the item name); a batch result row's
 `summary` carries the refilled summary. A read's vault-side
 attachment name and size appear only when the session was already open as the call parked.
+A cached repeat read draws no card: the same seat repeating an identical read while the vault
+session stays unlocked reuses its approval, runs live, and the conversation's tool row carries
+the result with no dock card, ask frame or pending bump. A partly cached `vault__get` cards only
+the uncached fields, and its summary and field list name only those, while the result and the
+audit `field` still carry every requested field.
 
 **The card's two doors are distinct.** The card's password form asks for the Vaultwarden
 master password (with its optional 2FA code). The platform's biometric gate is the client's
@@ -210,7 +216,8 @@ the decrypted name; a create or folder-create name, a folder-update id and new n
 search query; the field, masked diff, destination, attachment local name and size, and a
 fill's tab origin), and the item's name is decrypted
 after the unlock for the audit line (its JSONL fields are `at`, `caller`, `tool`, `item_id`,
-`item_name`, `field`, `decision` and `result`, so the decrypted name reaches the audit line,
+`item_name`, `field`, `decision` and `result`, with `query` added on a search line and `cached`
+recorded as the decision for a cardless run, so the decrypted name reaches the audit line,
 never a summary) and the operation's own result where the tool returns an item name (for
 example `vault__get`, `vault__update`, `vault__trash`, `vault__restore`, `vault__search`,
 `vault__folder_list` and `vault__folder_delete` carry names; `vault__fill` returns `{filled,
@@ -283,9 +290,15 @@ a card parked while locked stays key-free. Its unlock runs the already-approved 
 with no further approval card. A second relock after that retry fails the call with the
 `Locked` error (`the vault session is locked; the next call asks for the master password`)
 rather than looping; the refusal class `Locked` is distinct from that terminal `Locked`
-error. A single `vault__get` whose reveal root a lock cleared while the card waited is not
-re-prepared: the write fails with `the vault locked while the card waited; nothing was
-written` (only batch reveal slots are re-prepared and confirmed). A `[vault]` reload during or after the unlock fails the call with `the
+error. A single uncached `vault__get` whose reveal root a lock cleared while the card waited
+is not re-prepared: the write fails with `the vault locked while the card waited; nothing was
+written` (only batch reveal slots are re-prepared and confirmed). A partly cached reveal card
+is the exception: when it was parked while unlocked and the session locked while it waited
+(whether it is still locked or an unlock opened it again in the meantime), the gate discards
+the answer, including any unlock material it carried, without running, re-parks a fresh card
+covering every requested field against a fresh reveal destination, and only that card's
+approval runs the operation and caches all fields; a cardless cached reveal cannot cross a
+lock because the lock clears the cache. A `[vault]` reload during or after the unlock fails the call with `the
 vault configuration changed while the call was parked; nothing ran` (the `SESSION_CHANGED`
 error) and runs nothing; a card id is spent as its answer lands, so a late or duplicate
 answer is refused. A
@@ -298,7 +311,11 @@ write was applied, or that a success reply could not be read and a retry must ch
 one card whose head reads `vault · vault__batch` and carries the action count, with the count
 line - `N vault actions, applied in order`, or `1 vault action, applied in order` for one
 action - as its headline; the head's chevron folds the whole card to one bar like every other
-ask. The body is a bordered, read-only list of numbered rows in the agent's order, each row
+ask. A batch whose every action is an already-cached read by the same seat while the session
+stays unlocked draws no card and runs directly; any batch that parks a card lists every
+action, approving it caches each read it ran and never a write, every row of a carded batch
+is audited `approve`, and a decline or send-back runs nothing. The body is a bordered,
+read-only list of numbered rows in the agent's order, each row
 carrying the tool's wire name, the core's one-line summary and the same detail lines a single
 card draws - item and id on an open-session card (a locked card's row shows the id in place
 of the decrypted name for an existing item or folder, its summary naming the id; create and
