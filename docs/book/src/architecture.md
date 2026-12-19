@@ -375,7 +375,9 @@ session and a process restart clear the whole cache; a despawn, a close, a
 cascade and a failed transition that releases the slot always clear that
 seat's entries. A spawn or heal attempt that fails before the seat connects
 also clears them, unless a live replacement already owns the slot (a new
-session already spawned for that seat and not yet released). A spawn refused
+session already spawned for that seat and not yet released); a failed task
+records the failure on the seat before answering its teardown, so a racing
+spawn that registers first still clears at registration. A spawn refused
 before it is admitted - its label already live, its previous despawn still
 cleaning up, the project's thread cap reached, or its worktree already claimed
 or shared with another project - leaves them alone, while an admitted spawn
@@ -386,11 +388,14 @@ starts, before the new occupant can be seen on the seat, so even a crashed
 occupant that still owns the slot cannot pass its approvals on.
 `/new` and `/resume` on a live seat keep them, as do a connected occupant's
 crash exit while a heal is pending and the heal's resume spawn; a `/new` on a
-seat with no running session is a fresh spawn and clears them, while a
-`/resume` on a seat with no running session keeps them. A death forge will
+seat with no running session (including a handoff's fresh start naming its
+successor id) is a fresh spawn and clears them, while a `/resume` on a seat
+with no running session keeps them. A death forge will
 not heal (healing off, a seat that cannot be healed such as an ad-hoc seat or
 during shutdown, attempts used up, or the seat's project no longer configured)
-clears them, so a replacement occupant never inherits them. The shared
+clears them only while the dying task still owns the slot (a stale death from
+a superseded task clears nothing, and a stopped seat's death clears nothing),
+so a replacement occupant never inherits them. The shared
 session asks for the master password in the dock's masked field on the
 first call after a start. A group's tools live with the crate that owns
 them: the vault, Slack and cron families and `settings` and `documents`
