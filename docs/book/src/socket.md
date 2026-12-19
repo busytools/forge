@@ -1367,7 +1367,12 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   applied over the pushed record rather than dropped when the push lands. **A
   push that cannot finish inside its 240-second bound is an `error`**, not a
   snapshot: `what: "snapshot_push"`, `seat` naming the seat, `why`, and no
-  `ask`, and the subscription keeps watching. **A push clears a prior refusal
+  `ask`, and the subscription keeps watching. **A seal-triggered push whose
+  session vanished before its record encoded is the same `snapshot_push`
+  error** naming the seat rather than a pushed record, so the page clears its
+  wait and re-asks; a `push: "session"` record for a sessionless watch whose
+  session vanished before it encoded stays silent while the watch waits for
+  the next appearance. **A push clears a prior refusal
   on the seat** (the page replaces the record and its refused state), and a
   push never triggers the missed-range replay.
 - **`patch {subject, version, data}`** - one subject's change, as the
