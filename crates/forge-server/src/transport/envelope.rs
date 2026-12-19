@@ -2299,8 +2299,13 @@ mod tests {
     /// explicit `#[serde(rename = "...")]` on a variant.
     fn subject_wire_names() -> Vec<String> {
         let source = include_str!("envelope.rs");
+        assert!(
+            source.contains("#[serde(rename_all = \"snake_case\")]\npub enum Subject {"),
+            "Subject no longer declares rename_all = \"snake_case\"; update this scanner",
+        );
         let mut names = Vec::new();
         let mut inside = false;
+        let mut closed = false;
         let mut pending_rename: Option<String> = None;
         for line in source.lines() {
             if !inside {
@@ -2308,6 +2313,7 @@ mod tests {
                 continue;
             }
             if line == "}" {
+                closed = true;
                 break;
             }
             let trimmed = line.trim();
@@ -2323,8 +2329,11 @@ mod tests {
             if variant.starts_with(|c: char| c.is_ascii_uppercase()) {
                 let wire = pending_rename.take().unwrap_or_else(|| snake_case(&variant));
                 names.push(wire);
+            } else {
+                pending_rename = None;
             }
         }
+        assert!(closed, "the Subject parse never reached the closing brace");
         assert!(names.len() > 1, "the enum parse read no Subject variants");
         names
     }
@@ -2344,10 +2353,9 @@ mod tests {
             .and_then(|(_, after)| after.split_once(": "))
             .map(|(_, list)| list.split_once(". ").map_or(list, |(sentence, _)| sentence))
             .expect("the Subjects section states its count and list");
-        let names: Vec<String> = listed
-            .split('`')
-            .skip(1)
-            .step_by(2)
+        let spans: Vec<&str> = listed.split('`').skip(1).step_by(2).collect();
+        let names: Vec<String> = spans
+            .iter()
             .filter_map(|span| {
                 let name: String =
                     span.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
@@ -2357,7 +2365,21 @@ mod tests {
                     .then_some(name)
             })
             .collect();
-        assert!(!section.contains("`extensions`"), "the removed subject stays off the list");
+        for span in &spans {
+            let wire_example = span.starts_with('{');
+            let known = names.iter().any(|name| {
+                *span == name
+                    || span.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with(' '))
+            });
+            assert!(
+                wire_example || known,
+                "the Subjects list carries a token that is not a subject: `{span}`",
+            );
+        }
+        assert!(
+            !section.to_ascii_lowercase().contains("extensions"),
+            "the removed subject stays off the list",
+        );
         let words =
             ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
         let spelled = words
