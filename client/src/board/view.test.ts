@@ -1065,6 +1065,17 @@ describe("one project's board", () => {
         }),
         'sign this off',
       ],
+      [
+        'look-trailing',
+        look('look-trailing', 'board mock', null, [
+          {
+            kind: 'path',
+            label: null,
+            target: 'https://example.test/mocks/board.html/',
+          },
+        ]),
+        'Approve board.html or say what to change',
+      ],
     ];
     for (const [name, row, expected] of cases) {
       expect(waitAsk(row), name).toBe(expected);

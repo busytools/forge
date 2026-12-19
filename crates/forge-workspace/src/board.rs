@@ -2163,6 +2163,12 @@ mod tests {
         });
         ws.seed_test_task(ask_blank_question);
 
+        ws.seed_test_task(look_task(
+            "look-trailing",
+            "board mock",
+            vec![link(LinkKind::Path, None, "https://example.test/mocks/board.html/")],
+        ));
+
         for (id, expected) in [
             ("look-pr", "Approve PR #3475 or say what to change"),
             ("look-url", "Approve board.html or say what to change"),
@@ -2190,6 +2196,7 @@ mod tests {
             ("look-retained-request", "Approve PR #3475 or say what to change"),
             ("ask-padded-question", "Open them?"),
             ("ask-blank-question", "sign this off"),
+            ("look-trailing", "Approve board.html or say what to change"),
         ] {
             assert_eq!(words_of(&ws, id), expected, "the words for {id} follow the shared table");
         }
