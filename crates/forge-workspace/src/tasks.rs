@@ -3110,43 +3110,55 @@ impl Workspace {
     /// (waiter, blocker) pair removed from a waiting set, and for every row
     /// that ended or was deleted the blockers its own wait named plus its
     /// legacy subject-less entry. Without this the per-blocker keying leaves
-    /// one durable row per pair ever chased.
+    /// one durable row per pair ever chased. The deduplicated set is dropped
+    /// in one durable write, not one commit per pair.
     fn forget_wait_stalls(
         &self,
         project_name: &str,
         removed_pairs: &[(TaskId, TaskId)],
         ended: &[(TaskId, Vec<TaskId>)],
     ) {
-        let guard = self.db.lock();
-        let Some(db) = guard.as_ref() else { return };
-        let forget_entry = |waiter: &TaskId, subject: Option<&str>| {
-            if let Err(error) = crate::store::task_chases::forget(
-                db,
-                project_name,
-                ChaseRung::WaitStall,
-                Some(waiter),
-                subject,
-            ) {
-                tracing::error!(
-                    target: "forge_workspace::tasks",
-                    event_name = "chase_wait_stall_forget_failed",
-                    %project_name,
-                    task_id = %waiter.as_str(),
-                    subject = subject.unwrap_or("-"),
-                    %error,
-                    "forgetting a wait-stall chase failed; a restated wait may wait out its \
-                     old cadence",
-                );
+        let mut keys: Vec<(TaskId, Option<String>)> = Vec::new();
+        let mut seen: HashSet<(TaskId, Option<String>)> = HashSet::new();
+        let mut push = |waiter: &TaskId, subject: Option<&str>| {
+            let key = (waiter.clone(), subject.map(str::to_owned));
+            if seen.insert(key.clone()) {
+                keys.push(key);
             }
         };
         for (waiter, blocker) in removed_pairs {
-            forget_entry(waiter, Some(blocker.as_str()));
+            push(waiter, Some(blocker.as_str()));
         }
         for (waiter, blockers) in ended {
             for blocker in blockers {
-                forget_entry(waiter, Some(blocker.as_str()));
+                push(waiter, Some(blocker.as_str()));
             }
-            forget_entry(waiter, None);
+            push(waiter, None);
+        }
+        if keys.is_empty() {
+            return;
+        }
+        let guard = self.db.lock();
+        let Some(db) = guard.as_ref() else { return };
+        let forgets: Vec<crate::store::task_chases::ForgetKey<'_>> = keys
+            .iter()
+            .map(|(waiter, subject)| crate::store::task_chases::ForgetKey {
+                project: project_name,
+                rung: ChaseRung::WaitStall,
+                task_id: Some(waiter),
+                subject: subject.as_deref(),
+            })
+            .collect();
+        if let Err(error) = crate::store::task_chases::forget_many(db, &forgets) {
+            tracing::error!(
+                target: "forge_workspace::tasks",
+                event_name = "chase_wait_stall_forget_failed",
+                %project_name,
+                count = forgets.len(),
+                %error,
+                "forgetting wait-stall chases failed; a restated wait may wait out its old \
+                 cadence",
+            );
         }
     }
 
