@@ -294,15 +294,17 @@ spellings of the same path are distinct keys, and a changed resolved path
 re-approves). Writes are never cached and
 clear the entries they could affect just before their server send. The cache
 clears on any vault lock, a `[vault]` reload that rebuilds the session, and a
-process restart. Any session release (a despawn, a close, a cascade, a
-failed transition that releases the slot, or an admitted spawn or heal attempt
-that fails before the seat connects) clears that seat's entries, unless a live
-session task already owns the slot; a spawn refused before admission leaves
-them alone. `/new` and `/resume` keep a seat's approvals, as do a connected
-occupant's crash exit while a heal is pending and the heal's resume spawn. A failed
-heal attempt, a death the supervisor will not heal, and a fresh spawn admitted
-under the same label after a crash all clear them, so a replacement occupant
-never inherits them. A fill's
+process restart. A despawn, a close, a cascade and a failed transition that
+releases the slot always clear that seat's entries. A spawn or heal attempt
+that fails before the seat connects also clears them, unless a live session
+task already owns the slot; a spawn refused before admission leaves them alone.
+A fresh spawn (a new occupant rather than a resume) admitted under the same
+label after a crash clears the seat's entries when the new occupant registers,
+before it is visible, so even a crashed occupant that still owns the slot
+cannot pass its approvals on. `/new` and `/resume` keep a seat's approvals, as
+do a connected occupant's crash exit while a heal is pending and the heal's
+resume spawn. A death the supervisor will not heal clears them, so a
+replacement occupant never inherits them. A fill's
 origin check refuses a mismatch: an unlocked session refuses an origin that
 differs from the item's URI before any card exists, while a locked session
 defers the check

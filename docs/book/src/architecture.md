@@ -371,15 +371,17 @@ waits re-parks a fresh full-field card and takes that approval. A declined or
 sent-back call is refused rather than approved. Writes are never cached; every
 valid write call parks a card;
 a vault lock, a `[vault]` reload that rebuilds the
-session and a process restart clear the whole cache; any session release (a
-despawn, a close, a cascade, a failed transition that releases the slot, or an
-admitted spawn or heal attempt that fails before the seat connects) clears
-that seat's entries, unless a live session task already owns the slot; a spawn
-refused before admission leaves them alone. `/new` and `/resume` keep them, as
-do a connected occupant's crash exit while a heal is pending and the heal's
-resume spawn. A failed heal attempt, a death the supervisor will not heal, and a
-fresh spawn admitted under the same label after a crash all clear them, so a
-replacement occupant never inherits them. The shared
+session and a process restart clear the whole cache; a despawn, a close, a
+cascade and a failed transition that releases the slot always clear that
+seat's entries. A spawn or heal attempt that fails before the seat connects
+also clears them, unless a live session task already owns the slot; a spawn
+refused before admission leaves them alone. A fresh spawn (a new occupant
+rather than a resume) admitted under the same label after a crash clears the
+seat's entries when the new occupant registers, before it is visible, so even
+a crashed occupant that still owns the slot cannot pass its approvals on.
+`/new` and `/resume` keep them, as do a connected occupant's crash exit while
+a heal is pending and the heal's resume spawn. A death the supervisor will not
+heal clears them, so a replacement occupant never inherits them. The shared
 session asks for the master password in the dock's masked field on the
 first call after a start. A group's tools live with the crate that owns
 them: the vault, Slack and cron families and `settings` and `documents`
