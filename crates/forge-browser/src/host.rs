@@ -2109,15 +2109,14 @@ fn start_tab_encoder(
                         take_for_encode(&mut held)
                     };
                     let job = encode_target(job, newest);
-                    let Some(prepared) = sink.prepare(&job.pixels, job.width, job.height, job.page)
-                    else {
-                        continue;
-                    };
-                    let wait = sink.interval_remaining();
-                    if !wait.is_zero() {
-                        std::thread::sleep(wait);
-                    }
-                    sink.write_prepared(prepared);
+                    sink.offer_paced(
+                        &job.pixels,
+                        job.width,
+                        job.height,
+                        job.page,
+                        std::time::Instant::now,
+                        std::thread::sleep,
+                    );
                 }
                 // **Audio never waits on the frame rate**: it is a clock of
                 // its own, and the paused state is the viewer's.
@@ -3722,9 +3721,9 @@ mod tests {
     }
 
     /// **A held popup is not replaced by a newer plain paint.** The worker
-    /// pops the oldest frame, waits out the interval, then looks for a newer
-    /// one; if the frame it holds is the popup, that frame is the one whose
-    /// menu must reach the viewer.
+    /// pops the oldest frame and looks for a newer paint before encoding; if
+    /// the frame it holds is the popup, that frame is the one whose menu must
+    /// reach the viewer.
     #[test]
     fn a_held_popup_survives_a_newer_plain_paint() {
         use super::{Job, PaintJob, encode_target};
