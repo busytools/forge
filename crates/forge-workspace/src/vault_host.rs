@@ -257,9 +257,7 @@ fn fill_sentinel(text: &str) -> Result<(), String> {
     let answer = evaluate_string(text);
     match answer.as_str() {
         "filled" => Ok(()),
-        "origin moved" => {
-            Err("the tab's origin moved while the card waited; nothing was typed".to_owned())
-        }
+        "origin moved" => Err("the tab's origin changed; nothing was typed".to_owned()),
         "no focused element" => {
             Err("the focused element takes no value; focus the field first".to_owned())
         }
@@ -618,7 +616,7 @@ mod tests {
         let moved =
             "### Result\n\"origin moved\"\n### Ran Playwright code\n(el) => { \"hunter2\" }";
         let refused = fill_sentinel(moved).expect_err("a moved origin refuses");
-        assert_eq!(refused, "the tab's origin moved while the card waited; nothing was typed");
+        assert_eq!(refused, "the tab's origin changed; nothing was typed");
         assert!(!refused.contains("hunter2"), "the refusal never carries the script: {refused}");
 
         let other =
@@ -846,7 +844,7 @@ mod tests {
             .await
             .expect_err("the origin moved");
 
-        assert_eq!(refused, "the tab's origin moved while the card waited; nothing was typed",);
+        assert_eq!(refused, "the tab's origin changed; nothing was typed",);
     }
 
     /// The production clients are the ones the vault session uses, and they
