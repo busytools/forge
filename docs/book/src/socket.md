@@ -1349,12 +1349,15 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   `session_replaced` seal aborts the encode, and the one restarted push
   follows it. **Every numbered `connected` or `session_replaced` seal delivered
   to a page on a watched seat is followed by a pushed record**: the connection
-  tracks, per seat, the latest seal epoch it has handled, and a seal at that
+  tracks, per seat it owes pushes for, the latest seal epoch it has handled,
+  pruning that epoch when the seat's last watch is released, and a seal at that
   epoch delivers and owes a push
-  of its own even when it repeats an earlier one, while a replayed seal naming
-  a strictly older epoch is dropped, frame and push alike, because a newer
-  seal already superseded it. A subscribe read in flight replays its captured
-  frames and answers, then the push follows; `spawning` never pushes, and only
+  of its own even when it repeats an earlier one, while a seal naming a
+  strictly older epoch - heard or replayed - is dropped, frame and push alike,
+  because a newer seal already superseded it. **A replayed numbered seal naming
+  a seat no longer owed a push is also dropped, frame and push alike: no seal
+  crosses without its push behind it.** A subscribe read in flight replays its
+  captured frames and answers, then the push follows; `spawning` never pushes, and only
   a seat the connection watches (an answered subscription, a read in flight or
   a sessionless watch) is pushed to. **Triggers coalesce only while a push is
   owed, and a seal during an encode restarts it**: a repeated trigger while a
@@ -1373,14 +1376,18 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   applied over the pushed record rather than dropped when the push lands. **A
   push that cannot finish inside its 240-second bound is an `error`**, not a
   snapshot: `what: "snapshot_push"`, `seat` naming the seat, `why`, and no
-  `ask`, and the subscription keeps watching. **A seal-triggered push whose
-  session vanished before its record encoded is the same `snapshot_push`
-  error** naming the seat rather than a pushed record, so the page clears its
-  wait and re-asks; a `push: "session"` record for a sessionless watch whose
-  session vanished before it encoded stays silent while the watch waits for
-  the next appearance. **A push clears a prior refusal
-  on the seat** (the page replaces the record and its refused state), and a
-  push never triggers the missed-range replay.
+  `ask`, and the subscription keeps watching. **A push whose session vanished
+  before its record encoded answers the same `snapshot_push` error** - naming
+  the seat rather than a pushed record, so the page clears its wait and
+  re-asks - whenever an answered subscription or a read in flight awaits that
+  record, whatever the push's `push` marker (`replacement` or `session`). Only
+  a purely sessionless watch, with no answered subscription or read in flight,
+  stays silent while it waits for the next appearance. **A push abandoned at
+  its bound, failed to encode or cancelled commits no stream base and clears
+  no sessionless watch**: the base stays where the client last saw it, and a
+  `session` watch keeps waiting for the next appearance. **A push clears a
+  prior refusal on the seat** (the page replaces the record and its refused
+  state), and a push never triggers the missed-range replay.
 - **`patch {subject, version, data}`** - one subject's change, as the
   record type's own patch: **an absent field means unchanged**, a present
   `null` clears an optional value, and a list field crosses as `set` or
