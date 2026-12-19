@@ -869,6 +869,11 @@ describe("one project's board", () => {
         'Approve board mock or say what to change',
       ],
       [
+        'look-blank-subject',
+        look('look-blank-subject', '', 'ledger', []),
+        'Approve this row or say what to change',
+      ],
+      [
         'look-no-links',
         look('look-no-links', 'vault cache', 'the whole ledger', []),
         'Approve vault cache or say what to change',
