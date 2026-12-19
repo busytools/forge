@@ -2973,6 +2973,80 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **The left-occupant ring is bounded at eight.** Once more than eight
+   * occupants have been left, the oldest is forgotten and a stale answer
+   * naming it is treated like one naming a new occupant (the swap runs); the
+   * recent left occupants still block a stale swap back.
+   */
+  it('forgets the oldest left occupant once the ring is full', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-0', [turn('t0', 'start')], null));
+    // Leave eight occupants (0..7) across the swaps: the ring holds exactly
+    // its cap, so occupant-0 still blocks.
+    for (let i = 1; i <= 8; i += 1) {
+      server.update({ session_replaced: { key: ORCHESTRATOR, session_id: `occupant-${i}` } });
+    }
+    const beforeFull = server.more().length;
+    server.send(recordOf('occupant-0', [turn('t0', 'still kept')], null, true));
+    expect(get(chat.value).sessionId, 'the oldest of eight left occupants still blocks').toBe(
+      'occupant-8',
+    );
+    expect(server.more().length, 'and the stale answer asks nothing').toBe(beforeFull);
+
+    // Leave occupant-8 too: the ring holds nine, evicting occupant-0.
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-9' } });
+    const asked = server.more().length;
+
+    // The most recent left occupant (8) still blocks a stale swap back.
+    server.send(recordOf('occupant-8', [turn('t8', 'stale words')], null, true));
+    expect(get(chat.value).sessionId, 'the most recent left occupant still blocks').toBe(
+      'occupant-9',
+    );
+    expect(server.more().length, 'and the stale answer asks nothing').toBe(asked);
+    expect(words(chat), 'and the stale page is not folded').not.toContain('stale words');
+
+    // The oldest left occupant (0) was evicted, so it reads as the successor.
+    server.send(recordOf('occupant-0', [turn('t0', 'old words')], null, true));
+    expect(get(chat.value).sessionId, 'the evicted id is taken as the successor').toBe(
+      'occupant-0',
+    );
+    expect(server.more().length, 'and the swap page asks nothing').toBe(asked);
+    expect(words(chat), 'and the successor page folds').toContain('old words');
+    stop();
+  });
+
+  /**
+   * **Adopting a left occupant frees its slot in the ring.** A returning
+   * occupant adopted among eight left ids must remove that id before
+   * recording the one the swap just left, so the oldest genuinely-left id
+   * keeps its place and still blocks a stale swap back.
+   */
+  it('keeps the oldest left occupant when a returning occupant is adopted', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-0', [turn('t0', 'start')], null));
+    for (let i = 1; i <= 8; i += 1) {
+      server.update({ session_replaced: { key: ORCHESTRATOR, session_id: `occupant-${i}` } });
+    }
+    // Held is occupant-8; the left ring holds all eight earlier ids (0..7).
+    server.send(handoffOf('occupant-4', [turn('t4', 'returned words')], null));
+    expect(get(chat.value).sessionId, 'the handoff returns to the left occupant').toBe(
+      'occupant-4',
+    );
+    expect(words(chat), 'and draws its page').toContain('returned words');
+
+    const asked = server.more().length;
+    server.send(recordOf('occupant-0', [turn('t0', 'stale words')], null, true));
+    expect(get(chat.value).sessionId, 'the oldest left occupant still blocks').toBe('occupant-4');
+    expect(server.more().length, 'and no read is asked').toBe(asked);
+    expect(words(chat), 'and the stale page is not folded').not.toContain('stale words');
+    stop();
+  });
+
+  /**
    * **A faulted pushed record after a swap asks the page instead.** The
    * `session_replaced` swap emptied the chat and left its page to the pushed
    * record; when that push faults, the pending expectation is cleared and the
