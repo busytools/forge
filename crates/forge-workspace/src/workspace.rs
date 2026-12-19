@@ -10253,8 +10253,13 @@ impl Workspace {
     /// A seat that had been up died: hand the death to the supervisor. A
     /// resume's new occupant that never came up is a death here too - the
     /// attempt failed rather than a first spawn being surfaced.
-    pub(crate) fn note_seat_death(self: &Arc<Self>, slot: &SessionSlot, diagnostic: &str) {
-        self.healing().note_death(slot, diagnostic);
+    pub(crate) fn note_seat_death(
+        self: &Arc<Self>,
+        slot: &SessionSlot,
+        diagnostic: &str,
+        owner: Option<&tokio::sync::watch::Sender<bool>>,
+    ) {
+        self.healing().note_death(slot, diagnostic, owner);
     }
 
     /// A session came up on `slot`, which cancels any scheduled heal.

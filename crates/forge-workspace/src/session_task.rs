@@ -874,7 +874,7 @@ impl SessionTask {
                                 error = %message,
                                 "the session's subprocess ended; the seat keeps the death until a reader is shown it",
                             );
-                            workspace.note_seat_death(&key, &message);
+                            workspace.note_seat_death(&key, &message, self.teardown_done.as_ref());
                             workspace.record_death(&key, occupant, &message);
                         }
                     } else {
@@ -895,7 +895,7 @@ impl SessionTask {
                     // heal progress standing on the slot is what tells the
                     // two apart.
                     if !self.connected_once && workspace.heal_progress(&key).is_some() {
-                        workspace.note_seat_death(&key, &message);
+                        workspace.note_seat_death(&key, &message, self.teardown_done.as_ref());
                     }
                 }
                 // A `/new` or `/resume` that fails to respawn ends the

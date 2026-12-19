@@ -96,24 +96,35 @@ impl Healing {
     /// A seat that had been up died and its connection failed. Walks the
     /// policy and either schedules the next attempt or leaves the seat
     /// failed with its diagnostic.
-    pub(crate) fn note_death(self: &Arc<Self>, slot: &SessionSlot, diagnostic: &str) {
+    pub(crate) fn note_death(
+        self: &Arc<Self>,
+        slot: &SessionSlot,
+        diagnostic: &str,
+        owner: Option<&tokio::sync::watch::Sender<bool>>,
+    ) {
         let Some(workspace) = self.workspace.upgrade() else { return };
-        let Some(project_key) = workspace.project_key_for_name(slot.project()) else {
-            // **A seat whose project has left the config will not heal**:
-            // nothing can resolve where to bring it back. The dying task
-            // still owns the slot here, so the unfenced clear reaches the
-            // cache the fenced helper would have left behind.
-            workspace.clear_vault_seat_approvals(slot);
-            return;
-        };
         // **The stop the seat's own door announced goes first.** A close or
         // a despawn snaps the subprocess, whose death then arrives here; it
-        // is the stop's death, not a crash to heal.
+        // is the stop's death, not a crash to heal, and it never clears the
+        // seat's cache even when the project has also left the config.
         let stopped = {
             let mut seats = self.seats.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::take(&mut seats.entry(slot.clone()).or_default().stopped)
         };
-        if stopped || workspace.despawn_cleanup_pending(&project_key, slot.label()) {
+        if stopped {
+            self.forget(slot);
+            workspace.clear_heal_progress(slot);
+            return;
+        }
+        let Some(project_key) = workspace.project_key_for_name(slot.project()) else {
+            // **A seat whose project has left the config will not heal**:
+            // nothing can resolve where to bring it back, so a death that
+            // still owns the slot ends its claim on the cached read
+            // approvals.
+            workspace.clear_vault_seat_approvals_on_death(slot, owner);
+            return;
+        };
+        if workspace.despawn_cleanup_pending(&project_key, slot.label()) {
             self.forget(slot);
             workspace.clear_heal_progress(slot);
             return;
@@ -128,11 +139,10 @@ impl Healing {
             self.forget(slot);
             workspace.clear_heal_progress(slot);
             // **A death that will never heal ends the seat's claim on its
-            // cached vault read approvals.** The dying task still owns the
-            // slot here, so the fenced helper would read it as a live
-            // occupant and leave the cache; no successor can own the slot
-            // yet, so the clear goes straight through.
-            workspace.clear_vault_seat_approvals(slot);
+            // cached vault read approvals**, but only while the dying task
+            // is still the slot's owner: a stale death from a superseded
+            // task must not wipe a live successor's cache.
+            workspace.clear_vault_seat_approvals_on_death(slot, owner);
             if !slot.is_orchestrator() {
                 // The entry a heal had marked Restarting would otherwise
                 // keep that word with nothing behind it. The progress is
@@ -152,10 +162,9 @@ impl Healing {
             ScheduleOutcome::Exhausted
         ) {
             // The death spent the last of the budget; the seat stays failed
-            // for the run. The dying task still owns the slot, so the
-            // unfenced clear is what reaches the cache the fenced helper
-            // would have left behind.
-            workspace.clear_vault_seat_approvals(slot);
+            // for the run. The clear reaches only a seat the dying task
+            // still owns, never a live successor's.
+            workspace.clear_vault_seat_approvals_on_death(slot, owner);
         }
     }
 
@@ -696,7 +705,7 @@ mod tests {
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&slot, "the claude subprocess closed its output stream");
+        healing.note_death(&slot, "the claude subprocess closed its output stream", None);
 
         let progress = workspace.heal_progress(&slot).expect("the row draws restarting");
         assert_eq!(progress.attempt, 1, "the first restart after the death");
@@ -724,7 +733,7 @@ mod tests {
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&slot, "the subprocess closed");
+        healing.note_death(&slot, "the subprocess closed", None);
         // Arm the timer before the connect cancels it, or the test would
         // prove nothing about the cancel.
         tokio::task::yield_now().await;
@@ -746,13 +755,13 @@ mod tests {
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&slot, "closed");
+        healing.note_death(&slot, "closed", None);
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
         assert_eq!(calls.lock().expect("recorder").len(), 1);
 
-        healing.note_death(&slot, "closed again");
+        healing.note_death(&slot, "closed again", None);
         let progress = workspace.heal_progress(&slot).expect("the second attempt is recorded");
         assert_eq!(progress.attempt, 2, "the second restart");
         tokio::task::yield_now().await;
@@ -776,7 +785,7 @@ mod tests {
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&slot, "the claude subprocess closed its output stream");
+        healing.note_death(&slot, "the claude subprocess closed its output stream", None);
         assert!(notices.lock().expect("notices").is_empty(), "the outcome is not in yet");
 
         tokio::task::yield_now().await;
@@ -813,7 +822,7 @@ mod tests {
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
         for attempt in 1..=3 {
-            healing.note_death(&slot, "the subprocess closed");
+            healing.note_death(&slot, "the subprocess closed", None);
             tokio::task::yield_now().await;
             let wait = match attempt {
                 1 => 5,
@@ -826,7 +835,7 @@ mod tests {
         }
         assert_eq!(calls.lock().expect("recorder").len(), 3, "three restarts were attempted");
 
-        healing.note_death(&slot, "the subprocess closed again");
+        healing.note_death(&slot, "the subprocess closed again", None);
         let notices = notices.lock().expect("notices");
         let (_, body) = notices.last().expect("the escalation reaches the orchestrator");
         assert!(
@@ -848,7 +857,7 @@ mod tests {
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
         healing.note_stopped(&slot);
-        healing.note_death(&slot, "the subprocess closed");
+        healing.note_death(&slot, "the subprocess closed", None);
 
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(60)).await;
@@ -868,7 +877,7 @@ mod tests {
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&slot, "the subprocess closed");
+        healing.note_death(&slot, "the subprocess closed", None);
         tokio::task::yield_now().await;
         assert!(workspace.heal_progress(&slot).is_some(), "the attempt is scheduled");
         let _ = workspace.shutdown_within(Duration::from_millis(10)).await;
@@ -900,14 +909,14 @@ mod tests {
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&slot, "the subprocess closed");
+        healing.note_death(&slot, "the subprocess closed", None);
         assert!(workspace.heal_progress(&slot).is_some(), "the first attempt is scheduled");
 
         // The row goes while the seat is healing, and the occupant the
         // attempt brings up dies before connecting: the seat is no longer
         // durable, so the death is refused.
         assert!(workspace.delete_thread_row(&key, "probe-heal").expect("the row is deleted"));
-        healing.note_death(&slot, "the subprocess closed again");
+        healing.note_death(&slot, "the subprocess closed again", None);
 
         assert!(workspace.heal_progress(&slot).is_none(), "the row stops saying restarting");
         let entry = workspace
@@ -955,7 +964,7 @@ mod tests {
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
         let ad_hoc = SessionSlot::thread("TestOrg", "forge", "no-row");
 
-        healing.note_death(&ad_hoc, "the subprocess closed");
+        healing.note_death(&ad_hoc, "the subprocess closed", None);
 
         assert!(workspace.heal_progress(&ad_hoc).is_none(), "nothing is scheduled");
         assert!(notices.lock().expect("notices").is_empty(), "and nobody is told");
@@ -976,7 +985,7 @@ mod tests {
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&slot, "the subprocess closed");
+        healing.note_death(&slot, "the subprocess closed", None);
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
@@ -1024,7 +1033,7 @@ mod tests {
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&slot, "the subprocess closed");
+        healing.note_death(&slot, "the subprocess closed", None);
         assert!(
             session.test_has_seat_approvals(&slot),
             "premise: the death keeps the seat's cached approvals while the heal is pending",
@@ -1058,7 +1067,7 @@ mod tests {
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&slot, "the subprocess closed");
+        healing.note_death(&slot, "the subprocess closed", None);
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
@@ -1092,8 +1101,9 @@ mod tests {
         let (restart, calls) = recorder(Ok(None));
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+        let owner = workspace.mint_session_teardown(&ad_hoc).expect("a task's teardown");
 
-        healing.note_death(&ad_hoc, "the subprocess closed");
+        healing.note_death(&ad_hoc, "the subprocess closed", Some(&owner));
 
         assert!(
             !session.test_has_seat_approvals(&ad_hoc),
@@ -1128,8 +1138,16 @@ mod tests {
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
 
-        healing.note_death(&departed_thread, "the subprocess closed");
-        healing.note_death(&departed_orchestrator, "the subprocess closed");
+        let departed_thread_owner =
+            workspace.mint_session_teardown(&departed_thread).expect("a task's teardown");
+        let departed_orchestrator_owner =
+            workspace.mint_session_teardown(&departed_orchestrator).expect("a task's teardown");
+        healing.note_death(&departed_thread, "the subprocess closed", Some(&departed_thread_owner));
+        healing.note_death(
+            &departed_orchestrator,
+            "the subprocess closed",
+            Some(&departed_orchestrator_owner),
+        );
 
         assert!(
             !session.test_has_seat_approvals(&departed_thread),
@@ -1155,6 +1173,110 @@ mod tests {
         assert!(calls.lock().expect("recorder").is_empty(), "no restart was ever attempted");
     }
 
+    /// **A stale death from a superseded task cannot clear a live
+    /// successor's cached vault approvals.** The death carries the dying
+    /// task's teardown identity; once a successor owns the slot the old
+    /// identity is no longer current, so the ineligible arm leaves the
+    /// successor's cache alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_death_keeps_a_live_successors_cached_vault_approvals() {
+        let (workspace, _slot) = seeded_thread();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let ad_hoc = SessionSlot::thread("TestOrg", "forge", "no-row");
+        session.test_seed_item_approval(&ad_hoc, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&ad_hoc), "precondition: the seat is cached");
+        let old_owner = workspace.mint_session_teardown(&ad_hoc).expect("the old task's teardown");
+        // The old task released the slot and a live successor registered:
+        // a new teardown identity in the map and a routable command sender.
+        let _successor_owner =
+            workspace.mint_session_teardown(&ad_hoc).expect("the successor's teardown");
+        let (commands, _commands_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(ad_hoc.clone(), commands);
+        let (restart, calls) = recorder(Ok(None));
+        let (notify, notices) = notifier();
+        let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+
+        healing.note_death(&ad_hoc, "the stale subprocess closed", Some(&old_owner));
+
+        assert!(
+            session.test_has_seat_approvals(&ad_hoc),
+            "the live successor keeps its cached approvals against the stale death",
+        );
+        assert!(
+            session.test_has_item_approval(&ad_hoc, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(calls.lock().expect("recorder").is_empty(), "the stale death restarts nothing");
+        assert!(notices.lock().expect("notices").is_empty(), "and tells nobody");
+    }
+
+    /// **A stale death for a departed project cannot clear a live
+    /// successor's cached vault approvals either.** The departed-project
+    /// arm clears only when the dying task still owns the slot.
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_departed_death_keeps_a_live_successors_cached_vault_approvals() {
+        let (workspace, _slot) = seeded_thread();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let departed = SessionSlot::thread("TestOrg", "departed", "probe-heal");
+        session.test_seed_item_approval(&departed, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&departed), "precondition: the seat is cached");
+        let old_owner =
+            workspace.mint_session_teardown(&departed).expect("the old task's teardown");
+        let _successor_owner =
+            workspace.mint_session_teardown(&departed).expect("the successor's teardown");
+        let (commands, _commands_rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace.command_senders.lock().insert(departed.clone(), commands);
+        let (restart, calls) = recorder(Ok(None));
+        let (notify, notices) = notifier();
+        let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+
+        healing.note_death(&departed, "the stale subprocess closed", Some(&old_owner));
+
+        assert!(
+            session.test_has_seat_approvals(&departed),
+            "the live successor keeps its cached approvals against the stale departed death",
+        );
+        assert!(
+            session.test_has_item_approval(&departed, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(calls.lock().expect("recorder").is_empty(), "the stale death restarts nothing");
+        assert!(notices.lock().expect("notices").is_empty(), "and tells nobody");
+    }
+
+    /// **A stopped seat's death clears nothing, even when its project has
+    /// left the config.** The stop flag is checked before the departed
+    /// project path.
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_departed_seats_death_keeps_cached_vault_approvals() {
+        let (workspace, _slot) = seeded_thread();
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let departed = SessionSlot::thread("TestOrg", "departed", "probe-heal");
+        session.test_seed_item_approval(&departed, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&departed), "precondition: the seat is cached");
+        let owner = workspace.mint_session_teardown(&departed).expect("a task's teardown");
+        let (restart, calls) = recorder(Ok(None));
+        let (notify, notices) = notifier();
+        let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+
+        healing.note_stopped(&departed);
+        healing.note_death(&departed, "the subprocess closed", Some(&owner));
+
+        assert!(
+            session.test_has_seat_approvals(&departed),
+            "a stopped seat's death never clears its cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&departed, "item-1", Some("password")),
+            "including the item entry it holds",
+        );
+        assert!(calls.lock().expect("recorder").is_empty(), "nothing is restarted");
+        assert!(notices.lock().expect("notices").is_empty(), "and nobody is told");
+    }
+
     /// **A death that spends the last of the heal budget clears the seat's
     /// cached vault read approvals.** Every earlier attempt was scheduled
     /// and kept them; once the seat is left failed with no heal coming, the
@@ -1171,9 +1293,10 @@ mod tests {
         let (restart, _calls) = recorder(Ok(Some("session-healed".to_owned())));
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
+        let owner = workspace.mint_session_teardown(&slot).expect("a task's teardown");
 
         for attempt in 1..=3 {
-            healing.note_death(&slot, "the subprocess closed");
+            healing.note_death(&slot, "the subprocess closed", Some(&owner));
             tokio::task::yield_now().await;
             let wait = match attempt {
                 1 => 5,
@@ -1189,7 +1312,7 @@ mod tests {
             );
         }
 
-        healing.note_death(&slot, "the subprocess closed again");
+        healing.note_death(&slot, "the subprocess closed again", Some(&owner));
 
         assert!(
             !session.test_has_seat_approvals(&slot),
@@ -1212,7 +1335,7 @@ mod tests {
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
         let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
 
-        healing.note_death(&orchestrator, "the subprocess closed");
+        healing.note_death(&orchestrator, "the subprocess closed", None);
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
@@ -1240,7 +1363,7 @@ mod tests {
         );
         workspace.record_seat_state(&orchestrator, crate::store::sessions::SeatState::Idle);
 
-        healing.note_death(&orchestrator, "the subprocess closed");
+        healing.note_death(&orchestrator, "the subprocess closed", None);
         tokio::task::yield_now().await;
         // The close lands after the attempt was armed and past its own
         // checks, which is the window the generation check cannot cover.

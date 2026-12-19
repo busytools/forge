@@ -369,6 +369,28 @@ impl Workspace {
         self.clear_vault_seat_approvals(seat);
     }
 
+    /// Drop `seat`'s cached vault read approvals for a death the supervisor
+    /// will not heal, only while the dying task still owns the slot.
+    ///
+    /// **The dying task's identity is its teardown signal.** A successor
+    /// registration mints a fresh signal into the slot's map under the pool
+    /// lock before it inserts its sender and pooled entry, so holding the
+    /// pool lock while checking the map proves no live successor owns the
+    /// slot: a stale death from a superseded task fails the check and leaves
+    /// the successor's cache alone. A death with no task identity (`None`)
+    /// cannot prove ownership and clears nothing.
+    pub(crate) fn clear_vault_seat_approvals_on_death(
+        &self,
+        seat: &SessionSlot,
+        owner: Option<&tokio::sync::watch::Sender<bool>>,
+    ) {
+        let _pool = self.pool.lock();
+        if !self.is_current_task(seat, owner) {
+            return;
+        }
+        self.clear_vault_seat_approvals(seat);
+    }
+
     /// **An enrolment claim**: `Some` whenever this device's vault purpose
     /// row exists, with the refresh token the session holds now when it holds
     /// one.
