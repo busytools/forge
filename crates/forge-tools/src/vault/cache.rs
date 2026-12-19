@@ -1539,6 +1539,10 @@ mod tests {
             cache.lookup(&item, generation, &item_fact_value),
             "lookup itself still sees the entry",
         );
+        assert!(
+            !cache.lookup_in_scope(&item, generation, &item_fact_value, in_flight_epoch),
+            "lookup_in_scope refuses while the item write is in flight",
+        );
         let keys = std::slice::from_ref(&item);
         assert!(
             !cache.contains_all(keys, &item_fact_value, generation, in_flight_epoch),
@@ -1614,6 +1618,7 @@ mod tests {
         assert!(cache.contains_key_for_test(&item), "a seed at the settled epoch lands");
         assert!(cache.contains_all(keys, &item_fact_value, generation, settled_epoch));
         assert!(cache.all_valid_in_scope(keys, &item_fact_value, generation, settled_epoch));
+        assert!(cache.lookup_in_scope(&item, generation, &item_fact_value, settled_epoch));
         let settled_search = cache.scope_epoch(&CacheScope::Search);
         assert_eq!(
             settled_search,
@@ -1681,6 +1686,10 @@ mod tests {
             !cache.all_valid_in_scope(search_keys, &search_fact, generation, in_flight_search),
             "all_valid_in_scope refuses a search while a create is in flight",
         );
+        assert!(
+            !cache.lookup_in_scope(&search, generation, &search_fact, in_flight_search),
+            "lookup_in_scope refuses a search while a create is in flight",
+        );
         cache.end_create_write();
         let settled_search = cache.scope_epoch(&CacheScope::Search);
         assert_eq!(
@@ -1712,6 +1721,7 @@ mod tests {
         assert!(cache.contains_key_for_test(&search), "a search seed at the settled epoch lands");
         assert!(cache.contains_all(search_keys, &search_fact, generation, settled_search));
         assert!(cache.all_valid_in_scope(search_keys, &search_fact, generation, settled_search));
+        assert!(cache.lookup_in_scope(&search, generation, &search_fact, settled_search));
     }
 
     #[test]
@@ -1800,6 +1810,14 @@ mod tests {
             ),
             "all_valid_in_scope refuses a search while a folder write is in flight",
         );
+        assert!(
+            !cache.lookup_in_scope(&folder, generation, &folder_fact, in_flight_folder),
+            "lookup_in_scope refuses a folder list while a folder write is in flight",
+        );
+        assert!(
+            !cache.lookup_in_scope(&search, generation, &search_fact, in_flight_folder_search),
+            "lookup_in_scope refuses a search while a folder write is in flight",
+        );
         cache.end_folder_write();
         let settled_folder = cache.scope_epoch(&CacheScope::Folder);
         let settled_folder_search = cache.scope_epoch(&CacheScope::Search);
@@ -1850,6 +1868,7 @@ mod tests {
         assert!(cache.contains_key_for_test(&folder), "a folder seed at the settled epoch lands");
         assert!(cache.contains_all(folder_keys, &folder_fact, generation, settled_folder));
         assert!(cache.all_valid_in_scope(folder_keys, &folder_fact, generation, settled_folder));
+        assert!(cache.lookup_in_scope(&folder, generation, &folder_fact, settled_folder));
         cache.remember_for_seat(
             search.clone(),
             search_fact.clone(),
@@ -1864,6 +1883,12 @@ mod tests {
             search_keys,
             &search_fact,
             generation,
+            settled_folder_search,
+        ));
+        assert!(cache.lookup_in_scope(
+            &search,
+            generation,
+            &search_fact,
             settled_folder_search,
         ));
     }
