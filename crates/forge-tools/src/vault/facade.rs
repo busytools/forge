@@ -28198,7 +28198,7 @@ mod tests {
         release_tx.send(()).expect("the download is released");
         let error = call.await.expect("finishes").expect_err("the locked carded download fails");
         assert!(matches!(error, VaultToolError::Locked), "{error:?}");
-        assert!(!destination.exists(), "the destination is not written after the lock",);
+        assert!(!destination.exists(), "the destination is not written after the lock");
         let lines = tool_audit_lines(&dir);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["decision"], "approve");
