@@ -1076,6 +1076,16 @@ describe("one project's board", () => {
         ]),
         'Approve board.html or say what to change',
       ],
+      [
+        'subject-only-feff',
+        ask('subject-only-feff', '\u{feff}the parser\u{feff}', null, null, null),
+        'the parser',
+      ],
+      [
+        'subject-only-nel',
+        ask('subject-only-nel', '\u0085the parser\u0085', null, null, null),
+        '\u0085the parser\u0085',
+      ],
     ];
     for (const [name, row, expected] of cases) {
       expect(waitAsk(row), name).toBe(expected);

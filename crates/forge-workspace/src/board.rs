@@ -2057,6 +2057,16 @@ mod tests {
         subject_only.waiting_on = Some(user_wait(None));
         ws.seed_test_task(subject_only);
 
+        let mut subject_only_feff = task("subject-only-feff", TaskStatus::Waiting);
+        subject_only_feff.subject = "\u{feff}the parser\u{feff}".to_owned();
+        subject_only_feff.waiting_on = Some(user_wait(None));
+        ws.seed_test_task(subject_only_feff);
+
+        let mut subject_only_nel = task("subject-only-nel", TaskStatus::Waiting);
+        subject_only_nel.subject = "\u{0085}the parser\u{0085}".to_owned();
+        subject_only_nel.waiting_on = Some(user_wait(None));
+        ws.seed_test_task(subject_only_nel);
+
         let mut look_feff_subject =
             look_task("look-feff-subject", "\u{feff}board mock\u{feff}", Vec::new());
         look_feff_subject.detail = Some("ledger".to_owned());
@@ -2197,6 +2207,8 @@ mod tests {
             ("ask-padded-question", "Open them?"),
             ("ask-blank-question", "sign this off"),
             ("look-trailing", "Approve board.html or say what to change"),
+            ("subject-only-feff", "the parser"),
+            ("subject-only-nel", "\u{0085}the parser\u{0085}"),
         ] {
             assert_eq!(words_of(&ws, id), expected, "the words for {id} follow the shared table");
         }
