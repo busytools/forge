@@ -4014,7 +4014,16 @@ impl Drop for SessionTask {
             // every later spawn fast-pathed a seat with nothing behind it
             // (#2683). The identity check keeps a superseded task from
             // taking its successor's entry.
-            workspace.release_session_if_current(&self.key, &self.handle);
+            let released = workspace.release_session_if_current(&self.key, &self.handle);
+            // **An attempt that never connected ends with its cached
+            // approvals here too.** A panic or dropped runtime never runs
+            // the tail exit that clears them, and the seat's failed attempt
+            // must not leave a cache a later spawn under the same label
+            // inherits. A connected occupant's drop keeps them for heal; a
+            // superseded task's release returned false above.
+            if released && !self.connected_once {
+                workspace.clear_vault_seat_approvals_after_failed_attempt(&self.key);
+            }
         }
     }
 }
@@ -10542,6 +10551,125 @@ mod tests {
         assert!(
             !session.test_has_seat_approvals(&slot),
             "a heal attempt that fails before connecting clears the seat's cached approvals",
+        );
+    }
+
+    /// **A pre-connect task dropped without reaching `run`'s tail clears
+    /// the seat's cached vault approvals through the Drop backstop.** A
+    /// panic or a dropped runtime exits by Drop; the ended attempt must not
+    /// leave approvals a later spawn would inherit.
+    #[tokio::test]
+    async fn a_pre_connect_drop_clears_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "dropped-preconnect");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "dropped-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let task = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+        drop(task);
+
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: Drop released the seat's pooled handle",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "Drop clears the pre-connect seat's cached approvals",
+        );
+        assert!(
+            !session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "and its item entry with them",
+        );
+        assert!(
+            session.test_has_item_approval(&other, "item-2", None),
+            "another seat's cached approvals are untouched",
+        );
+    }
+
+    /// **A connected task's Drop keeps the seat's cached approvals for
+    /// heal.** The Drop backstop clears only an attempt that never reached
+    /// a connect.
+    #[tokio::test]
+    async fn a_connected_drop_keeps_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "dropped-connected");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "dropped-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let task = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: true,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+        drop(task);
+
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: Drop released the seat's pooled handle",
+        );
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "Drop keeps the connected seat's cached approvals",
+        );
+        assert!(
+            session.test_has_item_approval(&slot, "item-1", Some("password")),
+            "including the item entry it holds",
         );
     }
 
