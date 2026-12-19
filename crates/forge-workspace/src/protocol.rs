@@ -3861,6 +3861,12 @@ mod threads_command_tests {
         )
         .expect("a press that named none still parses");
         assert_eq!(bare.dispatch_id(), None, "and answers none");
+
+        assert_eq!(
+            Command::VaultLock.dispatch_id(),
+            None,
+            "a command no press names a dispatch for carries none",
+        );
     }
 
     /// A move WITHOUT a place parses: the keyboard's lane step sends the
