@@ -23,9 +23,9 @@
 //!   stall).
 //!
 //! The nudge carries those facts and one ask: move each now - continue it, hand
-//! it to a thread, answer, advance, re-raise (`tasks__raise`), withdraw or park
-//! a wait, or raise a blocked row as a user ask - and say why for any that
-//! stays. Every unparked, unsnoozed waiting row is answered, advanced,
+//! it to a thread, answer, advance, re-raise with `tasks__raise`, withdraw or
+//! park a wait, or mint a user wait with `tasks__wait` `kind: user` - and say
+//! why for any that stays. Every unparked, unsnoozed waiting row is answered, advanced,
 //! re-raised or raised as a user ask, never merely annotated - a re-surface is
 //! `tasks__raise` on the row, never a report line alone, and a user wait whose
 //! deadline default ran or whose acknowledgement was forgotten is put to the user
@@ -558,7 +558,7 @@ impl Claims {
             "task board: \"{project}\" is stopped with work on the board. Facts: {}. One ask: \
              move every one of these now - continue it, hand it to a thread, answer an \
              orchestrator wait, advance a dependency or resource wait, re-raise a user wait \
-             with `tasks__raise`, withdraw or park it, or raise a blocked row as a user ask \
+             with `tasks__raise`, withdraw or park it, or mint a user wait on a blocked row \
              with `tasks__wait` `kind: user` - and say why for any that stays. Every \
              unparked, unsnoozed waiting row is answered, advanced, re-raised or raised as a \
              user ask, never merely annotated - a re-surface is `tasks__raise` on the row, \
@@ -1765,7 +1765,8 @@ mod tests {
         assert!(
             text.contains(
                 "answer an orchestrator wait, advance a dependency or resource wait, \
-                 re-raise a user wait with `tasks__raise`, withdraw or park it"
+                 re-raise a user wait with `tasks__raise`, withdraw or park it, or mint a user \
+                 wait on a blocked row with `tasks__wait` `kind: user`"
             ),
             "the ask names each wait's door: {text}",
         );
