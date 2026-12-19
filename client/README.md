@@ -289,8 +289,8 @@ The Tauri shell delivers per platform (`src-tauri/src/notify.rs`). On macOS
 a delegate installed before the app runs, remembers each notification's
 target (the seat, or the project's board for a decision wait) under its
 identifier, presents a wait even while the app is focused, and routes a click
-- warm, or on the launch the click makes - once the page's
-`client://notification` listener has acknowledged it is attached
+(whether the app was already running or launched by that click) once the
+page's `client://notification` listener has acknowledged it is attached
 (`client_notifications_ready`); a cold launch answers `client_tap_seat` from
 the same remembered target. On Android the shell delivers through
 `tauri-plugin-notification`: the notification carries the seat, a click brings
