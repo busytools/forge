@@ -207,8 +207,8 @@ fn due_on(
         .filter(|chase| {
             chase.rung == rung
                 && chase.task_id.as_ref() == Some(id)
-                && (chase.subject.as_deref() == Some(subject)
-                    || (chase.subject.is_none() && since.is_none_or(|floor| chase.at >= floor)))
+                && since.is_none_or(|floor| chase.at >= floor)
+                && (chase.subject.as_deref() == Some(subject) || chase.subject.is_none())
         })
         .map(|chase| chase.at)
         .max();
@@ -5018,6 +5018,101 @@ mod tests {
             dependency[0].text.contains("on \"subject t-blocker\""),
             "naming the blocker: {}",
             dependency[0].text,
+        );
+    }
+
+    /// A `WaitStall` firing logged under a blocker's subject before the
+    /// current wait's start does not suppress that blocker's nudge after a
+    /// restate adding a second blocker: the `since` floor applies to the
+    /// subject-keyed arm too, so both blockers are nudged shortly after the
+    /// restate.
+    #[test]
+    fn a_pre_since_subject_firing_does_not_suppress_a_restated_blocker() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let fired_at = 5_000;
+        let restated_at = 5_100;
+        let now = 5_130;
+        for (id, label) in [("b-1", "w-a"), ("b-2", "w-b")] {
+            let slot = SessionSlot::thread("TestOrg", PROJECT, label);
+            let _rx = ws.install_testing_stub(&slot);
+            let mut blocker = task(id, TaskStatus::InProgress);
+            blocker.owner = Some(slot);
+            blocker.updated_at = epoch(now);
+            ws.seed_test_task(blocker);
+        }
+        // An estimate-overdue waiting row restated onto both blockers.
+        let mut waiter = task("t-w", TaskStatus::Waiting);
+        waiter.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: vec![TaskId::from("b-1"), TaskId::from("b-2")],
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(restated_at)),
+        });
+        waiter.updated_at = epoch(0);
+        ws.seed_test_task(waiter);
+        {
+            let guard = ws.db.lock();
+            crate::store::task_history::append(
+                guard.as_ref().expect("db"),
+                &[
+                    TaskTransition {
+                        task_id: TaskId::from("t-w"),
+                        project_name: PROJECT.to_owned(),
+                        from: Some(TaskStatus::Pending),
+                        to: TaskStatus::InProgress,
+                        at: epoch(0),
+                        by: By::System,
+                    },
+                    TaskTransition {
+                        task_id: TaskId::from("t-w"),
+                        project_name: PROJECT.to_owned(),
+                        from: Some(TaskStatus::InProgress),
+                        to: TaskStatus::Waiting,
+                        at: epoch(100),
+                        by: By::System,
+                    },
+                ],
+            )
+            .expect("history");
+            crate::store::task_chases::append(
+                guard.as_ref().expect("db"),
+                &[chase(ChaseRung::WaitStall, "t-w", Some("b-1"), fired_at)],
+            )
+            .expect("seed the pre-restate firing");
+        }
+        let deliver = Recording::default();
+
+        sweep(&ws, &deliver, now);
+        let seen: Vec<(SessionSlot, String)> = deliver
+            .seen
+            .lock()
+            .iter()
+            .filter(|(_, text)| text.contains("\"subject t-w\"") && text.contains("has waited"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            seen.len(),
+            2,
+            "both blockers are nudged after the restate, the retained one included: {seen:?}",
+        );
+        assert!(
+            seen.iter().any(|(_, text)| text.contains("on \"subject b-1\"")),
+            "b-1's pre-since firing does not hold its nudge back: {seen:?}",
+        );
+        assert!(
+            seen.iter().any(|(_, text)| text.contains("on \"subject b-2\"")),
+            "b-2 is nudged too: {seen:?}",
         );
     }
 
