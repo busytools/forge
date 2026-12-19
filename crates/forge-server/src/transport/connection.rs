@@ -2748,6 +2748,18 @@ fn seal_is_superseded(
     seal.is_some_and(|(slot, _, epoch)| watching.seal_superseded(slot, *epoch))
 }
 
+/// Whether a replayed numbered seal must be dropped: one minted in an epoch
+/// this connection already superseded, or one naming a seat no longer owed a
+/// push. **No seal crosses without its push.**
+fn replay_drops_seal(
+    watching: &Watching,
+    seal: Option<&(SessionSlot, forge_primitives::SessionId, u64)>,
+) -> bool {
+    seal.is_some_and(|(slot, _, epoch)| {
+        watching.seal_superseded(slot, *epoch) || !owes_push(watching, slot)
+    })
+}
+
 /// Request one pushed whole record for `slot`, coalescing with a push already
 /// owed. Answers whether a new request was queued.
 ///
@@ -2911,9 +2923,7 @@ where
     }
     for (frame, _bytes) in capture.frames {
         let seal = numbered_seal(&frame.update, frame.seq, frame.epoch);
-        if let Some((slot, _, epoch)) = &seal
-            && watching.seal_superseded(slot, *epoch)
-        {
+        if replay_drops_seal(watching, seal.as_ref()) {
             continue;
         }
         if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
@@ -5256,9 +5266,7 @@ where
     if matches!(subject, Subject::Session(_)) {
         for (frame, _bytes) in capture.frames {
             let minted = numbered_seal(&frame.update, frame.seq, frame.epoch);
-            if let Some((slot, _, epoch)) = &minted
-                && watching.seal_superseded(slot, *epoch)
-            {
+            if replay_drops_seal(watching, minted.as_ref()) {
                 continue;
             }
             if watching.subjects.iter().any(|what| what.covers(&frame.update)) {
@@ -6865,9 +6873,7 @@ where
                 if matches!(what, Subject::Session(_)) {
                     for (frame, _bytes) in capture.frames {
                         let seal = numbered_seal(&frame.update, frame.seq, frame.epoch);
-                        if let Some((slot, _, epoch)) = &seal
-                            && watching.seal_superseded(slot, *epoch)
-                        {
+                        if replay_drops_seal(watching, seal.as_ref()) {
                             continue;
                         }
                         if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
@@ -6932,9 +6938,7 @@ where
                     for (frame, _bytes) in capture.frames {
                         if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
                             let seal = numbered_seal(&frame.update, frame.seq, frame.epoch);
-                            if let Some((slot, _, epoch)) = &seal
-                                && watching.seal_superseded(slot, *epoch)
-                            {
+                            if replay_drops_seal(watching, seal.as_ref()) {
                                 continue;
                             }
                             pump_update(
@@ -18115,6 +18119,114 @@ mod tests {
         );
         hold.release.add_permits(4);
         push_hold.release.add_permits(4);
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A seal captured by a seat read whose refusal releases the seat is not
+    /// replayed to Home.** No push is owed for the released seat, so the seal
+    /// would arm the page's push wait with nothing behind it.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_seat_read_does_not_replay_its_captured_seal_to_home() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the seat subscribe goes");
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the seat read reached its read hold");
+        fleet.emit(a_session_replaced(&seat, occupant));
+        advance_and_settle(Duration::from_secs(1)).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the progress ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the progress ping was answered",
+        )
+        .await;
+        advance_and_settle(READ_BOUND.saturating_sub(Duration::from_millis(500))).await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Error { what, why, ask: Some(2), .. }
+                        if what == "subscribe" && why.contains("did not finish inside its bound")
+                ))
+            },
+            "the seat read refused at its bound",
+        )
+        .await;
+        // Fence the replay with a ping.
+        let pongs = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| matches!(frame, ServerMessage::Pong))
+            .count();
+        send_ping(&to_server);
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| matches!(frame, ServerMessage::Pong))
+                    .count()
+                    > pongs
+            },
+            "the replay finished behind the fence ping",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            assert!(
+                !frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::SessionReplaced { key, .. } if key == &seat)
+                )),
+                "a seal with no push behind it must not cross on replay",
+            );
+            assert!(
+                !frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        push: Some(_),
+                        ..
+                    } if slot == &seat
+                )),
+                "no pushed record crossed for the released seat",
+            );
+        }
         drop(to_server);
         let _ = driven.await;
     }
