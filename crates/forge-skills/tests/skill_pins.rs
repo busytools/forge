@@ -2222,6 +2222,291 @@ fn office_scripts_keep_their_reviewed_hardening() {
     );
 }
 
+/// **`add_slide.py` resolves the presentation's prefixes instead of
+/// matching literal `p:` tags.** A deck binding presentationml as the
+/// default namespace is valid, so the script parses presentation.xml
+/// through `defusedxml.ElementTree` and builds its text anchors from the
+/// prefixes the document declares, refusing malformed or namespace-less
+/// files before any write. The literal `p:` match patterns must not come
+/// back, and none of this adds an lxml dependency.
+#[test]
+fn add_slide_parses_presentation_by_namespace() {
+    let add_slide =
+        skill_file("forge-pptx", "scripts/add_slide.py").expect("forge-pptx ships add_slide.py");
+    for needle in [
+        "PRESENTATION_NS",
+        "RELATIONSHIP_NS",
+        "events=(\"start-ns\",)",
+        "import defusedxml.ElementTree as ET",
+        "def _qualify(prefix: str, local: str) -> str:",
+        "def _presentation_prefixes(xml: str) -> tuple[str, str]:",
+        "def _closing_tag(xml: str, tag: str) -> re.Match | None:",
+        "def _self_closing_tag(xml: str, tag: str) -> re.Match | None:",
+        "</{re.escape(tag)}\\s*>",
+        "</{re.escape(sld_id_tag)}\\s*>",
+        "<{re.escape(tag)}\\b[^>]*/>",
+        "def _mask_xml_comments(xml: str) -> str:",
+        "re.sub(r\"<!--.*?-->\", lambda match: \" \" * len(match.group(0)), xml, flags=re.DOTALL)",
+        "\" \" * len(match.group(0))",
+        "has_slot = bool(",
+        "return scope.get(prefix) == uri",
+        "if len(opening) > 1:",
+        "if len(relationship_used) > 1:",
+        "elif len(relationship_candidates) > 1:",
+        "if not _prefix_in_scope(xml, relationship_prefix, RELATIONSHIP_NS, target_local):",
+        "pair[1] == \"precheck\"",
+        "len(updated_lists) != 1",
+        "updated_ids[:probe_index] + updated_ids[probe_index + 1 :] != original_ids",
+        "{{{PRESENTATION_NS}}}sldIdLst",
+        "{pres_path} not found - is this an unpacked PPTX?",
+        "{layout_path} not found",
+        "{source_slide} not found",
+        "presentation.xml has no readable sldIdLst, so the ",
+        "{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing ",
+        "to add a slide - this is a parse failure, not an empty deck.",
+        "presentation.xml is unreadable ({e}); refusing to add a slide - ",
+        "this is a parse failure, not an empty deck",
+        "presentation.xml does not bind the presentationml and relationships namespaces",
+        "presentation.xml has ambiguous presentationml namespace prefixes",
+        "presentation.xml has ambiguous relationship namespace prefixes",
+        "presentation.xml does not keep the relationships namespace prefix in scope for the slide list",
+        "presentation.xml cannot register a new slide in its slide list",
+        "presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)",
+        " is not listed in <p:sldIdLst>",
+        "unclosed <p:sldId> for {after_rid} in presentation.xml",
+        "Created ppt/slides/{dest} from {source_desc}",
+        "Note: {dest} shares its {', '.join(shared_parts)} part(s) with {source} ",
+        "(they are referenced, not copied) - editing those parts changes both slides",
+        "Inserted <p:sldId id=\"{slide_id}\" r:id=\"{rid}\"/> into <p:sldIdLst> ",
+        "at position {pos} of {total}",
+        "is still registered in {' and '.join(stale)} but absent from ppt/slides/ - ",
+        "run clean.py first",
+        "no slide id available in [256, 2147483647] - the deck is full",
+        "presentation.xml already references {rid}; refusing to add a duplicate",
+        "presentation.xml does not list the new slide after insertion - refusing to write it",
+        "{slide_name} has no relationship in presentation.xml.rels",
+        "Wrote {out} - the new slide is ppt/slides/{dest} inside it (unpack to edit its content)",
+        "{target} is neither a directory nor a .pptx/.potx file",
+        "--output is only valid for .pptx/.potx input; a directory is modified in place",
+        "sld_id_lst_tag = _qualify(pres_prefix, \"sldIdLst\")",
+        "sld_master_id_lst_tag = _qualify(pres_prefix, \"sldMasterIdLst\")",
+        "sld_id_tag = _qualify(pres_prefix, \"sldId\")",
+        "rel_id_attr = _qualify(rel_prefix, \"id\")",
+        "tag = _qualify(prefix, local)",
+        "attr = _qualify(prefix, \"id\")",
+        "findall(f\"{{{PRESENTATION_NS}}}sldId\")",
+        "value = sld_id.get(\"id\", \"\")",
+        r#"if re.fullmatch(r"\d+", value):"#,
+        "used.add(int(value))",
+        "pres_prefix, rel_prefix = _presentation_prefixes(xml)",
+        "_pres_prefix, rel_prefix = _presentation_prefixes(pres_xml)",
+        r#"re.findall(rf'\b{re.escape(rel_id_attr)}="rId(\d+)"', pres_xml)"#,
+        r#"rf'<{re.escape(sld_id_tag)}\b[^>]*{re.escape(rel_id_attr)}="{re.escape(rid)}"[^>]*>'"#,
+        "if not has_slot:",
+        "or _self_closing_tag(xml, sld_id_lst_tag)",
+        "or _closing_tag(xml, sld_master_id_lst_tag)",
+        r#"probe = f'<{sld_id_tag} id="0" {rel_id_attr}="precheck"/>'"#,
+        "or probe_index is None",
+        r#"return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")"#,
+        r#"opening = xml[self_closing.start() : self_closing.end() - 2].rstrip() + ">""#,
+        r#"target_local = "sldIdLst" if _sld_id_lst(parsed_root) is not None else "presentation""#,
+        r#"RELATIONSHIP_ID_ATTR = f"{{{RELATIONSHIP_NS}}}id""#,
+        r"if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))",
+        r#"if open_tag.group(0).endswith("/>"):"#,
+        "return end + close.end() if close else None",
+        r#"close = re.search(rf"</{re.escape(sld_id_tag)}\s*>", searchable[end:])"#,
+        "open_tag = _sld_id_open_tag(xml, sld_id_tag, rel_id_attr, rid)",
+        "if not open_tag:\n        return None",
+        "end = open_tag.end()",
+        "if open_tag.group(0).endswith(\"/>\"):\n        return end\n    return _sld_id_close_end(xml, sld_id_tag, end)",
+    ] {
+        assert!(add_slide.contains(needle), "forge-pptx/scripts/add_slide.py drops '{needle}'");
+    }
+    assert_eq!(
+        add_slide.matches("_sld_id_entry_end(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
+        2,
+        "the precheck and insertion share one sldId entry-end predicate"
+    );
+    assert_eq!(
+        add_slide.matches("_sld_id_open_tag(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
+        1,
+        "the insertion helper checks the sldId open tag once"
+    );
+    assert_eq!(
+        add_slide.matches("_mask_xml_comments(xml)").count(),
+        6,
+        "every text scan masks comments through the one helper"
+    );
+    for (needle, count) in [
+        ("sld_id_lst_tag = _qualify(pres_prefix, \"sldIdLst\")", 2),
+        ("sld_master_id_lst_tag = _qualify(pres_prefix, \"sldMasterIdLst\")", 2),
+        ("sld_id_tag = _qualify(pres_prefix, \"sldId\")", 2),
+        ("rel_id_attr = _qualify(rel_prefix, \"id\")", 3),
+        ("pres_prefix, rel_prefix = _presentation_prefixes(xml)", 2),
+        ("findall(f\"{{{PRESENTATION_NS}}}sldId\")", 5),
+        ("tag = _qualify(prefix, local)", 1),
+        ("attr = _qualify(prefix, \"id\")", 1),
+        ("return presentation_prefix, relationship_prefix", 1),
+        ("_closing_tag(xml, sld_id_lst_tag)", 4),
+        ("_self_closing_tag(xml, sld_id_lst_tag)", 2),
+        ("_closing_tag(xml, sld_master_id_lst_tag)", 2),
+        ("RELATIONSHIP_ID_ATTR", 5),
+    ] {
+        assert_eq!(
+            add_slide.matches(needle).count(),
+            count,
+            "add_slide.py must resolve '{needle}' at every call site"
+        );
+    }
+    assert!(
+        add_slide.contains("if prefix else local") || add_slide.contains("if not prefix else"),
+        "_qualify keeps its empty-prefix branch"
+    );
+    let updated_parse = add_slide
+        .find("updated = _parse_presentation(xml)")
+        .expect("add_slide re-parses presentation.xml before writing it");
+    let pres_write = add_slide
+        .find("pres_path.write_text(xml, encoding=\"utf-8\")")
+        .expect("add_slide writes presentation.xml");
+    assert!(
+        updated_parse < pres_write,
+        "add_slide validates the edited presentation.xml before writing it"
+    );
+    let edit_call = add_slide
+        .find("xml = _insert_sld_id_entry(")
+        .expect("add_slide builds the edited presentation.xml through its insertion helper");
+    assert!(
+        edit_call < updated_parse && updated_parse < pres_write,
+        "add_slide edits presentation.xml, validates the edited XML, then writes it"
+    );
+    assert!(
+        !add_slide.contains(".setdefault("),
+        "add_slide.py resolves prefixes by usage, not first declaration"
+    );
+    assert_eq!(
+        add_slide.matches("\n    root = _parse_presentation(xml)").count(),
+        1,
+        "the precheck parses presentation.xml into root once"
+    );
+    assert_eq!(
+        add_slide.matches("parsed_root = _parse_presentation(xml)").count(),
+        1,
+        "the resolver parses presentation.xml into parsed_root once"
+    );
+    let parse_root = add_slide
+        .find("\n    root = _parse_presentation(xml)")
+        .expect("add_slide parses presentation.xml before its structural checks");
+    let slide_list_check = add_slide
+        .find("if on_disk and _listed_slide_rids(root) is None:")
+        .expect("add_slide checks the on-disk slides against the parsed slide list");
+    assert!(
+        parse_root < slide_list_check,
+        "add_slide parses presentation.xml before checking the on-disk slide list"
+    );
+    assert!(
+        add_slide.contains("if sld_id_lst is None:\n        return None"),
+        "_listed_slide_rids returns None when sldIdLst is missing"
+    );
+    let prefix_resolution = add_slide
+        .find("pres_prefix, rel_prefix = _presentation_prefixes(xml)")
+        .expect("add_slide resolves presentation prefixes after parsing presentation.xml");
+    assert!(
+        parse_root < prefix_resolution,
+        "add_slide parses presentation.xml before resolving its namespace prefixes"
+    );
+    let after_rid_call = "after_rid = _precheck_registration(unpacked_dir, after, dest)";
+    let after_rid_calls: Vec<usize> =
+        add_slide.match_indices(after_rid_call).map(|(index, _)| index).collect();
+    assert_eq!(
+        after_rid_calls.len(),
+        2,
+        "the layout and duplicate entry points each call the precheck once"
+    );
+    let layout_write = add_slide
+        .find("(slides_dir / dest).write_text(MINIMAL_SLIDE_XML, encoding=\"utf-8\")")
+        .expect("the layout entry point writes the minimal slide");
+    let duplicate_copy = add_slide
+        .find("shutil.copy2(source_slide, slides_dir / dest)")
+        .expect("the duplicate entry point copies the source slide");
+    assert!(
+        after_rid_calls[0] < layout_write,
+        "the layout entry point prechecks before writing slide1"
+    );
+    assert!(
+        after_rid_calls[1] < duplicate_copy,
+        "the duplicate entry point prechecks before copying the source slide"
+    );
+    for raw in [
+        "</p:sldIdLst>",
+        "</p:sldMasterIdLst>",
+        "</p:sldId>",
+        r"<p:sldId\b",
+        r"<p:sldId[",
+        r"<p:sldId\s",
+        r"<p:sldIdLst\s*/>",
+    ] {
+        assert!(
+            !add_slide.contains(raw),
+            "forge-pptx/scripts/add_slide.py matches the raw p: tag '{raw}'"
+        );
+    }
+    assert!(
+        !add_slide.contains("\"<p:sldIdLst>\" in"),
+        "forge-pptx/scripts/add_slide.py matches the literal open tag in a condition"
+    );
+    assert!(
+        !add_slide.contains("\"<p:sldMasterIdLst>\" in"),
+        "forge-pptx/scripts/add_slide.py matches the literal master open tag in a condition"
+    );
+    for literal in [
+        "\"<p:sldIdLst\" in",
+        "'<p:sldIdLst' in",
+        "\"<p:sldMasterIdLst\" in",
+        "'<p:sldMasterIdLst' in",
+    ] {
+        assert!(
+            !add_slide.contains(literal),
+            "forge-pptx/scripts/add_slide.py matches the literal open tag in a condition: '{literal}'"
+        );
+    }
+    assert_eq!(
+        add_slide.matches("<p:sldIdLst>").count(),
+        7,
+        "the <p:sldIdLst> count is docstring and message wording only, not tag matching"
+    );
+    assert_eq!(
+        add_slide.matches("<p:sldMasterIdLst>").count(),
+        2,
+        "the <p:sldMasterIdLst> count is docstring and message wording only, not tag matching"
+    );
+    assert!(!add_slide.contains("lxml"), "forge-pptx/scripts/add_slide.py adds an lxml dependency");
+}
+
+#[test]
+fn add_slide_script_compiles_under_python3() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let add_slide =
+        skill_file("forge-pptx", "scripts/add_slide.py").expect("forge-pptx ships add_slide.py");
+    let mut child = Command::new("python3")
+        .args(["-c", "import sys; compile(sys.stdin.read(), 'add_slide.py', 'exec')"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("python3 is available to syntax-check shipped scripts");
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(add_slide.as_bytes()).expect("add_slide.py feeds python3");
+    }
+    let output = child.wait_with_output().expect("python3 exits");
+    assert!(
+        output.status.success(),
+        "forge-pptx/scripts/add_slide.py does not compile: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// **The D3 cross-links name the motion, UI-quality and research neighbours
 /// beside the skills that own the work.**
 #[test]
