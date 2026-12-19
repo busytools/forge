@@ -844,9 +844,11 @@ again; `idle_minutes` adds the unused-session lock above. A reload that
 changes this section rebuilds the session, which locks it; a reload that
 leaves the section alone keeps it unlocked.
 
-Every vault operation is approved once, except that a batch `get` whose
+Every vault operation requires one approval, except that a batch `get` whose
 reveal destination moved under its card takes one additional confirmation
-card, and a declined or sent-back call is refused rather than approved. A
+card and a partly cached single `vault__get` whose cached fields lose their
+approval while its card waits re-parks a fresh full-field card and takes that
+approval; a declined or sent-back call is refused rather than approved. A
 read the seat already had approved, repeated identically while the shared
 session stays unlocked, reuses that approval and runs live against
 Vaultwarden with no card, no `vault_ask_pending` frame and no pending bump
@@ -1068,10 +1070,12 @@ post-unlock refill)
 parks the destination confirmation card above; when no destination changed
 there is no second card.
 
-Every vault operation is approved once (a declined or sent-back call is
-refused rather than approved, and a batch `get` whose reveal destination moved
-under its card takes one additional confirmation card) and appends one line
-to `<app-support>/vault/audit-<config-dir-store-key>.jsonl` - when, who,
+Every vault operation requires one approval (a batch `get` whose reveal
+destination moved under its card takes one additional confirmation card, and
+a partly cached single `vault__get` whose cached fields lose their approval
+while its card waits re-parks a fresh full-field card and takes that approval;
+a declined or sent-back call is refused rather than approved) and appends one
+line to `<app-support>/vault/audit-<config-dir-store-key>.jsonl` - when, who,
 which tool, which item and field, the decision and the outcome, never a
 value. The fields are `at`, `caller`, `tool`, `item_id`, `item_name`,
 `field`, `decision` and `result`; a search line adds `query`, so a non-search

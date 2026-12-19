@@ -127,13 +127,15 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   connectors, the cron scheduler's family, the outbound Vaultwarden
   client, and the vault family's own session, fourteen tools: thirteen
   single tools plus `vault__batch`, and parked calls (every vault operation
-  takes one approval - a batch `get` whose reveal destination moved under
-  its card takes one additional confirmation card, and a declined or
-  sent-back call is refused rather than approved; an identical repeat read
-  by the same seat while the vault session is unlocked reuses that approval
-  with no card and no ask frame, audited `cached`, and an all-cached
-  read-only batch runs with no card; writes are never cached; every valid call
-  parks a card). Depends on
+  requires one approval, except that a batch `get` whose reveal destination
+  moved under its card takes one additional confirmation card and a partly
+  cached single `vault__get` whose cached fields lose their approval while
+  its card waits re-parks a fresh full-field card and takes that approval; a
+  declined or sent-back call is refused rather than approved. An identical
+  repeat read by the same seat while the vault session is unlocked reuses
+  that approval with no card and no ask frame, audited `cached`, and an
+  all-cached read-only batch runs with no card; writes are never cached;
+  every valid call parks a card). Depends on
   forge-primitives and forge-mcp. Two of the small MCP families live here
   with their facades - settings and documents - each a `ToolProvider` over
   a facade trait its host implements; the workspace keeps only the host
