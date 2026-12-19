@@ -1682,9 +1682,9 @@ fn the_charter_carries_the_zero_waits_goal() {
             "Every ask on the person becomes a board row waiting on the user the moment it \
              arises - a choice, a fact, a disposition, a lesson, or a manual step only they \
              can perform such as running a release or restarting forge; a manual step is a \
-             `clarification` whose question states the step (their answer marks it done) or \
-             a `decision` with its options. A chat line or a handoff note is never where an \
-             ask lives.",
+             `clarification` whose question states the step (record their answer with \
+             `tasks__answer` and complete the row) or a `decision` with its options. A chat \
+             line or a handoff note is never where an ask lives.",
             "the mint-all-asks rule, manual steps included",
         ),
         (

@@ -1491,8 +1491,9 @@ impl Tool for Wait {
          teaching's class is what stops the trouble recurring: an ask \
          whose class a policy note already settles is refused with the note quoted. An ask whose \
          answer is a manual step only the person can perform (running a release, restarting \
-         forge) is raised the same way: a `clarification` whose question states the step and \
-         whose answer marks it done, or a `decision` with its options - every ask on the person \
+         forge) is raised the same way: a `clarification` whose question states the step (record \
+         their answer with `tasks__answer` and complete the row), or a `decision` with its \
+         options - every ask on the person \
          is a board row waiting on the user the moment it arises, never only chat or handoff \
          prose; an ask you need answered now goes to the user directly and its row records \
          the answer. A `due` \
@@ -4131,8 +4132,8 @@ mod tests {
              proceed on the recommendation, and report both",
             "An ask whose answer is a manual step only the person can perform (running a \
              release, restarting forge) is raised the same way",
-            "a `clarification` whose question states the step and whose answer marks it done, \
-             or a `decision` with its options",
+            "a `clarification` whose question states the step (record their answer with \
+             `tasks__answer` and complete the row), or a `decision` with its options",
             "every ask on the person is a board row waiting on the user the moment it arises, \
              never only chat or handoff prose",
             "; an ask you need answered now goes to the user directly and its row records the \
@@ -4216,9 +4217,9 @@ mod tests {
             "deadline default has run",
             "An ask whose answer is a manual step only the person can perform (running a \
              release, restarting forge) is raised the same way: a `clarification` whose \
-             question states the step and whose answer marks it done, or a `decision` with \
-             its options - every ask on the person is a board row waiting on the user the \
-             moment it arises, never only chat or handoff prose",
+             question states the step (record their answer with `tasks__answer` and complete \
+             the row), or a `decision` with its options - every ask on the person is a board \
+             row waiting on the user the moment it arises, never only chat or handoff prose",
             "re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise` on the row until it is answered, withdrawn, parked \
              or snoozed",
