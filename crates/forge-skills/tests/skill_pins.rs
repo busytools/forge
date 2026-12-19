@@ -2247,6 +2247,7 @@ fn add_slide_parses_presentation_by_namespace() {
         "def _mask_xml_comments(xml: str) -> str:",
         "re.sub(r\"<!--.*?-->\", lambda match: \" \" * len(match.group(0)), xml, flags=re.DOTALL)",
         "\" \" * len(match.group(0))",
+        "has_slot = bool(",
         "{{{PRESENTATION_NS}}}sldIdLst",
         "{pres_path} not found - is this an unpacked PPTX?",
         "{layout_path} not found",
@@ -2319,6 +2320,9 @@ fn add_slide_parses_presentation_by_namespace() {
         ("tag = _qualify(prefix, local)", 1),
         ("attr = _qualify(prefix, \"id\")", 1),
         ("return presentation_prefix, relationship_prefix", 1),
+        ("_closing_tag(xml, sld_id_lst_tag)", 4),
+        ("_self_closing_tag(xml, sld_id_lst_tag)", 2),
+        ("_closing_tag(xml, sld_master_id_lst_tag)", 2),
     ] {
         assert_eq!(
             add_slide.matches(needle).count(),
