@@ -297,7 +297,7 @@ server's own derivation; the wait's kind and its age, `owner gone` and
 | `overdue` | bad | worked time has crossed the estimate |
 | `no change <5h` | dim | untouched past the band, and its owner is still live |
 | `owner gone` | bad | its owner is no longer a live seat |
-| `blocks N` | blue | how many live rows wait directly on this one, drawn only when N > 0; the ids are listed in the row page's Blocks section |
+| `blocks N` | blue | how many live rows wait directly on this one, drawn only when N > 0; the rows are listed in the row page's Blocks section as doors, with an id only for a row the board does not carry |
 | `in review` | blue | an unmerged pull-request link on a live row |
 | `to close` | blue | a root whose children are all done, waiting for its close |
 | `reserved for you` | dim | the user reserved this pick: the drive leaves it, it never reads ready, and no claim takes it |
@@ -326,7 +326,8 @@ orchestrator's answer.` A questionless one is the hand-over shape, custody
 of the cut held to its merge or close, and the row page says `Handed over to
 the orchestrator, waiting on the cut to land.` A dependency wait says
 `Waiting on <id>.` for one blocker, `Waiting on N tasks.` for more than
-one, and `Waiting on another row.` for a legacy empty set.
+one, and `Waiting on another row.` for an empty blocker set (a wait
+stored before the blocker-set shape; new writes refuse it).
 
 **A dependency wait names its blockers as doors.** Every blocker is a door
 in the drawer's own row grammar - `State · subject`, the owner at the
