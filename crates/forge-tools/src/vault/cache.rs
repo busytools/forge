@@ -1819,4 +1819,31 @@ mod tests {
         assert_eq!(search_key(&first, "bank").scope(), CacheScope::Search);
         assert_eq!(folder_key(&first).scope(), CacheScope::Folder);
     }
+
+    #[test]
+    fn repeated_clears_advance_the_epoch_each_time() {
+        let cache = ApprovalCache::default();
+        let item_scope = CacheScope::Item("item-1".to_owned());
+
+        cache.clear_item_and_searches("item-1");
+        cache.clear_item_and_searches("item-1");
+        assert_eq!(cache.scope_epoch(&item_scope), 2, "each item clear bumps the item epoch");
+        assert_eq!(cache.scope_epoch(&CacheScope::Search), 2, "each item clear bumps search");
+        assert_eq!(cache.scope_epoch(&CacheScope::Folder), 0, "item clears leave the folder epoch");
+
+        cache.clear_searches();
+        assert_eq!(cache.scope_epoch(&CacheScope::Search), 3, "a search clear bumps search");
+        assert_eq!(cache.scope_epoch(&item_scope), 2, "a search clear leaves the item epoch");
+        assert_eq!(cache.scope_epoch(&CacheScope::Folder), 0, "a search clear leaves folder");
+
+        cache.clear_folders();
+        cache.clear_folders();
+        assert_eq!(cache.scope_epoch(&CacheScope::Folder), 2, "each folder clear bumps folder");
+        assert_eq!(
+            cache.scope_epoch(&CacheScope::Search),
+            5,
+            "folder clears bump search by two more",
+        );
+        assert_eq!(cache.scope_epoch(&item_scope), 2, "folder clears leave the item epoch");
+    }
 }
