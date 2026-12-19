@@ -3213,6 +3213,9 @@ impl ProdVaultFacade {
                     return approved.fail(error);
                 }
                 let cached = approved.decision == Decision::Cached;
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 let session = Arc::clone(&approved.session);
                 let caller = approved.caller.clone();
                 let result = async move {
@@ -3256,6 +3259,9 @@ impl ProdVaultFacade {
                             .search_items(&session, &caller, &keys, &sync, &query, limit, false)?;
                         (rows, fact)
                     };
+                    if cached && self.reloaded(&session) {
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     Ok((json!({ "items": items }), fact))
                 }
                 .await;
@@ -3263,6 +3269,10 @@ impl ProdVaultFacade {
                     Ok((value, fact)) => {
                         if let Err(error) = approved.cached_guard() {
                             return approved.fail(error);
+                        }
+                        if cached && self.reloaded(&approved.session) {
+                            return approved
+                                .fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
                         }
                         approved.cache_fact = Some(fact);
                         approved.done(Ok(value))
@@ -3278,6 +3288,9 @@ impl ProdVaultFacade {
                     return approved.fail(error);
                 }
                 let cached = approved.decision == Decision::Cached;
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 // A partly cached reveal card validated its cached fields
                 // against the revalidated snapshot the gate stored; its run
                 // uses that snapshot too instead of fetching a newer revision.
@@ -3340,6 +3353,9 @@ impl ProdVaultFacade {
                         result["values"] = json!(values);
                     }
                     approved.cached_guard()?;
+                    if cached && self.reloaded(&approved.session) {
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     Ok((result, fact))
                 }
                 .await;
@@ -3347,6 +3363,10 @@ impl ProdVaultFacade {
                     Ok((value, fact)) => {
                         if let Err(error) = approved.cached_guard() {
                             return approved.fail(error);
+                        }
+                        if cached && self.reloaded(&approved.session) {
+                            return approved
+                                .fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
                         }
                         approved.cache_fact = Some(fact);
                         approved.done(Ok(value))
@@ -3490,6 +3510,9 @@ impl ProdVaultFacade {
                     return approved.fail(VaultToolError::NotConfigured);
                 };
                 let cached = approved.decision == Decision::Cached;
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 // **The item and the tab as they stand after the gate**: either may
                 // have moved while the card waited.
                 let cipher = if cached {
@@ -3521,6 +3544,9 @@ impl ProdVaultFacade {
                     Ok(origin) => origin,
                     Err(error) => return approved.fail(error),
                 };
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 if !origins.contains(&current) {
                     return approved.fail(VaultToolError::Message(format!(
                         "the tab is on {current} but {}; nothing was typed",
@@ -3538,6 +3564,9 @@ impl ProdVaultFacade {
                 if let Err(error) = approved.ensure_unlocked() {
                     return approved.fail(error);
                 }
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 let value = match fill_value(&approved.keys, &cipher, &field) {
                     Ok(value) => value,
                     Err(error) => return approved.fail(error),
@@ -3554,6 +3583,9 @@ impl ProdVaultFacade {
                     Ok(json!({ "filled": true, "field": field }))
                 }
                 .await;
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 approved.cache_fact = Some(fact);
                 approved.done(result)
             }
@@ -3574,6 +3606,9 @@ impl ProdVaultFacade {
                     return approved.fail(VaultToolError::NotConfigured);
                 };
                 let cached = approved.decision == Decision::Cached;
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 // **The item as it stands after the gate**, never the copy read
                 // before the card parked: an item moved to another organization
                 // while the card waited must not be downloaded against a stale
@@ -3600,9 +3635,15 @@ impl ProdVaultFacade {
                 let fact = ValidationFact::Item(ItemRevision::of(&cipher));
                 let result = async {
                     approved.cached_guard()?;
+                    if cached && self.reloaded(&approved.session) {
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     let meta =
                         approved.session.get_attachment_meta(&item_id, &attachment_id).await?;
                     approved.cached_guard()?;
+                    if cached && self.reloaded(&approved.session) {
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     let url = meta.url.clone().ok_or_else(|| {
                         VaultToolError::Message(
                             "the vault did not return a download URL".to_owned(),
@@ -3624,6 +3665,9 @@ impl ProdVaultFacade {
                         .download_attachment_stream(&url, MAX_ATTACHMENT_BYTES)
                         .await?;
                     approved.cached_guard()?;
+                    if cached && self.reloaded(&approved.session) {
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     // The parent can be swapped at any point up to the write - the
                     // gate wait, the metadata read, the download - so the path is
                     // resolved and containment-checked inside the blocking closure
@@ -3658,14 +3702,23 @@ impl ProdVaultFacade {
                     let guard = TempAttachment::new(temp_path);
                     approved.cached_guard()?;
                     approved.ensure_unlocked()?;
+                    if cached && self.reloaded(&approved.session) {
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     let file = tokio::fs::File::from_std(file);
                     let (size, sha256) = write_attachment_stream(stream, file, &key_bytes).await?;
                     approved.cached_guard()?;
                     approved.ensure_unlocked()?;
+                    if cached && self.reloaded(&approved.session) {
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     // **The commit goes through the verified directory descriptor**,
                     // so a parent swapped during the download cannot redirect it.
                     commit_private_temp(&dir, &temp_name, &final_name)?;
                     guard.disarm();
+                    if cached && self.reloaded(&approved.session) {
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     Ok(json!({
                         "path": path.display().to_string(),
                         "size": size,
@@ -3673,6 +3726,9 @@ impl ProdVaultFacade {
                     }))
                 }
                 .await;
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 approved.cache_fact = Some(fact);
                 approved.done(result)
             }
@@ -3781,6 +3837,9 @@ impl ProdVaultFacade {
                     return approved.fail(error);
                 }
                 let cached = approved.decision == Decision::Cached;
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 let folders = if cached {
                     let Some(folders) = folders else {
                         return approved.fail(VaultToolError::Message(CACHED_LOST.to_owned()));
@@ -3814,9 +3873,15 @@ impl ProdVaultFacade {
                         rows.push(json!({ "id": folder.id, "name": name }));
                     }
                     approved.cached_guard()?;
+                    if cached && self.reloaded(&approved.session) {
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     Ok(json!({ "folders": rows }))
                 }
                 .await;
+                if cached && self.reloaded(&approved.session) {
+                    return approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                }
                 approved.cache_fact = Some(fact);
                 approved.done(result)
             }
@@ -4232,6 +4297,11 @@ fn write_outcome(error: VaultToolError) -> VaultToolError {
 fn audit_outcome(error: &VaultToolError) -> String {
     match error {
         VaultToolError::Vault(error) => format!("failed: {}", reason_class(error)),
+        // The reload failure's tool sentence is longer than the audit's
+        // fixed outcome wording; every reload audit records the short form.
+        VaultToolError::Message(message) if message.as_str() == SESSION_CHANGED => {
+            "failed: the vault configuration changed".to_owned()
+        }
         other => format!("failed: {other}"),
     }
 }
@@ -25793,6 +25863,155 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[1]["decision"], "cached");
         assert_eq!(lines[1]["query"], "bank");
+        assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
+    }
+
+    #[tokio::test]
+    async fn a_reload_during_a_cached_run_fails_session_changed_audited_cached() {
+        // Phase A: a cached fill whose run origin read crosses the reload.
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let cipher_text = cipher.to_string();
+        let steps = (0..3)
+            .map(|_| Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_text.clone()),
+                pause: None,
+            })
+            .collect();
+        let address = serve_recorded_steps(steps).await.0;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("finishes").expect("the first fill runs");
+        assert_eq!(workspace.fills.lock().len(), 1);
+        assert_no_card_frames(&mut rx);
+
+        let (seen_rx, release_tx) = workspace.pause_origin_after(1).await;
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.fill(&c, "item-1", "password", None).await });
+        seen_rx.await.expect("the cached fill reached its run origin read");
+        let fresh_config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let fresh = Arc::new(
+            test_session(&fresh_config, Some(dir.path()), "store").expect("the reloaded session"),
+        );
+        *workspace.vault.write() = Some(fresh);
+        release_tx.send(()).expect("the origin read is released");
+        let error = call.await.expect("finishes").expect_err("the reload fails the fill");
+        match &error {
+            VaultToolError::Message(message) => assert_eq!(message, SESSION_CHANGED),
+            other => panic!("a reload returns SESSION_CHANGED: {other:?}"),
+        }
+        assert_eq!(workspace.fills.lock().len(), 1, "nothing was typed after the reload");
+        assert_no_card_frames(&mut rx);
+        let lines: Vec<serde_json::Value> = audit_text(&dir)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|line: &serde_json::Value| line.get("tool").is_some())
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "cached");
+        assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
+
+        // Phase B: a cached attachment_get whose download crosses the reload.
+        let keys = fixture_unlocked();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let plain = b"streamed attachment contents, longer than one chunk".to_vec();
+        let (wrapped, encrypted_name, blob) =
+            keys.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "revisionDate": "rev-1",
+            "login": {},
+            "attachments": [
+                { "id": "att-1", "fileName": encrypted_name.clone(), "size": blob.len() },
+            ],
+        });
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta.clone())),
+            step("/dl", Reply::Bytes(blob.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
+            Step { path: "/dl", reply: Reply::Bytes(blob), pause: Some((seen_tx, release_rx)) },
+        ])
+        .await
+        .0;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let first = call.await.expect("finishes").expect("the first download runs");
+        let path = first["path"].as_str().expect("a path").to_owned();
+        std::fs::remove_file(&path).expect("the test removes the first download");
+        assert_no_card_frames(&mut rx);
+
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call =
+            tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
+        seen_rx.await.expect("the cached download paused");
+        let fresh_config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let fresh = Arc::new(
+            test_session(&fresh_config, Some(dir.path()), "store").expect("the reloaded session"),
+        );
+        *workspace.vault.write() = Some(fresh);
+        release_tx.send(()).expect("the download is released");
+        let error = call.await.expect("finishes").expect_err("the reload fails the download");
+        match &error {
+            VaultToolError::Message(message) => assert_eq!(message, SESSION_CHANGED),
+            other => panic!("a reload returns SESSION_CHANGED: {other:?}"),
+        }
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "the destination is not written after the reload",
+        );
+        assert_no_card_frames(&mut rx);
+        let lines: Vec<serde_json::Value> = audit_text(&dir)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|line: &serde_json::Value| line.get("tool").is_some())
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["decision"], "cached");
         assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
     }
 
