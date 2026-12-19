@@ -29,7 +29,7 @@ import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { report } from '../report';
-import { inFlightOf } from '../session/apply';
+import { inFlightOf, RECORD_BACKED } from '../session/apply';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { places } from './conversations';
@@ -1976,6 +1976,15 @@ export class Chat {
   private askFoldedHigh: number | null = null;
 
   /**
+   * The highest sequence number the held record's snapshot stands for (its
+   * `header.seq - 1`). A numbered `seat_frames` repair at or below it is
+   * already carried by the record, so record-backed variants are skipped the
+   * way `session/live.ts` skips them for the seat store's `lastSeq`. Reset
+   * wherever `foldedFrames` is cleared.
+   */
+  private recordSeq: number | null = null;
+
+  /**
    * Turn-end deltas that arrived while the first page was still loading.
    *
    * A subscribe snapshot can be encoded before the turn end whose
@@ -2558,12 +2567,15 @@ export class Chat {
    * at or below the pre-ask high-water: the same occupant restarted its count
    * at 1.
    */
-  private rewindFolded(seq: number | null): void {
-    if (seq === null || this.askFoldedHigh === null) return;
+  private rewindFolded(seq: number | null): boolean {
+    if (seq === null || this.askFoldedHigh === null) return false;
     if (seq <= this.askFoldedHigh) {
       this.foldedFrames = [];
       this.askFoldedHigh = null;
+      this.recordSeq = seq - 1;
+      return true;
     }
+    return false;
   }
 
   /**
@@ -2625,8 +2637,13 @@ export class Chat {
       }
       return;
     }
-    const data = snapshot as { header?: { session_id?: unknown }; conversation?: unknown };
+    const data = snapshot as {
+      header?: { session_id?: unknown; seq?: unknown };
+      conversation?: unknown;
+    };
     this.noteSession(data.header?.session_id);
+    const seedSeq = typeof data.header?.seq === 'number' ? data.header.seq : null;
+    this.recordSeq = seedSeq === null ? null : seedSeq - 1;
     const conversation = (data.conversation ?? {}) as { turns?: unknown; cursor?: unknown };
     const rows = pageTurns(conversation.turns);
     const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
@@ -3930,7 +3947,7 @@ export class Chat {
           // page is taken; an answer merely outrun by frames folded after the
           // ask stays above the pre-ask high-water and leaves the dedupe set
           // alone.
-          if (sameOccupant) this.rewindFolded(headerSeq);
+          const rewound = sameOccupant && this.rewindFolded(headerSeq);
           const data = (message.data ?? {}) as { conversation?: unknown };
           const conversation = (data.conversation ?? {}) as {
             turns?: unknown;
@@ -3960,6 +3977,7 @@ export class Chat {
               this.noteSession(occupant);
               this.heard(runningOf(message.data));
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+              this.recordSeq = headerSeq === null ? null : headerSeq - 1;
               this.snapshotExpected = false;
               return;
             }
@@ -3985,6 +4003,7 @@ export class Chat {
             this.askedBefore = null;
             if (validPage) {
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+              this.recordSeq = headerSeq === null ? null : headerSeq - 1;
               if (sameOccupant) this.armed(message.data);
               // A pushed record carries its own page and is authoritative even
               // when empty; an empty tail window above a floor walks its
@@ -4015,6 +4034,7 @@ export class Chat {
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+            this.recordSeq = headerSeq === null ? null : headerSeq - 1;
             this.snapshotExpected = false;
             return;
           }
@@ -4053,6 +4073,9 @@ export class Chat {
             }
           }
           if (sameOccupant) {
+            if (!rewound && headerSeq !== null) {
+              this.recordSeq = Math.max(this.recordSeq ?? -1, headerSeq - 1);
+            }
             this.snapshotExpected = false;
             this.armed(message.data);
           }
@@ -4085,6 +4108,7 @@ export class Chat {
             // **A numbered seal restarts the seat's count at 1.** Its own
             // number closes the old run and is not folded into the new one.
             this.foldedFrames = [];
+            this.recordSeq = null;
             this.askFoldedHigh = null;
             if (this.pendingReplay !== null) {
               if (ours) {
@@ -4139,6 +4163,17 @@ export class Chat {
           // non-idempotent client line twice. A number Chat never folded still
           // folds once below.
           if (frameSeq !== null && this.foldedFrame(frameSeq, frameSeq + frameSpan - 1)) continue;
+          // **Below the answered record's coverage a numbered repair frame is
+          // already in the snapshot record.** Skip the variants the record rebuilds
+          // (and unknown ones, which live.ts's store rule skips too); a momentary
+          // frame in the same stretch still folds.
+          if (frameSeq !== null && this.recordSeq !== null && frameSeq <= this.recordSeq) {
+            const variant = variantOf(frame.update);
+            if (variant === null || RECORD_BACKED.has(variant)) {
+              this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
+              continue;
+            }
+          }
           if (this.pendingReplay !== null) {
             pushCapped(
               this.connection,
@@ -5804,6 +5839,7 @@ export class Chat {
     if (leaving !== null && leaving !== nextId) this.leaveOccupant(leaving);
     if (leaving !== nextId) {
       this.foldedFrames = [];
+      this.recordSeq = null;
       this.askFoldedHigh = null;
     }
     // **A replacement is not proof the conversation changed.** A re-spawn that

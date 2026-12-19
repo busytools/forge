@@ -51,7 +51,7 @@ import {
 import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
-import { applyTake, applyUpdate, IGNORED, isTakeUpdate, variantOf } from './apply';
+import { applyTake, applyUpdate, IGNORED, isTakeUpdate, RECORD_BACKED, variantOf } from './apply';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
 
@@ -517,58 +517,6 @@ const HELD_TAKES_CAP = 4;
  * growing the list forever; the oldest entries go first.
  */
 const HELD_MOMENTS_CAP = 256;
-
-/**
- * The update variants a whole record rebuilds.
- *
- * A frame naming one of these needs no replay while a seat's record is stale,
- * whatever its envelope number, and none from a missed-range replay: the
- * fresh record already carries its effect, so the variant is frozen by
- * variant. Record-ignored variants and `voice_audio` are skipped
- * unconditionally (other listeners on the connection receive frames from the
- * connection fanout independently, so nothing is dropped for them); only
- * non-record-backed moments (`mcp_operation_error`) and unknown variants are
- * held for replay in `publish` or applied from a missed-range answer.
- */
-const RECORD_BACKED: ReadonlySet<string> = new Set([
-  'machine_turn',
-  'chat_appended',
-  'connection_failed',
-  'hook_observation',
-  'context_usage_snapshot',
-  'mcp_snapshot',
-  'work_changed',
-  'monitors_changed',
-  'background_tasks_changed',
-  'processes_changed',
-  'slash_commands_changed',
-  'subagents_changed',
-  'subagent_cards_changed',
-  'file_index_changed',
-  'permission_request',
-  'question_request',
-  'slack_post_pending',
-  'browser_hand_off_pending',
-  'terminal_hand_off_pending',
-  'document_hand_off_pending',
-  'terminal_changed',
-  'settings_write_pending',
-  'vault_ask_pending',
-  'vault_batch_ask_pending',
-  'prompt_queued',
-  'prompt_lifecycle',
-  'prompt_cancel_resolved',
-  'pending_interaction_resolved',
-  'slack_draft_resolved',
-  'browser_hand_off_resolved',
-  'terminal_hand_off_resolved',
-  'document_hand_off_resolved',
-  'settings_write_resolved',
-  'vault_ask_resolved',
-  'turn_complete',
-  'turn_cancelled',
-  'turn_error',
-]);
 
 /** Variants the record touches nothing for; replaying them onto it is a no-op. */
 const RECORD_IGNORED: ReadonlySet<string> = new Set(IGNORED);
