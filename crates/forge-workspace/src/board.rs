@@ -2138,6 +2138,31 @@ mod tests {
         });
         ws.seed_test_task(look_retained_request);
 
+        let mut ask_padded_question = task("ask-padded-question", TaskStatus::Waiting);
+        ask_padded_question.subject = "the row subject".to_owned();
+        ask_padded_question.detail = Some("row detail".to_owned());
+        ask_padded_question.waiting_on = Some(user_wait(Some("why it needs you")));
+        ask_padded_question.request = Some(Request {
+            kind: AskKind::Decision,
+            question: "  Open them?  ".to_owned(),
+            options: Vec::new(),
+            class: None,
+            answer: None,
+        });
+        ws.seed_test_task(ask_padded_question);
+
+        let mut ask_blank_question = task("ask-blank-question", TaskStatus::Waiting);
+        ask_blank_question.subject = "the row subject".to_owned();
+        ask_blank_question.waiting_on = Some(user_wait(Some("sign this off")));
+        ask_blank_question.request = Some(Request {
+            kind: AskKind::Decision,
+            question: "   ".to_owned(),
+            options: Vec::new(),
+            class: None,
+            answer: None,
+        });
+        ws.seed_test_task(ask_blank_question);
+
         for (id, expected) in [
             ("look-pr", "Approve PR #3475 or say what to change"),
             ("look-url", "Approve board.html or say what to change"),
@@ -2163,6 +2188,8 @@ mod tests {
             ("legacy-row-detail-feff", "row detail"),
             ("legacy-row-detail-nel", "\u{0085}row detail\u{0085}"),
             ("look-retained-request", "Approve PR #3475 or say what to change"),
+            ("ask-padded-question", "Open them?"),
+            ("ask-blank-question", "sign this off"),
         ] {
             assert_eq!(words_of(&ws, id), expected, "the words for {id} follow the shared table");
         }

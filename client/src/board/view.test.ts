@@ -1047,6 +1047,24 @@ describe("one project's board", () => {
         ),
         'Approve PR #3475 or say what to change',
       ],
+      [
+        'ask-padded-question',
+        ask('ask-padded-question', 'the row subject', 'row detail', 'why it needs you', {
+          kind: 'decision',
+          question: '  Open them?  ',
+          options: [],
+        }),
+        'Open them?',
+      ],
+      [
+        'ask-blank-question',
+        ask('ask-blank-question', 'the row subject', null, 'sign this off', {
+          kind: 'decision',
+          question: '   ',
+          options: [],
+        }),
+        'sign this off',
+      ],
     ];
     for (const [name, row, expected] of cases) {
       expect(waitAsk(row), name).toBe(expected);
