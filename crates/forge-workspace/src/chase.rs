@@ -5212,6 +5212,14 @@ mod tests {
             None,
         )
         .expect("the owner raises a resource wait");
+        // Pin the wait's start to the synthetic timeline the sweep runs on.
+        ws.update_task(PROJECT, &TaskId::from("t-w"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.since = Some(epoch(t0 + 20));
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
 
         let deliver = Recording::default();
         sweep(&ws, &deliver, t0 + 30);
