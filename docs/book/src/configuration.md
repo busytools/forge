@@ -901,9 +901,10 @@ records the failure on the seat before answering its teardown, so a racing
 spawn that registers first still clears at registration. A spawn refused
 before it is admitted - its label already live, its previous despawn still
 cleaning up, the project's thread cap reached, or its worktree already claimed
-or shared with another project - leaves them alone, while an admitted spawn
-refused or failed before connecting (for example a worktree it cannot take)
-clears them. A cascade
+or shared with another project - leaves them alone; admission completes once
+those four checks pass. An admitted spawn refused or failed before connecting
+clears them, including a later refusal when git cannot create the thread's
+worktree (the worktree-obstacle refusal). A cascade
 close - closing a project's orchestrator - clears the orchestrator seat's
 approvals and the approvals of every thread-row seat in that project, live or
 stranded (a thread row with no live session). A fresh spawn (a new occupant

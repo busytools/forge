@@ -380,12 +380,13 @@ records the failure on the seat before answering its teardown, so a racing
 spawn that registers first still clears at registration. A spawn refused
 before it is admitted - its label already live, its previous despawn still
 cleaning up, the project's thread cap reached, or its worktree already claimed
-or shared with another project - leaves them alone, while an admitted spawn
-refused or failed before connecting (for example a worktree it cannot take)
-clears them. A fresh spawn (a new occupant rather than
-a resume) for the same label after a crash clears the seat's entries as it
-starts, before the new occupant can be seen on the seat, so even a crashed
-occupant that still owns the slot cannot pass its approvals on.
+or shared with another project - leaves them alone; admission completes once
+those four checks pass. An admitted spawn refused or failed before connecting
+clears them, including a later refusal when git cannot create the thread's
+worktree (the worktree-obstacle refusal). A fresh spawn (a new occupant
+rather than a resume) for the same label after a crash clears the seat's
+entries as it starts, before the new occupant can be seen on the seat, so
+even a crashed occupant that still owns the slot cannot pass its approvals on.
 `/new` and `/resume` on a live seat keep them, as do a connected occupant's
 crash exit while a heal is pending and the heal's resume spawn; a `/new` on a
 seat with no running session (including a handoff's fresh start naming its
