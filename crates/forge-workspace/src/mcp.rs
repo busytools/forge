@@ -1171,6 +1171,22 @@ mod tests {
         );
     }
 
+    /// The orchestrator's re-raise door is orchestrator-only: a thread is not
+    /// offered the verb at all, and an orchestrator is.
+    #[test]
+    fn tasks_raise_registers_for_an_orchestrator_only() {
+        let orchestrator = registered_names(SessionKind::Orchestrator);
+        let thread = registered_names(SessionKind::Thread);
+        assert!(
+            orchestrator.contains(&"tasks__raise".to_owned()),
+            "an orchestrator misses the door: {orchestrator:?}"
+        );
+        assert!(
+            !thread.contains(&"tasks__raise".to_owned()),
+            "a thread is offered the orchestrator's door: {thread:?}",
+        );
+    }
+
     /// The injection gate: without a configured `[systemone]` the decision
     /// tools must not appear at all - a session cannot try what forge
     /// chose not to offer.
