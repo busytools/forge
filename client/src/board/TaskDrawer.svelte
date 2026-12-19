@@ -317,9 +317,9 @@
       </dd>
     </dl>
 
-    {#if task.detail !== null && !detailIsAsk}
-      <!-- When the wait states no ask of its own, the row's prose IS the ask
-           in the section below; drawing it here too would say it twice. -->
+    {#if task.detail !== null && !detailIsAsk && task.waiting_on === null}
+      <!-- A row that is not waiting states no ask of its own: its prose is
+           the brief here. A waiting row draws its brief under the ask below. -->
       <p class="dr-detail">{task.detail}</p>
     {/if}
 
@@ -353,6 +353,10 @@
               {waitSentence(task)}
             {/if}
           </div>
+        {/if}
+        {#if task.detail !== null && !detailIsAsk}
+          <!-- The row's brief sits under the ask it belongs to. -->
+          <p class="dr-detail">{task.detail}</p>
         {/if}
         {#if refs.length > 0}
           <!-- The row's references are doors here: the ask usually needs one.

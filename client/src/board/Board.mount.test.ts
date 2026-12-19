@@ -1292,17 +1292,20 @@ describe("the row's own page", () => {
     if (card === null) throw new Error('no card');
     press(card);
     const drawer = document.querySelector('.dr');
-    expect(drawer?.querySelector('.dr-ask .q')?.textContent?.trim()).toBe(
-      'Approve PR #3475 or say what to change',
-    );
+    const askEl = drawer?.querySelector('.dr-ask .q') ?? null;
+    const detailEl = drawer?.querySelector('.dr-detail') ?? null;
+    expect(askEl?.textContent?.trim()).toBe('Approve PR #3475 or say what to change');
     expect(
-      drawer?.querySelector('.dr-detail')?.textContent,
+      detailEl?.textContent,
       "the look's detail is its own brief block",
     ).toBe('the whole ledger of what changed');
+    if (askEl === null || detailEl === null) {
+      throw new Error('the look lacks its ask sentence or brief');
+    }
     expect(
-      drawer?.querySelector('.dr-ask')?.textContent,
-      'the detail is not the look ask',
-    ).not.toContain('the whole ledger of what changed');
+      askEl.compareDocumentPosition(detailEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the row's brief sits under the ask it belongs to",
+    ).not.toBe(0);
   });
 
   /**
