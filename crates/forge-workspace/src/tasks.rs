@@ -9780,6 +9780,78 @@ mod tests {
         assert_eq!(releases[0].by, By::System, "driven by the core");
     }
 
+    /// A partial shrink moves only `on`: every other wait field - a parked
+    /// deferral, the chase's re-plan marker, the detail, a deadline, an
+    /// acknowledgement, a snooze and a spent stamp - rides through intact.
+    #[test]
+    fn a_partial_shrink_preserves_every_other_wait_field() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-shrink-fields");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("b-2", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
+            .expect("the owner may wait on both blockers");
+        let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.detail = Some("waiting on both".to_owned());
+                wait.parked = true;
+                wait.replan = true;
+                wait.due = Some(forge_primitives::tasks::Deadline {
+                    at,
+                    default: forge_primitives::tasks::DefaultIfIgnored::Escalate,
+                    ran_at: None,
+                    period_secs: Some(1_800),
+                });
+                wait.acknowledged_at = Some(at);
+                wait.snoozed = Some(forge_primitives::tasks::Snooze {
+                    until: forge_primitives::tasks::SnoozeUntil::At(at),
+                    since: at,
+                });
+                wait.expired_at = Some(at);
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        let held = ws
+            .tasks_for_project("proj")
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .and_then(|task| task.waiting_on)
+            .expect("the decorated wait holds");
+        assert!(held.parked && held.replan, "the markers are seeded: {held:?}");
+        assert!(
+            held.detail.is_some()
+                && held.due.is_some()
+                && held.acknowledged_at.is_some()
+                && held.snoozed.is_some()
+                && held.expired_at.is_some(),
+            "every optional field is seeded: {held:?}",
+        );
+
+        ws.update_task("proj", &TaskId::from("b-1"), By::Seat(orchestrator), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+        let shrunk = ws
+            .tasks_for_project("proj")
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .and_then(|task| task.waiting_on)
+            .expect("the shrunk wait stays");
+        assert_eq!(
+            shrunk,
+            Waiting { on: vec![TaskId::from("b-2")], ..held.clone() },
+            "the shrink moves only the blocker set",
+        );
+    }
+
     #[test]
     fn removing_one_blocker_of_two_keeps_the_row_waiting() {
         let dir = tempdir().expect("tempdir");
