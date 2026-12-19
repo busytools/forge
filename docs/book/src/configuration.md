@@ -1120,7 +1120,8 @@ always. What it asks, and on what clock, is a constant in the code:
   waits until the last blocker in it ends or is removed - ending or
   deleting one blocker of several shrinks the set and keeps the wait, and
   the last one releases the row: the wait is cleared and the row returns
-  to pending (not the pick's `release` action). **A dependency wait whose
+  to pending (not the pick's `release` action, which takes back
+  `reserve for you`). **A dependency wait whose
   chain through any blocker ends on a wait on the user asks nobody for
   that blocker, however many links deep**: the blocker is a question only
   the person can answer, so neither the dependency ask nor the drive names
