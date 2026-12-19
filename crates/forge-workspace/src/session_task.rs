@@ -999,10 +999,13 @@ impl SessionTask {
                 // expiry backstop fires too.
                 if let Some(workspace) = self.workspace.upgrade() {
                     let released = workspace.release_session_if_current(&self.key, &self.handle);
-                    // A spawn that never connected ends the seat's attempt: its
-                    // cached vault read approvals go with it, so a later spawn
-                    // under the same label cannot inherit them. A connected
-                    // occupant that died keeps them for crash-and-heal.
+                    // A spawn or heal attempt that never connected ends the
+                    // seat's attempt: its cached vault read approvals go with
+                    // it, so a later spawn under the same label cannot inherit
+                    // them. A connected occupant that died keeps them for
+                    // crash-and-heal; the heal attempt is a fresh task with
+                    // `connected_once` false, so failing before connect clears
+                    // them.
                     if released && !self.connected_once {
                         workspace.clear_vault_seat_approvals(&self.key);
                     }
@@ -10185,8 +10188,8 @@ mod tests {
 
     /// **A connected occupant that dies keeps the seat's cached vault read
     /// approvals for crash-and-heal, and the task's ordinary exit release
-    /// clears nothing either.** Only a seat-end release or a failed spawn
-    /// before connect clears them.
+    /// clears nothing either.** Only a seat-end release or a spawn/heal
+    /// attempt that fails before connect clears them.
     #[tokio::test]
     async fn a_connected_crash_exit_keeps_the_seats_cached_vault_approvals() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -10287,6 +10290,108 @@ mod tests {
         assert!(
             session.test_has_seat_approvals(&exit_slot),
             "the task's ordinary exit keeps the seat's cached vault approvals",
+        );
+    }
+
+    /// **A heal attempt that fails before connecting clears the seat's cached
+    /// vault read approvals.** A connected occupant's crash exit keeps them
+    /// for heal, but the heal attempt is a fresh task with `connected_once`
+    /// false; when its `ConnectionFailed` fires before the seat connects, the
+    /// approvals clear like any failed spawn before connect.
+    #[tokio::test]
+    async fn a_failed_heal_attempt_clears_the_seats_cached_vault_approvals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+        workspace.test_install_vault_session(Arc::clone(&session));
+        let slot = SessionSlot::thread("TestOrg", "forge", "failed-heal-seat");
+        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+
+        // The connected occupant crashes: its task had connected, so the
+        // crash exit keeps the seat's approvals while it waits to heal.
+        let (handle, _agent_cmds) = Agent::testing_stub();
+        let arc = Arc::new(handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+        let mut crashed = SessionTask {
+            key: slot.clone(),
+            handle: arc,
+            command_rx,
+            domain,
+            update_tx: workspace.update_sender(),
+            connected_once: true,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        let continues = crashed.translate_event(AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: SpawnFailureKind::Unclassified,
+        });
+
+        assert!(!continues, "the dead occupant ends its task");
+        assert!(
+            session.test_has_seat_approvals(&slot),
+            "premise: the crash keeps the seat's cached approvals for heal",
+        );
+
+        // The heal attempt is a fresh task that has not connected; when it
+        // fails before connecting, the approvals clear.
+        let (heal_handle, _heal_agent_cmds) = Agent::testing_stub();
+        let heal_arc = Arc::new(heal_handle);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&heal_arc),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "heal-session".to_owned(),
+            },
+        );
+        let heal_domain =
+            workspace.register_domain_session(slot.clone(), Some(Arc::clone(&heal_arc)));
+        let (_heal_cmd_tx, heal_command_rx) = mpsc::unbounded_channel();
+        let mut heal = SessionTask {
+            key: slot.clone(),
+            handle: heal_arc,
+            command_rx: heal_command_rx,
+            domain: heal_domain,
+            update_tx: workspace.update_sender(),
+            connected_once: false,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        let continues = heal.translate_event(AgentEvent::ConnectionFailed {
+            message: "heal spawn failed".to_owned(),
+            kind: SpawnFailureKind::Unclassified,
+        });
+
+        assert!(!continues, "the failed heal attempt ends the task");
+        assert!(
+            !workspace.pool.lock().contains_key(&slot),
+            "premise: the failed heal attempt's pooled handle is released",
+        );
+        assert!(
+            !session.test_has_seat_approvals(&slot),
+            "a heal attempt that fails before connecting clears the seat's cached approvals",
         );
     }
 

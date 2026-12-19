@@ -308,11 +308,12 @@ pub(crate) fn test_unlocked_vault_session() -> Result<Arc<VaultSession>, VaultEr
 }
 
 impl Workspace {
-    /// Drop the cached vault read approvals held for one seat; called
-    /// whenever the seat's session is released at seat end - despawn, close,
-    /// cascade, a failed transition, or a failed spawn before connect.
-    /// `/new`, `/resume` and a crashed session task awaiting heal keep them
-    /// until lock or despawn.
+    /// Drop the cached vault read approvals held for one seat; called on any
+    /// seat release - despawn, close, cascade, a failed transition, or a
+    /// spawn/heal attempt that fails with `ConnectionFailed` before the seat
+    /// connects. `/new` and `/resume` keep them. A connected occupant's crash
+    /// exit keeps them while it heals, and a heal attempt that fails before
+    /// connecting clears them.
     pub(crate) fn clear_vault_seat_approvals(&self, seat: &SessionSlot) {
         if let Some(session) = self.session() {
             session.clear_seat_approvals(seat);
