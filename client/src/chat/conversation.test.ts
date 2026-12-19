@@ -11190,6 +11190,30 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('clears the record boundary on an unnumbered session replacement', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occ2' } });
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ2',
+      ask: 0,
+      frames: [
+        {
+          seq: 1,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('new occupant first row') } },
+        },
+      ],
+    });
+    expect(words(chat), 'the old boundary skipped the new occupant first repair').toContain(
+      'new occupant first row',
+    );
+    stop();
+  });
+
   it('rewinds the record boundary with a lowered reconnect answer', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
