@@ -880,7 +880,11 @@ data, including edits made in the Vaultwarden web UI: an item mismatch drops
 that item's entries for every seat across every kind, a search mismatch drops
 every seat's search entries, and a folder-list mismatch drops folder-list
 entries, while any still-current entry whose fact matches the live state and
-generation is preserved. A write clears what it could affect just before its
+generation is preserved. Here the validation fact is the live state an entry
+must still match - an item's `revisionDate` and deleted state, or the search
+or folder fingerprint - and the generation is the counter that advances on
+every lock or clear, so an approval recorded under an earlier one cannot
+survive it. A write clears what it could affect just before its
 server send: an item write clears that item's entries across every seat and
 all searches, a create clears searches, and a folder write clears searches
 and folder lists. The whole cache is cleared when the vault locks - by
