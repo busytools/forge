@@ -35,7 +35,12 @@ import defusedxml.minidom
 from xml.parsers.expat import ExpatError
 from xml.sax.saxutils import escape as xml_escape
 
-from office.helpers import opc_target, rezip as _rezip, safe_extract as _safe_extract
+from office.helpers import (
+    opc_target,
+    refuse_package_symlinks,
+    rezip as _rezip,
+    safe_extract as _safe_extract,
+)
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 NS = {
@@ -242,6 +247,7 @@ def add_comment(
     raw: bool = False,
 ) -> tuple[int, str, str]:
     unpacked_dir = Path(unpacked_dir)
+    refuse_package_symlinks(unpacked_dir)
     if not raw:
         text = xml_escape(text)
     author = xml_escape(author, {'"': "&quot;"})

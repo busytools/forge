@@ -19,6 +19,48 @@ OOXML_FAMILY = {
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
 
 SLIDE_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+PRESENTATION_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+RELATIONSHIP_ID_ATTR = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def refuse_package_symlinks(root: Path) -> None:
+    """Refuse an unpacked package with a symlink anywhere below its resolved root."""
+    root = Path(root).resolve()
+    if not root.is_dir():
+        return
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_symlink():
+                    relative = path.relative_to(root).as_posix()
+                    raise ValueError(f"package contains a symlink: {relative}")
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+
+
+def slide_list_rids(
+    root,
+    ns: str = PRESENTATION_NS,
+    rel_id_attr: str = RELATIONSHIP_ID_ATTR,
+) -> list[str] | None:
+    """rIds in presentation.xml's sldIdLst.
+
+    None when sldIdLst is missing or duplicated, or any sldId entry lacks a
+    non-empty r:id; [] for a present, empty sldIdLst.
+    """
+    lists = root.findall(f"{{{ns}}}sldIdLst")
+    if len(lists) != 1:
+        return None
+    rids: list[str] = []
+    for sld_id in lists[0].findall(f"{{{ns}}}sldId"):
+        rid = sld_id.get(rel_id_attr)
+        if not rid:
+            return None
+        rids.append(rid)
+    return rids
 
 
 def one_line(text: str, limit: int) -> str:

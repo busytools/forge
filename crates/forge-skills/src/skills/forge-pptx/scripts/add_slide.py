@@ -41,7 +41,13 @@ import defusedxml.ElementTree as ET
 import defusedxml.minidom
 from defusedxml.common import DefusedXmlException
 
-from office.helpers import opc_target, rezip, safe_extract
+from office.helpers import (
+    opc_target,
+    refuse_package_symlinks,
+    rezip,
+    safe_extract,
+    slide_list_rids,
+)
 
 MINIMAL_SLIDE_XML = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
@@ -288,17 +294,6 @@ def _sld_id_lst(root):
     return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")
 
 
-def _listed_slide_rids(root) -> list[str] | None:
-    sld_id_lst = _sld_id_lst(root)
-    if sld_id_lst is None:
-        return None
-    return [
-        rid
-        for sld_id in sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId")
-        if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))
-    ]
-
-
 def _sld_id_open_tag(xml: str, sld_id_tag: str, rel_id_attr: str, rid: str):
     searchable = _mask_xml_comments(xml)
     return re.search(
@@ -382,7 +377,8 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
 
     slides_dir = unpacked_dir / "ppt" / "slides"
     on_disk = sorted(slides_dir.glob("slide*.xml")) if slides_dir.is_dir() else []
-    if on_disk and _listed_slide_rids(root) is None:
+    listed = slide_list_rids(root, PRESENTATION_NS, RELATIONSHIP_ID_ATTR)
+    if on_disk and (listed is None or not listed):
         _die(
             "presentation.xml has no readable sldIdLst, so the "
             f"{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing "
@@ -644,6 +640,7 @@ def _rid_for_slide(unpacked_dir: Path, slide_name: str) -> str:
 
 
 def add_slide(unpacked_dir: Path, source: str, after: str | None = None) -> str:
+    refuse_package_symlinks(unpacked_dir)
     source_type, layout_file = parse_source(source)
     if source_type == "layout" and layout_file is not None:
         return create_slide_from_layout(unpacked_dir, layout_file, after)
@@ -691,7 +688,10 @@ def main() -> None:
     if target.is_dir():
         if args.output:
             parser.error("--output is only valid for .pptx/.potx input; a directory is modified in place")
-        add_slide(target, args.source, args.after)
+        try:
+            add_slide(target, args.source, args.after)
+        except (OSError, ValueError) as e:
+            _die(str(e))
     elif target.is_file() and target.suffix.lower() in (".pptx", ".potx"):
         try:
             add_slide_to_package(target, args.source, args.after, Path(args.output) if args.output else None)
