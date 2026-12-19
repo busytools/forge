@@ -4606,7 +4606,7 @@ impl ProdVaultFacade {
             let folder = self.folder_name(session, caller, item, keys, sync, cipher)?;
             let mut row = json!({
                 "id": cipher.get("id").and_then(Value::as_str),
-                "name": name,
+                "name": name.clone(),
                 "username": username,
                 "uris": uris,
                 "folder": folder,
@@ -4616,8 +4616,11 @@ impl ProdVaultFacade {
             if detail {
                 // The metadata object is built from the synced cipher, never
                 // a per-hit fetch; the base row's keys stay as they are and
-                // the metadata only fills the keys it does not carry.
-                let metadata = self.item_metadata_for(session, caller, keys, cipher)?;
+                // the metadata only fills the keys it does not carry. The
+                // row's tolerant name covers an item whose org key did not
+                // unlock, as the base row already tolerates it.
+                let metadata =
+                    self.item_metadata_with_name(session, caller, keys, cipher, &name)?;
                 if let (Some(row), Some(metadata)) = (row.as_object_mut(), metadata.as_object()) {
                     for (key, value) in metadata {
                         if !row.contains_key(key) {
@@ -4761,10 +4764,22 @@ impl ProdVaultFacade {
         keys: &Unlocked,
         cipher: &Value,
     ) -> Result<Value, VaultToolError> {
+        let name = decrypt_name(keys, cipher)?;
+        self.item_metadata_with_name(session, caller, keys, cipher, &name)
+    }
+
+    fn item_metadata_with_name(
+        &self,
+        session: &VaultSession,
+        caller: &SessionSlot,
+        keys: &Unlocked,
+        cipher: &Value,
+        name: &str,
+    ) -> Result<Value, VaultToolError> {
         let item = cipher.get("id").and_then(Value::as_str);
         let mut metadata = json!({
             "id": item,
-            "name": decrypt_name(keys, cipher)?,
+            "name": name,
             "type": cipher.get("type").and_then(Value::as_u64),
             "folder_id": cipher.get("folderId").and_then(Value::as_str),
             "collection_ids": cipher.get("collectionIds").cloned().unwrap_or(Value::Null),
@@ -22935,6 +22950,53 @@ mod tests {
             ["/api/sync"],
             "detail rows are built from the prepare sync, never per-hit get_cipher",
         );
+    }
+
+    #[tokio::test]
+    async fn a_detail_search_tolerates_an_item_whose_org_key_is_missing() {
+        let keys = fixture_unlocked();
+        let cipher = serde_json::json!({
+            "organizationId": "org-1",
+            "id": "item-1",
+            "type": 1,
+            "name": "2.name|cipher|text",
+            "revisionDate": "rev-1",
+            "login": {
+                "username": "2.user|cipher|text",
+                "uri": "2.uri|cipher|text",
+            },
+            "attachments": [
+                { "id": "att-1", "fileName": "2.file|cipher|text", "size": 7 }
+            ],
+        });
+        let sync = sync_json(None, Vec::new(), vec![cipher]);
+        let step = |reply: Reply| Step { path: "/api/sync", reply, pause: None };
+        let address = serve_recorded_steps(vec![step(Reply::Json(sync))]).await.0;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+
+        let result =
+            approved_search(&workspace, &facade, &caller, &mut rx, "unreadable", None, true)
+                .await
+                .expect("a detail search tolerates a missing org key");
+        let items = result["items"].as_array().expect("rows");
+        assert_eq!(items.len(), 1, "{result}");
+        let row = items[0].as_object().expect("a row object");
+        assert_eq!(row["name"], "(unreadable)");
+        assert_eq!(row["username"], Value::Null);
+        assert_eq!(row["uris"], serde_json::json!([]));
+        assert_eq!(row["type"], 1);
+        assert_eq!(row["revision_date"], "rev-1");
+        assert_eq!(row["deleted_date"], Value::Null);
+        assert_eq!(row["attachments"][0]["file_name"], "(unreadable)");
+        assert_eq!(row["attachments"][0]["size"], 7);
+        assert_eq!(row["totp"]["present"], false);
+        assert_eq!(row["custom_fields"], serde_json::json!([]));
+        assert!(!session.is_locked(), "a missing org key is not a stale-key lock");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "ok");
     }
 
     #[tokio::test]
