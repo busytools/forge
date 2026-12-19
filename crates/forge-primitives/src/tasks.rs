@@ -139,7 +139,7 @@ pub struct Waiting {
     #[serde(default)]
     pub since: Option<SystemTime>,
     /// When the orchestrator last re-raised this wait to the person, so the
-    /// person's board notification fires again; `None` until re-raised. The
+    /// person's wait notification fires again; `None` until re-raised. The
     /// wait's own start stays `since`.
     #[serde(default)]
     pub raised_at: Option<SystemTime>,

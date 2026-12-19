@@ -510,7 +510,7 @@ pub(crate) trait TasksFacade: Send + Sync {
         version: u64,
     ) -> Result<Task, TasksError>;
 
-    /// Re-raise a row waiting on the user so the person's board notification
+    /// Re-raise a row waiting on the user so the person's wait notification
     /// fires again. Backs `tasks__raise`; the orchestrator's door only.
     fn raise_task(
         &self,
