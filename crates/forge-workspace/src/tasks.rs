@@ -9493,9 +9493,9 @@ mod tests {
             ids[range].iter().map(|id| TaskId::from(id.as_str())).collect::<Vec<_>>()
         };
         let accepted: Vec<&str> = ids[..16].iter().map(String::as_str).collect();
-        let waited = wait_task_on_set(&ws, "t-1", &seat, &accepted)
+        let landed = wait_task_on_set(&ws, "t-1", &seat, &accepted)
             .expect("a wait on the full sixteen-blocker set lands");
-        let wait = waited.waiting_on.as_ref().expect("the wait it holds");
+        let wait = landed.waiting_on.as_ref().expect("the wait it holds");
         assert_eq!(wait.on, sorted(0..16), "all sixteen blockers are stored sorted");
 
         let over: Vec<&str> = ids[..17].iter().map(String::as_str).collect();
