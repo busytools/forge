@@ -4081,8 +4081,8 @@
   <div class="conv" {@attach holdBoxAttach}></div>
 {:else if floorWaiting(held)}
   <!-- A window above a floor, not an empty seat: the below-floor read is on
-       its way and the band draws the read wait. The empty copy below is only
-       for a page that ended with no history at all. -->
+       its way and the band draws the read wait. The settled empty branches
+       below are for an empty seat or turns that draw no rows. -->
   <div class="conv" {@attach holdBoxAttach}></div>
 {:else if rows.length === 0}
   <div class="conv" {@attach holdBoxAttach}>
