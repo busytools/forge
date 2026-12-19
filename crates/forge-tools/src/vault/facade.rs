@@ -31273,4 +31273,51 @@ mod tests {
             "the fresh approval lands in the seat cache",
         );
     }
+
+    #[tokio::test]
+    async fn a_carded_search_whose_card_waits_returns_the_post_approval_rows() {
+        let keys = fixture_unlocked();
+        let before = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let sync_before = sync_json(None, Vec::new(), vec![before.clone()]);
+        let mut updated = before;
+        updated["revisionDate"] = serde_json::json!("rev-2");
+        updated["login"]["username"] = serde_json::json!(
+            keys.encrypt_item_str(&serde_json::json!({}), "updated-user").expect("the username")
+        );
+        let sync_after = sync_json(None, Vec::new(), vec![updated]);
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/sync", Reply::Json(sync_before)),
+            step("/api/sync", Reply::Json(sync_after)),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.search(&c, "bank", None, false).await });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::Search);
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("finishes").expect("the search runs");
+        let rows = result["items"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1, "the changed item is still a hit: {result}");
+        assert_eq!(
+            rows[0]["username"], "updated-user",
+            "the search row reflects the sync read after approval",
+        );
+        assert_eq!(
+            paths.lock().as_slice(),
+            ["/api/sync", "/api/sync"],
+            "prepare and post-gate run each read sync",
+        );
+        assert_eq!(paths.lock().last().map(String::as_str), Some("/api/sync"));
+    }
 }
