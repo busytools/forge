@@ -498,14 +498,13 @@ def _insert_into_sld_id_lst(
     else:
         _die("presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)")
 
-    pres_path.write_text(xml, encoding="utf-8")
-
     updated = _parse_presentation(xml)
     updated_lst = _sld_id_lst(updated)
     entries = updated_lst.findall(f"{{{PRESENTATION_NS}}}sldId") if updated_lst is not None else []
     position = next(
         (i for i, e in enumerate(entries, 1) if e.get(RELATIONSHIP_ID_ATTR) == rid), len(entries)
     )
+    pres_path.write_text(xml, encoding="utf-8")
     return position, len(entries)
 
 
