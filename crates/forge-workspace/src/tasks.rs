@@ -1466,7 +1466,20 @@ impl Workspace {
             let resolution = if next.status.is_terminal() {
                 let mut blockers: Vec<TaskId> = vec![next.id.clone()];
                 blockers.extend(removed.iter().map(|held| held.id.clone()));
-                self.resolve_waiters_in(tasks, project_name, &blockers, at)
+                let resolution = self.resolve_waiters_in(tasks, project_name, &blockers, at);
+                // The release transition is recorded in the same critical
+                // section that persisted the release, so no fresh wait can
+                // land between the release and its history entry.
+                for released in &resolution.released {
+                    self.record_transition(
+                        project_name,
+                        &released.id,
+                        Some(TaskStatus::Waiting),
+                        TaskStatus::Pending,
+                        By::System,
+                    );
+                }
+                resolution
             } else {
                 WaitResolution::default()
             };
@@ -1476,6 +1489,16 @@ impl Workspace {
         let Some((task, prior, removed, resolution, held_wait, wait_cleared)) = outcome else {
             return Ok(None);
         };
+        // Test-only: a fresh wait can land right after the tasks lock drops;
+        // the released rows' transitions were already recorded under the
+        // lock, so this window cannot interleave a stale transition.
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let hook = self.move_interleave.lock().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         if !removed.is_empty()
             && let Some(db) = self.db.lock().as_ref()
             && let Err(error) = crate::store::task_archive::append(db, &removed)
@@ -1494,15 +1517,6 @@ impl Workspace {
             // with it, so a reopen asks again rather than treating a stale
             // ask as still standing.
             self.forget_estimate_chases(project_name, &task.id);
-        }
-        for released in &resolution.released {
-            self.record_transition(
-                project_name,
-                &released.id,
-                Some(TaskStatus::Waiting),
-                TaskStatus::Pending,
-                By::System,
-            );
         }
         if task.status.is_terminal() {
             let mut ended: Vec<(TaskId, Vec<TaskId>)> =
@@ -2013,6 +2027,15 @@ impl Workspace {
                 self.persist_task(task);
             }
             let resolution = self.resolve_waiters_in(tasks, project_name, &[blocker], now);
+            for released in &resolution.released {
+                self.record_transition(
+                    project_name,
+                    &released.id,
+                    Some(TaskStatus::Waiting),
+                    TaskStatus::Pending,
+                    By::System,
+                );
+            }
             let wait_on =
                 tasks[index].waiting_on.as_ref().map(|wait| wait.on.clone()).unwrap_or_default();
             Some((tasks[index].clone(), prior, resolution, wait_on))
@@ -2022,15 +2045,6 @@ impl Workspace {
         // A deadline's cancel is a terminal move like any other: the row's
         // estimate asks ended with it, so a reopen asks again.
         self.forget_estimate_chases(project_name, &task.id);
-        for released in &resolution.released {
-            self.record_transition(
-                project_name,
-                &released.id,
-                Some(TaskStatus::Waiting),
-                TaskStatus::Pending,
-                By::System,
-            );
-        }
         self.forget_wait_stalls(
             project_name,
             &resolution.removed_pairs,
@@ -3088,17 +3102,19 @@ impl Workspace {
     pub(crate) fn resolve_wait_on(&self, project_name: &str, blocker: &TaskId) -> Vec<Task> {
         let now = SystemTime::now();
         let resolution = self.with_tasks_mut(|tasks| {
-            self.resolve_waiters_in(tasks, project_name, std::slice::from_ref(blocker), now)
+            let resolution =
+                self.resolve_waiters_in(tasks, project_name, std::slice::from_ref(blocker), now);
+            for released in &resolution.released {
+                self.record_transition(
+                    project_name,
+                    &released.id,
+                    Some(TaskStatus::Waiting),
+                    TaskStatus::Pending,
+                    By::System,
+                );
+            }
+            resolution
         });
-        for task in &resolution.released {
-            self.record_transition(
-                project_name,
-                &task.id,
-                Some(TaskStatus::Waiting),
-                TaskStatus::Pending,
-                By::System,
-            );
-        }
         self.forget_wait_stalls(project_name, &resolution.removed_pairs, &[]);
         if resolution.changed {
             self.announce_tasks_changed(project_name);
@@ -3348,10 +3364,6 @@ impl Workspace {
             // terminal end clears the wait".
             let blockers: Vec<TaskId> = removed.iter().map(|task| task.id.clone()).collect();
             let resolution = self.resolve_waiters_in(tasks, project_name, &blockers, now);
-            Ok((removed, resolution))
-        })?;
-        let (removed, resolution) = outcome;
-        if !removed.is_empty() {
             for released in &resolution.released {
                 self.record_transition(
                     project_name,
@@ -3361,6 +3373,10 @@ impl Workspace {
                     By::System,
                 );
             }
+            Ok((removed, resolution))
+        })?;
+        let (removed, resolution) = outcome;
+        if !removed.is_empty() {
             let ended: Vec<(TaskId, Vec<TaskId>)> = removed
                 .iter()
                 .map(|task| {
@@ -10251,6 +10267,63 @@ mod tests {
         assert!(
             held.contains(&(Some(TaskId::from("t-1")), Some("b-keep".to_owned()))),
             "a subject naming no blocker of the dropped wait is left alone: {held:?}",
+        );
+    }
+
+    /// A fresh wait that lands right after the tasks lock drops cannot place
+    /// a stale `Waiting -> Pending` release after its own transition: the
+    /// release's transition is recorded in the same critical section that
+    /// persisted the release.
+    #[test]
+    fn a_release_transition_lands_before_a_fresh_wait_can_interleave() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-release-race");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.push_task(sample_task("b-1", "proj"));
+        ws.push_task(sample_task("c-1", "proj"));
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        wait_task_on_set(&ws, "t-1", &seat, &["b-1"]).expect("the owner may wait");
+
+        let hook_ws = std::sync::Arc::clone(&ws);
+        let hook_seat = seat.clone();
+        let fresh_blocker = TaskId::from("c-1");
+        *ws.move_interleave.lock() = Some(Box::new(move || {
+            hook_ws
+                .wait_task_at_version(
+                    "proj",
+                    &TaskId::from("t-1"),
+                    &hook_seat,
+                    WaitingKind::Dependency,
+                    None,
+                    None,
+                    std::slice::from_ref(&fresh_blocker),
+                    Some(2),
+                )
+                .expect("the fresh wait lands in the post-lock window");
+        }));
+        ws.update_task("proj", &TaskId::from("b-1"), By::Seat(orchestrator), |task| {
+            task.status = TaskStatus::Completed;
+        })
+        .expect("no refusal")
+        .expect("the blocker is there");
+
+        let waiter_history: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| transition.task_id == TaskId::from("t-1"))
+            .collect();
+        assert_eq!(
+            waiter_history.iter().filter(|t| t.from == Some(TaskStatus::Waiting)).count(),
+            1,
+            "the release records exactly one Waiting transition: {waiter_history:?}",
+        );
+        assert_eq!(
+            waiter_history.last().map(|transition| (transition.from, transition.to)),
+            Some((Some(TaskStatus::Pending), TaskStatus::Waiting)),
+            "the fresh wait is the newest transition, with no stale release after it: \
+             {waiter_history:?}",
         );
     }
 
