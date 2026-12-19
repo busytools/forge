@@ -26846,6 +26846,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_read_only_batch_with_one_cached_and_one_uncached_read_parks_one_card() {
+        let keys = fixture_unlocked();
+        let bank = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        )
+        .to_string();
+        let mail = encrypted_login(
+            &keys,
+            "item-2",
+            "mail",
+            "rev-1",
+            "https://mail.example/login",
+            "hunter2",
+        )
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            // Setup: the cached metadata read for item-1.
+            step("/api/ciphers/item-1", Reply::Json(bank.clone())),
+            step("/api/ciphers/item-1", Reply::Json(bank.clone())),
+            // Batch prepares: item-1 (cached) and item-2 (uncached).
+            step("/api/ciphers/item-1", Reply::Json(bank.clone())),
+            step("/api/ciphers/item-2", Reply::Json(mail.clone())),
+            // Batch run after approval: both carded reads refetch live.
+            step("/api/ciphers/item-1", Reply::Json(bank)),
+            step("/api/ciphers/item-2", Reply::Json(mail)),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        approved_get(&workspace, &facade, &caller, &mut rx, "item-1", &[])
+            .await
+            .expect("the metadata read is approved and cached");
+        assert_no_card_frames(&mut rx);
+        assert!(session.test_has_item_approval(&caller, "item-1", None));
+        assert!(!session.test_has_item_approval(&caller, "item-2", None));
+
+        let actions = vec![
+            VaultAction::Get { id: "item-1".to_owned(), fields: Vec::new() },
+            VaultAction::Get { id: "item-2".to_owned(), fields: Vec::new() },
+        ];
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.batch(&c, actions).await });
+        let draft = parked_batch(&mut rx).await;
+        assert!(!draft.needs_unlock, "the card is drawn unlocked");
+        assert_eq!(draft.actions.len(), 2, "one card lists both rows");
+        assert_eq!(draft.actions[0].item_id.as_deref(), Some("item-1"));
+        assert_eq!(draft.actions[1].item_id.as_deref(), Some("item-2"));
+        assert!(!call.is_finished(), "nothing runs before the approval");
+        assert_eq!(
+            paths.lock().len(),
+            4,
+            "only the prepares ran before the card: {:?}",
+            paths.lock(),
+        );
+
+        approve(&workspace, &caller, draft.id);
+        let outcome = call.await.expect("finishes").expect("the mixed batch runs");
+        assert_eq!(outcome.results.len(), 2);
+        let first = outcome.results[0].result.as_ref().expect("the cached row runs");
+        assert_eq!(first["name"], "bank");
+        let second = outcome.results[1].result.as_ref().expect("the uncached row runs");
+        assert_eq!(second["name"], "mail");
+        assert_no_card_frames(&mut rx);
+        assert_eq!(paths.lock().len(), 6, "{:?}", paths.lock());
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for line in &lines[1..] {
+            assert_eq!(line["decision"], "approve", "every batch row audits approve: {line}");
+        }
+    }
+
+    #[tokio::test]
     async fn an_approved_mixed_batch_caches_reads_never_caches_writes_and_audits_approve() {
         use crate::vault::crypto::sha256_hex;
 
