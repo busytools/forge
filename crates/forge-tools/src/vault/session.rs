@@ -159,7 +159,9 @@ impl VaultSession {
         self.lock_generation.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Drop every cached read approval a despawned seat holds.
+    /// Clear the seat's cached read approvals on any session release (despawn,
+    /// close, cascade, a failed transition or failed spawn that releases the
+    /// slot); `/new`, `/resume` and crash-and-heal keep them.
     pub fn clear_seat_approvals(&self, seat: &SessionSlot) {
         self.approval_cache.clear_seat(seat);
     }
