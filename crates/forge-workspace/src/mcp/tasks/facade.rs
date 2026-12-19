@@ -1396,7 +1396,7 @@ impl TasksFacade for ProdTasksFacade {
         if ws.durable_tasks_unavailable() {
             return Err(TasksError::Unavailable);
         }
-        match ws.raise_user_wait(&cx.project_name, id, Some(version), SystemTime::now()) {
+        match ws.raise_user_wait(&cx.project_name, id, caller, Some(version), SystemTime::now()) {
             Ok(Some(task)) => Ok(task),
             Ok(None) => Err(missing_task_error(&ws, &cx.project_name, id)),
             Err(refused) => Err(TasksError::Refused(refused.to_string())),

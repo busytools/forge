@@ -119,6 +119,8 @@ pub(crate) enum MoveError {
     /// A re-raise landed on a wait the person snoozed, which stays quiet
     /// until the deferral passes.
     RaiseSnoozedWait,
+    /// A re-raise came from a seat other than the project orchestrator.
+    RaiseOrchestratorOnly,
     /// A completion landed on a row waiting on the user's own look: the
     /// look is what completes it.
     WaitingOnLook,
@@ -719,6 +721,11 @@ impl std::fmt::Display for MoveError {
             Self::RaiseSnoozedWait => write!(
                 f,
                 "the person snoozed this wait: it is not re-raised while the snooze holds"
+            ),
+            Self::RaiseOrchestratorOnly => write!(
+                f,
+                "only the project orchestrator re-raises a user wait; a thread hands the ask to \
+                 its orchestrator"
             ),
             Self::WaitingOnLook => write!(
                 f,
@@ -2182,9 +2189,13 @@ impl Workspace {
         &self,
         project_name: &str,
         id: &TaskId,
+        caller: &SessionSlot,
         expected_version: Option<u64>,
         now: SystemTime,
     ) -> Result<Option<Task>, MoveError> {
+        if caller.label() != crate::ORCHESTRATOR_LABEL {
+            return Err(MoveError::RaiseOrchestratorOnly);
+        }
         let outcome = self.with_tasks_mut(|tasks| {
             let index = match find_task_index(tasks, project_name, id) {
                 Ok(index) => index,
@@ -5548,8 +5559,9 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-raise");
         ws.push_task(sample_task("t-1", "proj"));
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         assert_eq!(
-            ws.raise_user_wait("proj", &TaskId::from("t-1"), None, raise_now()),
+            ws.raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, None, raise_now()),
             Err(MoveError::RaiseNotUserWait),
             "a pending row holds no wait on the person to re-raise",
         );
@@ -5569,10 +5581,12 @@ mod tests {
             wait.detail = None;
         }
         ws.push_task(stale);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         assert_eq!(
             ws.raise_user_wait(
                 "proj",
                 &TaskId::from("t-1"),
+                &orchestrator,
                 None,
                 raise_now() + std::time::Duration::from_secs(1),
             ),
@@ -5591,8 +5605,9 @@ mod tests {
             wait.parked = true;
         }
         ws.push_task(parked);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         assert_eq!(
-            ws.raise_user_wait("proj", &TaskId::from("t-1"), None, raise_now()),
+            ws.raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, None, raise_now()),
             Err(MoveError::RaiseParkedWait),
         );
         let row = &ws.tasks_for_project("proj")[0];
@@ -5609,6 +5624,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-raise-snooze");
         let now = raise_now();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         let mut snoozed =
             user_waiting("t-1", "sign this off", now - std::time::Duration::from_secs(60));
         if let Some(wait) = snoozed.waiting_on.as_mut() {
@@ -5621,13 +5637,13 @@ mod tests {
         }
         ws.push_task(snoozed);
         assert_eq!(
-            ws.raise_user_wait("proj", &TaskId::from("t-1"), None, now),
+            ws.raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, None, now),
             Err(MoveError::RaiseSnoozedWait),
             "a live snooze keeps the wait quiet",
         );
         let later = now + std::time::Duration::from_secs(61);
         let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-1"), None, later)
+            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, None, later)
             .expect("no refusal")
             .expect("the row is there");
         assert_eq!(
@@ -5645,12 +5661,13 @@ mod tests {
         let mut row = user_waiting("t-1", "sign this off", raise_now());
         row.version = 3;
         ws.push_task(row);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         assert_eq!(
-            ws.raise_user_wait("proj", &TaskId::from("t-1"), Some(2), raise_now()),
+            ws.raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, Some(2), raise_now()),
             Err(MoveError::VersionMismatch { expected: 2, current: 3 }),
         );
         let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-1"), Some(3), raise_now())
+            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, Some(3), raise_now())
             .expect("no refusal")
             .expect("the row is there");
         assert_eq!(raised.version, 4, "the raise at the read version lands");
@@ -5664,16 +5681,17 @@ mod tests {
         ws.push_task(user_waiting("t-alpha", "sign this off", raise_now()));
         ws.push_task(user_waiting("t-gamma-1", "first", raise_now()));
         ws.push_task(user_waiting("t-gamma-2", "second", raise_now()));
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
 
         let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-al"), None, raise_now())
+            .raise_user_wait("proj", &TaskId::from("t-al"), &orchestrator, None, raise_now())
             .expect("no refusal")
             .expect("a unique prefix resolves");
         assert_eq!(raised.id, TaskId::from("t-alpha"), "the unique prefix names the row");
         assert!(raised.waiting_on.as_ref().is_some_and(|wait| wait.raised_at.is_some()));
 
         let refused = ws
-            .raise_user_wait("proj", &TaskId::from("t-gamma"), None, raise_now())
+            .raise_user_wait("proj", &TaskId::from("t-gamma"), &orchestrator, None, raise_now())
             .expect_err("a prefix matching two rows is refused");
         assert!(
             matches!(refused, MoveError::Ambiguous(ref candidates) if candidates.len() == 2),
@@ -5698,8 +5716,9 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-raise-missing");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         assert_eq!(
-            ws.raise_user_wait("proj", &TaskId::from("ghost"), None, raise_now()),
+            ws.raise_user_wait("proj", &TaskId::from("ghost"), &orchestrator, None, raise_now()),
             Ok(None),
             "a missing id is the not-found answer, not a refusal",
         );
@@ -5715,8 +5734,9 @@ mod tests {
         ws.push_task(user_waiting("t-1", "sign this off", since));
         let history_before = history_of(&ws, "proj").len();
         let now = raise_now();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-1"), None, now)
+            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, None, now)
             .expect("no refusal")
             .expect("the row is there");
         assert_eq!(raised.status, TaskStatus::Waiting, "the raise is no transition");
@@ -5748,8 +5768,9 @@ mod tests {
         row.updated_at = old_updated;
         ws.push_task(row);
         let now = raise_now();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-1"), None, now)
+            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, None, now)
             .expect("no refusal")
             .expect("the row is there");
         assert_eq!(raised.version, 4, "the raise bumps the version");
@@ -5763,8 +5784,9 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-raise-look");
         row_awaiting_look(&ws, "t-1");
         let now = SystemTime::now();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-1"), None, now)
+            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, None, now)
             .expect("no refusal")
             .expect("the row is there");
         let wait = raised.waiting_on.as_ref().expect("the look park stays");
@@ -5782,14 +5804,42 @@ mod tests {
         let row = Task { owner: Some(thread), ..user_waiting("t-1", "sign this off", raise_now()) };
         ws.push_task(row);
         let now = raise_now() + std::time::Duration::from_secs(10);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
         let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-1"), None, now)
+            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, None, now)
             .expect("no refusal")
             .expect("the row is there");
         assert_eq!(
             raised.waiting_on.as_ref().and_then(|wait| wait.raised_at),
             Some(now),
             "the orchestrator's re-raise reaches a thread-owned wait",
+        );
+    }
+
+    #[test]
+    fn raise_refuses_a_non_orchestrator_caller() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-raise-caller");
+        ws.push_task(user_waiting("t-1", "sign this off", raise_now()));
+        let thread = SessionSlot::thread("TestOrg", "proj", "w-1");
+
+        assert_eq!(
+            ws.raise_user_wait("proj", &TaskId::from("t-1"), &thread, None, raise_now()),
+            Err(MoveError::RaiseOrchestratorOnly),
+            "a thread does not re-raise a user wait",
+        );
+        assert_eq!(
+            MoveError::RaiseOrchestratorOnly.to_string(),
+            "only the project orchestrator re-raises a user wait; a thread hands the ask to its \
+             orchestrator",
+            "the refusal names the orchestrator's door",
+        );
+        let row = &ws.tasks_for_project("proj")[0];
+        assert_eq!(
+            row.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            None,
+            "the refused raise stamps nothing",
         );
     }
 
