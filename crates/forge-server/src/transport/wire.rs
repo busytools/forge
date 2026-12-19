@@ -7989,6 +7989,53 @@ mod tests {
         assert_eq!(page.cursor, None, "with nothing above it, which is the one honest null");
     }
 
+    /// A page opens no turn at a sub-agent's own task notification. The
+    /// tracker parents the frame to the dispatch, so its frames ride the turn
+    /// that is already open - and a conversation holding nothing else keeps
+    /// the existing single no-turn fallback rather than gaining a turn per
+    /// notification.
+    ///
+    /// **Decoded as live wire frames, not seeded to a transcript.** The
+    /// transcript read drops any parented row and the `task_notification`
+    /// subtype before the fold sees them, so a seeded conversation cannot
+    /// carry the frame the tracker stamps on the live stream.
+    #[test]
+    fn a_dispatched_task_notification_pages_inside_the_enclosing_turn() {
+        let notification = r#"{"type":"system","subtype":"task_notification","task_id":"t1","tool_use_id":"call-inner","status":"completed","output_file":"","summary":"done","uuid":"n1","session_id":"s","parent_tool_use_id":"call-dispatch"}"#;
+        let child = r#"{"type":"assistant","uuid":"a-child","session_id":"s","parent_tool_use_id":"call-dispatch","message":{"id":"m-child","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"child"}]}}"#;
+        let result = r#"{"type":"result","uuid":"r1","subtype":"success","duration_ms":1,"duration_api_ms":1,"is_error":false,"num_turns":1,"session_id":"s"}"#;
+        let messages: Vec<Message> = [
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"},"session_id":"s"}"#,
+            notification,
+            child,
+            result,
+            r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"next"},"session_id":"s"}"#,
+        ]
+        .map(a_frame)
+        .to_vec();
+        let rendered = crate::transcript::render(&messages, false);
+        assert_eq!(rendered.turns.len(), 2, "the prompts open the only two turns");
+
+        let first = page(&messages, &rendered, 0, 0, None, 10);
+        assert_eq!(first.turns.len(), 2, "the page carries the two prompt turns");
+        assert_eq!(
+            first.turns[0].messages.len(),
+            4,
+            "the notification and the child frame ride the turn that was already open",
+        );
+        assert_eq!(first.cursor, None);
+
+        // A conversation of nothing but the sub-agent's frames has no turn
+        // opening at all: it rides the existing single fallback turn, which
+        // the client folds to zero rows and omits.
+        let only: Vec<Message> = [notification, child].map(a_frame).to_vec();
+        let rendered = crate::transcript::render(&only, false);
+        assert!(rendered.turns.is_empty(), "no turn opens at the notification");
+        let fallback = page(&only, &rendered, 0, 0, None, 10);
+        assert_eq!(fallback.turns.len(), 1, "the no-turn fallback serves it as one turn");
+        assert_eq!(fallback.turns[0].messages.len(), only.len());
+    }
+
     /// A user row carrying two blocks opens one turn, not two.
     ///
     /// Two blocks that each open a turn would put two spans at one message. A

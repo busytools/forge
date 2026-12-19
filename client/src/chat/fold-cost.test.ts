@@ -362,6 +362,56 @@ describe('the column as the frames arrive', () => {
     // the fix deleted - does not.
     expect(perFrame, 'the counter costs the frame, not the turn').toBeLessThan(whole / 20);
   });
+
+  /**
+   * **The open folds every held turn once.** The zero-row guard must ask the
+   * fold about every turn, so the first evaluation of `rows` reads each frame
+   * of the page - once. A column that folded the page again on each publish,
+   * or twice on the open, exceeds this budget; unchanged turns after the
+   * first fold are memo hits.
+   */
+  it('folds a multi-turn page once on the open', async () => {
+    const TURNS = 40;
+    const page = Array.from({ length: TURNS }, (_, at) => ({
+      key: `t${at}`,
+      messages: [
+        counted({
+          type: 'user',
+          uuid: `u-${at}`,
+          message: { role: 'user', content: [{ type: 'text', text: `turn ${at}` }] },
+        }),
+        counted({
+          type: 'assistant',
+          uuid: `a-${at}`,
+          timestamp: '2026-10-01T06:00:00Z',
+          message: {
+            id: `m-${at}`,
+            role: 'assistant',
+            model: 'claude-opus-5',
+            content: [{ type: 'text', text: `said ${at}` }],
+            usage: { input_tokens: 100, output_tokens: 20 },
+          },
+        }),
+      ],
+    }));
+    reads = 0;
+    for (const turn of page) fold(turn.messages, null, false, true);
+    const whole = reads;
+    expect(whole, 'precondition: the page folds its frames').toBeGreaterThan(TURNS * 10);
+
+    const server = stub();
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    reads = 0;
+    server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: page, cursor: null });
+    await painted();
+
+    expect(reads, 'the open folds every frame of the page once').toBeLessThan(whole * 2);
+    expect(reads, 'and it did fold them').toBeGreaterThan(whole);
+  });
 });
 
 /**

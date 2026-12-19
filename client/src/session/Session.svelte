@@ -28,7 +28,6 @@
   import { closingSeat } from './close';
   import { chosenAfterPop, railEntry, railOnTop, type RailSide } from './rail-history';
   import Queue from '../chat/Queue.svelte';
-  import { composerRest } from '../composer/rest.svelte';
   import { emptyComposer } from '../composer/view';
   import { rememberedRailMode, rememberRailMode, type RailMode } from './rail-mode';
   import { connectors } from '../chat/connectors.svelte';
@@ -67,7 +66,7 @@
 
   /**
    * The session page: the projects rail beside the chat column over one
-   * sheet, with the composer overlaid at the chat column's foot.
+   * sheet, with the composer and queue in flow at the chat column's foot.
    *
    * **The page owns the subscriptions and hands the other columns their
    * data.** The conversation and the composer are their own tasks' trees, so
@@ -291,11 +290,14 @@
   });
   const seat = $derived(seatState(wire, slot));
   /**
-   * Whether the conversation column is still waiting for its first page.
+   * Whether the conversation column is still in its read wait: the first
+   * page has not loaded, or a zero-turn window above a floor still has its
+   * below-floor read owed and not refused. Rows landing, the floor ending
+   * empty, or a refused read ends the wait.
    *
-   * **Reported by the column**, which owns the turns and their `loaded` flag:
-   * the band's line has to agree with what the column is showing, and the
-   * column is the only thing that knows when the page landed.
+   * **Reported by the column**, which owns the turns: the band's line has to
+   * agree with what the column is showing, and the column is the only thing
+   * that knows when the wait ended.
    */
   let reading = $state(true);
   /** Whether this seat's name needs its org on the header line (#1707). */
@@ -673,8 +675,6 @@
   class:rail-static={columned}
   class:rail-open={overlaid && !columned}
   class:rail-peek={peekOnly}
-  style:--composer-rest={`${composerRest.of(subjectKey({ session: slot }))}px`}
-  style:--composer-live={`${composerRest.liveOf(subjectKey({ session: slot }))}px`}
 >
   <!-- The scrim a summoned rail closes on. It is a click-catcher rather than
        a control: Escape is its keyboard door and the rail's own close chip
@@ -714,8 +714,7 @@
          (`.sess`, `.conv-body`) and the page-level siblings (rail, scrim,
          terminal surface), never `main.chat` itself, skipping any
          `.takeover` sibling by class. At page level the picture also stays
-         clear of the composer's `pointer-events: none` wrapper and the
-         gated chat subtree. -->
+         clear of the composer wrapper and the gated chat subtree. -->
     <BrowserSurface {connection} />
   {/if}
 

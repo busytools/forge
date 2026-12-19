@@ -942,6 +942,15 @@ describe('the session page over a socket', () => {
       document.querySelector('.pile .qcard .w')?.textContent,
       'the queued row did not reach the column through the page',
     ).toBe('a queued prompt');
+    // **The pile is a child of the conversation box, after the scroller**:
+    // its `max-height: 50%` resolves against `.conv-body` and the viewport
+    // shrinks by its flow height, so moving it out of the box would lose both.
+    const box = document.querySelector('main.chat > .conv-body');
+    const kids = box === null ? [] : [...box.children];
+    const scroller = kids.findIndex((el) => el.classList.contains('conv'));
+    const pile = kids.findIndex((el) => el.classList.contains('pile'));
+    expect(scroller, 'the conversation box holds the scroller').toBeGreaterThanOrEqual(0);
+    expect(pile, 'the pile follows the scroller inside the same box').toBeGreaterThan(scroller);
   });
 
   /**
@@ -1839,14 +1848,14 @@ describe('the session page over a socket', () => {
   });
 
   /**
-   * **The composer is an overlay inside the chat column, not a page-grid
-   * sibling.** The v1.2.36 desktop WKWebView detached the composer from the
-   * chat column's foot when it shared the page grid's one cell with
+   * **The composer is an in-flow flex child inside the chat column, not a
+   * page-grid sibling.** The v1.2.36 desktop WKWebView detached the composer
+   * from the chat column's foot when it shared the page grid's one cell with
    * `main.chat` (positioned, z-indexed, `align-self: end`; removing any one
    * of position: relative, z-index, padding, the rail's row span or the row
-   * template cleared it there, and a relayout re-edged it). The overlay now
-   * sits out of flow inside `main.chat`, anchored to its foot, so this test
-   * guards that structure.
+   * template cleared it there, and a relayout re-edged it). The composer now
+   * sits inside `main.chat` after `.conv-body` as an in-flow flex child at
+   * the column's foot, so this test guards that structure.
    */
   it('anchors the composer inside the chat column after the conversation', async () => {
     const composer = createRawSnippet(() => ({ render: () => '<span class="box"></span>' }));

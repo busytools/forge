@@ -5,6 +5,7 @@ import { runningMs } from './report';
 import {
   carriedValue,
   fold,
+  heldFacts,
   pageFactsOf,
   taskLine,
   turnFold,
@@ -13,6 +14,7 @@ import {
   type InboundLeaf,
   type Notice,
   type NudgeLeaf,
+  type PageFacts,
   type ProcedureLeaf,
   type PeerCard,
   type ThoughtLeaf,
@@ -1511,6 +1513,70 @@ describe('one turn folded into the units a view draws', () => {
 
     expect(fold([child]), 'a dispatched frame draws nothing').toHaveLength(0);
     expect(fold([prose]), 'and the same frame is the conversation on its own').toHaveLength(1);
+  });
+
+  it('folds a turn of a dispatched agent only to zero units', () => {
+    // The probe's turn 1 from the 12:25 IST incident: a turn the server fold
+    // opened at a background sub-agent's own task_notification, where every
+    // frame is either the agent's (top-level parent_tool_use_id) or a
+    // lifecycle tick the chat draws nothing for. The column's zero-row guard
+    // reads this answer, so it has to stay empty.
+    const child = 'call-d74bf265-5fec-4a71-ae75-b1dc45e05123';
+    const turn = [
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 't-in',
+        status: 'completed',
+        output_file: '',
+        summary: 'done',
+        uuid: 'n-in',
+        session_id: 's',
+        tool_use_id: 'call-a1a5905e-c544-43cd-b7ae-945c074e5504',
+        parent_tool_use_id: child,
+      },
+      heard([text('continue')], { uuid: 'u-in', parent_tool_use_id: child }),
+      said([text('still checking')], { uuid: 'a-in', parent_tool_use_id: child }),
+      {
+        type: 'system',
+        subtype: 'task_progress',
+        task_id: 't-in',
+        tool_use_id: child,
+        uuid: 'p-in',
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 't-in',
+        tool_use_id: 'call-next',
+        parent_tool_use_id: child,
+        uuid: 's-in',
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'thinking_tokens',
+        uuid: 'th-in',
+        estimated_tokens_delta: 12,
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'task_updated',
+        task_id: 't-in',
+        uuid: 'up-in',
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [],
+        uuid: 'bt-in',
+        session_id: 's',
+      },
+    ];
+    expect(fold(turn, null, false, true), 'the sub-agent turn folds to no rows').toHaveLength(0);
   });
 
   it('keeps a dispatched call out of the session group', () => {
@@ -6256,5 +6322,125 @@ describe("the CLI's repository events", () => {
       noticeOf(units[0])?.raw,
       'the frame itself stays reachable, which is rule 25 for these rows',
     ).toContain('"identifier":"123"');
+  });
+});
+
+describe('a page facts object kept across publishes', () => {
+  it('reuses the previous object while the facts hold and replaces it on a change', () => {
+    const first = pageFactsOf([
+      { messages: [said([use('toolu_task', 'Task', { description: 'review' })])] },
+    ]);
+    expect(first.dispatches.size, 'precondition: the page carries a dispatch').toBe(1);
+
+    const same = pageFactsOf([
+      { messages: [said([use('toolu_task', 'Task', { description: 'review' })])] },
+    ]);
+    expect(same, 'precondition: a re-derive is a fresh object').not.toBe(first);
+    expect(heldFacts(first, same), 'unchanged content keeps the first object').toBe(first);
+
+    const changed = pageFactsOf([
+      { messages: [said([use('toolu_task', 'Task', { description: 'review' })])] },
+      { messages: [said([use('toolu_task_2', 'Task', { description: 'second' })])] },
+    ]);
+    expect(changed, 'a new fact is a new object').not.toBe(first);
+    expect(heldFacts(first, changed), 'and the change reaches the memo').toBe(changed);
+  });
+
+  it('re-folds only the turns that read the changed fact', () => {
+    const a = { messages: [said([use('c-a', 'Bash', { command: 'ls' })])] };
+    const child = { messages: [said([use('c-b', 'Task', { description: 'review' })])] };
+    const notice = {
+      messages: [
+        heard([
+          text(
+            '<task-notification>\n<tool-use-id>c-b</tool-use-id>\n<status>completed</status>\n' +
+              '<summary>Agent "Review" finished</summary>\n</task-notification>',
+          ),
+        ]),
+      ],
+    };
+    const before = pageFactsOf([a]);
+    const after = pageFactsOf([a, child]);
+    expect(after.dispatches.has('c-b'), 'precondition: the new fact names the dispatch').toBe(true);
+
+    const kept = turnFold(a, null, false, true, before);
+    expect(
+      turnFold(a, null, false, true, after),
+      'a turn naming no changed id reuses its fold',
+    ).toBe(kept);
+    const named = turnFold(notice, null, false, true, before);
+    expect(
+      turnFold(notice, null, false, true, after),
+      'a turn naming the changed id folds afresh',
+    ).not.toBe(named);
+  });
+
+  it('invalidates a turn for every carrier and fact kind a changed call id can take', () => {
+    const factsOf = (patch: Partial<PageFacts> = {}): PageFacts => ({
+      settled: new Map(),
+      drawn: new Set(),
+      dispatches: new Set(),
+      ...patch,
+    });
+    const none = factsOf();
+
+    const system = {
+      messages: [
+        {
+          type: 'system',
+          subtype: 'task_notification',
+          task_id: 't-sys',
+          tool_use_id: 'c-sys',
+          status: 'completed',
+          summary: 'done',
+          output_file: '',
+          uuid: 'n-sys',
+          session_id: 's',
+        },
+      ],
+    };
+    const queued = {
+      messages: [
+        heard([
+          {
+            type: 'queued_command',
+            commandMode: 'task-notification',
+            prompt:
+              '<task-notification>\n<tool-use-id>c-q</tool-use-id>\n<status>completed</status>\n' +
+              '<summary>done</summary>\n</task-notification>',
+          },
+        ]),
+      ],
+    };
+    const result = {
+      messages: [
+        heard([{ type: 'tool_result', tool_use_id: 'c-res', content: 'ok', is_error: false }]),
+      ],
+    };
+    for (const [label, turn, id] of [
+      ['system notice', system, 'c-sys'],
+      ['queued notice', queued, 'c-q'],
+      ['tool result', result, 'c-res'],
+    ] as const) {
+      const first = turnFold(turn, null, false, true, none);
+      const after = factsOf({ dispatches: new Set([id]) });
+      expect(turnFold(turn, null, false, true, after), `${label} carrier invalidates`).not.toBe(
+        first,
+      );
+    }
+
+    const call = { messages: [said([use('c-settled', 'Bash', { command: 'ls' })])] };
+    const firstCall = turnFold(call, null, false, true, none);
+    expect(
+      turnFold(call, null, false, true, factsOf({ settled: new Map([['c-settled', 't1']]) })),
+      'a settled fact invalidates the call that reads it',
+    ).not.toBe(firstCall);
+
+    const stop = { messages: [said([use('c-stop', 'TaskStop', { task_id: 't1' })])] };
+    const firstStop = turnFold(stop, null, false, true, none);
+    expect(
+      turnFold(stop, null, false, true, factsOf({ drawn: new Set(['c-stop']) })),
+      'a drawn stop fact invalidates the stop that reads it',
+    ).not.toBe(firstStop);
   });
 });

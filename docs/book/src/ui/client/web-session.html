@@ -85,6 +85,8 @@
   html::-webkit-scrollbar,
   .rail .scroll::-webkit-scrollbar,
   .conv::-webkit-scrollbar,
+  .slot::-webkit-scrollbar,
+  .qbody::-webkit-scrollbar,
   .ac .rows::-webkit-scrollbar,
   .sg-list::-webkit-scrollbar,
   .pop::-webkit-scrollbar,
@@ -93,6 +95,8 @@
   html::-webkit-scrollbar-track,
   .rail .scroll::-webkit-scrollbar-track,
   .conv::-webkit-scrollbar-track,
+  .slot::-webkit-scrollbar-track,
+  .qbody::-webkit-scrollbar-track,
   .ac .rows::-webkit-scrollbar-track,
   .sg-list::-webkit-scrollbar-track,
   .pop::-webkit-scrollbar-track,
@@ -101,6 +105,8 @@
   html::-webkit-scrollbar-corner,
   .rail .scroll::-webkit-scrollbar-corner,
   .conv::-webkit-scrollbar-corner,
+  .slot::-webkit-scrollbar-corner,
+  .qbody::-webkit-scrollbar-corner,
   .ac .rows::-webkit-scrollbar-corner,
   .sg-list::-webkit-scrollbar-corner,
   .pop::-webkit-scrollbar-corner,
@@ -109,6 +115,8 @@
   html::-webkit-scrollbar-thumb,
   .rail .scroll::-webkit-scrollbar-thumb,
   .conv::-webkit-scrollbar-thumb,
+  .slot::-webkit-scrollbar-thumb,
+  .qbody::-webkit-scrollbar-thumb,
   .ac .rows::-webkit-scrollbar-thumb,
   .sg-list::-webkit-scrollbar-thumb,
   .pop::-webkit-scrollbar-thumb,
@@ -118,6 +126,8 @@
   html::-webkit-scrollbar-thumb:hover,
   .rail .scroll::-webkit-scrollbar-thumb:hover,
   .conv::-webkit-scrollbar-thumb:hover,
+  .slot::-webkit-scrollbar-thumb:hover,
+  .qbody::-webkit-scrollbar-thumb:hover,
   .ac .rows::-webkit-scrollbar-thumb:hover,
   .sg-list::-webkit-scrollbar-thumb:hover,
   .pop::-webkit-scrollbar-thumb:hover,
@@ -126,6 +136,8 @@
   html::-webkit-scrollbar-thumb:active,
   .rail .scroll::-webkit-scrollbar-thumb:active,
   .conv::-webkit-scrollbar-thumb:active,
+  .slot::-webkit-scrollbar-thumb:active,
+  .qbody::-webkit-scrollbar-thumb:active,
   .ac .rows::-webkit-scrollbar-thumb:active,
   .sg-list::-webkit-scrollbar-thumb:active,
   .pop::-webkit-scrollbar-thumb:active,
@@ -165,31 +177,38 @@
 
   /* ---------- panes: checked is COLLAPSED, and the handle lives in the
      chat header so it stays clickable while the pane is gone ---------- */
-  /* The chat fills its grid cell and is `position: relative`; the
-     composer is an absolutely positioned overlay inside `main.chat`, anchored
-     to its foot, so its chrome never resizes the conversation. The
-     column reserves only the composer's resting height as bottom padding
-     (web.css's --composer-rest on the session page), so a dock card, a
-     take, a notice, pasted images or the queue pile overlays the column
-     instead of moving it. The composer is its own stacking context above
-     the conversation column's (.conv-body is layout-contained), so its own
-     chrome covers the follow button and the queue pile; the queue pile sits
-     inside the column, and while a pile or ending line is drawn the 44px
-     follow button lifts above the pile's extent - the pile's own height plus
-     the 8px gap above the composer's live box plus the 14px clearance. Once
-     the box height is measured the lift is clamped inside the conversation
-     box: when the pile's top reaches the top 72px of the box the button
-     sits 14px under the box top, or 14px above the foot for a box under
-     72px tall. While the lift is unclamped the button keeps its 14px
-     clearance above the pile and the pile never covers it; once clamped, a
-     pile whose top reaches the pinned button's band - including any pile
-     deeper than the column - can cover it; the composer stays above both.
-     Its right padding
-     clears the 8px scrollbar gutter so it never paints over or intercepts
-     the column's scrollbar. */
+  /* The chat fills its grid cell and is a `position: relative` flex column;
+     the composer is its last in-flow flex child, below `.conv-body`, so the
+     conversation viewport shrinks as the composer grows and restores as it
+     shrinks; the conversation box ends at the composer top (the scroller ends
+     at the pile top when a pile is drawn, otherwise at the composer top), so
+     no chat content draws under it. An over-tall composer shrinks into the room left after the
+     conversation box's minimum height (min(180px, 50dvh)) and its body slot
+     scrolls internally, keeping its bottom on screen, with its controls
+     reachable by scrolling the body slot, while the pile and last rows stay
+     alive. The
+     composer is its own stacking context (z-index 7) so its floating
+     popovers paint above the conversation and the queue pile, and its 8px
+     right padding clears the scroller's 8px scrollbar gutter and lines the card
+     up with the pile's right edge. The queue pile sits in flow
+     inside `.conv-body` after the scroller and shrinks the conversation
+     viewport by its height plus its 8px bottom margin; it is capped at half
+     the conversation box and its
+     pile body scrolls the card list and any ending lines under the pinned
+     header. Above an in-flow pile the 44px follow button
+     lifts by the pile's height plus the 8px gap and the 14px clearance,
+     clamped 14px inside the room's top edge: the room is the clear space
+     below any status line standing above the conversation (a refusal,
+     catching-up or unread-update line), the scroller plus the pile and its 8px margin. When the
+     pile's top
+     reaches the top 72px of that room (the 44px circle plus two 14px gaps) the
+     button sits 14px under its top edge, or 14px above the foot for a room
+     under 72px tall; a laid-out box leaving a room under 63px (the 44px
+     circle, its 14px foot gap and the 5px badge overhang) hides the button,
+     including a room collapsed to zero or negative by status lines, while a
+     box reporting no layout leaves it. */
   .session-page { display: grid; grid-template-columns: minmax(0,1fr);
     grid-template-rows: minmax(0, 1fr);
-    --composer-rest: 83px; --composer-live: 83px;
     gap: var(--ins);
     padding: calc(var(--ins) + var(--safe-top)) calc(var(--ins) + var(--safe-right))
       calc(var(--ins) + var(--safe-bottom)) calc(var(--ins) + var(--safe-left));
@@ -217,13 +236,11 @@
   }
   .session-page main.chat { grid-column: 1; grid-row: 1; }
   .session-page.rail-static main.chat { grid-column: 2; grid-row: 1; }
-  .session-page .composer { position: absolute; left: 0; right: 0; bottom: 0;
-    z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
-  /* The card takes the pointer; the transparent wrapper lets a click on the
-     bare column reach the conversation. The drawing's mock state switcher
-     stays clickable beside it. */
-  .comp, .session-page .composer .surf, .session-page .composer .cstates {
-    pointer-events: auto; }
+  .session-page .composer { position: relative; display: flex; flex-direction: column;
+    flex: 0 1 auto; min-height: 0; z-index: 7; padding: 0 8px 2px 0; }
+  /* The composer is in flow, so nothing sits under its padding to reach: it
+     takes pointer events itself (its body slot scrolls an over-tall card)
+     and the drawing's mock state switcher stays clickable beside it. */
 
   .dot { width: 11px; height: 11px; flex: 0 0 11px; }
   .dot.live { border: 1.6px solid rgba(244,118,0,.3); border-top-color: var(--accent);
@@ -399,7 +416,7 @@
     transform: translateX(min(0px, calc(100cqw - 100%))); }
 
   /* ---------- chat ---------- */
-  /* The column fills its grid cell and anchors the composer overlay at its
+  /* The column fills its grid cell and holds the composer in flow at its
      foot (`position: relative`), so min-height:0 lets the conversation
      scroller shrink to the cell. */
   main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0;
@@ -555,17 +572,21 @@
      book page; a terminal draws one row per line at 1.231em of its own text
      size, and 1.35 is nearer that without sitting on it - a browser still has to
      fit a descender under a line of monospace. */
-  /* The conversation's own box below the header: the list scrolls inside it,
-     and the states the column pins to an edge anchor here rather than to the
-     page's column. */
-  .conv-body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0;
+  /* The conversation's own box below the header is a flex column holding the
+     scroller (flex 1) and the in-flow queue pile at its foot; its floor
+     min(180px, 50dvh) keeps the pile's cap and the last rows alive under an
+     over-tall composer. The states the column pins to an edge anchor here
+     rather than to the page's column. */
+  .conv-body { position: relative; display: flex; flex-direction: column; flex: 1;
+    min-height: min(180px, 50dvh); padding-top: 2px;
     /* The conversation's own container: the width guard on a stacked table
        asks the column, and this element holds the chat and nothing else. */
     container-type: inline-size; }
-  /* The bottom padding is the resting composer's height: the composer
-     overlays the column's foot, and its chrome never resizes this box. */
-  .conv { overflow-y: auto; flex: 1;
-    padding: 2px 8px var(--composer-rest, 0px) 0; scrollbar-gutter: stable;
+  /* The scroller ends at the pile top when a pile is drawn, otherwise at the
+     composer top, and shrinks with the in-flow foot; its 8px right padding
+     and stable scrollbar gutter are its own. */
+  .conv { display: flex; flex-direction: column; overflow-y: auto; flex: 1; min-height: 0;
+    padding: 0 8px 0 0; scrollbar-gutter: stable;
     line-height: 1.35; }
   /* The older-history ask, said at the column's top edge: the wheel is clamped
      at the top while a page is in flight, so the wait is drawn. */
@@ -574,20 +595,18 @@
     border: 1px solid var(--line); background: var(--s2); color: var(--muted);
     font-family: var(--mono); font-size: var(--fs-label); white-space: nowrap; }
   /* The way back to the foot while the reader is parked: a 44px circle on every
-     client, carrying the turns that landed since they stopped. It floats
-     above the resting composer surface (--composer-rest) and sits below the
-     composer's stacking context, so a taller draft or transient composer
-     chrome stays on top of it; while a pile or ending line is drawn the
-     conversation lifts it above the pile's extent - the pile's own height
-     plus the 8px gap above the composer's live box plus the 14px clearance.
-     Once the box height is measured the lift is clamped inside the
-     conversation box: when the pile's top reaches the top 72px of the box
-     the button sits 14px under the box top, or 14px above the foot for a
-     box under 72px tall. While the lift is unclamped the button keeps its
-     14px clearance above the pile and the pile never covers it; once
-     clamped, a pile whose top reaches the pinned button's band - including
-     any pile deeper than the column - can cover it. */
-  .follow { position: absolute; right: 18px; bottom: calc(var(--composer-rest, 0px) + 14px); z-index: 6;
+     client, carrying the turns that landed since they stopped. It sits 14px
+     above the conversation box's bottom edge (the composer top in the
+     in-flow foot) and below the composer's stacking context; above an
+     in-flow pile the conversation lifts it through an inline bottom offset,
+     clamped 14px inside the room's top edge: the room is the clear space
+     below any status line standing above the scroller. When the pile's top
+     reaches the top 72px of that room (the 44px circle plus two 14px gaps) the circle
+     sits 14px under its top edge, or 14px above the foot for a room under
+     72px tall; a laid-out box leaving a room under 63px hides the circle,
+     including a room collapsed to zero or negative by status lines, while a
+     box reporting no layout leaves it. */
+  .follow { position: absolute; right: 18px; bottom: 14px; z-index: 6;
     width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
     background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);
     cursor: pointer; }
@@ -1188,7 +1207,7 @@
 
   /* The compaction point: the settled form of a compaction. A hint you open
      rather than a block that is already open. The in-flight form lives in the
-     composer's blocker alone - the chat draws no second line for it. */
+     composer's blocked line alone - the chat draws no second line for it. */
   details.cpoint { margin: 12px 0; font-family: var(--mono); font-size: var(--fs-base); }
   details.cpoint > summary { list-style: none; display: flex; align-items: center; gap: 10px; cursor: pointer; }
   details.cpoint > summary::-webkit-details-marker { display: none; }
@@ -1314,16 +1333,15 @@
   .leaf.running > summary { color: var(--text); }
   .leaf.running .tn::after { content: ""; }
 
-  /* The foot sits flush here as it does in the app: the composer is an
-     absolutely positioned overlay inside `main.chat` anchored to its bottom
-     (`.session-page .composer` above), with no row gap to cancel. It sits
-     over the conversation's bottom reserve rather than beside it, and its
-     8px right inset clears the scroller's scrollbar gutter so the overlay
-     never covers the scrollbar strip. */
+  /* The foot sits flush here as it does in the app: the composer is the last
+     in-flow flex child of `main.chat` below `.conv-body`
+     (`.session-page .composer` above), with no row gap. Its 8px right inset
+     clears the scroller's 8px scrollbar gutter and lines the card up with the
+     pile's right edge. */
   .composer { padding: 0 8px 2px 0; }
   /* One slot, several states. The chips pick which one the box is in. A
-     drawing-only strip floating above the overlaid card, on a ground of its
-     own so it reads over the conversation. */
+     drawing-only strip above the in-flow card, on a ground of its own so its
+     words stay legible against the page. */
   .cstates { display: flex; width: fit-content; align-items: center; gap: 6px;
     padding: 4px 8px; margin-bottom: 7px; flex-wrap: wrap;
     background: rgba(4,5,10,.88); border-radius: 10px; }
@@ -1343,14 +1361,17 @@
      or the prompt's, when one waits - are children of it, split by hairlines;
      the ring's colour is the state, and what it is DOING wins over focus:
      recording, transcribing, the landed beat and an error each take it. */
+  .comp { position: relative; display: flex; flex-direction: column; gap: 2px;
+    flex: 0 1 auto; min-height: 0; }
   .surf { position: relative; container-type: inline-size;
     border: 1.5px solid var(--ctl); border-radius: 16px;
     background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));
     backdrop-filter: blur(10px); box-shadow: 0 14px 38px rgba(0,0,0,.42);
-    display: flex; flex-direction: column;
+    display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
     transition: border-color .3s ease; }
   /* The card's one body slot, below the live row. */
-  .slot { display: flex; flex-direction: column; }
+  .slot { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
+    overflow-y: auto; }
   .line { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 14px; }
   /* The state rides the shown specimen's own class, so the ring follows the
      chip that is on rather than decorating every state at once. */
@@ -1359,7 +1380,7 @@
   /* The live row: the turn's figures and the seat's chips, one line, never
      wrapping - what does not fit collapses behind +N. */
   .live-row { position: relative; display: flex; align-items: center; gap: 2px;
-    flex-wrap: nowrap; padding: 5px 10px 5px 8px;
+    flex: none; flex-wrap: nowrap; padding: 5px 10px 5px 8px;
     border-bottom: 1px solid var(--line); overflow: hidden;
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
   .live-fig { display: inline-flex; align-items: center; gap: 6px; flex: none;
@@ -3958,14 +3979,19 @@ branch main, nothing to commit</div>
 <div class="piece">
   <h2>The band's read wait</h2>
   <p class="note"><b>Every narrative state speaks in the composer's band.</b> A seat coming up,
-  its first page still out, a command in flight, a compaction and a handoff all take the
+  its first page still out (or an empty tail window's older history still being read from the
+  transcript through its floor cursor, a below-floor read; the session page defines the tail
+  window, its floor and the read), a command in flight, a compaction and a handoff all take the
   composer's body with one line, the same sweep and only the text changing; the column draws
   none of them. A thread's <span class="mono">not running</span> takes the same body but draws
-  no sweep, because a stop is not progress. The read wait holds the body like the rest: there
-  is nothing to type into until the page arrives. A row the column already holds - a send
-  carried across a reload, or one the takeover bar sent - still draws above as the reader's
-  own, so words already on their way are never invisible. A command the core answers itself
-  draws no row: its answer is the feedback.</p>
+  no sweep, because a stop is not progress. The read wait holds the body like the rest: the
+  line takes the box rather than sitting above a live field, and ends when rows land, the read
+  is refused, or the floor ends - an empty below-floor read (no rows) answers no cursor or
+  repeats the cursor it was asked with. A repeated-cursor page that carries rows does not end
+  the floor. A row the column already holds - a send carried across a
+  reload, or one the takeover bar sent - still draws above as the reader's own, so words
+  already on their way are never invisible. A command the core answers itself draws no row:
+  its answer is the feedback.</p>
   <div class="stage">
     <div class="row">
       <div class="col">
@@ -3990,7 +4016,10 @@ branch main, nothing to commit</div>
   <h2>The zero-turn refused conversation</h2>
   <p class="note"><b>A conversation with no turns yet and a standing refusal draws the
   server's own words at the column's foot with a Retry control beside it.</b> The control
-  asks the newest page again; while that ask is in flight the button is disabled and the
+  asks the page again: for a zero-turn window carrying a cursor above a floor, it asks the
+  floor cursor - a below-floor read via the same cursor - rather than the newest page that
+  would answer the same empty tail window again; a zero-turn conversation with no cursor
+  asks the newest page. While that ask is in flight the button is disabled and the
   line gives way to the working status line (<span class="mono">Retrying&#8230;</span>), so
   the standing refusal clears as the ask goes out and a repeated refusal lands as a new
   answer rather than reading as unchanged. Reopening the seat when nothing is in flight

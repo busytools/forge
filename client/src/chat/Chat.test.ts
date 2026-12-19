@@ -3,6 +3,7 @@ import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pendingAsksFor } from '../ask-ledger.testing';
+import { scrollAsk } from '../session/scroll-ask';
 import { Chat as HandedChat, HISTORY_WINDOW_BYTES, type Conversation } from './conversation';
 import { conversationsFor, places } from './conversations';
 import parityEvents from './testing/parity-events.json';
@@ -28,6 +29,7 @@ import {
   gate,
   measured as listMeasured,
   moved,
+  moves,
   pinned,
   setElement,
   setMeasured,
@@ -329,6 +331,75 @@ const completed = (call: string, task: string): unknown => ({
 });
 
 /**
+ * A turn the server's fold opened at a background sub-agent's own
+ * `task_notification`: the notification and the frames after it carry the
+ * dispatch in `parent_tool_use_id`, and the only unparented frame is a
+ * lifecycle tick the chat draws nothing for. Taken from the 12:25 IST probe's
+ * turn 1 (`/tmp/chat-empty-gaps-probe-out.json`), so the client folds it to
+ * zero units.
+ */
+const subAgentOnlyTurn = (): unknown[] => {
+  const child = 'call-d74bf265-5fec-4a71-ae75-b1dc45e05123';
+  return [
+    {
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 't-in',
+      status: 'completed',
+      output_file: '',
+      summary: 'Test Omada controller API paths directly',
+      uuid: 'n-in',
+      session_id: 's',
+      tool_use_id: 'call-a1a5905e-c544-43cd-b7ae-945c074e5504',
+      parent_tool_use_id: child,
+    },
+    {
+      type: 'user',
+      parent_tool_use_id: child,
+      uuid: 'u-in',
+      session_id: 's',
+      message: { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+    },
+    {
+      type: 'assistant',
+      parent_tool_use_id: child,
+      uuid: 'a-in',
+      session_id: 's',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'still checking' }] },
+    },
+    {
+      type: 'system',
+      subtype: 'task_progress',
+      task_id: 't-in',
+      tool_use_id: child,
+      uuid: 'p-in',
+      session_id: 's',
+    },
+    {
+      type: 'system',
+      subtype: 'thinking_tokens',
+      uuid: 'th-in',
+      estimated_tokens_delta: 12,
+      session_id: 's',
+    },
+    {
+      type: 'system',
+      subtype: 'task_updated',
+      task_id: 't-in',
+      uuid: 'up-in',
+      session_id: 's',
+    },
+    {
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: [],
+      uuid: 'bt-in',
+      session_id: 's',
+    },
+  ];
+};
+
+/**
  * The parity event list, shared with the read fold: one background story.
  *
  * **The twin lives in `crates/forge-server/src/transcript.rs`**
@@ -597,6 +668,56 @@ describe('the chat column as it draws', () => {
     );
   });
 
+  /**
+   * **A seat whose subscribe answer is an empty tail window still draws its
+   * conversation, and a switch back keeps drawing it.** The column sends the
+   * below-floor read, draws the transcript's newest page, and holds it across
+   * a switch away and back with no further ask.
+   */
+  it('walks the floor cursor of an empty subscribe answer and keeps the rows on a switch back', () => {
+    const server = stub();
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: W1 },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+
+    // The subscribe's snapshot for a seat whose answer is an empty tail window.
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    const floorAsk = server.asks.filter(
+      (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+    );
+    expect(floorAsk, 'the empty tail window sends the below-floor read').toHaveLength(1);
+    expect(floorAsk[0]).toEqual(
+      expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '1' }),
+    );
+    expect(floorAsk[0]?.turns).toBeGreaterThan(0);
+    expect(drawn(), 'the column does not claim the seat has no history').not.toContain(
+      'Nothing said yet',
+    );
+
+    // The below-floor read answers from the transcript.
+    server.answer([{ key: 't1', messages: [saidWord('the whole conversation')] }], null);
+    expect(drawn(), 'the transcript page draws').toContain('the whole conversation');
+    const asks = server.asks.length;
+
+    // Away and back: the held conversation draws with no new ask.
+    column.flip();
+    flushSync();
+    column.flip();
+    flushSync();
+    expect(drawn(), 'the switch back keeps drawing the conversation').toContain(
+      'the whole conversation',
+    );
+    expect(server.asks.length, 'the held return asks nothing').toBe(asks);
+  });
+
   it('says a seat has no history rather than drawing a blank column', () => {
     const server = stub();
     draw({}, server);
@@ -685,6 +806,266 @@ describe('the chat column as it draws', () => {
     server.answer([{ key: 't1', messages: [{ type: 'assistant', uuid: 'a1' }] }]);
     flushSync();
     expect(reports.at(-1), 'the column did not report the page landing').toBe(true);
+  });
+
+  it('keeps reporting the read wait for an empty tail window above a floor until the below-floor page lands', async () => {
+    // **A floor-waiting window is not a landed conversation.** The column
+    // sends the below-floor read while the band's wait stays up and the empty
+    // copy makes no claim about a seat that has a history.
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'the empty tail window above a floor is still a read wait').toBe(false);
+    expect(drawn(), 'the empty copy is not drawn for a floor-waiting window').not.toContain(
+      'Nothing said yet',
+    );
+    expect(document.querySelector('.conv'), 'the loading column is mounted').not.toBeNull();
+    expect(drawnMark, 'a wait is not the empty answer').not.toHaveBeenCalled();
+
+    server.answer([{ key: 't1', messages: [saidWord('the history below the floor')] }], null);
+    await painted();
+    expect(reports.at(-1), 'the transcript page is the landing').toBe(true);
+    expect(drawn()).toContain('the history below the floor');
+    expect(drawnMark, 'the transcript page drew the conversation').toHaveBeenCalledWith(
+      'conversation',
+      expect.any(Function),
+    );
+  });
+
+  it('draws the empty copy when the below-floor read answers nothing', async () => {
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.answer([], null);
+    await painted();
+    expect(drawn(), 'the ended floor draws the empty copy').toContain('Nothing said yet');
+    expect(reports.at(-1), 'the ended floor ends the read wait').toBe(true);
+    expect(drawnMark, 'the empty state is the mark').toHaveBeenCalledWith('empty', undefined);
+  });
+
+  it('draws the empty copy when the below-floor read repeats its cursor', async () => {
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.answer([], '1');
+    await painted();
+    expect(drawn(), 'the repeated cursor draws the empty copy').toContain('Nothing said yet');
+    expect(reports.at(-1), 'the stopped floor ends the read wait').toBe(true);
+    expect(drawnMark, 'the empty state is the mark').toHaveBeenCalledWith('empty', undefined);
+  });
+
+  it('keeps the floor read wait when a repeated-cursor page carries only the held prompt row', async () => {
+    // A repeated-cursor page whose only row is held back by the queue leaves
+    // the window floor-waiting with askedFor on the cursor and the read
+    // settled. With every other guard cleared, only the floor-waiting branch
+    // keeps the open unmarked and the column off the empty copy.
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    const queued = 'u-prompt';
+    server.send({
+      kind: 'update',
+      update: {
+        prompt_queued: { key: ORCHESTRATOR, uuid: queued, source: 'you', text: 'queued' },
+      },
+    });
+    await painted();
+
+    server.answer(
+      [
+        {
+          key: null,
+          messages: [
+            {
+              type: 'user',
+              uuid: queued,
+              message: { role: 'user', content: [{ type: 'text', text: 'queued' }] },
+            },
+          ],
+        },
+      ],
+      '1',
+    );
+    await painted();
+
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    if (held === undefined) throw new Error('the column opened no conversation');
+    let value: Conversation | undefined;
+    const stopReading = held.chat.value.subscribe((next) => {
+      value = next;
+    });
+    stopReading();
+    if (value === undefined) throw new Error('the conversation published no record');
+    expect(value.turns, 'precondition: the held-back row leaves no turns').toEqual([]);
+    expect(value.cursor, 'precondition: the repeated cursor keeps the floor').toBe('1');
+    expect(value.askedFor, 'precondition: the repeated cursor is marked asked').toBe('1');
+    expect(held.chat.readOwed(), 'precondition: the repeated-cursor read is settled').toBe(false);
+
+    expect(drawnMark, 'the floor wait is not the empty answer').not.toHaveBeenCalled();
+    expect(reports.at(-1), 'the band keeps its read wait').toBe(false);
+    expect(drawn(), 'the empty copy is not drawn').not.toContain('Nothing said yet');
+  });
+
+  it('leaves the floor read wait when the below-floor page lands turns that draw no rows', async () => {
+    // A below-floor page whose turns all belong to a sub-agent leaves the
+    // window floor-waiting no longer: the turns landed, the cursor moved on,
+    // and the column draws the zero-row hold line instead of staying in the
+    // band's read wait.
+    const server = stub();
+    const reports: boolean[] = [];
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    await painted();
+
+    expect(drawn(), 'the zero-row below-floor page draws the hold line').toContain(
+      'Nothing to show here',
+    );
+    expect(drawn(), 'not the empty-seat copy').not.toContain('Nothing said yet');
+    expect(reports.at(-1), 'the column leaves the read wait').toBe(true);
+    expect(
+      document.querySelector('.conv .hold'),
+      'the hold line stands in the column',
+    ).not.toBeNull();
+  });
+
+  it('draws the refusal when the below-floor read is refused', () => {
+    const server = stub();
+    const reports: boolean[] = [];
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.send({
+      kind: 'error',
+      what: 'more',
+      why: 'the conversation is not held yet; asking again may find it',
+      seat: ORCHESTRATOR,
+    });
+    flushSync();
+    expect(drawn(), 'the refusal line takes the column').toContain(
+      'the conversation is not held yet',
+    );
+    expect(reports.at(-1), 'a refused floor is no longer a read wait').toBe(true);
+  });
+
+  it('retries a refused below-floor read at its floor cursor from its retry control', async () => {
+    vi.useFakeTimers();
+    try {
+      const server = stub();
+      const reports: boolean[] = [];
+      draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+      server.send({
+        kind: 'snapshot',
+        subject: { session: ORCHESTRATOR },
+        ask: 0,
+        data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+      });
+      flushSync();
+      expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+      server.send({
+        kind: 'error',
+        what: 'more',
+        why: 'the conversation is not held yet; asking again may find it',
+        seat: ORCHESTRATOR,
+      });
+      flushSync();
+      expect(drawn(), 'the refusal line takes the column').toContain(
+        'the conversation is not held yet',
+      );
+      expect(reports.at(-1), 'a refused floor is no longer a read wait').toBe(true);
+      const asked = server.asks.filter((ask) => ask.kind === 'more').length;
+
+      // A refusal makes no timed re-ask: the reader's retry control is the
+      // door back, and it walks the floor cursor.
+      await vi.advanceTimersByTimeAsync(2_000);
+      flushSync();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').length,
+        'a refused floor makes no timed re-ask',
+      ).toBe(asked);
+
+      const retry = [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+      expect(retry, 'the refused floor window offers a retry control').toBeDefined();
+      retry?.click();
+      flushSync();
+      const more = server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+      expect(more, 'the retry sends one read').toHaveLength(asked + 1);
+      expect(more.at(-1), 'and it walks the floor cursor, not the newest page').toEqual(
+        expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '1' }),
+      );
+      expect(drawn(), 'the retry control draws its working state').toContain('Retrying…');
+      expect(reports.at(-1), 'the band keeps its read finished').toBe(true);
+      expect(drawn(), 'the column does not flip back to a wait').not.toContain('Nothing said yet');
+
+      server.answer([{ key: 't1', messages: [saidWord('the history below the floor')] }], null);
+      await painted();
+      expect(drawn(), 'the retried below-floor page draws').toContain(
+        'the history below the floor',
+      );
+      expect(reports.at(-1), 'the transcript page is loaded').toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('hands back the words the server turned the conversation down with', () => {
@@ -1486,6 +1867,317 @@ describe('the chat column as it draws', () => {
       return turn !== null && turn.childElementCount === 0;
     });
     expect(empty, 'no item is seated with nothing to draw').toHaveLength(0);
+  });
+
+  it('draws no item for a turn that folds to zero rows', async () => {
+    // The 12:25 IST gap: the server's fold opened a turn at a background
+    // sub-agent's own task_notification, and every frame in it was either
+    // the agent's or a silent tick. The client folded it to zero units and
+    // still handed the list an item, which `.turn { min-height: 24px }`
+    // seated as the blank band between the completed turn and the next
+    // prompt.
+    const server = stub();
+    draw({}, server);
+    server.answer([
+      { key: 't-ask', messages: [typed('check the report')] },
+      { key: 't-child', messages: subAgentOnlyTurn() },
+      { key: 't-done', messages: [saidWord('finished')] },
+    ]);
+    await painted();
+
+    const keys = [...document.querySelectorAll('[data-t]')].map((row) =>
+      row.getAttribute('data-t'),
+    );
+    expect(keys, 'the zero-row turn is no list item').toEqual(['t-ask', 't-done']);
+    const items = [...document.querySelectorAll<HTMLElement>('.conv > .turn')];
+    expect(items, 'and no wrapper was seated for it').toHaveLength(2);
+  });
+
+  it('says a zero-row conversation has nothing to show and marks it empty', async () => {
+    // A conversation whose held turns all fold to zero rows (a page of
+    // sub-agent frames, or the wire's no-turn fallback) has no list item at
+    // all; it must not read as a blank pane or as a measured conversation.
+    const server = stub();
+    drawnMark.mockClear();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }]);
+    await painted();
+
+    expect(document.querySelector('[data-t]'), 'no list item draws').toBeNull();
+    expect(drawn(), 'the column says so rather than drawing a blank pane').toContain(
+      'Nothing to show here',
+    );
+    expect(drawn(), 'and does not claim the seat has no history').toContain(
+      "this conversation's turns draw no chat rows",
+    );
+    expect(drawn(), 'the empty-seat copy stays for an empty seat').not.toContain(
+      'Nothing said yet',
+    );
+    expect(
+      drawnMark,
+      'the mark is the loaded-empty state, not a failed conversation',
+    ).toHaveBeenCalledWith('empty', undefined);
+  });
+
+  it('keeps the refusal and a pending fill over a zero-row conversation marked', async () => {
+    // A refusal over a held conversation whose turns draw no rows still draws
+    // the server's words, above the hold line, and marks itself refused
+    // rather than empty.
+    const server = stub();
+    drawnMark.mockClear();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    expect(drawnMark, 'a fill owed above is not the settled empty state').not.toHaveBeenCalledWith(
+      'empty',
+      undefined,
+    );
+
+    server.send({ kind: 'error', what: 'more', why: 'the conversation is not held yet' });
+    await painted();
+
+    expect(drawn(), 'the refusal draws above the hold line').toContain(
+      'This forge would not answer for this conversation',
+    );
+    expect(drawn(), 'the hold line stays under it').toContain('Nothing to show here');
+    expect(drawnMark, 'the refusal is its own mark, never empty').toHaveBeenCalledWith(
+      'refused',
+      undefined,
+    );
+    expect(drawnMark, 'and the refused column never marks as empty').not.toHaveBeenCalledWith(
+      'empty',
+      undefined,
+    );
+  });
+
+  it('keeps a zero-row page open while a cursor remains before its fill asks', () => {
+    // Two zero-row turns leave the conversation's own walk.fill out (it only
+    // fills a page under two drawn rows), so the cursor-vs-askedFor guard is
+    // the only thing holding the open unmarked until the column fill asks.
+    const server = stub();
+    drawnMark.mockClear();
+    draw({}, server);
+    server.answer(
+      [
+        { key: 't-zero-a', messages: subAgentOnlyTurn() },
+        { key: 't-zero-b', messages: subAgentOnlyTurn() },
+      ],
+      '2',
+    );
+    expect(drawnMark, 'a cursor-owed fill is not the settled empty state').not.toHaveBeenCalledWith(
+      'empty',
+      undefined,
+    );
+  });
+
+  it('draws no item for a zero-row newest turn, and pins no row for it', async () => {
+    // The newest turn here is a settled page turn (`live` false, `running`
+    // unset), so `newestRow` finds no report unit and the pin holds nothing.
+    // A running turn whose only frames are a sub-agent's is the next test.
+    const server = stub();
+    draw({}, server);
+    server.answer([
+      { key: 't-ask', messages: [typed('check the report')] },
+      { key: 't-child', messages: subAgentOnlyTurn() },
+    ]);
+    await painted();
+
+    const keys = [...document.querySelectorAll('[data-t]')].map((row) =>
+      row.getAttribute('data-t'),
+    );
+    expect(keys, 'the newest turn with nothing to draw is no item').toEqual(['t-ask']);
+    expect(pinnedRow.of(PIN), 'and the pin holds no report for it').toBeNull();
+  });
+
+  it("pins a running turn whose only frames are a sub-agent's, and draws no item for it", async () => {
+    // A turn the core says is running folds a `live-report` unit, which the
+    // pin draws and `carriedKey` removes from the list's copy; with nothing
+    // else in the turn the list must hand over no item at all.
+    const server = stub();
+    drawnMark.mockClear();
+    draw({}, server);
+    // The seat's snapshot carries the page and the running answer together,
+    // as a subscribe answer does: the turn opens running from its first read.
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 1,
+      data: {
+        header: { turn_in_flight: true },
+        conversation: {
+          turns: [{ key: 't-run', messages: subAgentOnlyTurn() }],
+          cursor: null,
+          compaction_count: 0,
+        },
+      },
+    });
+    await painted();
+
+    expect(pinnedRow.of(PIN), 'the pin draws the running report').not.toBeNull();
+    expect(document.querySelector('[data-t]'), 'and the list holds no item for it').toBeNull();
+    expect(
+      drawnMark,
+      'a running turn held only in the pin is not the settled empty state',
+    ).not.toHaveBeenCalledWith('empty', undefined);
+  });
+
+  it('keeps the sub-agent frames of a turn the list does not draw', async () => {
+    // Dropping the item must not drop the frames: the dispatch row's own
+    // timeline and the agents strip read the raw messages of every held
+    // turn, not the list rows.
+    const dispatch = {
+      type: 'assistant',
+      uuid: 'a-dispatch',
+      message: {
+        id: 'm-dispatch',
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_task',
+            name: 'Task',
+            input: { description: 'review', subagent_type: 'code-reviewer', prompt: 'read' },
+          },
+        ],
+      },
+    };
+    const ack = {
+      type: 'user',
+      uuid: 'u-ack',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_task', content: 'launched' }],
+      },
+    };
+    const childOnly = [
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 't-in',
+        status: 'completed',
+        output_file: '',
+        summary: 'done',
+        uuid: 'n-in',
+        session_id: 's',
+        tool_use_id: 'call-inner',
+        parent_tool_use_id: 'toolu_task',
+      },
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'toolu_task',
+        uuid: 'a-inner',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'child-1', name: 'Bash', input: { command: 'hidden-work' } },
+          ],
+        },
+      },
+    ];
+
+    const server = stub();
+    draw({}, server);
+    server.answer([
+      { key: 't1', messages: [dispatch, ack] },
+      { key: 't-child', messages: childOnly },
+    ]);
+    subagents.sync([
+      {
+        name: 'review',
+        dispatch_id: 'toolu_task',
+        agent_type: 'code-reviewer',
+        running: true,
+        failed: false,
+        backgrounded: true,
+        ended_at: null,
+        calls: 1,
+        tail: [],
+        usage: null,
+      },
+    ]);
+    await painted();
+
+    expect(
+      document.querySelector('[data-t="t-child"]'),
+      'the sub-agent-only turn draws no item',
+    ).toBeNull();
+    const row = document.querySelector('details[data-sg="toolu_task"]');
+    if (!(row instanceof HTMLDetailsElement)) throw new Error('the dispatch row drew');
+    row.open = true;
+    row.dispatchEvent(new Event('toggle'));
+    flushSync();
+    expect(row.textContent ?? '', 'the expansion still reaches the sub-agent work').toContain(
+      'hidden-work',
+    );
+  });
+
+  it('sends no dispatch jump to a turn that draws nothing', async () => {
+    const server = stub();
+    draw({}, server);
+    server.answer([
+      { key: 't-ask', messages: [typed('check the report')] },
+      {
+        key: 't-child',
+        messages: [
+          {
+            type: 'assistant',
+            uuid: 'a-in',
+            parent_tool_use_id: 'call-dispatch',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'tool_use', id: 'tu-nested', name: 'Task', input: {} }],
+            },
+          },
+        ],
+      },
+    ]);
+    await painted();
+    moves.length = 0;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      scrollAsk.set({ what: 'dispatch', token: 1, call: 'tu-nested' });
+      flushSync();
+      vi.advanceTimersByTime(3_000);
+      expect(moved(), 'no jump is asked for a turn with no item').toEqual([]);
+    } finally {
+      scrollAsk.set(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up a saved place whose turn draws no item instead of scrolling to a negative index', async () => {
+    const server = stub();
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: {
+        connection: server.connection,
+        first: ORCHESTRATOR,
+        second: { ...ORCHESTRATOR, label: 'w1' },
+      },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.answer([
+      { key: 't-ask', messages: [typed('check the report')] },
+      { key: 't-child', messages: subAgentOnlyTurn() },
+    ]);
+    await painted();
+    moves.length = 0;
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    places.keep(seat, null, { key: 't-child:u-in#0', into: 0 });
+
+    column.flip();
+    flushSync();
+    await painted();
+    column.flip();
+    flushSync();
+    await painted();
+    await painted();
+    await painted();
+
+    expect(moved(), 'no scroll is asked for a turn with no item').toEqual([]);
+    expect(places.of(seat), 'and the place with nothing to land on is forgotten').toBeUndefined();
+    expect(drawn(), 'the real turn still draws').toContain('check the report');
+    places.forget(seat);
   });
 
   it('pins the row for a turn the seat says is running, not only one the frames built', () => {
@@ -4820,11 +5512,27 @@ describe('the held conversation working set', () => {
         'the refused read is still owed a retry',
       ).toBe(true);
 
+      // A refused read makes no timed re-ask: the reader's return to the seat
+      // is the door back, and it asks the newest page again.
+      const seatAsks = (): number =>
+        server.asks.filter(
+          (ask): ask is Extract<ClientMessage, { kind: 'more' }> =>
+            ask.kind === 'more' && subjectKey({ session: ask.conversation }) === key0,
+        ).length;
+      const asked = seatAsks();
       await vi.advanceTimersByTimeAsync(2000);
       flushSync();
+      expect(seatAsks(), 'a refused read makes no timed re-ask').toBe(asked);
+      walk.show(1);
+      flushSync();
+      await painted();
+      walk.show(0);
+      flushSync();
+      await painted();
+      expect(seatAsks(), 'the return to the seat asked again').toBe(asked + 1);
       expect(
         server.asks.filter((ask) => ask.kind === 'more').at(-1),
-        'the retry asks the newest page again',
+        'and the retry asks the newest page again',
       ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
 
       server.send({

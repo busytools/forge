@@ -1,8 +1,8 @@
 # A session
 
 The seat's own page: the conversation in the middle, the projects rail
-beside it, and at the foot the surface the [queue pile](./queue.md) and
-the [composer](./composer.md) share. It is addressed by the seat's slot -
+beside it, and at the foot the [queue pile](./queue.md) in flow just above
+the [composer](./composer.md). It is addressed by the seat's slot -
 `/session/{org}/{project}/{label}` - so a seat is a URL a deep link can
 reach; `/new` and `/resume` swap the occupant and leave the slot alone.
 
@@ -227,12 +227,24 @@ of its own.
   information - and its status word is the row's chip. **When the dispatch
   row is on the page but the turn where the ending lands would otherwise be
   blank**, the ending draws back as that turn's marker, with its label and
-  its level, rather than leaving the 24px band. **A background command's
+  its level, so the ending's words are not lost with a turn the rule below
+  would otherwise omit from the list. **A background command's
   completion is a turn head**, and its `Background command ...` line is the
   head's row: a reloaded conversation shows the stretch where the command
   woke the session as its own turn. The live wire carries that completion as
   a system frame rather than the notice row a page holds, and the two draw
-  the same line, so both paths cut the same boundary. **A foreground call's
+  the same line, so both paths cut the same boundary.
+  **A task notification for a task a sub-agent started or ran opens no turn
+  once it carries a non-blank `parent_tool_use_id`** - the server stamps the
+  owning dispatch's call id there, and a frame the wire already parented is
+  read the same way. The notification and the agent frames around it draw
+  inside that dispatch call row's expansion in the conversation (reached from
+  the agents strip), never as rows of the session's own turn; the
+  notification folds onto the call it names and adds no line of its own. A
+  sub-agent's notification the server could not attribute to any dispatch,
+  carrying no parent, opens its turn as a background command's completion
+  does; an agent's own ending stays its dispatch row's finish (above). **A
+  foreground call's
   own ending folds into its row while that row is still in the run**: a call
   that outlives the CLI's task threshold ends with a system frame whose
   summary is the call's own description, which the row already says, so no
@@ -483,16 +495,36 @@ remembered turn sizes against the turns the held conversation carries and row
 heights against the rows it keeps, and dropping a whole turn's remembered row
 height when that turn splits into parts.
 
+**A turn that draws nothing is not a list item.** The column folds each turn
+to ask what it draws: a turn whose fold answers no rows - most often a
+sub-agent's own frames and the CLI status frames the chat draws nothing for
+(`thinking_tokens`, a dispatch's `task_progress`, `background_tasks_changed`),
+or text blocks with no words unless they carry a file, and thinking blocks
+with no words - never reaches the list, so no empty item sits at the turn's
+24px floor as a blank band between turns. When a conversation with turns has
+no item to list - its held turns all fold to no rows, or its newest turn's
+only row is the running report held on the composer's live row - the column
+draws the hold line `Nothing to show here` in place of the list rather than a
+blank pane, and still asks for the page above while one exists; a seat with no
+turns and no floor cursor keeps its own `Nothing said yet` line. The held row is the one
+exception: while the queue holds a queued prompt, the prompt's emptied row
+stays as an item at the height it measured (#1890) so the list keeps the
+row's height on the send and does not flash when the queue drain hands the
+words back to it, and the drain refills that same row. `turnFold`'s memo
+answers an unchanged turn, so asking this on a publish costs the turns that
+moved and nothing for the rest; a change in the page's task facts (a dispatch
+opening or a stop settling) re-folds only the turns that name the changed
+call, and the rest reuse their fold.
+
 **A turn too tall to draw as one item is drawn as several.** The list
 virtualises its items, so a turn of tens of thousands of pixels handed over
 as one item is laid out in full whenever any part of it is on screen, which
 is the whole of a long turn built in one frame and the black a reader meets
-scrolling up through it. The column reads two thresholds: a turn carrying at
-least as many frames as the split is folded, and one whose fold then draws
-more rows than the split reaches the list as slices of those rows, each its
-own item of about thirty rows, so the list draws the slices around the reader
-and the rest stays data. A turn under the frame count is handed over whole
-and drawn as before. Each slice of those rows is the part, the item the list
+scrolling up through it. The column reads the fold's row count: a turn whose
+fold draws more than 120 rows reaches the list as slices of those rows, each
+its own item of at most thirty rows, so the list draws the slices around the
+reader and the rest stays data; a turn whose fold draws at most 120 rows is
+one item drawn whole. Each slice of those rows is the part, the item the list
 virtualises, and the slices keep the turn's own spacing at its head and foot.
 A split turn's part zeroes the `.leaves` run's margins on every unit, and the
 work's own seam rules zero the first and last unit's outer margin, the same
@@ -503,12 +535,15 @@ settled turn's report row `details.turninfo` (margin 6px 0 2px) matches no
 seam rule, so its foot pays 2px margin and 2px cushion, 4px. Nothing is
 dropped: the same rows in the same order, however tall the turn.
 
-**A running turn's report row is stood aside before the split.** The pin
-above the box draws it, so it is taken out of the fold ahead of the slice
-rather than after it: a last slice holding only that row would draw nothing
-and still seat the turn's 24px floor, an empty band between the last chat row
-and the composer for as long as a long turn is being written. The turn takes
-the row back the moment the pin lets go, and it draws there again.
+**A running turn's report row is stood aside before the split.** The pin -
+the newest turn's running report row, drawn on the composer's live row (the
+first line of its card) and held there for a short beat once the turn ends -
+draws it, so it is taken out of the fold ahead of the slice rather than after
+it: a last slice holding only that row would draw nothing and still seat the
+turn's 24px floor, an empty band between the last chat row and the composer
+for as long as a long turn is being written. A turn whose fold holds nothing
+else is the same case: its row is omitted from the list while the pin holds
+its only unit, and the row draws there again the moment the pin releases it.
 
 **A conversation with a saved place opens at it; everything else opens at
 the latest.** A place is the row the reader held and how far into it they
@@ -523,13 +558,42 @@ current - header, strip and file index - and starts from the newest
 conversation page the client already holds. It asks one newest-page read to
 catch up what arrived while it was not folding; when that starting page
 carries at most one drawn row (whatever its state) and a cursor for older
-history, the column first asks for the page above it. A return to such a seat
-may show rows a moment later than a held seat, and scrolling pages the history
-above. Its saved place is kept while a read that may carry its row is in
+history, the column first asks for the page above it. A loaded page with no
+drawn row, holding no turns and carrying a cursor for older history, is not an
+empty seat. That page is the server's tail window: the server's held copy of the seat, either rebuilt from a window
+whose front is a cut, served from the server's bounded recent-frame ring kept
+per seat, after memory eviction over the budget, after the server discarded a
+held copy whose update fold panicked while keeping its recent-frame ring, or
+because the copy fell behind that window's reach, needing frames the window no
+longer holds - or never rebuilt, the copy's own retained window having shed its
+front over the server's window cap; either way
+the page carries a floor cursor, and a handoff, catch-up or evicted return
+delivers that cursor-bearing page to the column. It holds only frames from that
+point on, and a page reaching its front carries a cursor naming the history
+below instead of the `null` that marks the conversation's first page. That
+cursor names the server floor, the tail window's oldest edge. History older
+than the floor lives only in the session transcript and draws above the tail
+window in the column; the server calls the read below the floor because its
+frame numbering increases with time. The column walks that cursor - a
+below-floor read, the client's `more` with `before=<floor cursor>`, answered by
+the server from the transcript's newest rows. While the client holds a loaded
+zero-turn window with a non-null cursor and no refusal - floor-waiting - the
+column draws the loading column, its state mark is not `empty`, and the
+composer band draws the read wait, `Reading the conversation...`. The read wait
+ends when rows land, the read is refused, or the floor ends - an empty
+below-floor read (no rows) answers no cursor or repeats the cursor it was asked
+with. A repeated-cursor page that carries rows does not end the floor, even
+when its rows draw nothing and the window stays at zero turns. Only a loaded
+page with no turns and no cursor draws the empty copy, `Nothing said yet`: a
+page whose turns all fold to no rows draws `Nothing to show here` instead, and
+a floor-waiting window draws the loading column rather than either. A
+return to such a seat may show rows a moment later than a held seat, and
+scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
 flight or owed, while a refused read still stands (reopening the seat re-asks
 it when nothing is in flight, a zero-turn refused conversation draws a retry
-control that re-asks it, the reader's next scroll or pull asks again only
-while it holds an older cursor or a newest-page trim cut stands (whose
+control that re-asks it - the floor cursor for a zero-turn window above a
+floor, the newest page otherwise - the reader's next scroll or pull asks again
+only while it holds an older cursor or a newest-page trim cut stands (whose
 re-fetch asks the newest page with no cursor), and a reconnect asks again -
 never a timed retry), or while older pages remain loadable, and restored once
 the pages carrying its row land; a later entry whose
@@ -565,8 +629,9 @@ above does not move the words they are reading - while the scrollbar grows
 with what lands below. Coming back within the 48px notch of the bottom on a
 hand or a gesture aiming at the foot follows again; a layout move that
 happens to land inside the notch counts as standing at the foot and re-arms
-nothing. The circle in the corner, floating above the resting composer
-surface and below the composer's own stacking context, is the instant jump
+nothing. The circle in the corner, sitting 14px above the conversation
+box's bottom edge - the composer top in the in-flow foot - and below the
+composer's own stacking context, is the instant jump
 there, and it is a 44px target on every client, finger or pointer. **The
 circle counts what was missed**: the turns appended after the one the reader
 parked at ride a small badge that reads `9+` from nine, and following clears
@@ -577,51 +642,88 @@ where they are and joins the count, and a nudge from a page that does not
 draw the column, such as filing a review or answering a document, leaves
 their place to reopen.
 
-**The composer overlays the column's foot, and the column reserves only its
-resting row.** The composer is an absolutely positioned overlay inside the
-chat column rather than a grid row of its own: the conversation fills the
-column's height, the composer anchors to the foot of the column's
-`<main class="chat">` element and grows upward over the conversation, and
-the scroller reserves only the composer's resting height - the live row and
-the field line, with the surface's border and foot padding - as bottom
-padding. The composer's
-wrapper leaves the scrollbar's 8px gutter clear with its right padding, so
-the overlay never covers or intercepts the column's scrollbar. The composer
-is its own stacking context above the conversation column's, so the
-composer's own chrome - a dock ask card, a take's card, a
-notice, pasted images, an open menu - covers both the follow circle and the
-queue pile; the queue pile sits inside the conversation column, and while a
+**The composer is the chat column's in-flow foot, and the conversation box
+ends at its top.** The composer is the last flex child of the
+column's `<main class="chat">` element, below the conversation box
+(`.conv-body`, the box below the header that holds the scrolling
+conversation and the queue pile): `position: relative; display: flex; flex-direction: column;
+flex: 0 1 auto; min-height: 0; z-index: 7; padding: 0 8px 2px 0`; its body slot
+(`.slot`, the card body below the live row) scrolls, and the composer itself
+is not a scroll container. The
+conversation box shrinks as the composer grows and restores as it shrinks:
+it ends at the composer top, while with a pile drawn the scroller (`.conv`)
+and its scrollbar end at the pile top, otherwise at the composer top, and no
+chat content draws under the composer. The composer's 8px right padding
+matches the pile's 8px right margin and the scroller's 8px scrollbar gutter,
+so the card and the pile share one right edge at the scrollbar strip's inner
+edge (with a layout scrollbar, one that takes space rather than overlaying
+the content, the conversation's content edge sits another 8px inside);
+nothing sits under it in flow. When the
+composer alone is taller than
+the room below the header - a very tall card or a short viewport - it
+shrinks into the room left after the conversation box's minimum height
+(`min(180px, 50dvh)`) and its body slot scrolls internally, keeping its
+bottom on screen, with its controls reachable by scrolling the body slot,
+while the queue pile and the conversation's last rows stay alive. Layout owns
+the composer's height: no script-measured composer height is reserved or
+published, and the pile's height is measured only to lift the follow circle;
+a seat opened straight onto a dock ask or a blocked line is right from the
+first frame. The composer is its own stacking context (z-index 7), so its floating
+popovers - the autocomplete menu (`.ac`) and the dictation panel (`.pop`) -
+paint above the conversation and the queue pile; in flow the composer sits
+below the pile and cannot overlap it. Open popovers move nothing.
+
+**The queue pile sits in flow at the conversation box's foot.** The pile
+(including the ending-only line) is a flex child of the conversation box
+after the scroller: `position: relative; flex: 0 1 auto; min-height: 0;
+max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
+z-index: 7; margin: 0 8px 8px 0`. It takes its own height, shrinking the
+conversation viewport by the pile's height plus its 8px bottom margin, and
+the viewport restores when the pile leaves; the 8px right margin clears the
+scroller's 8px scrollbar gutter and lines the pile up with the composer
+card's right edge. A pile deeper than half the conversation box is
+capped there: the `queued N` header stays pinned above the pile body
+(`.qbody`), which scrolls the card list (`.qlist`) and any ending lines
+(`.qends`: the refused sends and the queue-ended line) as one region under
+the cap, so neither can shrink the other to a sliver. The keyboard walk parks
+the body so the face card (the walked row, or the newest while the walk is in
+the box) sits at the card stack's foot above any ending lines (at the body's
+bottom when the stack overflows it), so it stays visible
+when the body can hold it; a new ending line parks the body at its foot to
+show it (a reader who scrolled the body up keeps their place), and every
+waiting prompt, ending line and retry control stays
+reachable. The ending-only pile has no card list or header and holds its
+`.qends` lines alone in its body. While a
 pile or ending line is drawn the 44px follow circle lifts above the pile's
-extent - the pile's own height plus the 8px gap above the composer's live
-box plus the 14px clearance. Once the box height is measured the lift is
-clamped inside the conversation box: when the pile's top reaches the top
-72px of the box the circle sits 14px under the box top, or 14px above the
-foot for a box under 72px tall. While the lift is unclamped the circle
-keeps its 14px clearance above the pile and the pile never covers it; once
-clamped, a pile whose top reaches the pinned circle's band - including any
-pile deeper than the column - can cover it. The composer stays above
-both. Neither the composer's chrome nor
-the queue pile resizes the viewport: both draw over the column without
-moving the conversation. The queue pile hangs above the composer's whole live box -
-every transient lane included, with the resting height as fallback - and its
-right edge stops at the scrollbar's gutter. The resting height is measured from the resting rows alone, so
-a take's card does not change it; a seat opened straight into a dock ask or a
-blocker keeps its own last resting height when it has one, else the last
-resting height any seat measured this run - the fallback of the composer
-resting-height store shared across seats - until its own field row mounts,
-and a cold start straight onto one reserves nothing until then. The
-dock already covers the foot, and the reserve lands when the field row
-mounts.
-A change to the resting height while following lands the foot at the new
-reserve; while parked it writes no scroll and leaves the reader's row and
-anchor alone.
+extent - the pile's own height plus its 8px bottom margin plus the 14px
+clearance - and is clamped inside the room below any status line standing
+above the conversation (a refusal, catching-up or unread-update line), using that room's
+measured height (the conversation
+box less its 2px top inset and any status line above the scroller: the
+scroller plus the pile and its 8px margin; with no box mounted, the scroller
+plus the pile and its 8px margin is the fallback): when the pile's top reaches
+the top 72px of that room the circle sits 14px under its top edge, or 14px
+above the foot for a room under 72px tall. A laid-out box leaving a room
+under 63px (the 44px circle, its 14px foot gap and the 5px badge overhang),
+including one collapsed to zero or negative by status lines, hides the circle;
+a box reporting no layout (height 0, as in a test harness) leaves it drawn.
+While the lift is unclamped the
+circle keeps its 14px clearance above the pile and the pile never covers
+it; the clamp is a guard for a short conversation box, and in that case the
+pile can cover the circle, since the pile paints over it (z-index 7 over 6),
+and the composer paints over both. With no pile the circle rests
+14px above the box's bottom edge, the composer top, whenever the room is at
+least 63px tall.
+A change to the composer's or the queue's height while following lands the
+foot at the new one; while parked the column restores the reader's row and
+anchor, so neither size change moves the row they are reading.
 
 **A following column glides to the foot.** Every append - a row, a card,
 the reader's own message - lands the measured bottom over a short ease of
 about 160ms, a streamed line and a row that measures taller included, with
 the glide repeated until the content settles. **An end that comes UP under a
 running ease is settled on where it now is**: a row can correct itself
-shorter, and the composer's resting height can settle as its rows measure,
+shorter, and the composer's height can settle as its rows measure,
 so a tween the browser clamps to the shorter column lands on the end that is
 there - a following reader is never left reading as parked on their own last
 pixel. An end that moves DOWN is the
@@ -632,7 +734,7 @@ already in the element. The circle's jump lands at once as well.
 `prefers-reduced-motion: reduce` makes every landing instant.
 
 **A layout move is not the reader leaving.** The column's own corrections -
-a row measured shorter, the composer's resting height settling - can carry a
+a row measured shorter, the composer's height settling - can carry a
 reader a few tens of pixels away from the foot with no hand behind the move. That is the column moving under them, not them
 scrolling away, so the follow survives it: a following column lands the foot
 again rather than switch the follow off and draw the way back over an end it
@@ -683,7 +785,8 @@ with no cursor returns the newest page again (bounded by `more_page_cap_kb`
 like any page), so the dropped turns come back in place, and the cursor walk
 above the page reaches the rest. The first page left carries the cursor that
 re-fetches the stretch above it - the one its page was asked with, or, when
-the kept top is a page's floor, that page's own handle. A cut inside the
+the kept top is the page floor (the top of a rendered page, not the server
+floor defined above), that page's own handle. A cut inside the
 newest page is different: the kept top's handle names the place above the
 whole page, so the cursor walk cannot reach the cut rows - the no-cursor ask
 above is what re-fetches them, and a failed one is paced by the empty-page
@@ -828,21 +931,27 @@ re-asks it.
   words are drawn. A seat read gets its one answer or its refusal; no client
   re-ask follows a slow answer or a quiet link. A refused conversation is
   re-asked by reopening the seat when nothing is in flight, by a retry control
-  drawn when it has no turns, by the reader's next scroll or pull only while
-  it holds an older cursor or a newest-page trim cut stands (whose re-fetch
-  asks the newest page with no cursor), or by a reconnect - never by a timer.
-  A dropped connection reconnects and re-subscribes the shown seat itself.
+  drawn when it has no turns (asking the floor cursor - a below-floor read via
+  the same cursor - for a zero-turn window above a floor, and the newest page
+  otherwise), by the reader's next scroll or pull only while it holds an older
+  cursor or a newest-page trim cut stands (whose re-fetch asks the newest page
+  with no cursor), or by a reconnect - never by a timer. A dropped connection
+  reconnects and re-subscribes the shown seat itself.
 - **A zero-turn refused conversation**: a conversation with no turns yet and a
   standing refusal draws the refusal line `This forge would not answer for
   this conversation: <why>` at the column's foot with a **Retry** control
-  beside it, rather than an empty list. The control asks the newest page
-  again; while that ask is in flight the button is disabled and the line gives
-  way to a working status line (`Retrying...`, `role="status"`), so the
-  standing refusal clears as the ask goes out and a repeated refusal lands as
-  a new answer rather than reading as unchanged. Reopening the seat when
-  nothing is in flight asks again too, and a reconnect re-subscribes the shown
-  seat itself. The control keeps the 44px touch target on a coarse pointer
-  like every other control.
+  beside it, rather than an empty list. The control asks the page again: for a
+  zero-turn window carrying a cursor above a floor, the floor cursor - a
+  below-floor read via the same cursor (`more` with `before=<floor cursor>`),
+  rather than the newest page that would answer the same empty tail window
+  again - and for a zero-turn conversation with no cursor, the newest page.
+  While that ask is in flight the button is disabled and the line gives way to
+  a working status line (`Retrying...`, `role="status"`), so the standing
+  refusal clears as the ask goes out and a repeated refusal lands as a new
+  answer rather than reading as unchanged. Reopening the seat when nothing is
+  in flight asks again too, and a reconnect re-subscribes the shown seat
+  itself. The control keeps the 44px touch target on a coarse pointer like
+  every other control.
 - **A connection that dropped, or one that stopped answering**: the Svelte
   app shell (`client/src/shell/Shell.svelte`) computes the line from the page
   socket's status and hands it to this page's rail footer, where the build
@@ -874,12 +983,13 @@ re-asks it.
   again.
 
 **The band is where every narrative state speaks.** A seat coming up, the
-first page still out, a command in flight, a compaction, a handoff and a
-thread's `not running` all draw one line in the composer's band, with the same
-sweep and only the text changing; the column draws none of them, and the
-composer's own page describes that draw. The column keeps one thing for the
-read wait: a send made before the page arrived is drawn there as the reader's
-own row, so words already on their way are never invisible.
+first page still out (or an empty tail window's history below its floor still
+to land), a command in flight, a compaction, a handoff and a thread's `not
+running` all draw one line in the composer's band, with the same sweep and
+only the text changing; the column draws none of them, and the composer's own
+page describes that draw. The column keeps one thing for the read wait: a
+send made before the page arrived is drawn there as the reader's own row, so
+words already on their way are never invisible.
 
 ## The two widths
 
