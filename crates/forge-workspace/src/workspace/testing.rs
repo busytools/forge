@@ -600,6 +600,7 @@ impl Workspace {
             domain_handles: Mutex::new(HashMap::new()),
             release_probe: Mutex::new(None),
             sweep_probe: Mutex::new(None),
+            vault_clear_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),

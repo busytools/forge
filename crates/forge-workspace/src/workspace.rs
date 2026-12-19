@@ -961,6 +961,12 @@ pub struct Workspace {
     /// when its cards end.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) sweep_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run inside
+    /// [`Self::clear_vault_seat_approvals_after_failed_attempt`] after the
+    /// fence is re-checked and before the clear, so a test can prove the
+    /// whole step runs under the pool lock.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) vault_clear_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The runtime's progress stamp, which the boot's watchdog samples from
     /// an OS thread outside the runtime. Created with the workspace so the
     /// clock a reported elapsed is measured on starts at construction.
@@ -2931,6 +2937,8 @@ impl Workspace {
             release_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             sweep_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            vault_clear_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
