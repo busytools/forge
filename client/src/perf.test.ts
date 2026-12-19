@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   noteAsk,
   noteSnapshot,
-  noteSubscribeWritten,
   peekAsk,
   perfProbe,
   perfSink,
@@ -2105,10 +2104,10 @@ describe('the ask behind a whole read', () => {
 
   /**
    * **The wrappers are where the pairing actually lives**, and a transport
-   * test cannot see it (both transports mock these wrappers). This drives the
+   * test cannot see it (the socket test mocks these wrappers). This drives the
    * real ones through a running probe: a wire answer spends the ask, a
-   * hand-off keeps it for the wire answer that follows, a shell write with no
-   * page ask names itself, and the ask that spends leaves `unsolicited`.
+   * hand-off keeps it for the wire answer that follows, and the spent ask
+   * leaves `unsolicited`.
    */
   it('pairs, keeps and spends the ask through the real wrappers', () => {
     const records: PerfRecord[] = [];
@@ -2147,16 +2146,6 @@ describe('the ask behind a whole read', () => {
       expect(snaps.at(-2)?.via, 'and says it is the stored-record hand-off').toBe('handoff');
       expect(snaps.at(-1)?.ask, 'the wire answer still owns the ask').toBe('reread');
 
-      // A write the page did not ask for is the shell's own read; naming it
-      // keeps its answer out of unsolicited and reserves that word for a
-      // frame no transport asked for.
-      noteSubscribeWritten(null, 'home', false, 0);
-      const shellAsk = records.filter((record) => record.kind === 'subscribe').at(-1);
-      expect(shellAsk?.ask, 'a shell-asked read names itself').toBe('shell');
-      noteSnapshot('home', 900, 1.5, 'wire');
-      const home = records.filter((record) => record.kind === 'snapshot').at(-1);
-      expect(home?.ask, 'and its answer pairs with it').toBe('shell');
-
       // **The frame says what it was** (row 193d9eac): a page answer and a
       // patch are not whole reads.
       noteSnapshot('home', 120_000, 3.0, 'wire', 'page');
@@ -2192,6 +2181,37 @@ describe('the ask behind a whole read', () => {
       noteSnapshot(seat, 12, 2.5, 'wire');
       const afterSettled = records.filter((record) => record.kind === 'snapshot').at(-1);
       expect(afterSettled?.ask, 'the settled delta spent no subscribe ask').toBe('open');
+    } finally {
+      probe?.stop();
+    }
+  });
+
+  it('a pushed snapshot records push and leaves an outstanding ask intact', () => {
+    const records: PerfRecord[] = [];
+    const probe = startPerfProbe({
+      sink: (batch) => records.push(...batch),
+      now: () => 0,
+      schedule: () => () => {},
+      observeLongTasks: () => () => {},
+      observeHeartbeat: () => null,
+      observeVisibility: () => null,
+      observeAttention: () => null,
+      observeForeground: () => null,
+    });
+    try {
+      const slot = { org: 'Busytools', project: 'forge', label: 'visualize-native' };
+      const seat: Subject = { session: slot };
+      const key = subjectKey(seat);
+      noteAsk(key, 'open');
+      noteSnapshot(seat, 10, 2.5, 'wire', 'snapshot', true);
+      const pushed = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(pushed?.ask, 'a pushed snapshot names its own cause').toBe('push');
+      expect(pushed?.via, 'and crossed the wire').toBe('wire');
+      expect(peekAsk(key), 'the push spent no outstanding ask').toBe('open');
+
+      noteSnapshot(seat, 11, 2.5, 'wire');
+      const answer = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(answer?.ask, 'the answer still owns the queued ask').toBe('open');
     } finally {
       probe?.stop();
     }

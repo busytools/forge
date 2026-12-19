@@ -28,7 +28,7 @@
   /** Whether this page can show the server's browser at all. */
   const capable = canAttach();
 
-  /** The last list the shell answered, and the rows it drew. */
+  /** The last list the browser link answered, and the rows it drew. */
   let listing = $state<BrowserTabList | null>(null);
   let rows = $state<TabRow[]>([]);
 
@@ -39,7 +39,7 @@
    * live, because the click still has a browser to open.
    */
   let read = $state<'loading' | 'ready' | 'failed'>('loading');
-  /** The shell's own sentence when the read was refused. */
+  /** The refusal's own sentence when the read was refused. */
   let why = $state<string | null>(null);
 
   /** The clock the idle line reads: a minute's tick is all "closing in Nm" needs. */
@@ -89,7 +89,7 @@
       : `${listing.profile} · ${connectedText}${closingText === null ? '' : ` · ${closingText}`}`,
   );
 
-  /** The button's title: the shell's sentence when the read was refused. */
+  /** The button's title: the refusal's sentence when the read was refused. */
   const title = $derived(read === 'failed' && why !== null ? why : hover);
 
   /** What the slot's tab is doing, in words rather than only a colour. */
@@ -184,8 +184,8 @@
     void readTabs();
   });
 
-  // **The ask subscribes the connection; the push follows it.** The shell
-  // emits every change as `browser_tabs`, so the badge never polls.
+  // **The ask subscribes the connection; the push follows it.** The server
+  // pushes every change as `browser_tabs`, so the badge never polls.
   $effect(() => {
     let stop: (() => void) | null = null;
     let live = true;

@@ -59,7 +59,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: shell.listen }));
 
-import { holdShellMic, onShellMicAwake, setShellMicHidden, ShellMic } from './mic-shell';
+import { holdShellMic, onShellMicAwake, setShellMicHidden, ShellMic } from '../platform/mic-tauri';
 
 /** The live `client://mic` handler, or a failure if none is registered. */
 function handler(): (event: { payload: number[] }) => void {
@@ -86,7 +86,7 @@ describe('the shell capture', () => {
   });
 
   it('states the same page id on the hold and the press', async () => {
-    await holdShellMic('coreaudio:one');
+    await holdShellMic('coreaudio:one', false);
     await ShellMic.open('coreaudio:one');
     const pages = shell.invoked.map((call) => (call.args as { page?: unknown }).page);
     expect(pages[0], 'a hold states the page load it comes from').toEqual(expect.any(String));
@@ -180,7 +180,7 @@ describe('the shell capture', () => {
 
 describe('the hold', () => {
   it('keeps the picked input open, so the next press records from the press', async () => {
-    await holdShellMic('coreaudio:one');
+    await holdShellMic('coreaudio:one', false);
     expect(
       shell.invoked,
       'the hold is the shell opening the device and keeping it, before any take',
@@ -188,7 +188,7 @@ describe('the hold', () => {
   });
 
   it('holds the system default when the pick is cleared', async () => {
-    await holdShellMic(null);
+    await holdShellMic(null, false);
     expect(
       shell.invoked[0]?.args,
       'a cleared pick is the default, which is what a press asks',
@@ -196,45 +196,27 @@ describe('the hold', () => {
   });
 
   it('states whether the page is on screen with every hold', async () => {
-    await holdShellMic('coreaudio:one');
+    await holdShellMic('coreaudio:one', false);
+    await holdShellMic('coreaudio:one', true);
     expect(
-      (shell.invoked[0]?.args as { hidden?: unknown }).hidden,
+      shell.invoked.map((call) => (call.args as { hidden?: unknown }).hidden),
       'the hold and the page visibility are one reading in the shell, so a hide cannot land between them',
-    ).toBe(false);
-  });
-
-  it('states a hidden page as hidden, so the shell never holds behind it', async () => {
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-    try {
-      await holdShellMic('coreaudio:one');
-    } finally {
-      Reflect.deleteProperty(document, 'hidden');
-    }
-    expect(
-      (shell.invoked[0]?.args as { hidden?: unknown }).hidden,
-      'a page that reports itself hidden must not read as on screen',
-    ).toBe(true);
-  });
-
-  it('holds nothing in a browser, where the shell is not the one capturing', async () => {
-    shell.inTauri.held = false;
-    await holdShellMic('coreaudio:one');
-    expect(shell.invoked, 'the web leg has no shell to hold a device in').toEqual([]);
+    ).toEqual([false, true]);
   });
 
   it('is not an error when the shell will not open the device', async () => {
     shell.refuses.hold = 'no input device named "coreaudio:gone"';
     await expect(
-      holdShellMic('coreaudio:gone'),
+      holdShellMic('coreaudio:gone', false),
       'the press then opens the device itself, exactly as it did before there was a hold',
-    ).resolves.toBeUndefined();
+    ).resolves.toBeNull();
   });
 });
 
 describe('the page on screen', () => {
-  it('states its visibility to the shell, which cannot see a hidden window', async () => {
-    await setShellMicHidden(true);
-    await setShellMicHidden(false);
+  it('states its visibility to the shell, which cannot see a hidden window', () => {
+    setShellMicHidden(true);
+    setShellMicHidden(false);
     expect(
       shell.invoked,
       'the hold is let go behind a hidden page, and taken up when it is back',
@@ -244,15 +226,10 @@ describe('the page on screen', () => {
     ]);
   });
 
-  it('reports nothing in a browser, where there is no shell hold to let go', async () => {
-    shell.inTauri.held = false;
-    await setShellMicHidden(true);
-    expect(shell.invoked).toEqual([]);
-  });
-
   it('hands the screen waking back to the page, which knows a surface still offers dictation', async () => {
     const woken: number[] = [];
-    const off = await onShellMicAwake(() => woken.push(1));
+    const off = onShellMicAwake(() => woken.push(1));
+    await Promise.resolve();
     const wake = shell.hearing.find((entry) => entry.event === 'client://mic-awake');
     wake?.handler?.({ payload: [] });
     expect(
@@ -261,12 +238,5 @@ describe('the page on screen', () => {
     ).toHaveLength(1);
     off();
     expect(wake?.handler, "the listener is the route effect's to remove").toBeNull();
-  });
-
-  it('registers no wake route in a browser', async () => {
-    shell.inTauri.held = false;
-    const off = await onShellMicAwake(() => undefined);
-    expect(shell.hearing, 'the web leg has no shell to wake').toHaveLength(0);
-    off();
   });
 });

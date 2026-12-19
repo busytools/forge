@@ -28,6 +28,7 @@ import { JOURNAL_CAP, pushCapped, takeJournal, type EvictedCarry } from '../evic
 import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
+import { report } from '../report';
 import { inFlightOf } from '../session/apply';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
@@ -173,35 +174,6 @@ function framesFor(turn: Turn): Frames {
 function runningOf(data: unknown): boolean {
   const header = (data as { header?: { turn_in_flight?: unknown } } | null)?.header;
   return header?.turn_in_flight === true;
-}
-
-/**
- * Whether a snapshot is the desktop shell's catch-up record: the folded
- * record handed over after a park (`handoff`), or the shell's over-bound
- * catch-up read (`catch_up`) while that read is still current (`fresh` not
- * `false`). The web build carries no provenance and is never a catch-up.
- */
-function caughtUp(message: Extract<ServerMessage, { kind: 'snapshot' }>): boolean {
-  const provenance = message.provenance;
-  return (
-    provenance?.kind === 'handoff' ||
-    (provenance?.kind === 'catch_up' && provenance.fresh !== false)
-  );
-}
-
-/**
- * Whether a snapshot is a desktop shell read of the seat that can name the
- * occupant a parked page missed: the folded record handed over after a park
- * (`handoff`), the shell's over-bound catch-up read (`catch_up`, fresh or
- * stale), or a replacement read answering a `session_replaced` frame
- * (`replacement`). The web build carries no provenance, so a plain page
- * answer naming another occupant is not this chat's swap: the ordering gate
- * still resets its run on the occupant change and returns the message, and it
- * is this predicate's false return that keeps the chat from moving to it.
- */
-function shellAnswer(message: Extract<ServerMessage, { kind: 'snapshot' }>): boolean {
-  const kind = message.provenance?.kind;
-  return kind === 'handoff' || kind === 'catch_up' || kind === 'replacement';
 }
 
 /**
@@ -354,6 +326,17 @@ export interface Conversation {
   /** The server's own words when it turned the conversation down. */
   refused: string | null;
   /**
+   * Whether a newest-page ask is in flight - or any page ask answering a
+   * standing refusal, including a zero-turn window's below-floor retry.
+   *
+   * **The zero-turn refusal's Retry control reads this.** Re-asks the
+   * conversation issues on its own - a reopen's return read, a
+   * `snapshot_push` fault's read - are not column asks, so the column's own
+   * count is blind to them; without this the control would stay enabled and
+   * its press would be a silent no-op until the answer landed.
+   */
+  newestAskInFlight: boolean;
+  /**
    * The message JSON held, in bytes, as the walk's window counts it.
    *
    * **A conversation is not held whole**: reading back through a seat keeps
@@ -451,6 +434,7 @@ export const NOTHING: Conversation = {
   askedFor: null,
   pages: 0,
   refused: null,
+  newestAskInFlight: false,
   following: true,
   sessionId: null,
   send_armed: false,
@@ -1682,10 +1666,14 @@ function textIn(update: SessionUpdate, variant: string, field: string): string |
 }
 
 /**
- * How long a refused page waits before it is asked again, while the column is
- * live - and what an empty page's retry doubles from.
+ * What an empty page's retry doubles from. The empty-page pacing is the only
+ * timer the conversation keeps: a refused conversation is re-asked only by
+ * the reader's next scroll or pull (while an older cursor remains, or while a
+ * newest-page trim cut (`pageCut`) stands - its re-fetch asks the newest page
+ * with no cursor), the zero-turn retry control, a faulted replacement push,
+ * reopening the seat, or a reconnect - never by a timer.
  */
-const RETRY_MS = 2_000;
+const EMPTY_RETRY_MS = 2_000;
 
 /** The longest an empty page's retry waits, however many came in a row. */
 const EMPTY_RETRY_MAX_MS = 30_000;
@@ -1761,6 +1749,9 @@ export const HISTORY_WINDOW_BYTES = 8 << 20;
  */
 const PAINT_WATCHDOG_MS = 250;
 
+/** How many occupants a conversation remembers having left, newest last. */
+const LEFT_OCCUPANTS_KEPT = 8;
+
 /** An eviction carry with nothing to restore. */
 function emptyCarry(): EvictedCarry {
   return {
@@ -1773,18 +1764,6 @@ function emptyCarry(): EvictedCarry {
     released: [],
   };
 }
-
-/**
- * How many recently left claude session ids this conversation remembers for
- * its stale-answer guard.
- *
- * The set is a bounded ring: past this many left occupants the oldest is
- * evicted, so a stale answer naming it is indistinguishable from one naming
- * an occupant the page never held and is taken as the successor. Eight covers
- * the swaps a stale read can plausibly straddle while keeping the set from
- * growing for the life of a seat.
- */
-const LEFT_OCCUPANTS_KEPT = 8;
 
 /**
  * One conversation, over one connection.
@@ -1840,27 +1819,6 @@ export class Chat {
    * for the same reason (`session/live.ts`).
    */
   private held: Conversation = NOTHING;
-  /**
-   * The claude session ids this conversation has recently moved off of.
-   *
-   * **A stale shell answer naming another occupant is a swap only when that
-   * occupant is not one it has left.** The page never sees the shell's live
-   * epoch, so the ids it has itself left are the ones it can prove are old: a
-   * stale catch-up or replacement answer (`fresh: false`) naming one of these
-   * is an answer from an old run, and adopting it would wipe the conversation
-   * held now. An id the page has never left is taken as the successor (see
-   * `replaced`, which records the occupant it leaves). A fresh shell answer
-   * (`handoff`, or a `catch_up`/`replacement` with `fresh: true`) is the
-   * shell's current read and swaps to its occupant even when that id was left
-   * before - a genuine return A -> B -> A whose `session_replaced` frame was
-   * lost.
-   *
-   * **The set is a bounded ring** ([`LEFT_OCCUPANTS_KEPT`], newest last): an
-   * id adopted again leaves it (`adoptOccupant`), and past the bound the
-   * oldest left id is evicted, after which it is indistinguishable from one
-   * the page never held.
-   */
-  private leftOccupants = new Set<string>();
   /** The frame a publish is waiting for, or `null`. */
   private queued: number | null = null;
   /** The paint's own deadline, armed while `queued` is: see [`PAINT_WATCHDOG_MS`]. */
@@ -1944,28 +1902,78 @@ export class Chat {
    * Whether a page ask that came due while the seat was hidden is owed to
    * the next `showing()`.
    *
-   * Set by a snapshot that carried no page, a refused subscribe, a hidden
-   * occupant swap, or a deferred return want for a seat nobody is drawing.
-   * Cleared by `showing()` unless a swap snapshot is pending
-   * (`snapshotExpected`), in which case the snapshot's fresh page or its
-   * no-page ask spends it. An accepted newest landing that carries a usable
-   * page handle clears it, while a snapshot with no handle leaves it owed
-   * (rule 32: an unshown seat pulls nothing). A refused page ask is owed the
-   * retry beat again instead (`retryAsk`).
+   * Set by a snapshot that carried no page, a hidden occupant swap, or a
+   * deferred return want for a seat nobody is drawing. Cleared by `showing()`
+   * unless a swap's pushed record is pending (`snapshotExpected`), in which
+   * case that record's page spends it. An accepted newest landing that carries
+   * a usable page handle clears it (rule 32: an unshown seat pulls nothing).
    */
   private deferredAsk = false;
 
   /**
-   * Whether a subscribe snapshot is on its way for this seat.
+   * Whether a pushed replacement record is on its way for this seat.
    *
-   * Set when an occupant swap resets the conversation, since both transports
-   * answer a replacement with a whole record read. Cleared by a snapshot for
-   * this occupant and by a refused subscribe, whose branch asks the page
-   * itself. `showing()` keeps a deferred ask owed while it stands: the
-   * snapshot's fresh page pays the debt once, or the snapshot branch's own
-   * ask does when the snapshot carries no page.
+   * Set when an occupant swap resets the conversation; the server pushes the
+   * new occupant's full record on the same subscription. Cleared by a pushed
+   * record or a refused subscribe. `showing()` keeps a deferred ask owed while
+   * it stands so the return neither asks beside the pushed page nor loses the
+   * debt before it lands.
    */
   private snapshotExpected = false;
+
+  /**
+   * The occupants this conversation has left, each recorded with the
+   * connection generation it was left at, newest last, bounded at
+   * [`LEFT_OCCUPANTS_KEPT`].
+   *
+   * **What tells a stale answer from a swap.** A push replacing the occupant
+   * records the id it left at the generation then current; an ask-bearing
+   * answer naming one of those ids on that same connection ran before the
+   * leave and is dropped. A later connection generation means the socket
+   * dropped and reconnected since the leave, so an answer naming the id is
+   * the server's current record (a return to it) and is adopted. An id the
+   * conversation never held is a swap the page missed (a reconnect after an
+   * offline replacement).
+   */
+  private leftOccupants = new Map<string, number>();
+
+  /**
+   * How many times the connection has left `open` since this chat started.
+   *
+   * **The ordering that separates a stale answer from a return.** Every
+   * non-open status is a dropped or replaced socket, so an answer on a later
+   * generation cannot predate a leave recorded on an earlier one.
+   */
+  private connectionEpoch = 0;
+
+  /**
+   * The seat's numbered frames this conversation has already folded, as
+   * sorted merged ranges for the current run.
+   *
+   * **What keeps a forwarded already-delivered repair from drawing twice.**
+   * The ordering gate passes below-expecting `seat_frames` through for the
+   * seat store's missed-range replay; a numbered frame whose number is already
+   * here is a duplicate to Chat and is skipped, while a frame Chat never saw
+   * still folds once. Cleared when the run's numbering restarts: a numbered
+   * seal, an occupant change, or a record whose next sequence rewound.
+   */
+  private foldedFrames: { from: number; to: number }[] = [];
+  /**
+   * The highest folded sequence number at the moment the most recent `more`
+   * ask went out, before anything folded while it was in flight - or, for an
+   * unloaded conversation, at the moment the socket dropped.
+   *
+   * **The reference a same-occupant record's `header.seq` is judged against.**
+   * A server restart on the same occupant lowers the count below what this
+   * conversation had folded before asking; judging against the current highest
+   * instead would read an answer merely outrun by frames folded after the ask
+   * as a restart and wipe the dedupe set. An unloaded conversation asks no
+   * page on the reconnect - the subscribe's snapshot is its next answer - so
+   * the drop captures the high-water itself. Null when no frames were folded
+   * at that moment, or when the folded set has since been cleared for a new
+   * run.
+   */
+  private askFoldedHigh: number | null = null;
 
   /**
    * Turn-end deltas that arrived while the first page was still loading.
@@ -2063,21 +2071,11 @@ export class Chat {
       dropped: held.dropped + 1,
       settledAsks: held.settledAsks + (column ? 1 : 0),
       askedFor: null,
+      newestAskInFlight: false,
     }));
   }
   /** What `start` has to undo, and `null` while the chat is stopped. */
   private running: (() => void) | null = null;
-  /**
-   * The timer a refused page re-asks on, or `null`.
-   *
-   * A refusal is the server declining a page for a conversation it has not
-   * attached yet, and it says so - asking again may find it. A refusal that
-   * nothing asks again is that same dead end by another route: its words stand
-   * over a conversation whose frames are landing, and everything said before
-   * the client attached stays unreachable, because the page that would set the
-   * walk's cursor never came.
-   */
-  private retry: ReturnType<typeof setTimeout> | null = null;
   /**
    * When an older ask last came back EMPTY, and how many in a row have.
    *
@@ -2508,7 +2506,8 @@ export class Chat {
   }
 
   /**
-   * Remember `id` as an occupant this conversation has left, newest last.
+   * Remember `id` as an occupant this conversation has left at the current
+   * connection generation, newest last.
    *
    * The ring evicts its oldest entry past [`LEFT_OCCUPANTS_KEPT`], so a seat
    * that swaps through many occupants keeps a bounded memory of the recent
@@ -2517,9 +2516,9 @@ export class Chat {
   private leaveOccupant(id: string | null): void {
     if (id === null) return;
     this.leftOccupants.delete(id);
-    this.leftOccupants.add(id);
+    this.leftOccupants.set(id, this.connectionEpoch);
     if (this.leftOccupants.size > LEFT_OCCUPANTS_KEPT) {
-      const oldest = this.leftOccupants.values().next().value;
+      const oldest = this.leftOccupants.keys().next().value;
       if (oldest !== undefined) this.leftOccupants.delete(oldest);
     }
   }
@@ -2530,6 +2529,41 @@ export class Chat {
    */
   private adoptOccupant(id: string | null): void {
     if (id !== null) this.leftOccupants.delete(id);
+  }
+
+  /** Whether Chat already folded every number of `from..to` in this run. */
+  private foldedFrame(from: number, to: number): boolean {
+    return this.foldedFrames.some((range) => range.from <= from && range.to >= to);
+  }
+
+  /** Record `from..to` as folded, merging touching ranges. */
+  private noteFoldedFrame(from: number, to: number): void {
+    let low = from;
+    let high = to;
+    const kept: { from: number; to: number }[] = [];
+    for (const range of this.foldedFrames) {
+      if (range.to + 1 < low || range.from - 1 > high) kept.push(range);
+      else {
+        low = Math.min(low, range.from);
+        high = Math.max(high, range.to);
+      }
+    }
+    kept.push({ from: low, to: high });
+    kept.sort((a, b) => a.from - b.from);
+    this.foldedFrames = kept;
+  }
+
+  /**
+   * Clear the folded numbers when a same-occupant record's next sequence fell
+   * at or below the pre-ask high-water: the same occupant restarted its count
+   * at 1.
+   */
+  private rewindFolded(seq: number | null): void {
+    if (seq === null || this.askFoldedHigh === null) return;
+    if (seq <= this.askFoldedHigh) {
+      this.foldedFrames = [];
+      this.askFoldedHigh = null;
+    }
   }
 
   /**
@@ -2831,10 +2865,22 @@ export class Chat {
       // answers with an ask of its own - so an ask this conversation was told
       // to forget is answered by nothing, and its count must not outlive it.
       if (status !== 'open') {
+        // **A new connection generation.** Anything left on the old socket
+        // is older than a leave recorded before this drop; an answer arriving
+        // later can name a left occupant as a return.
+        this.connectionEpoch += 1;
         // Anything the queue settles while the socket is down dies unheard,
         // so the next snapshot is the only word on those holds - `armed`
         // reads this rather than trusting every snapshot's listing.
         this.missed = true;
+        // **An unloaded conversation gets no reconnect ask**, so the
+        // subscribe's snapshot is the answer its folded numbers are judged
+        // against: capture their high-water now, before frames that arrive
+        // later on the new socket move it, or a restarted server's lowered
+        // count would never clear the old run's folded numbers.
+        if (!this.held.loaded) {
+          this.askFoldedHigh = this.foldedFrames.at(-1)?.to ?? null;
+        }
         this.evictedReturn = false;
         const held = this.inFlight !== null || this.owed.size > 0;
         // **The walk's ask died with the socket.** Its step line would
@@ -2862,7 +2908,6 @@ export class Chat {
         // already idle has nothing to forget.
         if (held) this.forgot();
       } else {
-        this.clearRetry();
         // **The reconnect reseeds through a page ask** (#2420): the subscribe's
         // snapshot cannot be the answer to an older ask that may be in flight
         // when it lands, so the newest page is asked for as it was before this
@@ -2942,7 +2987,6 @@ export class Chat {
         window.removeEventListener('pageshow', wake);
         window.removeEventListener('focus', wake);
       }
-      this.clearRetry();
       this.deferredAsk = false;
       this.evictedReturn = false;
       this.snapshotExpected = false;
@@ -3006,7 +3050,7 @@ export class Chat {
     // re-fetch is paced by the same beat**: a failed page read must not become
     // one transcript read per scroll event.
     if (this.emptyAt !== 0) {
-      const beat = Math.min(RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS);
+      const beat = Math.min(EMPTY_RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS);
       if (Date.now() - this.emptyAt < beat) return false;
     }
     // **A newest page a trim cut comes back whole.** Its rows name the place
@@ -3052,6 +3096,27 @@ export class Chat {
   }
 
   /**
+   * Ask a refused conversation again from the reader's zero-turn retry
+   * control or a reopen, answering whether the ask went out.
+   *
+   * **A refused below-floor read retries the floor cursor itself**, not a
+   * newest page that would answer the same empty tail and leave the window
+   * floor-waiting again; a rows window whose adopted floor cursor still owes
+   * its below-floor read retries that cursor too. Any other refused
+   * conversation asks the newest page. A refusal is re-asked only by reader
+   * action - this control, a pull, a reopen or a reconnect - never by a timer.
+   */
+  retryRefused(): boolean {
+    const sent = this.refusedFloorRead()
+      ? this.older()
+      : this.held.loaded
+        ? this.refresh()
+        : this.ask(null);
+    if (sent) this.pendingReread = false;
+    return sent;
+  }
+
+  /**
    * The outcome of the last older page landing, consumed once.
    *
    * Answers `null` when no older page has landed since the last read - an ask
@@ -3082,8 +3147,8 @@ export class Chat {
   /**
    * Whether a page read that may carry a row still awaited is owed: one on
    * the wire, the evicted return's newest-page read not yet committed, a
-   * failed ask the reconnect or retry will answer, or a refusal whose retry
-   * is scheduled.
+   * failed ask the reconnect or retry will answer, or a refusal the reader's
+   * retry, pull, reopen or reconnect will answer.
    *
    * While a read is owed, an absent row is not evidence the conversation
    * outlived it.
@@ -3092,22 +3157,6 @@ export class Chat {
     return (
       this.inFlight !== null || this.evictedReturn || this.missed || this.held.refused !== null
     );
-  }
-
-  /**
-   * Ask for the newest page now the seat is on screen, or owe it.
-   *
-   * Answers whether the read is committed: a shown seat answers what `ask`
-   * answered, false when a busy ask or a closed socket swallowed it, while a
-   * hidden seat commits the debt to the next `showing()`.
-   */
-  private askOrSettle(): boolean {
-    if (this.shown) {
-      this.deferredAsk = false;
-      return this.ask(null);
-    }
-    this.deferredAsk = true;
-    return true;
   }
 
   /**
@@ -3205,24 +3254,47 @@ export class Chat {
         this.returnWanted = true;
         this.returnWantedFloor = true;
       }
-    } else if (!(owed && !this.held.loaded && this.snapshotExpected)) {
-      // The snapshot's fresh page pays a deferred ask, or the snapshot branch
-      // asks once when the snapshot carries no page; the debt stays owed until
-      // that snapshot lands.
+    } else if (!(!this.held.loaded && this.snapshotExpected)) {
+      // **A swap's pushed record pays every debt.** While one is expected the
+      // return asks nothing: the pushed record's own conversation page lands
+      // only when that record arrives.
       this.deferredAsk = false;
       if (owed) {
-        const sent = this.held.loaded ? this.refresh() : this.ask(null);
-        if (!sent) {
-          this.returnWanted = true;
-          this.returnWantedFloor = false;
+        if (this.held.refused !== null) {
+          // **A refused conversation's owed read retries its own place**: the
+          // floor cursor for a zero-turn floor window or adopted-floor walk,
+          // the newest page otherwise.
+          const floor = this.refusedFloorRead();
+          const sent = this.retryRefused();
+          if (!sent) {
+            this.returnWanted = true;
+            this.returnWantedFloor = floor;
+          }
+        } else {
+          const sent = this.held.loaded ? this.refresh() : this.ask(null);
+          if (!sent) {
+            this.returnWanted = true;
+            this.returnWantedFloor = false;
+          }
         }
       } else if (this.missed && !this.refresh()) {
         this.returnWanted = true;
         this.returnWantedFloor = false;
+      } else if (this.held.refused !== null && this.inFlight === null) {
+        // **A refused conversation is re-asked on the return.** A refusal is
+        // drawn and never put on a timer; the reopen retries the floor cursor
+        // for a zero-turn floor-waiting window or an adopted-floor walk, and
+        // asks the newest page otherwise, as the zero-turn retry control does.
+        const floor = this.refusedFloorRead();
+        const sent = this.retryRefused();
+        if (!sent) {
+          this.returnWanted = true;
+          this.returnWantedFloor = floor;
+        }
       }
     }
-    // **A refusal met while away is owed the beat again.**
-    if (this.held.refused !== null) this.retryAsk();
+    // **A refusal met while away is drawn, never re-asked by a timer.** The
+    // reopen above and the reader's pull or retry control ask the page.
   }
 
   /**
@@ -3267,6 +3339,18 @@ export class Chat {
       this.held.turns.length > 0 &&
       this.held.cursor === this.adoptedFloorCursor
     );
+  }
+
+  /**
+   * Whether a refused conversation's retry walks its below-floor cursor: a
+   * zero-turn window holding a floor cursor (its refusal leaves it waiting
+   * below a floor), or a rows window whose adopted floor cursor still owes
+   * its below-floor read. Every other refused conversation asks the newest
+   * page.
+   */
+  private refusedFloorRead(): boolean {
+    const zeroTurnFloor = this.held.turns.length === 0 && this.held.cursor !== null;
+    return zeroTurnFloor || this.adoptedFloorWalkOwed();
   }
 
   /** The seat's page has gone: the draw stops, the fold does not. */
@@ -3517,6 +3601,19 @@ export class Chat {
     return column;
   }
 
+  /**
+   * Publish whether a newest-page ask (or a refusal's floor-cursor retry) is
+   * in flight, when that changed.
+   *
+   * **Kept on the record for the zero-turn Retry control**: a reopen's return
+   * read and a `snapshot_push` fault's read are conversation asks rather than
+   * column asks, so the column's own count cannot see them.
+   */
+  private noteAskingNewest(asking: boolean): void {
+    if (this.held.newestAskInFlight === asking) return;
+    this.fold((held) => ({ ...held, newestAskInFlight: asking }));
+  }
+
   private ask(before: string | null, turns: number = MORE_TURNS): boolean {
     if (this.inFlight !== null) return false;
     // Any new ask retires the previous older landing's outcome, newest asks
@@ -3534,8 +3631,10 @@ export class Chat {
       this.inFlightToken = noteAsk(this.connection, this.key);
       this.owed.add(this.inFlightToken);
       this.lastOlderAsk = before;
+      this.askFoldedHigh = this.foldedFrames.at(-1)?.to ?? null;
       // A committed newest-page ask is the evicted return's newest-page read.
       if (before === null) this.evictedReturn = false;
+      this.noteAskingNewest(before === null || this.held.refused !== null);
       // The cursor an older ask went out for is the fill's stop until a
       // landing says what came back; a newest ask has none to record.
       if (before !== null) this.fold((held) => ({ ...held, askedFor: before }));
@@ -3545,45 +3644,6 @@ export class Chat {
     this.inFlightToken = null;
     this.askedBefore = null;
     return false;
-  }
-
-  /**
-   * Ask a refused page again, once a beat, while the column is live.
-   *
-   * **The refusal's own words are the instruction** ("asking again may find
-   * it"), and the condition it refuses on - the core has not attached this
-   * conversation yet - clears on its own once the seat's session is up. What
-   * must not clear it is nothing: a reader who stays on the column never asks
-   * again otherwise, and the history before the refusal stays unreachable.
-   */
-  private retryAsk(): void {
-    if (this.retry !== null || this.running === null) return;
-    this.retry = setTimeout(() => {
-      this.retry = null;
-      if (this.running === null || !this.shown) return;
-      const held = this.read();
-      if (held.refused === null) return;
-      // A refused below-floor read retries the floor cursor itself, not a
-      // newest page that would leave the window floor-waiting again; a rows
-      // window whose adopted floor cursor still owes its below-floor read
-      // retries that cursor too.
-      // The read is sent after the cue, so it answers a pending reread only
-      // once it commits: a busy ask or a closed socket leaves the cue for a
-      // landing's `fireReread`.
-      const sent =
-        (held.turns.length === 0 && held.cursor !== null) || this.adoptedFloorWalkOwed()
-          ? this.older()
-          : this.ask(null);
-      if (sent) this.pendingReread = false;
-    }, RETRY_MS);
-  }
-
-  /** A page landed, or the occupant changed: nothing is owed a re-ask. */
-  private clearRetry(): void {
-    if (this.retry !== null) {
-      clearTimeout(this.retry);
-      this.retry = null;
-    }
   }
 
   private receive(message: ServerMessage): void {
@@ -3738,27 +3798,34 @@ export class Chat {
           if (message.subject !== undefined && seatOfSubject(message.subject) === null) return;
           if (message.seat != null) {
             if (subjectKey({ session: message.seat }) !== this.key) return;
-            // **This seat's refused subscribe** (#2420): no snapshot follows,
-            // so the page is asked - loaded or not - and its own seated
-            // answer or refusal draws and retries.
+            // **A refused subscribe asks no page.** The refusal is drawn by
+            // the seat store, and the pushed record answers when the session
+            // appears.
             this.snapshotExpected = false;
-            // The recovery read is a newest-page read sent after the cue, so
-            // it answers a pending reread only once it commits: a busy ask
-            // leaves the cue for the landing's `fireReread`.
-            if (this.askOrSettle()) this.pendingReread = false;
             return;
           }
           // **A seatless refusal names no seat**: an older server's, or a
-          // non-session subject's. Asking on every open conversation would put
-          // another seat's refusal on this one, so only a load (nothing held
-          // yet) or a reconnect (a read it missed) asks.
+          // non-session subject's. It asks no page either.
           if (!this.held.loaded || this.missed) {
             this.snapshotExpected = false;
-            // The recovery read is a newest-page read sent after the cue, so
-            // it answers a pending reread only once it commits: a busy ask
-            // leaves the cue for the landing's `fireReread`.
-            if (this.askOrSettle()) this.pendingReread = false;
           }
+          return;
+        }
+        // **A faulted pushed record after a swap clears the wait and asks the
+        // page.** The swap emptied the chat and left its page to the pushed
+        // record; the server naming the fault says that record is not coming,
+        // so the expectation is cleared and the newest-page read goes out -
+        // or is armed for the return when the seat is hidden.
+        if (message.what === 'snapshot_push') {
+          if (message.seat == null || subjectKey({ session: message.seat }) !== this.key) return;
+          this.snapshotExpected = false;
+          if (!this.shown) {
+            this.deferredAsk = true;
+            return;
+          }
+          if (this.inFlight !== null) return;
+          const sent = this.held.loaded ? this.refresh() : this.ask(null);
+          if (!sent) this.missed = true;
           return;
         }
         if (message.what !== 'more') return;
@@ -3816,13 +3883,13 @@ export class Chat {
           dropped: held.dropped + 1,
           settledAsks: held.settledAsks + (this.takeColumnAsks() ? 1 : 0),
           askedFor: null,
+          newestAskInFlight: false,
         }));
         // **The refusal is a load too.** A refusal sets `loaded` without a
         // page landing, so deltas that waited for the first load are applied
         // here rather than stranded until some later page.
         this.drainSettled();
         this.applyPendingReplay();
-        this.retryAsk();
         return;
       case 'snapshot':
         // The seat's own record, which is where the core's answer for a turn in
@@ -3844,87 +3911,65 @@ export class Chat {
           // occupant this conversation has left is a wipe, not a merge** - the
           // rule `session/live.ts` keeps by epoch.
           const fresh = !this.held.loaded;
-          // A shell answer the shell itself marked stale (`fresh: false`) is
-          // outrun by frames it folded since the ask: it does not seed or
-          // replace the record, take its running state, arm the queue hold,
-          // swap back to an occupant this conversation has left, or steer the
-          // walk. Its page still folds when newer by stamp; a stale record
-          // naming a new occupant is the missed swap below, which arms its own
-          // page rather than folding the stale one.
-          const stale = message.provenance?.fresh === false;
-          const header = (message.data as { header?: { session_id?: unknown } } | null)?.header;
+          const pushed = message.push !== undefined;
+          const header = (
+            message.data as {
+              header?: { session_id?: unknown; seq?: unknown };
+            } | null
+          )?.header;
+          const headerSeq = typeof header?.seq === 'number' ? header.seq : null;
           const occupant =
             typeof header?.session_id === 'string' && header.session_id !== ''
               ? header.session_id
               : null;
           const sameOccupant =
             occupant === null || this.held.sessionId === null || occupant === this.held.sessionId;
-          if (sameOccupant && !stale) {
-            this.noteSession(occupant);
-            this.heard(runningOf(message.data));
-          }
+          // **A same-occupant record whose count fell below the pre-ask
+          // high-water signals a restarted run.** Decided before the page
+          // branches so it holds while an ask is in flight and even when no
+          // page is taken; an answer merely outrun by frames folded after the
+          // ask stays above the pre-ask high-water and leaves the dedupe set
+          // alone.
+          if (sameOccupant) this.rewindFolded(headerSeq);
           const data = (message.data ?? {}) as { conversation?: unknown };
           const conversation = (data.conversation ?? {}) as {
             turns?: unknown;
             cursor?: unknown;
           };
           const rows = pageTurns(conversation.turns);
-          // **An older server's record names no handle at all** (#2420): its
-          // page is named by a real `more`, answered from the window's floor,
-          // rather than by a handle the record does not have.
-          const named = Object.hasOwn(conversation, 'cursor');
+          // **A conversation with a cursor is authoritative, even empty.**
+          // Missing conversation or cursor is a malformed record, reported
+          // rather than repaired by a read.
+          const validPage =
+            data.conversation !== null &&
+            typeof data.conversation === 'object' &&
+            Object.hasOwn(conversation, 'cursor');
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
-          // **A shell record naming another occupant IS the swap the page
-          // missed.** The `session_replaced` frame that would have announced it
-          // can be lost with a ring overflow, and without this the record is
-          // dropped and every later snapshot for the new occupant is dropped by
-          // the same gate - the seat stays on the old conversation for its
-          // life. The record is the shell's read of the seat, so its occupant
-          // is the successor: the swap runs, the session id and the running
-          // state are taken from the record (the view's swap effect keys on
-          // the id), and the record's own page is the fallback when the swap's
-          // read cannot go out - a dead socket would otherwise leave the
-          // successor blank until a reconnect. **A fresh shell answer is the
-          // successor even when this conversation left its occupant before**:
-          // the handoff, or a `catch_up`/`replacement` with `fresh: true`,
-          // names a genuine return A -> B -> A whose `session_replaced` frame
-          // was lost. **A stale answer (`fresh: false`) naming an occupant
-          // this conversation has left is not a swap** - it ran before the
-          // swap the page already took, and adopting it would wipe the live
-          // conversation. **A stale record naming an occupant not left still
-          // names the successor** - the page must move to it - but its page
-          // and running state are older than what the swap will read, so only
-          // the swap and its page ask are taken.
-          const freshShell =
-            message.provenance?.kind === 'handoff' || message.provenance?.fresh === true;
-          if (
-            !sameOccupant &&
-            shellAnswer(message) &&
-            occupant !== null &&
-            (freshShell || !this.leftOccupants.has(occupant))
-          ) {
-            this.replaced(occupant);
-            this.noteSession(occupant);
-            if (!stale) this.heard(runningOf(message.data));
-            if (!stale && this.inFlight === null) {
+          const named = validPage;
+          if (pushed) {
+            if (occupant !== null && !sameOccupant) {
+              if (!validPage) {
+                report('a seat snapshot carried no conversation cursor', message.data);
+                return;
+              }
+              // **A pushed record naming another occupant is the swap the
+              // page missed**, the server's current record replacing a
+              // `session_replaced` frame the wire lost. The swap resets the
+              // chat, and the record's own conversation page seeds it.
+              this.replaced(occupant);
+              this.noteSession(occupant);
+              this.heard(runningOf(message.data));
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+              this.snapshotExpected = false;
+              return;
             }
-            this.snapshotExpected = false;
-            return;
-          }
-          if (caughtUp(message) && sameOccupant) {
-            // **The desktop's catch-up, whose record carries its own page.**
-            // Its provenance names the shell's read (`handoff` or `catch_up`).
-            // It is always the newest window, and nothing is waiting on it -
-            // while an older ask that died with the park would otherwise have
-            // this spliced as an older page and the order scrambled (the ask's
-            // side of the connection was gone; only the provenance can tell
-            // the two apart). **The record's turns are folded HERE, not sent
-            // twice**: the store holds the same parse, so a second page event
-            // would be a second copy of every message retained beside this one.
-            // Supersede this conversation's own ask with its direction and
-            // cursor (the page is taken below); other live asks are forgotten
-            // (`ask-ledger.ts`).
+            if (sameOccupant) {
+              this.noteSession(occupant);
+              this.heard(runningOf(message.data));
+            }
+            // **A pushed record's page is the newest window.** An ask in
+            // flight when it lands was encoded before it, so it is superseded
+            // with its direction and cursor; the pushed page is taken instead.
             if (this.inFlightToken !== null) {
               const token = this.inFlightToken;
               if (this.inFlight !== null) {
@@ -3938,29 +3983,57 @@ export class Chat {
             this.inFlight = null;
             this.inFlightToken = null;
             this.askedBefore = null;
-            // **A fresh record with no page asks for it**, as the plain
-            // snapshot path does: an empty record or one naming no handle is
-            // not the whole newest window. The page is taken FIRST so the ask
-            // is not forgotten by `takePage`'s in-flight clear. A floor-waiting
-            // window is the exception: its landing sends the below-floor read.
+            if (validPage) {
+              this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+              if (sameOccupant) this.armed(message.data);
+              // A pushed record carries its own page and is authoritative even
+              // when empty; an empty tail window above a floor walks its
+              // below-floor read through `takePage`'s post-fold floor walk.
+            } else {
+              report('a seat snapshot carried no conversation cursor', message.data);
+              this.noteAskingNewest(false);
+            }
+            if (sameOccupant) this.snapshotExpected = false;
+            if (this.evictedReturn && this.inFlight === null) this.evictedReturnRead();
+            return;
+          }
+          // **An answer naming an occupant this chat has not held, or left
+          // on an earlier connection, is a swap or return.** A reconnect after
+          // an offline `/new`, `/resume` or respawn answers the re-subscribe
+          // with the new occupant's record; without this the fresh page would
+          // be folded onto the occupant the chat left behind. An answer naming
+          // an occupant left on THIS connection generation ran before the push
+          // that replaced it, so it is dropped below.
+          const leftAt = occupant === null ? undefined : this.leftOccupants.get(occupant);
+          const staleLeft = leftAt !== undefined && leftAt === this.connectionEpoch;
+          if (occupant !== null && !sameOccupant && !staleLeft) {
+            if (!validPage) {
+              report('a seat snapshot carried no conversation cursor', message.data);
+              return;
+            }
+            this.replaced(occupant);
+            this.noteSession(occupant);
+            this.heard(runningOf(message.data));
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-            if (fresh && (rows.length === 0 || !named) && !floorWaiting(this.held))
-              this.askOrSettle();
-          } else if (sameOccupant && fresh && !stale) {
+            this.snapshotExpected = false;
+            return;
+          }
+          if (sameOccupant) {
+            this.noteSession(occupant);
+            this.heard(runningOf(message.data));
+          }
+          if (fresh && sameOccupant) {
             // **An authoritative record loads the conversation even when its
-            // page is empty or names no handle** - otherwise a hidden seat
-            // sits unloaded while every turn end queues a delta behind it.
-            // The page is taken FIRST so the ask survives `takePage`'s
-            // in-flight clear. A floor-waiting window is not asked newest: its
-            // landing sends the below-floor read.
-            this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-            if ((rows.length === 0 || !named) && !floorWaiting(this.held)) this.askOrSettle();
-          } else if (
-            sameOccupant &&
-            rows.length > 0 &&
-            this.inFlight === null &&
-            (!stale || this.held.loaded)
-          ) {
+            // page is empty** - otherwise a hidden seat sits unloaded while
+            // every turn end queues a delta behind it. An empty snapshot asks
+            // nothing; a floor-waiting empty tail window walks the below-floor
+            // read through `takePage`'s post-fold floor walk instead.
+            if (validPage) {
+              this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+            } else {
+              report('a seat snapshot carried no conversation cursor', message.data);
+            }
+          } else if (sameOccupant && rows.length > 0 && this.inFlight === null) {
             // **This is what keeps a stale answer out.** `takePage` places the
             // page after everything held, and a snapshot can be a picture the
             // server built before frames this column already has - taken, it
@@ -3972,14 +4045,16 @@ export class Chat {
             const pageNewest = newestStampMs(rows.flatMap((row) => messagesOf(row)));
             const heldNewest = newestStampMs(this.held.turns.flatMap((turn) => turn.messages));
             if (pageNewest !== null && (heldNewest === null || pageNewest > heldNewest)) {
-              if (!named) {
-                if (!stale) this.askOrSettle();
-              } else this.takePage(rows, cursor, 'newest', !stale, 'snapshot', named);
+              if (!validPage) {
+                report('a seat snapshot carried no conversation cursor', message.data);
+              } else {
+                this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+              }
             }
           }
           if (sameOccupant) {
             this.snapshotExpected = false;
-            if (!stale) this.armed(message.data);
+            this.armed(message.data);
           }
           // A snapshot ignored as stale took no page and asked none, so the
           // seeded record's newest-page read is still owed; an in-flight ask
@@ -3987,7 +4062,7 @@ export class Chat {
           if (this.evictedReturn && this.inFlight === null) this.evictedReturnRead();
         }
         return;
-      case 'update':
+      case 'update': {
         // **Every frame folds for seats whose conversation is held** (the
         // maintainer, 2026-10-09): the state is lossless for every held seat,
         // and whether a seat is shown gates only what is DRAWN - the column
@@ -4000,9 +4075,36 @@ export class Chat {
         // return's newest-page read, and the live-only frames a page cannot
         // restore are journaled on the connection (`eviction-journal.ts`) and
         // replayed on the seed.
+        const at = slotOf(message.update);
+        const ours = at === null || sameSlot(at, this.slot);
+        const seq = ours && typeof message.seq === 'number' ? message.seq : null;
+        const span = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
+        if (seq !== null) {
+          const variant = variantOf(message.update);
+          if (variant === 'connected' || variant === 'session_replaced') {
+            // **A numbered seal restarts the seat's count at 1.** Its own
+            // number closes the old run and is not folded into the new one.
+            this.foldedFrames = [];
+            this.askFoldedHigh = null;
+            if (this.pendingReplay !== null) {
+              if (ours) {
+                pushCapped(
+                  this.connection,
+                  this.key,
+                  this.pendingReplay.frames,
+                  message.update,
+                  this.pendingReplay,
+                );
+              }
+              return;
+            }
+            this.takeUpdate(message.update);
+            return;
+          }
+          if (this.foldedFrame(seq, seq + span - 1)) return;
+        }
         if (this.pendingReplay !== null) {
-          const at = slotOf(message.update);
-          if (at === null || sameSlot(at, this.slot)) {
+          if (ours) {
             pushCapped(
               this.connection,
               this.key,
@@ -4010,11 +4112,14 @@ export class Chat {
               message.update,
               this.pendingReplay,
             );
+            if (seq !== null) this.noteFoldedFrame(seq, seq + span - 1);
           }
           return;
         }
         this.takeUpdate(message.update);
+        if (seq !== null) this.noteFoldedFrame(seq, seq + span - 1);
         return;
+      }
       case 'seat_frames':
         // **A repaired stretch folds through the same path a live frame
         // does.** The server answers a range ask with the frames numbered in
@@ -4025,6 +4130,15 @@ export class Chat {
         // bring them to the foot.
         if (subjectKey({ session: message.slot }) !== this.key) return;
         for (const frame of message.frames) {
+          const carried = frame as { seq?: unknown; span?: unknown };
+          const frameSeq = typeof carried.seq === 'number' ? carried.seq : null;
+          const frameSpan = typeof carried.span === 'number' && carried.span > 0 ? carried.span : 1;
+          // **A numbered frame Chat already folded is a forwarded duplicate.**
+          // The gate passes below-expecting frames through for the seat
+          // store's replay; folding one here again would append a
+          // non-idempotent client line twice. A number Chat never folded still
+          // folds once below.
+          if (frameSeq !== null && this.foldedFrame(frameSeq, frameSeq + frameSpan - 1)) continue;
           if (this.pendingReplay !== null) {
             pushCapped(
               this.connection,
@@ -4033,6 +4147,7 @@ export class Chat {
               frame.update,
               this.pendingReplay,
             );
+            if (frameSeq !== null) this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
             continue;
           }
           // **A repaired row the conversation already carries is not drawn
@@ -4041,8 +4156,12 @@ export class Chat {
           // drawn - and the client asks for a stretch it believes it missed,
           // which a page's own read can have filled first. The row's identity
           // is its id, the same key the fold reconciles a prompt by.
-          if (this.carries(frame.update)) continue;
+          if (this.carries(frame.update)) {
+            if (frameSeq !== null) this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
+            continue;
+          }
           this.takeUpdate(frame.update, true);
+          if (frameSeq !== null) this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
         }
         return;
       default:
@@ -4112,15 +4231,15 @@ export class Chat {
    *
    * `asked` says whether this landing may steer the walk. The answer to an
    * ask this conversation made may, and so may the seat's own record - a
-   * subscribe's snapshot, the desktop's catch-up, the store's seed - whose
-   * page is the seat's answer even with no ask in flight. A `more` answer
-   * with no ask in flight and no ledger token is an untracked page (see
-   * `case 'page'`) and may not: its direction is a guess, and the walk is the
-   * one thing that guess must not steer. Every caller passes this explicitly,
-   * so a new landing kind has to say which it is.
+   * subscribe's snapshot or pushed record, the store's seed - whose page is
+   * the seat's answer even with no ask in flight. A `more` answer with no ask
+   * in flight and no ledger token is an untracked page (see `case 'page'`)
+   * and may not: its direction is a guess, and the walk is the one thing that
+   * guess must not steer. Every caller passes this explicitly, so a new
+   * landing kind has to say which it is.
    *
    * `answer` says what kind of landing this is. `'page'` is a `more` answer;
-   * `'snapshot'` is a subscribe, catch-up or newer-record page; `'seed'` is
+   * `'snapshot'` is a subscribe, pushed or newer-record page; `'seed'` is
    * the store's record at start; and `'settled'` is the turn-end
    * `settled_turns` delta, which is folded by its own settle-only path
    * (`settlePage`) and not here.
@@ -4190,8 +4309,8 @@ export class Chat {
       this.inFlight = null;
       this.inFlightToken = null;
     }
-    // A landed page is the refusal's ask answered: the timer that would ask
-    // again is owed nothing, and the page's cursor is what the walk uses.
+    // A landed page is the refusal's ask answered, and the page's cursor is
+    // what the walk uses.
     const askedBefore = crossing ? crossingBefore : this.askedBefore;
     // A landing answers the adopted-floor read when it is the older page
     // asked for the floor cursor the held window adopted, whether it is the
@@ -4203,7 +4322,6 @@ export class Chat {
       askedBefore === this.adoptedFloorCursor;
     if (!crossing) {
       this.askedBefore = null;
-      this.clearRetry();
     }
     const pageRows = pageTurns(rows);
     // **A newest landing answers the newest-page debt when it carries a
@@ -4261,7 +4379,7 @@ export class Chat {
     }
     const reask =
       !crossing && emptied && !floorEnd
-        ? Date.now() + Math.min(RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS)
+        ? Date.now() + Math.min(EMPTY_RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS)
         : null;
     // The page's frames, indexed once for everything below that asks what the
     // page carries: the heal, the ride, and the walk's own check.
@@ -4793,9 +4911,9 @@ export class Chat {
       // **`drawn` counts rows, so a page whose split rows joined reads as
       // one** and may ask for a page it did not strictly need - a read rather
       // than a wrong row, and the guard is what keeps the history reachable.
-      // **An empty snapshot is not walked by this fill**: the snapshot branch
-      // asks the newest page when it carries no floor cursor, and a
-      // floor-waiting landing sends the below-floor read.
+      // **An empty snapshot is not walked by this fill**: a floor-waiting
+      // landing sends the below-floor read, and any other empty snapshot is
+      // authoritative and asks nothing.
       walk.fill =
         !crossing &&
         direction === 'newest' &&
@@ -4970,7 +5088,7 @@ export class Chat {
               : [...drawn, ...rest, ...loose]
           : [...aboveHeld, ...drawn, ...loose];
       // **A newest page that landed whole pays a standing cut.** It was asked
-      // for with no cursor (or arrived as the catch-up), so the page as it
+      // for with no cursor (or arrived in a snapshot), so the page as it
       // stands now is the whole newest window and the cut is over - including
       // an empty one, which must not send the next pull back for it forever.
       // **A cut's landing is a prepend to the column**: it restores rows above
@@ -5071,6 +5189,12 @@ export class Chat {
             : held.prepends + (direction === 'older' ? 1 : 0)
           : held.prepends + (direction === 'older' || paysCut ? 1 : 0),
         settledAsks: held.settledAsks + (settles ? 1 : 0),
+        // A superseded crossing answer leaves the ask in flight alone; a
+        // non-crossing landing is the ask's answer and clears the wait. A
+        // refusal's floor-cursor retry counts as an ask the Retry control
+        // draws work for.
+        newestAskInFlight:
+          this.inFlight !== null && (this.inFlight === 'newest' || held.refused !== null),
       });
     });
     // The below-floor read is the evicted return's catch-up read: once it
@@ -5078,7 +5202,7 @@ export class Chat {
     if (!crossing && floorBefore) this.evictedReturn = false;
     this.pruneClientRows(this.held.turns);
     // The restore reads its own older ask's landing outcome rather than
-    // comparing cursor values: a reconnect or catch-up page can land with the
+    // comparing cursor values: a reconnect or snapshot page can land with the
     // cursor unchanged without being the restore's answer.
     if (!crossing && answer === 'page' && direction === 'older') {
       const result: 'repeated' | 'failed' | 'progress' = emptied
@@ -5678,6 +5802,10 @@ export class Chat {
     // the oldest genuinely-left id.
     this.adoptOccupant(nextId);
     if (leaving !== null && leaving !== nextId) this.leaveOccupant(leaving);
+    if (leaving !== nextId) {
+      this.foldedFrames = [];
+      this.askFoldedHigh = null;
+    }
     // **A replacement is not proof the conversation changed.** A re-spawn that
     // resumes the same claude session announces one with the SAME id, and the
     // transcript the reader's place belongs to is still its own - so only an
@@ -5760,7 +5888,6 @@ export class Chat {
     // the column's count: it bumps `dropped` to reset the whole debt and
     // advances `settledAsks` once when a column ask was still held.
     if (held) this.forgot();
-    this.clearRetry();
     // **And the empty-page beat goes with it.** The backoff belonged to the
     // walk over the occupant that left, and the new one decides its own pacing
     // from its own first page. Defensive rather than load-bearing today: every
@@ -5769,19 +5896,12 @@ export class Chat {
     // from its absence, and it stays for the path that would.
     this.emptyAt = 0;
     this.emptyBeats = 0;
-    // **A swap is the one page ask a subscribe does not answer** (#2420): a
-    // `session_replaced` arrives on the subscription the client already holds,
-    // and the whole read that follows it (`session/live.ts`, or the shell's
-    // own on the desktop) carries the record rather than a conversation page,
-    // so this ask is the only way the new occupant's page arrives. It is
-    // therefore `ask` rather than the guarded `refresh`.
-    // **Only a drawn seat asks now.** A hidden seat owes the new occupant's
-    // page to its next `showing()`, and both transports answer a replacement
-    // with a record read: `snapshotExpected` keeps that return from asking
-    // beside the snapshot, whose page is the one read that pays the debt.
+    // **A swap asks no page of its own.** A numbered `session_replaced`
+    // arrives on the subscription the client already holds and the server
+    // pushes the new occupant's full record on it; that record's conversation
+    // pushes the page, visible or hidden. `snapshotExpected` waits for that
+    // pushed record and keeps a deferred ask from asking beside it.
     this.snapshotExpected = true;
-    if (this.shown) this.ask(null);
-    else this.deferredAsk = true;
   }
 
   /**
@@ -5817,9 +5937,9 @@ export class Chat {
   private takeUpdate(update: SessionUpdate, replayed = false): void {
     // An update naming a seat that is not this one is another conversation's.
     // **A KEYLESS update is everyone's** - the service report is app-level
-    // and arrives on the connection's home read, which the shell always
-    // holds - so it passes this door and the arms below decide whether it
-    // draws here.
+    // and arrives on the connection's home read, which the page's connection
+    // always holds - so it passes this door and the arms below decide whether
+    // it draws here.
     const at = slotOf(update);
     if (at !== null && !sameSlot(at, this.slot)) return;
     const variant = variantOf(update);

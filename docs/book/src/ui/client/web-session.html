@@ -657,6 +657,17 @@
   .readwait { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
     min-height: 96px; display: flex; flex-direction: column;
     background: rgba(9,12,20,.35); }
+  /* A conversation with no turns yet whose read the server refused: the
+     server's own words at the column's foot with the Retry control beside
+     them; while its ask is in flight the line gives way to the working
+     status and the control is disabled. */
+  .hold { display: flex; align-items: center; gap: 9px; color: var(--accent);
+    font-family: var(--mono); font-size: var(--fs-base); margin: 10px 0 2px; }
+  .hold.off { color: var(--muted); }
+  .hold button.chip { background: none; cursor: pointer; }
+  .hold button.chip:hover { border-color: var(--ctl); color: var(--text); }
+  .hold button.chip:disabled { opacity: .5; cursor: default; }
+  .hold button.chip:disabled:hover { border-color: var(--line); color: var(--muted); }
   .blocked { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; }
   .blocked .b1 { display: flex; align-items: center; gap: 10px; font-family: var(--mono);
     font-size: var(--fs-base); color: var(--text); }
@@ -3994,6 +4005,38 @@ branch main, nothing to commit</div>
         <div class="readwait"><div class="conv">
           <div class="mine"><div class="prose"><p>sent during the read</p></div>
             <div class="st"><span class="ring"></span>sending</div></div>
+        </div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ THE ZERO-TURN REFUSED CONVERSATION ============ -->
+<div class="piece">
+  <h2>The zero-turn refused conversation</h2>
+  <p class="note"><b>A conversation with no turns yet and a standing refusal draws the
+  server's own words at the column's foot with a Retry control beside it.</b> The control
+  asks the page again: for a zero-turn window carrying a cursor above a floor, it asks the
+  floor cursor - a below-floor read via the same cursor - rather than the newest page that
+  would answer the same empty tail window again; a zero-turn conversation with no cursor
+  asks the newest page. While that ask is in flight the button is disabled and the
+  line gives way to the working status line (<span class="mono">Retrying&#8230;</span>), so
+  the standing refusal clears as the ask goes out and a repeated refusal lands as a new
+  answer rather than reading as unchanged. Reopening the seat when nothing is in flight
+  asks again too, and a reconnect re-subscribes the shown seat itself. The control keeps
+  the 44px target on a coarse pointer.</p>
+  <div class="stage">
+    <div class="row">
+      <div class="col">
+        <div class="lab">refused, nothing drawn yet</div>
+        <div class="readwait"><div class="conv">
+          <p class="hold off">This forge would not answer for this conversation: the record read did not finish inside its bound <button class="chip" type="button">Retry</button></p>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">retrying</div>
+        <div class="readwait"><div class="conv">
+          <p class="hold off"><span role="status">Retrying&#8230;</span> <button class="chip" type="button" disabled>Retry</button></p>
         </div></div>
       </div>
     </div>

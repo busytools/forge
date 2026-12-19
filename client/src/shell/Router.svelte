@@ -1,13 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { UnlistenFn } from '@tauri-apps/api/event';
 
   import Chat from '../chat/Chat.svelte';
   import type { Attempt } from '../connect/attempt';
   import { boxKey } from '../composer/box.svelte';
   import Composer from '../composer/Composer.svelte';
   import { holdDeviceFor } from '../composer/dictation';
-  import { onShellMicAwake, setShellMicHidden } from '../composer/mic-shell';
   import { dictationOffered } from '../composer/view';
   import { readArchived } from '../board/archive';
   import { watchBoard } from '../board/live';
@@ -23,6 +21,7 @@
   import type { BoardRead } from '../wire/board';
   import Models from '../models/Models.svelte';
   import { notePerfSurface, perfSurface } from '../perf';
+  import { platform } from '../platform';
   import { subjectKey } from '../protocol';
   import { watchReturn } from '../connect/resync';
   import Review from '../review/Review.svelte';
@@ -31,7 +30,7 @@
   import Share from '../share/Share.svelte';
   import { pendingShare } from '../share/pending';
   import type { Shared } from '../share/upload';
-  import { report, type Connection } from '../socket';
+  import type { Connection } from '../socket';
   import type { ClientSettings } from '../wire/types';
 
   let {
@@ -245,30 +244,21 @@
     // **The hide releases and the show re-holds**, and the hold itself says
     // the page is visible, so the two readings can never cross.
     const sync = (): void => {
-      if (document.hidden) void setShellMicHidden(true);
+      if (document.hidden) platform().hiddenMic(true);
       else if (seat !== null) holdDeviceFor(seat);
-      else if (clearsHidden) void setShellMicHidden(false);
+      else if (clearsHidden) platform().hiddenMic(false);
     };
     sync();
     document.addEventListener('visibilitychange', sync);
 
     // **The screen's lock is the shell's**, and this is its way back: the
     // shell says it is awake, and a route that still offers dictation takes
-    // the hold up again. A refused listen is retried by the next run of this
-    // effect, the next route, rather than killing the route in silence.
-    let live = true;
-    let stop: UnlistenFn | null = null;
-    void onShellMicAwake(() => {
+    // the hold up again.
+    const stop = platform().onMicAwake(() => {
       if (seat !== null) holdDeviceFor(seat);
-    })
-      .then((off) => {
-        if (live) stop = off;
-        else off();
-      })
-      .catch((why: unknown) => report('the microphone wake route did not open', why));
+    });
     return () => {
-      live = false;
-      stop?.();
+      stop();
       document.removeEventListener('visibilitychange', sync);
     };
   });

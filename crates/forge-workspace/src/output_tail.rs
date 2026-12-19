@@ -272,6 +272,58 @@ impl CallOutputTarget {
     }
 }
 
+/// One reverse pass over a conversation's frames answering both facts a
+/// call-output reader needs: where the call's output lives, and whether its
+/// ending frame has been folded yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallOutputScan {
+    /// The call's output target: the newest named ending path wins over the
+    /// newest started task, matching the ending frame's own word.
+    pub target: Option<CallOutputTarget>,
+    /// Whether the call's ending frame (`task_notification` naming its
+    /// `tool_use_id`) is in the scanned frames.
+    pub settled: bool,
+}
+
+impl CallOutputScan {
+    /// Scan `history` newest-first once for both facts.
+    pub fn of(history: &[forge_primitives::Message], call_id: &str) -> Self {
+        let mut started: Option<(String, String)> = None;
+        let mut named: Option<PathBuf> = None;
+        let mut settled = false;
+        for message in history.iter().rev() {
+            match message {
+                forge_primitives::Message::TaskNotification {
+                    tool_use_id: Some(id),
+                    output_file,
+                    ..
+                } if id == call_id => {
+                    settled = true;
+                    if named.is_none() && !output_file.is_empty() {
+                        named = Some(PathBuf::from(output_file));
+                    }
+                }
+                forge_primitives::Message::TaskStarted {
+                    task_id,
+                    tool_use_id: Some(id),
+                    session_id,
+                    ..
+                } if id == call_id && started.is_none() => {
+                    started = Some((session_id.clone(), task_id.clone()));
+                }
+                _ => {}
+            }
+        }
+        let target = match named {
+            Some(path) => Some(CallOutputTarget::Named(path)),
+            None => {
+                started.map(|(session_id, task_id)| CallOutputTarget::Task { session_id, task_id })
+            }
+        };
+        Self { target, settled }
+    }
+}
+
 /// The output target a call has, from the frames a conversation carries.
 ///
 /// The ending frame's own path wins over the composed one: `task_notification`
@@ -286,28 +338,15 @@ pub fn call_output_target(
     history: &[forge_primitives::Message],
     call_id: &str,
 ) -> Option<CallOutputTarget> {
-    let mut started: Option<(String, String)> = None;
-    for message in history.iter().rev() {
-        match message {
-            forge_primitives::Message::TaskNotification {
-                tool_use_id: Some(id),
-                output_file,
-                ..
-            } if id == call_id && !output_file.is_empty() => {
-                return Some(CallOutputTarget::Named(PathBuf::from(output_file)));
-            }
-            forge_primitives::Message::TaskStarted {
-                task_id,
-                tool_use_id: Some(id),
-                session_id,
-                ..
-            } if id == call_id && started.is_none() => {
-                started = Some((session_id.clone(), task_id.clone()));
-            }
-            _ => {}
-        }
-    }
-    started.map(|(session_id, task_id)| CallOutputTarget::Task { session_id, task_id })
+    CallOutputScan::of(history, call_id).target
+}
+
+/// Whether `call_id`'s ending frame is in `history`: the `task_notification`
+/// naming the call's `tool_use_id`. A backgrounded task's output stops
+/// growing once that frame is folded, so a tail watch pushes its final tail
+/// and stops.
+pub fn call_output_settled(history: &[forge_primitives::Message], call_id: &str) -> bool {
+    CallOutputScan::of(history, call_id).settled
 }
 
 /// Resolve an already-extracted [`CallOutputTarget`] to the file a call's
@@ -385,6 +424,27 @@ mod tests {
             task_id,
             contents,
         );
+    }
+
+    /// **A call settles when its own `task_notification` is in the copy**,
+    /// and another call's ending frame does not settle it.
+    #[test]
+    fn a_task_notification_settles_only_its_call() {
+        let notification: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t-1",
+            "tool_use_id": "tu-1",
+            "status": "completed",
+            "output_file": "/tmp/out",
+            "summary": "done",
+            "session_id": "s",
+            "uuid": "u-1",
+        }))
+        .expect("a task notification frame");
+        assert!(call_output_settled(std::slice::from_ref(&notification), "tu-1"));
+        assert!(!call_output_settled(&[notification], "tu-2"));
+        assert!(!call_output_settled(&[], "tu-1"));
     }
 
     /// A `task_started` frame naming `call` as the launch of `task_id`.

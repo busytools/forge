@@ -186,14 +186,28 @@ pub fn encode_webp(
     }
 }
 
+/// One encoded frame not yet written: the worker waits out the interval's
+/// remainder before writing it.
+#[cfg(target_os = "macos")]
+pub struct PreparedFrame {
+    width: u16,
+    height: u16,
+    page_width: u16,
+    page_height: u16,
+    key: bool,
+    bytes: Vec<u8>,
+}
+
 /// The host's paint-to-wire path: encode one paint and write it to the
 /// profile's socket.
 ///
-/// **The configured rate is the worker's wait, not this sink's drop.** The
-/// worker waits out [`Sink::interval_remaining`], then hands the newest paint
-/// over, so a 60 Hz paint cadence costs one encoder run per interval and the
-/// last state of a burst is never lost. A frame a slow reader cannot take is
-/// dropped whole and the surface is served by the next one.
+/// **The configured rate is a floor between sends, not this sink's drop.**
+/// The worker encodes the newest paint, waits out the interval still owed
+/// since the last send ([`Sink::interval_remaining`], which already counts
+/// the time encoding took), then writes the frame, so a 60 Hz paint cadence
+/// costs one encoder run per interval and the last state of a burst is never
+/// lost. A frame a slow reader cannot take is dropped whole and the surface
+/// is served by the next one.
 #[cfg(target_os = "macos")]
 pub struct Sink {
     profile: u16,
@@ -277,60 +291,118 @@ impl Sink {
     }
 
     /// How long the configured frame interval still owes, since the last
-    /// frame was written. **The worker waits this out before encoding the
-    /// newest paint**, which is where the configured rate is spent; the sink
-    /// itself never drops a frame for arriving early.
+    /// frame was written. **The worker waits this out after encoding the
+    /// newest paint and before writing it**, so the time encoding took counts
+    /// against the interval; the sink itself never drops a frame for arriving
+    /// early.
     pub fn interval_remaining(&self) -> std::time::Duration {
-        let interval = std::time::Duration::from_millis(1000 / u64::from(self.fps));
-        self.last_sent
-            .map_or(std::time::Duration::ZERO, |last| interval.saturating_sub(last.elapsed()))
+        self.interval_remaining_at(std::time::Instant::now())
     }
 
-    /// Offer one painted view: encode it and write it. Called by the host's
-    /// frame worker, which has already picked the newest paint; `page` is the
-    /// viewport that paint was laid out at.
+    /// [`Self::interval_remaining`] at a fixed moment, which is what the
+    /// tests pin the arithmetic against.
+    fn interval_remaining_at(&self, now: std::time::Instant) -> std::time::Duration {
+        let interval = std::time::Duration::from_millis(1000 / u64::from(self.fps));
+        self.last_sent.map_or(std::time::Duration::ZERO, |last| {
+            interval.saturating_sub(now.saturating_duration_since(last))
+        })
+    }
+
+    /// Offer one painted view at the configured rate: encode it, wait out the
+    /// interval still owed since the last write, then write it. `now` is read
+    /// after the encode and `sleep` takes the wait, so both the order and the
+    /// arithmetic can be driven by a deterministic clock in tests.
+    pub fn offer_paced(
+        &mut self,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        page: (u32, u32),
+        now: impl FnOnce() -> std::time::Instant,
+        sleep: impl FnOnce(std::time::Duration),
+    ) {
+        let Some(prepared) = self.prepare(bgra, width, height, page) else {
+            return;
+        };
+        let wait = self.interval_remaining_at(now());
+        if !wait.is_zero() {
+            sleep(wait);
+        }
+        self.write_prepared(prepared);
+    }
+
+    /// Encode and write one painted view at once, without waiting the
+    /// interval's remainder; tests use it to pin the sink's encode/write
+    /// contract, and the frame worker uses [`Self::offer_paced`]. `page` is
+    /// the viewport that paint was laid out at.
+    #[cfg(test)]
     pub fn offer(&mut self, bgra: &[u8], width: u32, height: u32, page: (u32, u32)) {
+        if let Some(prepared) = self.prepare(bgra, width, height, page) {
+            self.write_prepared(prepared);
+        }
+    }
+
+    /// Encode one painted view without writing it, so the worker can wait the
+    /// interval's remainder before the write starts the next interval.
+    fn prepare(
+        &mut self,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        page: (u32, u32),
+    ) -> Option<PreparedFrame> {
         // **Nobody is watching: paint, but do not encode.** The paint itself
         // is CEF's and still happens; this is the WebP cost a viewer pays
         // for and an unwatched host does not.
         if self.paused {
-            return;
+            return None;
         }
         // **A key frame is never coalesced away**: a resize or an attach is
         // the one paint the viewer cannot get from a later delta.
         let key = self.forced_key || self.size != Some((width, height));
         if self.stream.is_none() && !self.reconnect() {
-            return;
+            return None;
         }
-        let Some(bytes) = encode_webp(bgra, width, height, self.quality, key) else {
-            return;
-        };
+        let bytes = encode_webp(bgra, width, height, self.quality, key)?;
         let (Ok(width16), Ok(height16)) = (u16::try_from(width), u16::try_from(height)) else {
-            return;
+            return None;
         };
         let (Ok(page_width), Ok(page_height)) =
             (u16::try_from(page.0.max(1)), u16::try_from(page.1.max(1)))
         else {
-            return;
+            return None;
         };
+        Some(PreparedFrame {
+            width: width16,
+            height: height16,
+            page_width,
+            page_height,
+            key,
+            bytes,
+        })
+    }
+
+    /// Write a frame prepared by [`Self::prepare`], advancing the sequence
+    /// and starting the configured interval from this write.
+    fn write_prepared(&mut self, prepared: PreparedFrame) {
         let frame = Frame {
             profile: self.profile,
             tab: self.tab,
             seq: self.seq,
-            width: width16,
-            height: height16,
+            width: prepared.width,
+            height: prepared.height,
             format: Format::Webp,
-            key,
-            page_width,
-            page_height,
-            bytes,
+            key: prepared.key,
+            page_width: prepared.page_width,
+            page_height: prepared.page_height,
+            bytes: prepared.bytes,
         };
         if let Some(stream) = self.stream.as_mut() {
             match crate::channel::write(stream, &frame) {
                 Ok(()) => {
                     self.seq = self.seq.wrapping_add(1);
                     self.last_sent = Some(std::time::Instant::now());
-                    self.size = Some((width, height));
+                    self.size = Some((u32::from(prepared.width), u32::from(prepared.height)));
                     self.logged_failure = false;
                     self.forced_key = false;
                 }
@@ -484,6 +556,131 @@ mod tests {
         let mut flag = whole;
         flag[13] = 2;
         assert!(Frame::decode(&flag).is_err(), "a key flag that is not a flag");
+    }
+
+    /// **The configured interval is measured from the last send, so the time
+    /// an encode took counts against it.** A worker that waited the whole
+    /// interval *before* encoding added encode time to every frame: at
+    /// 2880x1656 a 33 ms interval plus ~40 ms of encode gave 75 ms frames.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_encode_inside_the_interval_waits_only_its_remainder() {
+        use std::time::{Duration, Instant};
+        let path = std::env::temp_dir().join("forge-sink-interval-never-bound.sock");
+        let mut sink = super::Sink::new(1, 1, path, 30, 80);
+        assert_eq!(sink.interval_remaining(), Duration::ZERO, "no send yet, no wait");
+        let now = Instant::now();
+        sink.last_sent = Some(now.checked_sub(Duration::from_millis(20)).expect("a past instant"));
+        assert_eq!(
+            sink.interval_remaining_at(now),
+            Duration::from_millis(13),
+            "the 20 ms spent encoding already counts against the 33 ms interval",
+        );
+    }
+
+    /// **An encode that outran the interval owes no wait.** The next frame
+    /// goes as soon as it is encoded instead of sleeping a whole interval
+    /// after an already slow frame.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_encode_that_outruns_the_interval_owes_no_wait() {
+        use std::time::{Duration, Instant};
+        let path = std::env::temp_dir().join("forge-sink-interval-never-bound2.sock");
+        let mut sink = super::Sink::new(1, 1, path, 30, 80);
+        let now = Instant::now();
+        sink.last_sent = Some(now.checked_sub(Duration::from_millis(50)).expect("a past instant"));
+        assert_eq!(sink.interval_remaining_at(now), Duration::ZERO);
+    }
+
+    /// **Preparing a frame does not send it or advance the interval**; the
+    /// write does both, so the worker can wait the remainder in between.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_prepared_frame_waits_for_its_write_to_count() {
+        let dir = std::env::temp_dir().join(format!("forge-sink-prepare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let path = dir.join("frames.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).expect("a listener");
+        listener.set_nonblocking(true).expect("a non-blocking listener");
+        let bgra = [255_u8, 0, 0, 255, 0, 0, 255, 255];
+        let mut sink = super::Sink::new(1, 1, path.clone(), 120, 80);
+        let prepared = sink.prepare(&bgra, 2, 1, (1, 1)).expect("a prepared frame");
+        assert!(sink.last_sent.is_none(), "preparing writes nothing and starts no interval");
+        assert_eq!(sink.seq, 0, "and it does not advance the sequence");
+        sink.write_prepared(prepared);
+        let (mut stream, _) = listener.accept().expect("the prepared frame arrives");
+        stream.set_read_timeout(Some(super::ONE_SECOND)).expect("a read bound");
+        let crate::channel::Reception::Frame(frame) =
+            crate::channel::read(&mut stream).expect("a frame")
+        else {
+            panic!("a prepared frame decodes");
+        };
+        assert_eq!((frame.width, frame.height), (2, 1));
+        assert!(sink.last_sent.is_some(), "the write started the interval");
+        std::fs::remove_dir_all(&dir).expect("the temp dir goes");
+    }
+
+    /// **The worker encodes before it waits, and the wait is measured from
+    /// the end of the encode**: the clock is read after encoding and only the
+    /// interval's remainder is slept. The fake clock reports the encode's
+    /// finish 20 ms after the last send inside a 33 ms interval, and the
+    /// socket is still empty when the sleep starts.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_paced_offer_waits_from_the_end_of_its_encode() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("forge-sink-paced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let path = dir.join("frames.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).expect("a listener");
+        listener.set_nonblocking(true).expect("a non-blocking listener");
+        let bgra = [255_u8, 0, 0, 255, 0, 0, 255, 255];
+        let mut sink = super::Sink::new(1, 1, path.clone(), 30, 80);
+        let start = Instant::now();
+        sink.last_sent = Some(start);
+        let mut readings = 0_u8;
+        let mut slept = None;
+        let accepted = std::cell::Cell::new(None);
+        let encoded_at = start.checked_add(Duration::from_millis(20)).expect("a future instant");
+        sink.offer_paced(
+            &bgra,
+            2,
+            1,
+            (1, 1),
+            || {
+                let (stream, _) = listener.accept().expect("the encode ran before the clock read");
+                accepted.set(Some(stream));
+                readings = readings.saturating_add(1);
+                encoded_at
+            },
+            |wait| {
+                slept = Some(wait);
+                let mut stream = accepted.take().expect("prepare opens the connection");
+                stream.set_read_timeout(Some(Duration::from_millis(20))).expect("a probe bound");
+                let mut probe = [0_u8; 1];
+                assert!(
+                    std::io::Read::read(&mut stream, &mut probe).is_err(),
+                    "no frame byte is written before the wait",
+                );
+                accepted.set(Some(stream));
+            },
+        );
+        assert_eq!(
+            slept,
+            Some(Duration::from_millis(13)),
+            "20 ms of encode counts against the 33 ms interval",
+        );
+        assert_eq!(readings, 1, "the wait clock is read once, after the encode");
+        assert!(sink.last_sent.is_some_and(|last| last >= start), "the write stamped the send");
+        let mut stream = accepted.take().expect("the wait saw the open connection");
+        stream.set_read_timeout(Some(super::ONE_SECOND)).expect("a read bound");
+        let crate::channel::Reception::Frame(frame) =
+            crate::channel::read(&mut stream).expect("a frame")
+        else {
+            panic!("a paced frame decodes");
+        };
+        assert_eq!((frame.width, frame.height), (2, 1));
+        std::fs::remove_dir_all(&dir).expect("the temp dir goes");
     }
 
     /// **An unwatched host paints but does not encode.** The paused sink

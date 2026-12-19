@@ -355,8 +355,7 @@ function stub() {
       send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
-        ask: 0,
-        provenance: { kind: 'handoff' },
+        push: 'session',
         data: {
           header: {},
           conversation: { turns, cursor, compaction_count: 0 },
@@ -371,8 +370,7 @@ function stub() {
       send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
-        ask: 0,
-        provenance: { kind: 'handoff' },
+        push: 'replacement',
         data: {
           header: { session_id: occupant },
           conversation: { turns, cursor, compaction_count: 0 },
@@ -7421,19 +7419,11 @@ describe('the remembered row heights and the resized viewport', () => {
     flushSync();
     expect(document.activeElement, 'the circle holds focus').toBe(circle);
 
-    // The successor occupant's handoff record empties the held record: the
-    // list and its button unmount and the !loaded hold box takes the focus.
-    server.handoff('s2', []);
-    await settle();
-    const loaded = document.querySelector<HTMLElement>('.conv');
-    if (loaded === null) throw new Error('the !loaded branch drew no conversation box');
-    expect(document.querySelector('button.follow'), 'no list draws a circle').toBeNull();
-    expect(loaded.hasAttribute('tabindex'), 'the !loaded box is a focus target').toBe(true);
-    expect(document.activeElement, 'the !loaded hold box takes the handback').toBe(loaded);
-
-    // The successor's first page carries one turn that folds to no rows: the
-    // zero-row hold branch replaces the box and takes the focus on.
-    server.page([
+    const before = document.querySelector<HTMLElement>('.conv');
+    // The successor occupant's handoff record carries one turn that folds to
+    // no rows: the list and its button unmount and the zero-row hold box
+    // replaces them under the focused circle, taking the focus.
+    server.handoff('s2', [
       {
         key: 't-zero',
         messages: [
@@ -7455,7 +7445,8 @@ describe('the remembered row heights and the resized viewport', () => {
     await settle();
     const hold = document.querySelector<HTMLElement>('.conv');
     if (hold === null) throw new Error('the zero-row branch drew no conversation box');
-    expect(hold, 'the zero-row branch mounted a new box').not.toBe(loaded);
+    expect(hold, 'the zero-row branch mounted a new box').not.toBe(before);
+    expect(document.querySelector('button.follow'), 'no list draws a circle').toBeNull();
     expect(hold.textContent, 'the zero-row branch draws its hold line').toContain(
       'Nothing to show here',
     );

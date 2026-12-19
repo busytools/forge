@@ -2839,7 +2839,7 @@ fn folded_len(frames: &[Value], key: Option<&str>) -> usize {
 /// empty conversation, which a client draws as a seat with nothing to show,
 /// while a page is REFUSED - an empty page carries `cursor: null`, and a
 /// client reads that as the end of the history rather than as a delay.
-const SEED_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+pub(crate) const SEED_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Whether `held` may answer as `slot`'s current copy: the loose occupant
 /// match, except while the seat's latest epoch opened on rows a copy could
@@ -2855,6 +2855,51 @@ fn copy_is_current(
         held.sealed_for(occupant)
     } else {
         held.holds_occupant(occupant)
+    }
+}
+
+/// Whether `slot`'s copy looks answerable right now: a current copy for the
+/// header's occupant whose consumed watermark covers the next sequence number.
+///
+/// The look a settling wait runs after enabling its notifications; the
+/// subscribe answer itself is still `catch_up`'s to make.
+pub(crate) fn copy_looks_current(state: &TransportState, slot: &SessionSlot) -> bool {
+    let want = state.surface.seat_next_seq(slot).saturating_sub(1);
+    let occupant = state.surface.header(slot).session_id;
+    state.conversations.get(slot).is_some_and(|held| {
+        copy_is_current(&state.surface, slot, &held, occupant.as_ref())
+            && (want == 0 || state.conversations.consumed_for(slot) >= want)
+    })
+}
+
+/// Wait until the seat's copy looks answerable, or `deadline` passes.
+///
+/// **The notifications are enabled before the look**, as `await_current`
+/// does, so a copy that becomes current between a failed read and this wait
+/// is still seen on this pass. Answers whether the copy looks current; the
+/// caller re-runs its read on a `true` and faults on a `false`.
+pub(crate) async fn wait_for_copy_current(
+    state: &TransportState,
+    slot: &SessionSlot,
+    deadline: tokio::time::Instant,
+) -> bool {
+    loop {
+        let seeded = state.conversations.seeded_notice();
+        tokio::pin!(seeded);
+        seeded.as_mut().enable();
+        let mut consumed = state.conversations.consumed_watch(slot);
+        if copy_looks_current(state, slot) {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        tokio::select! {
+            () = seeded.as_mut() => {}
+            _ = consumed.changed() => {}
+            () = tokio::time::sleep(left) => return false,
+        }
     }
 }
 
@@ -2964,6 +3009,50 @@ async fn await_current(
         );
     }
     held
+}
+
+/// The seat's conversation for a page read, waited on until its copy is
+/// current.
+///
+/// **A page never refuses a copy that is merely late**: a held copy that is
+/// not yet current, or a seat whose first copy has not arrived, waits on the
+/// fold's notifications until it can answer. The caller's `READ_BOUND` (the
+/// id-less read bound) is the fault answer; the transcript seed is paid once,
+/// only while the seat still holds no copy.
+pub(crate) async fn page_conversation(
+    state: &TransportState,
+    slot: &SessionSlot,
+    timings: &mut OpenTimings,
+    cover: u64,
+) -> Arc<Held> {
+    let mut seeded_tried = false;
+    loop {
+        let seeded = state.conversations.seeded_notice();
+        tokio::pin!(seeded);
+        seeded.as_mut().enable();
+        let mut consumed = state.conversations.consumed_watch(slot);
+        let occupant = state.surface.header(slot).session_id;
+        let current =
+            |held: &Arc<Held>| copy_is_current(&state.surface, slot, held, occupant.as_ref());
+        if let Some(held) = state.conversations.get(slot).filter(|held| current(held)) {
+            return held;
+        }
+        if !seeded_tried && state.conversations.get(slot).is_none() {
+            seeded_tried = true;
+            if let Some(held) = seed_from_transcript(state, slot, timings, cover).await
+                && current(&held)
+            {
+                return held;
+            }
+            if let Some(held) = state.conversations.get(slot).filter(|held| current(held)) {
+                return held;
+            }
+        }
+        tokio::select! {
+            () = seeded.as_mut() => {}
+            _ = consumed.changed() => {}
+        }
+    }
 }
 
 /// The conversation the seat's transcript holds, for a seat this transport
@@ -3124,7 +3213,10 @@ fn slice_ms(at: std::time::Instant) -> f64 {
 /// fields empty and a working tree read per read, since no held seat has a
 /// store to keep one in.
 pub async fn encode_subject(state: &TransportState, subject: &Subject) -> Result<Value> {
-    encode_subject_timed(state, subject, false).await.map(|(value, _)| value)
+    encode_subject_timed(state, subject, false)
+        .await
+        .map(|(value, _)| value)
+        .map_err(anyhow::Error::from)
 }
 
 /// The patch fields of one seat, encoded without building the seat's record.
@@ -3332,7 +3424,23 @@ pub(crate) async fn encode_subject_timed(
     state: &TransportState,
     subject: &Subject,
     review: bool,
-) -> Result<(Value, OpenTimings)> {
+) -> Result<(Value, OpenTimings), ReadFailure> {
+    encode_subject_timed_at(state, subject, review, None).await
+}
+
+/// [`encode_subject_timed`] with the seat's next-seq cut handed in for a
+/// pushed snapshot.
+///
+/// **A push's cut is taken on the connection loop before its capture opens**,
+/// so every frame the push captures is numbered at or above `header.seq` and
+/// replays as live news rather than being discarded as already drawn. A
+/// subscribe read passes `None` and reads the counter itself.
+pub(crate) async fn encode_subject_timed_at(
+    state: &TransportState,
+    subject: &Subject,
+    review: bool,
+    seq_cut: Option<u64>,
+) -> Result<(Value, OpenTimings), ReadFailure> {
     #[cfg(any(test, feature = "testing"))]
     state.conversations.pass_the_read_hold().await;
     let surface = &state.surface;
@@ -3349,17 +3457,20 @@ pub(crate) async fn encode_subject_timed(
                 state.conversations.pass_the_encode_hold(subject).await;
                 state.conversations.panic_encode_if_armed(subject);
             }
-            Ok((serde_json::to_value(wire)?, timings))
+            Ok((other(serde_json::to_value(wire))?, timings))
         }
         Subject::Board { org, name } => {
-            Ok((serde_json::to_value(board(state, org, name)?)?, timings))
+            let wire = other(board(state, org, name))?;
+            Ok((other(serde_json::to_value(wire))?, timings))
         }
-        Subject::Archived => Ok((serde_json::to_value(archived(surface))?, timings)),
+        Subject::Archived => Ok((other(serde_json::to_value(archived(surface)))?, timings)),
         Subject::Session(slot) => {
             let at = std::time::Instant::now();
             let roster = surface.roster();
             let Some(cwd) = roster.cwd_for(slot) else {
-                anyhow::bail!("forge holds no session for {}", slot.display());
+                #[cfg(any(test, feature = "testing"))]
+                state.conversations.pass_the_sessionless_hold().await;
+                return Err(ReadFailure::Sessionless(slot.clone()));
             };
             // The record's reads ARE the seat's first read: the connection
             // holds the seat before this encode, so its snapshot takes the
@@ -3368,25 +3479,29 @@ pub(crate) async fn encode_subject_timed(
             request_context_usage_if_unreported(surface, slot);
             request_mcp_snapshot_if_unreported(surface, slot);
             timings.prologue_ms = slice_ms(at);
-            let wire = session(state, surface, slot, &cwd, &mut timings, review).await?;
+            let wire = session(state, surface, slot, &cwd, &mut timings, review, seq_cut).await?;
             // The record's own serialisation, and nothing else: what the
             // measurement pass timed as the encode, so the numbers line up.
             let at = std::time::Instant::now();
-            let value = serde_json::to_value(&wire)?;
+            let value = other(serde_json::to_value(&wire))?;
             timings.encode_ms = at.elapsed().as_secs_f64() * 1000.0;
             Ok((value, timings))
         }
         // The pool's own report, scanned here rather than carried in another
         // snapshot: it belongs to no seat, and a home snapshot that scanned
         // the pool would pay for the walk on every subscribe.
-        Subject::Usage => Ok((serde_json::to_value(surface.usage().await?)?, timings)),
+        Subject::Usage => {
+            Ok((other(serde_json::to_value(other(surface.usage().await)?))?, timings))
+        }
         // The models page's read, off the workspace's own state: no walk,
         // no lock held across a scan - the fetch that changes it runs
         // elsewhere and lands as its own update.
-        Subject::DictateModels => Ok((serde_json::to_value(surface.dictate_models())?, timings)),
+        Subject::DictateModels => {
+            Ok((other(serde_json::to_value(surface.dictate_models()))?, timings))
+        }
         // The Extensions page's read: one disk scan of the plugin
         // inventory per read, plus the PATH checks and the last run.
-        Subject::Extensions => Ok((serde_json::to_value(extensions(state).await)?, timings)),
+        Subject::Extensions => Ok((other(serde_json::to_value(extensions(state).await))?, timings)),
         // **A dictate subscription has no read state.** The take's phases
         // arrive as updates; answering `null` clears the client's read bound
         // at once, so it never re-asks for a snapshot nothing fills.
@@ -3797,7 +3912,7 @@ fn archived(surface: &ViewSurface) -> ArchivedWire {
 /// **A scheduling hop, not a stall.** The common case is already caught up
 /// (the wait is not entered) or one hop behind; the fallback below is what
 /// keeps the bound from being a way to lose frames.
-const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+pub(crate) const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// How long a read whose copy needs an unapplied seal waits for the fold
 /// before refusing.
@@ -3808,7 +3923,7 @@ const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(250)
 /// this bound is reached only by a fold that is not - and a refusal costs the
 /// client a whole re-ask (`client/src/session/live.ts`), so the wait is what
 /// keeps an ordinary lag from paying it.
-const SEAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const SEAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Why a read could not bring its copy current, which the refusal's text says
 /// apart: they are different losses and only one is about a number.
@@ -3833,6 +3948,75 @@ pub(crate) enum NotReady {
     /// fold still had not applied the seal within the bounded wait (a genuine
     /// failure for the build's own classification).
     Stale,
+}
+
+impl NotReady {
+    /// The refusal's own words for this cause.
+    pub(crate) fn prose(&self) -> &'static str {
+        match self {
+            Self::Behind => "its copy is behind the number an answer would carry",
+            Self::AwaitsSeal => {
+                "the fold has not applied its epoch's seal, whose history an answer would be missing"
+            }
+            Self::Failed => "its fill did not run to completion",
+            Self::Stale => "its copy moved to another stream epoch",
+            Self::Missing => "no current copy is held",
+        }
+    }
+}
+
+/// Why a subscribe-path record read could not answer.
+///
+/// **Typed, not matched on its sentence**: the subscribe path waits on a
+/// sessionless seat or a settling copy and refuses anything else, so those
+/// two causes cross as variants while every other failure keeps its words.
+/// `Display` is the refusal text the bounded callers always had.
+#[derive(Debug)]
+pub(crate) enum ReadFailure {
+    /// The roster resolves no session for the seat.
+    Sessionless(SessionSlot),
+    /// The seat's conversation copy has not settled: `catch_up` answered
+    /// `Behind`, `AwaitsSeal`, `Failed` or `Stale`.
+    UnsettledCopy { slot: SessionSlot, why: NotReady },
+    /// Any other failure, in its own words.
+    Other(anyhow::Error),
+}
+
+impl std::fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sessionless(slot) => write!(f, "forge holds no session for {}", slot.display()),
+            Self::UnsettledCopy { slot, why } => {
+                write!(
+                    f,
+                    "the seat's stream has not settled for {}; {}",
+                    slot.display(),
+                    why.prose()
+                )
+            }
+            Self::Other(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ReadFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Other(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl From<anyhow::Error> for ReadFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+/// Wrap a non-subscribe failure in [`ReadFailure::Other`].
+fn other<T>(result: Result<T, impl Into<anyhow::Error>>) -> Result<T, ReadFailure> {
+    result.map_err(|error| ReadFailure::Other(error.into()))
 }
 
 /// Where a seat's held copy stands relative to the stream epoch a turn-end
@@ -4098,7 +4282,7 @@ fn fill_seat(
     // recorded occupant cannot prove its seal landed, so a pending
     // seal-with-rows still refuses `AwaitsSeal`.
     let sealed = existing.as_ref().is_some_and(|held| held.sealed_for(occupant.as_ref()));
-    if (existing.is_none() || rebuild) && !sealed && surface.seat_epoch_opened_with_rows(slot) {
+    if !sealed && surface.seat_epoch_opened_with_rows(slot) {
         tracing::error!(
             event_name = "seat_copy_awaits_seal",
             slot = %slot.display(),
@@ -4611,7 +4795,8 @@ async fn session(
     cwd: &Path,
     timings: &mut OpenTimings,
     review: bool,
-) -> Result<SessionWire> {
+    seq_cut: Option<u64>,
+) -> Result<SessionWire, ReadFailure> {
     let at = std::time::Instant::now();
     let header = surface.header(slot);
     timings.header_ms = slice_ms(at);
@@ -4619,8 +4804,11 @@ async fn session(
     // before this read is one the read below must carry; anything minted after
     // it carries a number at or above `seq`, which a client applies live rather
     // than skipping as already drawn. Read after the read, a frame minted in
-    // between is in neither - a silently lost row on the reconnect path.
-    let seq = surface.seat_next_seq(slot);
+    // between is in neither - a silently lost row on the reconnect path. **A
+    // pushed snapshot hands its cut in**, taken on the loop before the push's
+    // capture opened, so a frame captured while the encode ran cannot replay
+    // below the header it was already counted in.
+    let seq = seq_cut.unwrap_or_else(|| surface.seat_next_seq(slot));
     // **The budget is held off this seat while the read walks to its copy.**
     // A catch-up can rebuild a copy the record is about to be built from, and
     // an eviction landing between the two would drop what the read just built.
@@ -4637,15 +4825,10 @@ async fn session(
     // seat did before.
     let why = match catch_up(state, slot, seq.saturating_sub(1), None).await {
         Ok(()) | Err(NotReady::Missing) => None,
-        Err(NotReady::Behind) => Some("its copy is behind the number an answer would carry"),
-        Err(NotReady::AwaitsSeal) => Some(
-            "the fold has not applied its epoch's seal, whose history an answer would be missing",
-        ),
-        Err(NotReady::Failed) => Some("its fill did not run to completion"),
-        Err(NotReady::Stale) => Some("its copy moved to another stream epoch"),
+        Err(why) => Some(why),
     };
     if let Some(why) = why {
-        anyhow::bail!("the seat's stream has not settled for {}; {why}", slot.display());
+        return Err(ReadFailure::UnsettledCopy { slot: slot.clone(), why });
     }
     timings.catch_up_ms = slice_ms(at);
     // The conversation's share of the record, taken through one blocking task

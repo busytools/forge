@@ -16,7 +16,7 @@
  *
  * **A token the client stopped waiting for keeps its place in the queue.**
  * An ask whose answer is still on the wire - superseded by a snapshot, or
- * forgotten by a refusal or a catch-up that leaves it queued - stays in the
+ * forgotten by a refusal that leaves it queued - stays in the
  * queue as a tombstone carrying its disposition, so its late answer retires
  * its own token instead of shifting the pairing for every later ask. A
  * superseded ask's tombstone also carries the ask's direction and cursor, so

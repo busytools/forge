@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 58;
+export const PROTOCOL_VERSION = 59;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -43,9 +43,8 @@ export const VAULT_ENROLMENT_CLAIM_PROTOCOL = 40;
  * A refresh or an unsubscribe releases the ask already outstanding, and the
  * server answers that superseded read with this sentence. It is bookkeeping
  * rather than a fault of the subject: never a refusal of the seat the read
- * was for, and the subject's own answer may still be on its way. Both
- * transports and the page compare it: the shell filters it from its refusal
- * path, and the web socket and the ordering layers treat it as bookkeeping
+ * was for, and the subject's own answer may still be on its way. The page's
+ * socket and the ordering layers compare it: they treat it as bookkeeping
  * rather than a refusal.
  */
 export const RELEASED_BEFORE_ANSWER = 'the seat was released before its read answered';
@@ -267,41 +266,13 @@ export interface SeatFrame {
 }
 
 /**
- * One seat's resume point: what the shell's copy of the seat record holds
- * after a park - a park is the shell withholding a hidden or stale page's
- * frames, and held seats are the seats the shell keeps a folded record for.
+ * Why the server pushed a whole record on a live subscription.
  *
- * `seq` is the record's `header.seq`: the NEXT number the seat's stream owes
- * (one past the newest number the record includes), not the last delivered
- * number.
- *
- * `session_id` is the occupant the record's header names, or `null` when it
- * names no occupant yet; consumers adopt it as the epoch (`null` included)
- * while still adopting `seq`.
+ * **A push is not an answer.** A subscribe answer carries `ask`; a pushed
+ * record carries `push` and no `ask`, and a pushed record is adopted as the
+ * server's current full record for the subscription.
  */
-export interface SeatAnchor {
-  slot: SessionSlot;
-  session_id: string | null;
-  seq: number;
-}
-
-/**
- * What a snapshot the desktop shell forwards is: the kind of read that
- * answered it, and whether the answer is current or stale. The web build
- * never sees it; the shell stamps it on every snapshot it forwards.
- */
-export interface SnapshotProvenance {
-  kind: 'page' | 'replacement' | 'catch_up' | 'handoff';
-  /**
-   * Whether the answer is current or stale. Present for all shell-stamped
-   * origins, `page` included; absent on `handoff`, which carries the folded
-   * record itself. Alongside its ask marks, the page uses `fresh === false`
-   * to withhold store seeding, read-bound clearing and stale-record adoption.
-   */
-  fresh?: boolean;
-  /** For a replacement read: the occupant it was asked for (null for spawning). */
-  occupant?: string | null;
-}
+export type SnapshotPush = 'session' | 'replacement';
 
 /**
  * One subscribe or seat_range ask's lifecycle, reported by a transport to the
@@ -363,6 +334,22 @@ function isSlot(value: unknown): value is SessionSlot {
  */
 export type DocumentKind = 'markdown' | 'pdf' | 'text' | { other: string };
 
+/** One file the server's browser asked the person for (base64 on the wire). */
+export interface BrowserFileWire {
+  name: string;
+  data: string;
+}
+
+/** One finished browser download as the server offers it. */
+export interface BrowserDownloadWire {
+  tab: number | null;
+  name: string;
+  data: string | null;
+  error: string | null;
+  dropped: boolean;
+  lost: number | null;
+}
+
 /** One tab as a client's browser strip draws it. */
 export interface BrowserTabRow {
   /** The host's tab number, which frames and input speak. */
@@ -407,7 +394,7 @@ export type ClientMessage =
    * background.
    *
    * Application-level rather than a WebSocket control frame because a page
-   * cannot send one, so this is the one mechanism both transports use. Any
+   * cannot send one, so this is the one mechanism the page's socket uses. Any
    * inbound frame answers it; the reply proves the link carries frames in
    * both directions.
    */
@@ -435,10 +422,9 @@ export type ClientMessage =
       review: boolean;
       /**
        * Client-minted ask id: unique among the asks the client mints and
-       * strictly increasing. A fresh client and a fresh web connection object
-       * start at 1; the web connection keeps one counter across its automatic
-       * redials, and the desktop shell keeps one bridge-wide counter across
-       * its reconnects. The server treats the id opaquely and echoes it.
+       * strictly increasing. A fresh connection starts at 1 and keeps one
+       * counter across its automatic redials. The server treats the id
+       * opaquely and echoes it.
        */
       ask: number;
     }
@@ -525,7 +511,7 @@ export type ClientMessage =
       kind: 'browser_view';
       seat: SessionSlot;
       tab: number | null;
-      /** Answers the attach when the sender waits; the shell's does. */
+      /** Answers the attach when the sender waits; the page connection's does. */
       reply_to?: number | null;
     }
   /**
@@ -569,6 +555,8 @@ export type ClientMessage =
    * ratio, which the host gives the engine.
    */
   | { kind: 'browser_resize'; width: number; height: number; scale: number }
+  /** The files a person chose for a page's dialog, or none for a dismiss. */
+  | { kind: 'browser_file_answer'; id: number; files: BrowserFileWire[] }
   /**
    * Attach this connection to one of a seat's terminals, as a viewer. The
    * answer is a `terminal_view` carrying the screen as a VT stream, then
@@ -615,7 +603,14 @@ export type ClientMessage =
    * **The records stay as the page serialised them**: the server's part is
    * the file, written beside `forge.log`, and nothing answers the batch.
    */
-  | { kind: 'client_perf'; records: unknown[] };
+  | { kind: 'client_perf'; records: unknown[] }
+  /**
+   * Start or stop tailing one call's output on this connection.
+   *
+   * A state assertion, not a request: set semantics per `(connection,
+   * session, call_id)`. Nothing answers it.
+   */
+  | { kind: 'call_output_watch'; session: SessionSlot; call_id: string; watch: boolean };
 
 /** What the server sends. */
 export type ServerMessage =
@@ -647,25 +642,18 @@ export type ServerMessage =
    * only a patch numbered `version + 1`, and treats anything else as a gap -
    * one more whole read, never a loop.
    *
-   * `ask` is the wire ask id the subscribe carried, echoed so the page
-   * matches the answer to the ask it minted by id rather than by position.
-   * Every wire answer carries it; the desktop-only `handoff` snapshot carries
-   * none, because it hands over the shell's folded record rather than
-   * answering a subscribe - its `provenance.kind === 'handoff'` is checked
-   * before any ask is used.
-   *
-   * `provenance` is the desktop shell's own mark on a snapshot it forwards:
-   * the kind of read that answered (`page`, `replacement`, `catch_up` or
-   * `handoff`) and whether the answer is fresh or stale, on a shell-initiated
-   * read and on a page answer the shell judged for its folded record. The web
-   * build never sees it.
+   * **Exactly one of `ask` and `push` is present.** `ask` is the wire ask id
+   * the subscribe carried, echoed so the page matches the answer to the ask
+   * it minted by id rather than by position. `push` names why the server
+   * pushed a whole record on a live subscription; a push answers no ask and
+   * is adopted as the server's current full record.
    */
   | {
       kind: 'snapshot';
       subject: Subject;
       version?: number;
       ask?: number;
-      provenance?: SnapshotProvenance;
+      push?: SnapshotPush;
       data: unknown;
     }
   /**
@@ -705,15 +693,6 @@ export type ServerMessage =
       frames: SeatFrame[];
       ask: number;
     }
-  /**
-   * The desktop shell's resume anchors: after a park (the shell withholding a
-   * hidden or stale page's frames), each held seat (a seat the shell keeps a
-   * folded record for) names its `header.seq` - the NEXT number that seat's
-   * stream owes, one past the newest number the shell's copy of the record
-   * includes - so the ordering gate and the seat's held frames resume without
-   * asking for the frames the shell withheld. The web build never sees it.
-   */
-  | { kind: 'seat_anchors'; seats: SeatAnchor[] }
   /**
    * A page of one conversation, in answer to `more`, with the cursor for the
    * next.
@@ -876,6 +855,26 @@ export type ServerMessage =
    * `browser_tabs` and then once per change.
    */
   | ({ kind: 'browser_tabs' } & BrowserTabList)
+  /**
+   * A page asked for a file: the client opens its picker and answers
+   * `browser_file_answer` under the same id.
+   */
+  | { kind: 'browser_file_dialog'; id: number; tab: number; multiple: boolean }
+  /**
+   * A page's download finished on the server: the client opens its save door
+   * and writes the bytes, or says `error` and writes nothing. The wire omits
+   * `tab` for a profile-level drop and `dropped`/`lost` when absent; the
+   * client reads each as the `null`/`false` below.
+   */
+  | {
+      kind: 'browser_download';
+      tab: number | null;
+      name: string;
+      data: string | null;
+      error: string | null;
+      dropped: boolean;
+      lost: number | null;
+    }
   /**
    * One terminal's screen, as a VT stream a client can draw, and where the
    * byte stream continues from. `seq` is the last sequence the repaint

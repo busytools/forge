@@ -3,16 +3,8 @@ import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { homeWire } from './dev/fixture.data';
-import {
-  askState,
-  askWords,
-  notifiesFromThePage,
-  rising,
-  waitsRising,
-  waitRows,
-  waitWords,
-  type AskState,
-} from './notify';
+import { askState, rising, waitsRising, waitRows, type AskState } from './notify';
+import { askWords, waitWords } from './notify/format';
 import type { AgentRow, HomeWire, PendingKind } from './wire/home';
 import type { SessionSlot } from './wire/types';
 
@@ -358,8 +350,8 @@ describe('a cold start from a notification', () => {
   it('asks the shell for the seat the tap named', async () => {
     vi.resetModules();
     const invoke = shellAnswers(OTHER);
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat()).toEqual({ name: 'session', slot: OTHER });
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute()).toEqual({ name: 'session', slot: OTHER });
     expect(invoke).toHaveBeenCalledWith('client_tap_seat');
   });
 
@@ -368,8 +360,8 @@ describe('a cold start from a notification', () => {
   it('opens the board when the tap named a wait', async () => {
     vi.resetModules();
     shellAnswers({ ...OTHER, board: true });
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat()).toEqual({
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute()).toEqual({
       name: 'board',
       org: OTHER.org,
       project: OTHER.project,
@@ -381,16 +373,45 @@ describe('a cold start from a notification', () => {
   it('routes a clicked notification by its target', async () => {
     vi.resetModules();
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    const invoke = vi.fn((command: string, _args?: unknown) =>
+      Promise.resolve(command === 'client_notifications_epoch' ? 7 : null),
+    );
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     const handlers: ((event: { payload: unknown }) => void)[] = [];
+    const names: string[] = [];
+    const releaseRef: { current: null | (() => void) } = { current: null };
+    const gate = new Promise<void>((resolve) => {
+      releaseRef.current = resolve;
+    });
     vi.doMock('@tauri-apps/api/event', () => ({
-      listen: (_name: string, fn: (event: { payload: unknown }) => void) => {
+      listen: (name: string, fn: (event: { payload: unknown }) => void) => {
+        names.push(name);
         handlers.push(fn);
-        return Promise.resolve(() => undefined);
+        return gate.then(() => () => undefined);
       },
+      emit: () => Promise.resolve(),
     }));
-    const fresh = await import('./notify');
+    const fresh = await import('./platform');
     const routes = await import('./routes');
-    await fresh.watchNotificationClicks();
+    const stop = fresh.platform().onNotificationRoute((route) => routes.goTo(route));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(names, 'the listener names the notification event').toEqual(['client://notification']);
+    expect(
+      invoke.mock.calls.some(([command]) => command === 'client_notifications_ready'),
+      'the shell is not told before the listener attaches',
+    ).toBe(false);
+    releaseRef.current?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invoke, 'the shell is asked for the current epoch').toHaveBeenCalledWith(
+      'client_notifications_epoch',
+    );
+    expect(invoke, 'the shell is told only after the listener attaches').toHaveBeenCalledWith(
+      'client_notifications_ready',
+      { listening: true, epoch: 7 },
+    );
     const handler = handlers[0];
     if (handler === undefined) throw new Error('the click listener was not registered');
     handler({ payload: { ...OTHER, board: true } });
@@ -399,12 +420,238 @@ describe('a cold start from a notification', () => {
       org: OTHER.org,
       project: OTHER.project,
     });
-    handler({ payload: { ...OTHER, board: false } });
+    handler({ payload: { ...OTHER, board: false, notice_id: 42 } });
     expect(get(routes.currentRoute), 'an ask opens its seat').toEqual({
       name: 'session',
       slot: OTHER,
     });
+    await Promise.resolve();
+    expect(invoke, 'a routed click is acknowledged with its notification id').toHaveBeenCalledWith(
+      'client_notification_received',
+      { id: 42, epoch: 7 },
+    );
+    stop();
+    expect(
+      invoke,
+      'a torn-down listener is announced synchronously in the same task',
+    ).toHaveBeenLastCalledWith('client_notifications_ready', { listening: false, epoch: 7 });
     vi.doUnmock('@tauri-apps/api/event');
+  });
+
+  /// **The old listener is torn down before the next subscription reads its
+  /// epoch**: a subscription mounted straight after a stop in the same task
+  /// mints its own epoch, and the shell needs the teardown to land first so
+  /// the new listener's ready is not left behind it.
+  it('a new subscription reads its epoch after the old listener teardown is sent', async () => {
+    vi.resetModules();
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    const events: string[] = [];
+    let epochCalls = 0;
+    const invoke = vi.fn((command: string, args?: unknown) => {
+      if (command === 'client_notifications_epoch') {
+        const value = epochCalls === 0 ? 7 : 8;
+        epochCalls += 1;
+        events.push(`epoch:${String(value)}`);
+        return Promise.resolve(value);
+      }
+      if (command === 'client_notifications_ready') {
+        const { listening, epoch } = args as { listening: boolean; epoch: number };
+        events.push(`ready:${String(listening)}:${String(epoch)}`);
+      }
+      return Promise.resolve(null);
+    });
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: () => Promise.resolve(() => undefined),
+      emit: () => Promise.resolve(),
+    }));
+    const fresh = await import('./platform');
+    const first = fresh.platform().onNotificationRoute(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    first();
+    const second = fresh.platform().onNotificationRoute(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events, 'the teardown lands between the old and new subscription epochs').toEqual([
+      'epoch:7',
+      'ready:true:7',
+      'ready:false:7',
+      'epoch:8',
+      'ready:true:8',
+    ]);
+    second();
+    vi.doUnmock('@tauri-apps/api/event');
+  });
+
+  /// **A stop that lands before the epoch resolves still tears down once it
+  /// does**: the shell matches epochs, so a deferred teardown announces the
+  /// resolved epoch instead of dropping the stop.
+  it('sends the teardown once a deferred epoch resolves after an early stop', async () => {
+    vi.resetModules();
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    let settle: (epoch: number) => void = () => undefined;
+    const deferred = new Promise<number>((resolve) => {
+      settle = resolve;
+    });
+    let unlistens = 0;
+    const invoke = vi.fn((command: string, _args?: unknown) =>
+      command === 'client_notifications_epoch' ? deferred : Promise.resolve(null),
+    );
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: () =>
+        Promise.resolve(() => {
+          unlistens += 1;
+        }),
+      emit: () => Promise.resolve(),
+    }));
+    const fresh = await import('./platform');
+    const stop = fresh.platform().onNotificationRoute(() => undefined);
+    stop();
+    settle(7);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    const teardowns = invoke.mock.calls.filter(
+      ([command]) => command === 'client_notifications_ready',
+    );
+    expect(teardowns.length, 'the deferred epoch sends one teardown').toBe(1);
+    expect(teardowns[0]?.[1], 'and names the resolved epoch').toEqual({
+      listening: false,
+      epoch: 7,
+    });
+    expect(unlistens, 'an early stop releases the registered listener').toBe(1);
+    vi.doUnmock('@tauri-apps/api/event');
+  });
+
+  /// **A listener the person stopped is never announced ready when its
+  /// deferred epoch resolves**: the ready acknowledgement follows the epoch,
+  /// and a stop that lands in between marks the listener closed so the late
+  /// epoch cannot arm a disarmed page.
+  it('does not announce a stopped listener as ready when its epoch resolves after the stop', async () => {
+    vi.resetModules();
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    let settle: (epoch: number) => void = () => undefined;
+    const deferred = new Promise<number>((resolve) => {
+      settle = resolve;
+    });
+    let unlistens = 0;
+    const invoke = vi.fn((command: string, _args?: unknown) =>
+      command === 'client_notifications_epoch' ? deferred : Promise.resolve(null),
+    );
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: () =>
+        Promise.resolve(() => {
+          unlistens += 1;
+        }),
+      emit: () => Promise.resolve(),
+    }));
+    const fresh = await import('./platform');
+    const stop = fresh.platform().onNotificationRoute(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      invoke.mock.calls.some(([command]) => command === 'client_notifications_ready'),
+      'the listener waits on the deferred epoch',
+    ).toBe(false);
+    stop();
+    settle(7);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    const readies = invoke.mock.calls.filter(
+      ([command]) => command === 'client_notifications_ready',
+    );
+    expect(readies, 'a stopped listener announces its teardown alone').toEqual([
+      ['client_notifications_ready', { listening: false, epoch: 7 }],
+    ]);
+    expect(unlistens, 'the stop releases the registered listener').toBe(1);
+    vi.doUnmock('@tauri-apps/api/event');
+  });
+
+  /// **A listener that failed to register is never announced ready**: a
+  /// queued click must wait for the next page instead of draining into one
+  /// with no listener.
+  it('does not announce a listener that failed to attach', async () => {
+    vi.resetModules();
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    const invoke = vi.fn((command: string, _args?: unknown) =>
+      Promise.resolve(command === 'client_notifications_epoch' ? 7 : null),
+    );
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    vi.doMock('@tauri-apps/api/event', () => ({
+      listen: () => Promise.reject(new Error('the event plugin refused')),
+      emit: () => Promise.resolve(),
+    }));
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fresh = await import('./platform');
+    fresh.platform().onNotificationRoute(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      invoke.mock.calls.some(([command]) => command === 'client_notifications_ready'),
+      'a failed listener is never announced ready',
+    ).toBe(false);
+    expect(warned, 'the failed listener is reported').toHaveBeenCalled();
+    warned.mockRestore();
+    vi.doUnmock('@tauri-apps/api/event');
+  });
+
+  /// **An epoch that could not be read is never guessed at.** The shell
+  /// matches an epoch against its own counter, so a made-up 0 lets a stale
+  /// page disarm a reloaded one; the failed read is reported and the page
+  /// announces nothing - neither ready, nor teardown, nor a route - to it.
+  it('announces nothing when the notification epoch could not be read', async () => {
+    for (const answer of [
+      () => Promise.reject(new Error('the epoch command is not there')),
+      () => Promise.resolve('not a number'),
+    ]) {
+      vi.resetModules();
+      Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+      const invoke = vi.fn((command: string, _args?: unknown) =>
+        command === 'client_notifications_epoch' ? answer() : Promise.resolve(null),
+      );
+      vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+      const handlers: ((event: { payload: unknown }) => void)[] = [];
+      vi.doMock('@tauri-apps/api/event', () => ({
+        listen: (_name: string, fn: (event: { payload: unknown }) => void) => {
+          handlers.push(fn);
+          return Promise.resolve(() => undefined);
+        },
+        emit: () => Promise.resolve(),
+      }));
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const fresh = await import('./platform');
+      const stop = fresh.platform().onNotificationRoute(() => undefined);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      const handler = handlers[0];
+      if (handler === undefined) throw new Error('the click listener was not registered');
+      handler({ payload: { ...OTHER, notice_id: 42 } });
+      await Promise.resolve();
+      await Promise.resolve();
+      stop();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warned, 'the failed epoch read is reported').toHaveBeenCalled();
+      expect(
+        invoke.mock.calls.some(([command]) => command === 'client_notifications_ready'),
+        'a listener with an unknown epoch is never announced',
+      ).toBe(false);
+      expect(
+        invoke.mock.calls.some(([command]) => command === 'client_notification_received'),
+        'a route with an unknown epoch is never acknowledged',
+      ).toBe(false);
+      warned.mockRestore();
+      vi.doUnmock('@tauri-apps/api/event');
+    }
   });
 
   /// A launch no notification opened names nothing, and the page routes as
@@ -412,8 +659,8 @@ describe('a cold start from a notification', () => {
   it('names nothing when no tap launched the app', async () => {
     vi.resetModules();
     shellAnswers(null);
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat()).toBeNull();
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute()).toBeNull();
   });
 
   /// **A shell that cannot answer is still a launch**: the page carries on as
@@ -424,8 +671,8 @@ describe('a cold start from a notification', () => {
     const invoke = vi.fn(() => Promise.reject(new Error('the command is not there')));
     vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat(), 'a refused ask names no seat').toBeNull();
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute(), 'a refused ask names no seat').toBeNull();
     expect(warned, 'and the refusal is not silent').toHaveBeenCalled();
   });
 
@@ -434,8 +681,8 @@ describe('a cold start from a notification', () => {
     vi.resetModules();
     const invoke = vi.fn();
     vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
-    const fresh = await import('./notify');
-    expect(await fresh.launchSeat(), 'a page with no shell has no seat').toBeNull();
+    const fresh = await import('./platform');
+    expect(await fresh.platform().takeLaunchRoute(), 'a page with no shell has no seat').toBeNull();
     expect(invoke, 'a page with no shell asked nothing').not.toHaveBeenCalled();
   });
 });
@@ -648,15 +895,24 @@ describe('delivering an ask', () => {
     });
   });
 
-  /// **A shell's page raises none**: its Rust half does, so the page does not
-  /// run the watcher that could not run while it is parked.
-  it('leaves the raising to the shell where there is one', () => {
+  /// **The page rule runs on every client; the active platform delivers it.**
+  it('delivers an ask through the shell where there is one', async () => {
+    vi.resetModules();
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    const invoke = vi.fn(() => Promise.resolve(null));
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
     try {
-      expect(notifiesFromThePage()).toBe(false);
+      const fresh = await import('./notify');
+      fresh.deliverAsk({ slot: OTHER, kind: 'question' });
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith('client_notify', {
+          seat: OTHER,
+          notice: { kind: 'ask', ask: 'question' },
+        }),
+      );
     } finally {
       Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+      vi.doUnmock('@tauri-apps/api/core');
     }
-    expect(notifiesFromThePage(), 'a page with no shell raises its own').toBe(true);
   });
 });

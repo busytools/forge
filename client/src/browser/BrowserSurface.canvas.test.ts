@@ -3,15 +3,16 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * The phone's picture: no native overlay exists there, so the page paints
- * each relayed frame on a canvas and sends the person's gestures back. The
- * desktop's arm (the shell's overlay) is not this test's.
+ * The page's canvas viewer: every client paints each relayed frame on a
+ * canvas and sends the person's gestures back.
  */
 vi.mock('./link', () => ({
   canAttach: vi.fn(() => true),
   clearBrowserLink: vi.fn(),
   drawsSurface: vi.fn(() => true),
   drawsCanvas: vi.fn(() => true),
+  focusBar: vi.fn(() => Promise.resolve()),
+  focusPage: vi.fn(() => Promise.resolve()),
   keptFrame: vi.fn(() => Promise.resolve(null)),
   showBrowser: vi.fn(() => Promise.resolve(null)),
   hideBrowser: vi.fn(() => Promise.resolve(true)),
@@ -64,6 +65,7 @@ function stubConnection(takes = true) {
   const listeners = new Set<(frame: BrowserFrame) => void>();
   const events: BrowserInputEvent[] = [];
   const connection = {
+    onMessage: () => () => {},
     onBrowserFrame: (fn: (frame: BrowserFrame) => void) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -91,7 +93,7 @@ function open(connection: Connection): HTMLElement {
   return target;
 }
 
-/** One decoded frame, as the shell's event carries it. */
+/** One decoded frame, as the page's connection carries it. */
 function frame(seq: number): BrowserFrame {
   return {
     profile: 1,
@@ -157,7 +159,7 @@ describe('the canvas viewer', () => {
     flushSync();
     expect(target.querySelector('canvas'), 'failed draws no canvas').toBeNull();
 
-    // The shell's `browser_view` names the profile id the frame filter
+    // The server's `browser_view` reply names the profile id the frame filter
     // reads; it rides the same attach this pick asks for.
     surface.id = 1;
     expect(await selectTab(2)).toBeNull();
@@ -170,7 +172,7 @@ describe('the canvas viewer', () => {
   });
 
   /// **A kept-frame ask that missed is asked again.** It can land before the
-  /// canvas is bound, or before the attach's key frame reaches the shell; a
+  /// canvas is bound, or before the attach's key frame reaches the link; a
   /// single ask that returned null left a still page blank for good.
   it('asks the kept frame again when the first answer is nothing', async () => {
     vi.stubGlobal('createImageBitmap', () =>
@@ -630,7 +632,7 @@ describe('the canvas viewer', () => {
 
   /// **A mouse's press keeps the keyboard on the page.** The click moves
   /// focus to the body and the canvas is not focusable, so without this a
-  /// page with no shell behind it loses every key after the first click.
+  /// page loses every key after the first click.
   it('puts the keyboard on the page for a press that holds the role', async () => {
     surface.viewer = 7;
     surface.controller = 7;

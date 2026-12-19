@@ -330,7 +330,7 @@
       progress = null;
       sentFiles = [];
       try {
-        const answer = await upload(seat, shared.files, uploadId, (message) => {
+        const answer = await upload(connection, seat, shared.files, uploadId, (message) => {
           if (message.kind === 'begin') {
             uploadId = message.upload_id;
             attempted = message.attempted;

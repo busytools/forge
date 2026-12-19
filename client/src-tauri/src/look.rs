@@ -22,7 +22,6 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use objc2::AnyThread as _;
-use objc2_foundation::NSSize;
 use serde_json::{Value, json};
 use tauri::Manager as _;
 
@@ -130,33 +129,27 @@ fn answer(app: &tauri::AppHandle, request: &Value) -> Value {
             let js = request["js"].as_str().unwrap_or_default();
             eval_js(app, js)
         }
+        "key" => {
+            let address = window.ns_window().ok().map(|pointer| pointer as usize);
+            synthesize_key(app, address, request)
+        }
         "pick" => {
             let id = request["id"].as_u64().unwrap_or(0);
-            let paths: Vec<std::path::PathBuf> = request["paths"]
+            let paths: Vec<tauri_plugin_fs::FilePath> = request["paths"]
                 .as_array()
                 .map(|paths| {
-                    paths.iter().filter_map(Value::as_str).map(std::path::PathBuf::from).collect()
+                    paths
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(std::path::PathBuf::from)
+                        .map(tauri_plugin_fs::FilePath::Path)
+                        .collect()
                 })
                 .unwrap_or_default();
-            let Some(bridge) = app.try_state::<std::sync::Arc<crate::bridge::Bridge>>() else {
-                return json!({ "error": "the bridge is not up" });
-            };
-            let bridge = std::sync::Arc::clone(&bridge);
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let paths = paths.into_iter().map(tauri_plugin_fs::FilePath::Path).collect();
-                bridge.answer_paths(&app, id, paths).await;
-            });
-            json!({ "ok": true })
-        }
-        // **A real click through the app's own event queue**, at a point in
-        // the browser surface's own coordinates: the overlay's mouse handlers
-        // turn it into the gesture the server injects, exactly as a person's
-        // click does.
-        "click-page" => {
-            let x = request["x"].as_f64().unwrap_or(0.0);
-            let y = request["y"].as_f64().unwrap_or(0.0);
-            on_main(app, move || click_page(x, y))
+            match crate::native::resolve_picker(app, id, paths) {
+                Ok(()) => json!({ "ok": true }),
+                Err(why) => json!({ "error": why }),
+            }
         }
         "cancel-picker" => on_main(app, || {
             use objc2::rc::Retained;
@@ -183,9 +176,6 @@ fn answer(app: &tauri::AppHandle, request: &Value) -> Value {
             json!({ "ok": true, "cancelled": cancelled })
         }),
         "windows" => on_main(app, windows),
-        // **The picture's own gravity**, so a screenshot's composite (which
-        // fits by hand) can be checked against what the layer really does.
-        "overlay" => on_main(app, overlay_state),
         "shot" => {
             let path = request["path"].as_str().unwrap_or("/tmp/look.png");
             shot_window(app, path)
@@ -213,84 +203,146 @@ fn on_main(app: &tauri::AppHandle, work: impl FnOnce() -> Value + Send + 'static
         .unwrap_or_else(|_| json!({ "error": "the main thread did not answer" }))
 }
 
-/// Post one mouse click at `(x, y)` in the browser surface's coordinates.
+/// Whether a key request makes a key press or a bare modifier's change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyKind {
+    Key,
+    Flags,
+}
+
+/// One synthesized key event, as the look driver's `key` command names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KeyRequest {
+    keycode: u16,
+    chars: String,
+    flags: objc2_app_kit::NSEventModifierFlags,
+    down: bool,
+    kind: KeyKind,
+}
+
+/// The modifier flags a request's `flags` array names.
+fn parse_modifiers(value: Option<&Value>) -> Result<objc2_app_kit::NSEventModifierFlags, String> {
+    use objc2_app_kit::NSEventModifierFlags as Flags;
+
+    let Some(value) = value else {
+        return Ok(Flags::empty());
+    };
+    if value.is_null() {
+        return Ok(Flags::empty());
+    }
+    let Some(names) = value.as_array() else {
+        return Err("flags must be an array of modifier names".to_owned());
+    };
+    let mut flags = Flags::empty();
+    for name in names {
+        let Some(name) = name.as_str() else {
+            return Err("a modifier flag must be a string".to_owned());
+        };
+        let flag = match name {
+            "cmd" => Flags::Command,
+            "shift" => Flags::Shift,
+            "alt" => Flags::Option,
+            "ctrl" => Flags::Control,
+            other => return Err(format!("unknown modifier flag: {other}")),
+        };
+        flags |= flag;
+    }
+    Ok(flags)
+}
+
+/// Read one `key` command's fields.
 ///
-/// **The app's own event queue needs no Accessibility**: the event is handed
-/// to this process, AppKit hit-tests the overlay, the overlay's `mouseDown:`
-/// and `mouseUp:` run, and the gesture goes to the server the way the
-/// person's does.
-fn click_page(x: f64, y: f64) -> Value {
-    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSView};
-    use objc2_foundation::NSPoint;
+/// **A `flags` event states its modifier state in `flags`**: `down` selects
+/// key-down or key-up for a key event and is not read for a flags change,
+/// which passes the request's characters and keycode through.
+fn key_request(request: &Value) -> Result<KeyRequest, String> {
+    let Some(keycode) = request.get("keycode").and_then(Value::as_u64) else {
+        return Err("key needs a numeric keycode".to_owned());
+    };
+    let Ok(keycode) = u16::try_from(keycode) else {
+        return Err(format!("keycode {keycode} is outside the 16-bit key code range"));
+    };
+    let chars = match request.get("chars") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(chars)) => chars.clone(),
+        Some(_) => return Err("chars must be a string".to_owned()),
+    };
+    let flags = parse_modifiers(request.get("flags"))?;
+    let down = match request.get("down") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(down)) => *down,
+        Some(_) => return Err("down must be a boolean".to_owned()),
+    };
+    let kind = match request.get("type") {
+        None | Some(Value::Null) => KeyKind::Key,
+        Some(Value::String(kind)) if kind == "key" => KeyKind::Key,
+        Some(Value::String(kind)) if kind == "flags" => KeyKind::Flags,
+        Some(Value::String(other)) => return Err(format!("unknown key type: {other}")),
+        Some(_) => return Err("type must be a string".to_owned()),
+    };
+    Ok(KeyRequest { keycode, chars, flags, down, kind })
+}
+
+/// Build one key event and hand it to AppKit's event dispatch.
+///
+/// **This is the path a physical keypress takes, without Accessibility**: the
+/// event carries the main window's number (or the key window's when it has
+/// none) and goes through `sendEvent:`, so the menu's key equivalents and the
+/// webview's DOM both see it.
+fn synthesize_key(app: &tauri::AppHandle, window_address: Option<usize>, request: &Value) -> Value {
+    let key = match key_request(request) {
+        Ok(key) => key,
+        Err(why) => return json!({ "error": why }),
+    };
+    on_main(app, move || dispatch_key(&key, window_address))
+}
+
+fn dispatch_key(key: &KeyRequest, window_address: Option<usize>) -> Value {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSWindow};
+    use objc2_foundation::{NSPoint, NSProcessInfo, NSString};
 
     let Some(mtm) = objc2::MainThreadMarker::new() else {
         return json!({ "error": "not the main thread" });
     };
-    let Some((view_address, _, _, _)) = crate::browser::cef::surface::look_overlay() else {
-        return json!({ "error": "the browser surface is not laid" });
-    };
-    // SAFETY: main thread, and the view is the slot's own.
-    let view = unsafe { &*(view_address as *const NSView) };
-    let Some(window) = view.window() else {
-        return json!({ "error": "the surface is not in a window" });
-    };
-    let point = view.convertPoint_toView(NSPoint::new(x, y), None);
-    let back = view.convertPoint_fromView(point, None);
-    let frame = view.frame();
-    // SAFETY: main thread, and the view is in its hierarchy.
-    let superview = unsafe { view.superview() }.map(|view| view.bounds().size);
     let application = NSApplication::sharedApplication(mtm);
-    // **A click lands in the key window**, so bring the app forward the way
-    // a person would before clicking.
-    application.activate();
-    for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
-        let Some(event) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+    let window_number = window_address.map_or_else(
+        || {
+            application
+                .keyWindow()
+                .or_else(|| application.mainWindow())
+                .map_or(0, |window| window.windowNumber())
+        },
+        |address| {
+            // SAFETY: the address is the main window's NSWindow, read on the
+            // main thread while the window lives.
+            unsafe { (*(address as *const NSWindow)).windowNumber() }
+        },
+    );
+    let kind = match key.kind {
+        KeyKind::Flags => NSEventType::FlagsChanged,
+        KeyKind::Key if key.down => NSEventType::KeyDown,
+        KeyKind::Key => NSEventType::KeyUp,
+    };
+    let characters = NSString::from_str(&key.chars);
+    let timestamp = NSProcessInfo::processInfo().systemUptime();
+    let Some(event) =
+        NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             kind,
-            point,
-            NSEventModifierFlags::empty(),
-            0.0,
-            window.windowNumber(),
+            NSPoint::ZERO,
+            key.flags,
+            timestamp,
+            window_number,
             None,
-            1,
-            1,
-            1.0,
-        ) else {
-            return json!({ "error": "the click event could not be made" });
-        };
-        application.postEvent_atStart(&event, false);
-    }
-    json!({
-        "ok": true,
-        "at": [point.x, point.y],
-        "back": [back.x, back.y],
-        "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height],
-        "super": superview.map(|size| [size.width, size.height]),
-    })
-}
-
-/// The overlay layer's own drawing state.
-fn overlay_state() -> Value {
-    let Some((view, frame, superview, viewport)) = crate::browser::cef::surface::look_overlay()
+            &characters,
+            &characters,
+            false,
+            key.keycode,
+        )
     else {
-        return json!({ "error": "the surface is not laid" });
+        return json!({ "error": "the key event could not be built" });
     };
-    // SAFETY: main thread, and the slot holds the view while this runs.
-    let view = unsafe { &*(view as *const objc2_app_kit::NSView) };
-    let Some(layer) = view.layer() else {
-        return json!({ "error": "the view has no layer" });
-    };
-    let gravity = layer.contentsGravity().to_string();
-    // SAFETY: main thread, and the slot holds the view whose contents it is.
-    let contents = unsafe { layer.contents() }.is_some();
-    json!({
-        "gravity": gravity,
-        "contents": contents,
-        "contents_scale": layer.contentsScale(),
-        "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height],
-        "super": [superview.width, superview.height],
-        "viewport": [viewport.width, viewport.height],
-        "inset": (superview.height - viewport.height).max(0.0),
-    })
+    application.sendEvent(&event);
+    json!({ "ok": true })
 }
 
 /// Every window this app owns, with the panel a picker raises among them.
@@ -397,9 +449,7 @@ fn js_value(value: &objc2::runtime::AnyObject) -> Value {
 ///
 /// **CoreGraphics will not capture even our own window without Screen
 /// Recording** (it answers a black image), so the picture is the app's own:
-/// WebKit's snapshot of its page, with the browser's native surface drawn
-/// over it where the layer really sits. That is the same two-layer
-/// composition the screen shows.
+/// WebKit's snapshot of its page.
 fn shot_window(app: &tauri::AppHandle, path: &str) -> Value {
     use objc2_app_kit::NSImage;
     use objc2_foundation::NSError;
@@ -439,23 +489,20 @@ fn shot_window(app: &tauri::AppHandle, path: &str) -> Value {
         .unwrap_or_else(|_| json!({ "error": "the snapshot did not arrive within ten seconds" }))
 }
 
-/// Draw the page and, over it, the browser's native surface at its frame.
+/// Draw the page's snapshot into a PNG.
 fn compose(webview_image: &objc2_app_kit::NSImage, path: &str) -> Value {
     use objc2::rc::Retained;
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSView};
-    use objc2_core_graphics::CGImage;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSString};
 
     let Some(_main) = objc2::MainThreadMarker::new() else {
         return json!({ "error": "not the main thread" });
     };
-    let overlay = crate::browser::cef::surface::look_overlay();
-    let size = overlay.as_ref().map_or_else(|| webview_image.size(), |(_, _, size, _)| *size);
+    let size = webview_image.size();
     // **The snapshot is the page, not the window.** In a titled window the
     // page viewport is shorter than the content view, and drawing the
     // snapshot at the window's size stretched it - which hid a picture that
     // really did cover the bar.
-    let page = overlay.as_ref().map_or(size, |(_, _, _, viewport)| *viewport);
     // SAFETY: the snapshot is live for this call, and the canvas is drawn and
     // encoded on this thread before it is released.
     let Some(snapshot) =
@@ -464,35 +511,7 @@ fn compose(webview_image: &objc2_app_kit::NSImage, path: &str) -> Value {
         return json!({ "error": "the page's snapshot could not be kept" });
     };
     let drawing = block2::RcBlock::new(move |_rect: NSRect| -> objc2::runtime::Bool {
-        snapshot.drawInRect(NSRect::new(NSPoint::ZERO, page));
-        if let Some((view_address, frame, _, _)) = overlay {
-            // SAFETY: main thread, and the overlay view is the slot's own.
-            let view = unsafe { &*(view_address as *const NSView) };
-            // SAFETY: main thread, the view is alive, and the layer's
-            // contents are the CGImage the surface itself drew.
-            let contents = unsafe { view.layer().and_then(|layer| layer.contents()) };
-            if let Some(contents) = contents {
-                let image = unsafe { Retained::cast_unchecked::<CGImage>(contents) };
-                // **The composite fits the picture the way the layer does**:
-                // a frame from another surface keeps its shape and is
-                // centred with bars, not stretched into the view.
-                let natural = NSSize::new(
-                    CGImage::width(Some(&image)) as f64,
-                    CGImage::height(Some(&image)) as f64,
-                );
-                let scale =
-                    (frame.size.width / natural.width).min(frame.size.height / natural.height);
-                let drawn = NSSize::new(natural.width * scale, natural.height * scale);
-                let picture = NSImage::initWithCGImage_size(NSImage::alloc(), &image, natural);
-                picture.drawInRect(NSRect::new(
-                    NSPoint::new(
-                        frame.origin.x + (frame.size.width - drawn.width) / 2.0,
-                        frame.origin.y + (frame.size.height - drawn.height) / 2.0,
-                    ),
-                    drawn,
-                ));
-            }
-        }
+        snapshot.drawInRect(NSRect::new(NSPoint::ZERO, size));
         objc2::runtime::Bool::YES
     });
     let canvas = NSImage::imageWithSize_flipped_drawingHandler(size, false, &drawing);
@@ -517,8 +536,9 @@ fn compose(webview_image: &objc2_app_kit::NSImage, path: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::js_value;
+    use super::{KeyKind, KeyRequest, js_value, key_request};
     use objc2::runtime::AnyObject;
+    use objc2_app_kit::NSEventModifierFlags;
     use objc2_foundation::{NSNumber, NSString};
 
     /// **A JS number is a number, not a string.** The completion handler
@@ -535,5 +555,51 @@ mod tests {
         let text = NSString::from_str("hi");
         let text: &AnyObject = &text;
         assert_eq!(js_value(text), serde_json::json!("hi"));
+    }
+
+    #[test]
+    fn a_key_request_reads_its_fields_and_modifier_flags() {
+        let request = serde_json::json!({
+            "cmd": "key",
+            "keycode": 55,
+            "chars": "a",
+            "flags": ["cmd", "shift", "alt", "ctrl"],
+            "down": false,
+        });
+        assert_eq!(
+            key_request(&request).ok(),
+            Some(KeyRequest {
+                keycode: 55,
+                chars: "a".to_owned(),
+                flags: NSEventModifierFlags::Command
+                    | NSEventModifierFlags::Shift
+                    | NSEventModifierFlags::Option
+                    | NSEventModifierFlags::Control,
+                down: false,
+                kind: KeyKind::Key,
+            })
+        );
+    }
+
+    #[test]
+    fn a_key_request_defaults_the_optional_fields_and_refuses_bad_ones() {
+        let minimal = key_request(&serde_json::json!({ "keycode": 55 }));
+        assert_eq!(
+            minimal.map(|key| (key.chars, key.down, key.flags, key.kind)).ok(),
+            Some((String::new(), true, NSEventModifierFlags::empty(), KeyKind::Key))
+        );
+        let flags =
+            key_request(&serde_json::json!({ "keycode": 55, "type": "flags", "flags": [] }));
+        assert_eq!(flags.map(|key| key.kind).ok(), Some(KeyKind::Flags));
+        assert!(key_request(&serde_json::json!({})).is_err(), "a keycode is required");
+        assert!(
+            key_request(&serde_json::json!({ "keycode": 55, "flags": ["hyper"] })).is_err(),
+            "an unknown modifier is refused"
+        );
+        assert!(
+            key_request(&serde_json::json!({ "keycode": 55, "type": "mouse" })).is_err(),
+            "an unknown type is refused"
+        );
+        assert!(key_request(&serde_json::json!({ "keycode": 70000 })).is_err());
     }
 }

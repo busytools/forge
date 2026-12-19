@@ -222,10 +222,10 @@ impl std::fmt::Debug for ForgeToml {
 pub const DEFAULT_DOCUMENT_MAX_MIB: u64 = 10;
 
 /// The highest `[documents] max_size_mib` forge accepts, in MiB. A document
-/// crosses the socket base64-encoded, a third larger, and the desktop
-/// client's frame cap is 256 MiB (`client/src-tauri`'s `MAX_FRAME_BYTES`):
-/// 190 MiB raw lands at ~253.3 MiB, inside the cap with room for the
-/// answer's other fields.
+/// crosses the socket base64-encoded, a third larger, and the page's socket
+/// refuses a compressed frame inflated past 256 MiB (`MAX_INFLATED_BYTES` in
+/// `client/src/socket.ts`): 190 MiB raw lands at ~253.3 MiB, inside that
+/// bound with room for the answer's other fields.
 pub const DOCUMENT_MAX_MIB_LIMIT: u64 = 190;
 
 /// The interval the background usage poller refreshes on when the
@@ -2382,15 +2382,16 @@ max_size_mib = 0
 
     /// **A ceiling past what the wire can carry is refused at load, with
     /// the reason in the error.** A document crosses the socket
-    /// base64-encoded and the desktop client's frame cap is 256 MiB, so a
-    /// ceiling above [`DOCUMENT_MAX_MIB_LIMIT`] would read, raise, and then
-    /// die at the client - after a full read the reader never sees. The
-    /// limit itself is usable.
+    /// base64-encoded and the page's socket refuses a compressed frame
+    /// inflated past 256 MiB, so a ceiling above [`DOCUMENT_MAX_MIB_LIMIT`]
+    /// would read, raise, and then die at the client - after a full read the
+    /// reader never sees. The limit itself is usable.
     #[test]
     fn a_document_ceiling_past_the_wire_cap_is_refused_at_load() {
         assert_eq!(
             DOCUMENT_MAX_MIB_LIMIT, 190,
-            "the most the 256 MiB frame cap carries once a document crosses base64-encoded",
+            "the most the client socket's 256 MiB inflate bound carries once a document \
+             crosses base64-encoded",
         );
         let dir = tempdir().expect("tempdir");
         write_config(
@@ -2400,7 +2401,14 @@ max_size_mib = 0
         let err = load_from_dir(dir.path()).expect_err("over the wire cap must not load");
         let said = err.to_string();
         assert!(said.contains("max_size_mib = 191"), "the error names the value: {said}");
-        assert!(said.contains("256 MiB"), "and the reason names the frame cap: {said}");
+        assert!(
+            said.contains("256 MiB") && said.contains("inflate"),
+            "and the reason names the client socket's inflate bound: {said}",
+        );
+        assert!(
+            !said.contains("frame cap"),
+            "and does not name the deleted desktop frame cap: {said}",
+        );
 
         write_config(
             dir.path(),

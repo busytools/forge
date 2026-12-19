@@ -7,6 +7,8 @@ vi.mock('./link', () => ({
   clearBrowserLink: vi.fn(),
   drawsSurface: vi.fn(() => true),
   drawsCanvas: vi.fn(() => false),
+  focusBar: vi.fn(() => Promise.resolve()),
+  focusPage: vi.fn(() => Promise.resolve()),
   keptFrame: vi.fn(() => Promise.resolve(null)),
   showBrowser: vi.fn(() => Promise.resolve({ profile: 'hunt', tab: 1 })),
   hideBrowser: vi.fn(() => Promise.resolve(true)),
@@ -47,6 +49,7 @@ import type { Connection } from '../socket';
  * the whole subject here, so the two members the surface can reach are stubs.
  */
 const connection = {
+  onMessage: () => () => {},
   onBrowserFrame: () => () => {},
   browserInput: () => {},
 } as unknown as Connection;

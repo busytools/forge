@@ -43,6 +43,8 @@ vi.mock('../biometric/vault-enrolment', () => ({
 
 import Dock from './Dock.svelte';
 import { NO_WORD_AFTER_MS } from '../chat/queue';
+import { setPlatform } from '../platform';
+import { tauriPlatform } from '../platform/tauri';
 import type { ServerMessage } from '../protocol';
 import type { Ask } from './wire';
 
@@ -135,12 +137,14 @@ beforeEach(() => {
   consumer.releaseVaultMaterial.mockReset();
   consumer.enrolmentIdIfMinted.mockReset();
   consumer.enrolmentIdIfMinted.mockReturnValue('device-1');
+  setPlatform(tauriPlatform);
 });
 
 afterEach(() => {
   if (app !== null) void unmount(app);
   app = null;
   document.body.innerHTML = '';
+  setPlatform(null);
 });
 
 describe('the locked vault card with an enrolment', () => {

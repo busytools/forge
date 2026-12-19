@@ -1,12 +1,12 @@
 /**
  * One subject's stream, applied against the version its store holds.
  *
- * **Both transports share this code, not a copy of it.** The page dials the
- * socket itself in a browser and the desktop shell carries the connection in
- * Rust; the frames arrive by two doors, and a version rule kept twice is a
- * version rule that drifts. So each transport brings only what is its own -
- * the stores it holds, how a whole read is asked for, and where a report goes
- * - and the placing rule lives here once.
+ * **One rule for every client, not a copy per client.** The page holds the
+ * socket on every client; the frames arrive through one connection, and a
+ * version rule kept in more than one place is a version rule that drifts. So
+ * the connection brings only what is its own - the stores it holds, how a
+ * whole read is asked for, and where a report goes - and the placing rule
+ * lives here once.
  *
  * The rules it owns are the ones the wire contract states:
  *
@@ -81,8 +81,9 @@ export class SubjectStreams {
     // board's - carries its number, so the board is not read as a seat here.
     const seat = seatOfSubject(subject) !== null;
     // **A patch before the first answer is not a lost read.** A loading
-    // store's read is already on its way (or is owed one, which the read
-    // bound re-asks), and its answer is at least as new as this patch - the
+    // store's read is already on its way (or the connection's reconnect
+    // re-subscribes the subject and that answer seeds it), and its answer is
+    // at least as new as this patch - the
     // server takes the read after the update that emitted it, and a change
     // the read could not carry arrives as its own patch against the answered
     // base. So the patch is held with the store (rule 25) and the answer
@@ -90,8 +91,8 @@ export class SubjectStreams {
     // subject already being read (the duplicate-board-read row f6ec21b7's
     // 2026-12-10 06:21:39Z pair, 11:51:39 IST). A seat is covered too: its
     // patches carry no version, and its first answer - the server's record
-    // or the shell's catch-up - is at least as new as any patch that landed
-    // before it.
+    // or pushed snapshot - is at least as new as any patch that landed before
+    // it.
     if (store.state().kind === 'loading') {
       store.unplaced(data);
       return;

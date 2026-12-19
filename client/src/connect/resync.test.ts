@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PROTOCOL_VERSION } from '../protocol';
+import { setPlatform } from '../platform';
 import type { Connection, ConnectionStatus } from '../socket';
 import { resync, watchReturn } from './resync';
 
@@ -28,6 +29,7 @@ vi.mock('@tauri-apps/api/event', () => ({
     stops.push(stop);
     return Promise.resolve(stop);
   },
+  emit: () => Promise.resolve(),
 }));
 
 /** Pretend this page runs inside the shell, so `canHost` says yes. */
@@ -70,7 +72,10 @@ function fakeConnection() {
     readDocument: () => false,
     seatRange: () => false,
     frame: () => false,
+    sendChunk: () => Promise.resolve(false),
+    watchCallOutput: () => {},
     browserInput: () => false,
+    browserFileAnswer: () => false,
     onBrowserFrame: () => () => {},
     onMessage: () => () => {},
     onStatus(fn) {
@@ -131,12 +136,14 @@ describe('the return probe', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     setHidden(false);
+    setPlatform(null);
   });
 
   afterEach(() => {
     vi.useRealTimers();
     setHidden(false);
     inShell(false);
+    setPlatform(null);
     foreground.length = 0;
     stops.length = 0;
   });

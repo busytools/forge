@@ -38,7 +38,7 @@
     type Option,
   } from './dictation';
   import { defaultDeviceFor } from './dictation';
-  import { inputLine, inputs, type Input } from './mic';
+  import { inputLine, inputs, type MicDevice } from './mic';
 
   let {
     connection = null,
@@ -196,7 +196,7 @@
    * the microphone granted once in this origin, so a fresh install lists
    * unnamed rows until a take has been allowed.
    */
-  let devices = $state<Input[] | null>(null);
+  let devices = $state<MicDevice[] | null>(null);
   let listOpen = $state(false);
   /** Whether a walk is in flight, so the row says it is looking. */
   let walking = $state(false);

@@ -1003,7 +1003,7 @@ describe('the chat column as it draws', () => {
     expect(reports.at(-1), 'a refused floor is no longer a read wait').toBe(true);
   });
 
-  it('retries a refused below-floor read at its floor cursor without leaving the refusal', async () => {
+  it('retries a refused below-floor read at its floor cursor from its retry control', async () => {
     vi.useFakeTimers();
     try {
       const server = stub();
@@ -1031,7 +1031,20 @@ describe('the chat column as it draws', () => {
       expect(reports.at(-1), 'a refused floor is no longer a read wait').toBe(true);
       const asked = server.asks.filter((ask) => ask.kind === 'more').length;
 
+      // A refusal makes no timed re-ask: the reader's retry control is the
+      // door back, and it walks the floor cursor.
       await vi.advanceTimersByTimeAsync(2_000);
+      flushSync();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').length,
+        'a refused floor makes no timed re-ask',
+      ).toBe(asked);
+
+      const retry = [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+      expect(retry, 'the refused floor window offers a retry control').toBeDefined();
+      retry?.click();
       flushSync();
       const more = server.asks.filter(
         (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
@@ -1040,9 +1053,7 @@ describe('the chat column as it draws', () => {
       expect(more.at(-1), 'and it walks the floor cursor, not the newest page').toEqual(
         expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '1' }),
       );
-      expect(drawn(), 'the refusal line stays while the retry is out').toContain(
-        'the conversation is not held yet',
-      );
+      expect(drawn(), 'the retry control draws its working state').toContain('Retrying…');
       expect(reports.at(-1), 'the band keeps its read finished').toBe(true);
       expect(drawn(), 'the column does not flip back to a wait').not.toContain('Nothing said yet');
 
@@ -1063,6 +1074,227 @@ describe('the chat column as it draws', () => {
     server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
 
     expect(drawn()).toContain('forge holds no session for that seat');
+  });
+
+  it('offers a retry control on a zero-turn refused conversation, and it pulls', () => {
+    const server = stub();
+    draw({}, server);
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+
+    const retry = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Retry',
+    );
+    expect(retry, 'the refused empty conversation offered no retry control').toBeDefined();
+    const before = server.asks.length;
+    retry?.click();
+    flushSync();
+
+    expect(server.asks.length, 'the retry did not ask').toBe(before + 1);
+    expect(server.asks.at(-1), 'the retry asks the newest page').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+  });
+
+  it('shows a working state on the zero-turn retry control until its answer lands', () => {
+    const server = stub();
+    draw({}, server);
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    expect(drawn(), 'precondition: the refusal sentence drew').toContain(
+      'forge holds no session for that seat',
+    );
+    const press = retry();
+    expect(press, 'the refused empty conversation offered no retry control').toBeDefined();
+    press?.click();
+    flushSync();
+
+    expect(retry()?.disabled, 'the retry control stayed enabled while its ask was in flight').toBe(
+      true,
+    );
+    expect(drawn(), 'the retry control drew no working state').toContain('Retrying…');
+    expect(
+      document.querySelector('[role="status"]')?.textContent,
+      'the working state is not announced',
+    ).toContain('Retrying…');
+    expect(drawn(), 'the prior refusal sentence stood beside the working state').not.toContain(
+      'forge holds no session for that seat',
+    );
+
+    // The same refusal comes back: the control returns and reads as a fresh
+    // answer rather than the prior refusal standing through the ask.
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+    expect(retry()?.disabled, 'the retry control did not return after the refusal').toBe(false);
+    expect(drawn(), 'the refusal sentence did not return').toContain(
+      'forge holds no session for that seat',
+    );
+    expect(drawn(), 'the working state outlived the answer').not.toContain('Retrying…');
+
+    const before = server.asks.length;
+    retry()?.click();
+    flushSync();
+    expect(server.asks.length, 'a repeated press did not ask again').toBe(before + 1);
+    expect(retry()?.disabled, 'the repeated retry ask drew no working state').toBe(true);
+  });
+
+  it('keeps keyboard focus through the zero-turn retry working state and back', () => {
+    const server = stub();
+    draw({}, server);
+    const why = 'forge holds no session for that seat';
+    server.send({ kind: 'error', what: 'more', why });
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    const press = retry();
+    if (press === undefined) {
+      throw new Error('the refused empty conversation drew no Retry control');
+    }
+    press.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: Retry holds focus').toBe(press);
+
+    // Enter on a focused button activates it through the click event the
+    // browser synthesises.
+    press.click();
+    flushSync();
+    expect(retry()?.disabled, 'the working control is disabled').toBe(true);
+    expect(drawn(), 'the working state draws').toContain('Retrying…');
+    const box = document.querySelector<HTMLElement>('.conv');
+    if (box === null) throw new Error('the refused branch drew no conversation box');
+    expect(
+      box.contains(document.activeElement),
+      'focus stays in the conversation box while the control is disabled',
+    ).toBe(true);
+
+    // A browser may blur a control when it turns disabled. Dropping focus to
+    // the body must not lose the keyboard: the return brings Retry back.
+    (document.activeElement as HTMLElement | null)?.blur();
+    flushSync();
+    expect(document.activeElement, 'precondition: focus fell to the body').toBe(document.body);
+
+    server.send({ kind: 'error', what: 'more', why });
+    const returned = retry();
+    expect(returned?.disabled, 'the refusal returned the control enabled').toBe(false);
+    expect(document.activeElement, 'the returned refusal puts focus back on Retry').toBe(returned);
+
+    const before = server.asks.length;
+    returned?.click();
+    flushSync();
+    expect(server.asks.length, 'the restored Retry control is operable again').toBe(before + 1);
+  });
+
+  it('hands focus from the zero-turn Retry to the conversation when rows land', () => {
+    const server = stub();
+    draw({}, server);
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    const press = retry();
+    if (press === undefined) {
+      throw new Error('the refused empty conversation drew no Retry control');
+    }
+    press.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: Retry holds focus').toBe(press);
+
+    press.click();
+    flushSync();
+    expect(retry()?.disabled, 'precondition: the working control is disabled').toBe(true);
+
+    server.answer([{ key: 't1', messages: [saidWord('the page landed')] }]);
+    flushSync();
+    expect(drawn(), 'the page landed').toContain('the page landed');
+    const conv = document.querySelector<HTMLElement>('.conv');
+    expect(conv, 'the returning conversation drew no box').not.toBeNull();
+    expect(
+      document.activeElement,
+      'the returning conversation takes the keyboard focus the refused branch held',
+    ).toBe(conv);
+  });
+
+  it('counts focus on the Retry control toward the refused hold box handback', () => {
+    const server = stub();
+    draw({}, server);
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+    const press = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Retry',
+    );
+    if (press === undefined) {
+      throw new Error('the refused empty conversation drew no Retry control');
+    }
+    press.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: Retry holds focus').toBe(press);
+
+    server.answer([{ key: 't1', messages: [saidWord('the page landed')] }]);
+    flushSync();
+    const conv = document.querySelector<HTMLElement>('.conv');
+    expect(conv, 'the returning conversation drew no box').not.toBeNull();
+    expect(
+      document.activeElement,
+      'focus on the inner Retry control hands back to the returning conversation',
+    ).toBe(conv);
+  });
+
+  /**
+   * **A reopen's own ask draws the working state too.** The refused
+   * conversation is re-asked by `showing`, and that ask is not a column ask -
+   * without it being visible to the control, the standing refusal draws an
+   * enabled Retry whose press is a silent no-op while the ask is in flight.
+   */
+  it('shows the retry control working while a reopened refused conversation re-asks', () => {
+    const server = stub();
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: {
+        connection: server.connection,
+        first: ORCHESTRATOR,
+        second: W1,
+      },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    const why = 'forge holds no session for that seat';
+    server.send({ kind: 'error', what: 'more', why });
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    expect(drawn(), 'precondition: the refused empty seat drew its refusal').toContain(why);
+    expect(retry()?.disabled, 'precondition: the retry control is offered').toBe(false);
+
+    // Leave and return: the return re-asks the newest page.
+    const before = server.asks.filter((ask) => ask.kind === 'more').length;
+    column.flip();
+    flushSync();
+    column.flip();
+    flushSync();
+
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').length,
+      'the reopen did not ask the newest page again',
+    ).toBe(before + 1);
+    expect(drawn(), 'the reopened refusal drew no working state').toContain('Retrying…');
+    expect(drawn(), 'the prior refusal sentence stood beside the working state').not.toContain(why);
+    expect(
+      retry()?.disabled,
+      'the retry control stayed enabled while the return ask was in flight',
+    ).toBe(true);
+
+    // The answer lands: the working state and the refusal both go.
+    server.answer([]);
+    flushSync();
+    expect(drawn(), 'the working state outlived the answer').not.toContain('Retrying…');
+    expect(drawn(), 'the refusal outlived the answer').not.toContain(why);
+    expect(drawn(), 'the loaded empty seat drew').toContain('Nothing said yet');
   });
 
   it('keeps the conversation drawn when a page is refused', () => {
@@ -3902,20 +4134,42 @@ describe('the scroll record a pin writes', () => {
   it('stops pulling pages when the column leaves the route, and asks on the return', async () => {
     const server = stub();
     draw({}, server);
-    const before = server.asks.filter((ask) => ask.kind === 'more').length;
-
-    // Leaving the session route unmounts the column: the seat is no longer
-    // drawn, so a snapshot that carries no page asks nothing.
-    if (app !== null) await unmount(app);
-    app = null;
+    // An authoritative record loads the conversation without a read; the
+    // reread cue below is the read this test defers.
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
-      data: { header: {}, conversation: { turns: [], cursor: null } },
+      ask: 0,
+      data: {
+        header: { session_id: 's-1' },
+        conversation: {
+          turns: [
+            { key: 't-1a', messages: [saidWord('seed-1a')] },
+            { key: 't-1b', messages: [saidWord('seed-1b')] },
+          ],
+          cursor: 'c0',
+        },
+      },
+    });
+    await painted();
+    const before = server.asks.filter((ask) => ask.kind === 'more').length;
+    expect(before, 'the authoritative record asked no page').toBe(0);
+
+    // Leaving the session route unmounts the column: the seat is no longer
+    // drawn, so a reread cue that would ask its newest page while shown is
+    // deferred instead, and nothing is asked off screen.
+    if (app !== null) await unmount(app);
+    app = null;
+    server.send({
+      kind: 'settled_turns',
+      slot: ORCHESTRATOR,
+      turns: [],
+      seq: 1,
+      reread: true,
     });
     expect(
       server.asks.filter((ask) => ask.kind === 'more').length,
-      'a snapshot with no page asked while the seat was off screen',
+      'a hidden reread cue asked nothing while the seat was off screen',
     ).toBe(before);
 
     // The return spends the deferred ask: one read.
@@ -5360,11 +5614,27 @@ describe('the held conversation working set', () => {
         'the refused read is still owed a retry',
       ).toBe(true);
 
+      // A refused read makes no timed re-ask: the reader's return to the seat
+      // is the door back, and it asks the newest page again.
+      const seatAsks = (): number =>
+        server.asks.filter(
+          (ask): ask is Extract<ClientMessage, { kind: 'more' }> =>
+            ask.kind === 'more' && subjectKey({ session: ask.conversation }) === key0,
+        ).length;
+      const asked = seatAsks();
       await vi.advanceTimersByTimeAsync(2000);
       flushSync();
+      expect(seatAsks(), 'a refused read makes no timed re-ask').toBe(asked);
+      walk.show(1);
+      flushSync();
+      await painted();
+      walk.show(0);
+      flushSync();
+      await painted();
+      expect(seatAsks(), 'the return to the seat asked again').toBe(asked + 1);
       expect(
         server.asks.filter((ask) => ask.kind === 'more').at(-1),
-        'the retry asks the newest page again',
+        'and the retry asks the newest page again',
       ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
 
       server.send({
@@ -6044,7 +6314,8 @@ describe('the held conversation working set', () => {
     places.markGivenUp(key);
     const asksBefore = server.asks.filter((ask) => ask.kind === 'more').length;
 
-    // A replacement naming the same session id reloads the conversation.
+    // A replacement naming the same session id reloads the conversation; the
+    // server pushes the replacement record, and that push seeds the page.
     server.send({
       kind: 'update',
       update: { session_replaced: { key: ORCHESTRATOR, session_id: 's-1' } },
@@ -6052,25 +6323,25 @@ describe('the held conversation working set', () => {
     flushSync();
     await painted();
     server.send({
-      kind: 'page',
-      conversation: ORCHESTRATOR,
-      turns: [
-        { key: 't-1a', messages: [saidWord('seed-1a')] },
-        { key: 't-1b', messages: [saidWord('seed-1b')] },
-      ],
-      cursor: 'c0',
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      push: 'replacement',
+      data: {
+        header: { session_id: 's-1' },
+        conversation: {
+          turns: [
+            { key: 't-1a', messages: [saidWord('seed-1a')] },
+            { key: 't-1b', messages: [saidWord('seed-1b')] },
+          ],
+          cursor: 'c0',
+        },
+      },
     });
     await painted();
     await painted();
+    expect(drawn(), 'the pushed record seeded the reload').toContain('seed-1a');
     const asks = server.asks.filter((ask) => ask.kind === 'more').slice(asksBefore);
-    expect(
-      asks.some((ask) => (ask as { before?: string | null }).before === null),
-      'precondition: the reload asked its newest page',
-    ).toBe(true);
-    expect(
-      asks.filter((ask) => (ask as { before?: string | null }).before !== null),
-      'the given-up place does not reopen the older walk on reload',
-    ).toEqual([]);
+    expect(asks, 'the pushed record seeds the conversation and asks no page').toEqual([]);
     expect(places.of(key)?.givenUp, 'the given-up place is kept across the reload').toBe(true);
     places.forget(key);
   });

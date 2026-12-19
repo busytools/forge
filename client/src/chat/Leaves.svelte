@@ -32,12 +32,15 @@
     rows,
     turns = null,
     onreadoutput = null,
+    onwatchoutput = null,
   }: {
     rows: WorkRow[];
     /** The page's turns, handed down for a dispatch row's own timeline. */
     turns?: readonly { messages: readonly unknown[] }[] | null;
     /** Passed straight through: a call row's ask for its own output. */
     onreadoutput?: ((callId: string, final?: boolean) => void) | null;
+    /** Passed straight through: a call row's watch on a running call's output. */
+    onwatchoutput?: ((callId: string, watch: boolean) => void) | null;
   } = $props();
 
   /** The rows with the name the list keys each by, which no two share. */
@@ -55,7 +58,14 @@
 <div class="leaves">
   {#each keyed as { key, row } (key)}
     {#if row.tag === 'call'}
-      <Call call={row.leaf} k={row.key} open={opens(row.leaf)} {turns} {onreadoutput} />
+      <Call
+        call={row.leaf}
+        k={row.key}
+        open={opens(row.leaf)}
+        {turns}
+        {onreadoutput}
+        {onwatchoutput}
+      />
     {:else if row.tag === 'hook'}
       <Hook run={row.run} />
     {:else if row.tag === 'hookgroup'}

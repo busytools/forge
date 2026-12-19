@@ -31,9 +31,10 @@ const CAPABILITIES = fileURLToPath(new URL('../src-tauri/capabilities', import.m
  * is ungated. Keys are the api submodule (`core`, `event`) or a plugin
  * package's own name, which is the grain its permissions live at.
  *
- * `core` is ungated: `invoke` reaches the app's own commands (`client_connect`
- * and its siblings), and tauri's gate is `plugin_command.is_some() ||
- * has_app_acl_manifest || !is_local` (tauri 2.12.0's `webview/mod.rs:2085`).
+ * `core` is ungated: `invoke` reaches the app's own commands (`client_tap_seat`,
+ * `client_share_take`, `check_update` and the rest), and tauri's gate is
+ * `plugin_command.is_some() || has_app_acl_manifest || !is_local` (tauri
+ * 2.12.0's `webview/mod.rs:2085`).
  * This app defines no ACL manifest and serves the page from a local origin,
  * so only the `plugin:` arm bites here. A module missing from this table is a
  * decision somebody has to make, which is why the lookup asserts rather than

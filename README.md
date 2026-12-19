@@ -76,9 +76,21 @@ forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends 
 | [`forge-test-harness`](crates/forge-test-harness) | Wire-conformance harness: replay-based offline tests plus opt-in live capture. |
 | [`forge-dictate-bench`](crates/forge-dictate-bench) | Offline dictation tooling: the weekly exploration sweep, the fixture-corpus bench that writes the committed trend file, and the live-role resolution both run on. Dev-only: nothing in the runtime path depends on it; `just bench` and the `dictate-sweep*` recipes run it. |
 
-The client lives in `client/` - a Svelte page inside a Rust shell - and
-the client part of [the book](https://busytools.github.io/forge/)
-is the visual map of every surface it can draw.
+The client lives in `client/`, its own workspace root: a Svelte page that
+holds the socket on every client, inside a thin Tauri shell (`client/src-tauri/`)
+as the OS host, with a no-defaults `Platform` seam (`client/src/platform/index.ts`)
+between its web and Tauri implementations: the seam's 32 members - including
+`shellBrowserChords()` and a `setBrowserKeyboard()` returning a Promise - are
+all required and implemented explicitly in both, with no base implementation
+and no default method, and a source sweep (`client/src/platform-boundary.test.ts`)
+forbids `@tauri-apps`, `__TAURI_INTERNALS__`, `isTauri` and `canHost(` in
+non-test `.ts` and `.svelte` sources under `client/src/` outside
+`client/src/platform/` (test files are skipped). The Tauri shell carries the
+OS capabilities and, on macOS, the local key monitor for the browser
+takeover's chords; it holds none of the socket, the records or the browser
+viewer and canvas. The client part of
+[the book](https://busytools.github.io/forge/) is the visual map of every
+surface it can draw.
 
 ## Getting started
 

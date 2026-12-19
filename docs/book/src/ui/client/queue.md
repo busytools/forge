@@ -104,7 +104,7 @@ word. Forge's own machinery - a thread kick, an auto-continue - carries
 The line is `not sent · <reason>: <words>`, one shape for every path - a
 session that ended with the row waiting, a hook that refused it, a CLI that
 discarded it, and a connection that went down under a press. The reason is
-whoever refused the send: the core's own sentence, or the desktop shell's
+whoever refused the send: the core's own sentence, or the connection's
 when the write never reached the wire. **A retry is offered where re-sending
 is safe** - the reader's own send and a cron fire - and not for a peer's or
 the board's words, which are not this view's to send again. The retry

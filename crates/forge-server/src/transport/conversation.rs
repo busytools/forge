@@ -1275,11 +1275,21 @@ pub struct Conversations {
     /// answering. One-shot: the read that finds it takes it.
     #[cfg(any(test, feature = "testing"))]
     read_hold: Mutex<Option<Arc<PageHold>>>,
+    /// A test's hold on the next sessionless subscribe's failure before its
+    /// answer, so a session can be made to start while the read is in flight.
+    /// One-shot: the read that finds it takes it.
+    #[cfg(any(test, feature = "testing"))]
+    sessionless_hold: Mutex<Option<Arc<PageHold>>>,
     /// A test's hold on the next record encode, so a patch cycle's encode can
     /// be parked after its record is read. One-shot, keyed by the subject it
     /// was armed for: another subject's encode passes through it.
     #[cfg(any(test, feature = "testing"))]
     encode_hold: Mutex<Option<(Subject, Arc<PageHold>)>>,
+    /// A test's hold on the next `seat_frames` answer's off-loop encode, so a
+    /// test can prove the connection loop keeps answering while a large
+    /// answer serialises and compresses. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    seat_frames_hold: Mutex<Option<Arc<PageHold>>>,
     /// A test's armed panic for the next record encode of one subject:
     /// one-shot, taken when it matches. Drives the patch cycle's panic guard
     /// without a production fault.
@@ -1787,6 +1797,20 @@ impl Conversations {
         watch.send_replace(seq);
     }
 
+    /// A watch of the fold's consumed watermark for `slot`, for a waiter that
+    /// races it against the seed notice. **Create it before the look**, so a
+    /// frame consumed during the look is still seen.
+    pub(crate) fn consumed_watch(&self, slot: &SessionSlot) -> tokio::sync::watch::Receiver<u64> {
+        let mut watches = self.consumed.lock().unwrap_or_else(PoisonError::into_inner);
+        watches
+            .entry(slot.clone())
+            .or_insert_with(|| {
+                let (tx, _rx) = tokio::sync::watch::channel(0);
+                tx
+            })
+            .subscribe()
+    }
+
     /// Wait, up to `within`, for the fold to have consumed `want` for `slot`,
     /// answering whether it did.
     ///
@@ -1799,16 +1823,7 @@ impl Conversations {
         want: u64,
         within: std::time::Duration,
     ) -> bool {
-        let mut watch = {
-            let mut watches = self.consumed.lock().unwrap_or_else(PoisonError::into_inner);
-            watches
-                .entry(slot.clone())
-                .or_insert_with(|| {
-                    let (tx, _rx) = tokio::sync::watch::channel(0);
-                    tx
-                })
-                .subscribe()
-        };
+        let mut watch = self.consumed_watch(slot);
         if *watch.borrow() >= want {
             return true;
         }
@@ -1903,12 +1918,49 @@ impl Conversations {
         }
     }
 
+    /// Hold the next sessionless subscribe's failure before its answer, so a
+    /// test can let the session appear while the read is still in flight.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_sessionless(&self, hold: Arc<PageHold>) {
+        *self.sessionless_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at the sessionless hold when one is armed; one-shot, like
+    /// [`Self::pass_the_read_hold`].
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_sessionless_hold(&self) {
+        let hold = self.sessionless_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
+    }
+
     /// Hold the next encode of `subject` at its completion point: say it has
     /// arrived, then wait to be let go. Test-only.
     #[cfg(any(test, feature = "testing"))]
     pub fn hold_the_encode(&self, subject: &Subject, hold: Arc<PageHold>) {
         *self.encode_hold.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((subject.clone(), hold));
+    }
+
+    /// Hold the next `seat_frames` answer's off-loop encode at its start, so a
+    /// test can prove the connection loop keeps answering while it encodes.
+    /// One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_seat_frames_encode(&self, hold: Arc<PageHold>) {
+        *self.seat_frames_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at the seat-frames encode hold when one is armed: say it arrived,
+    /// then wait to be let go. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_seat_frames_hold(&self) {
+        let hold = self.seat_frames_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
     }
 
     /// Park at a test's encode hold when one was armed for `subject`: one-shot,

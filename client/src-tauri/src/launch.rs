@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 #[cfg(any(target_os = "android", test))]
 use std::sync::atomic::{AtomicI32, Ordering};
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "macos", test))]
 use std::time::{Duration, SystemTime};
 
 use forge_primitives::SessionSlot;
@@ -49,7 +49,7 @@ static ANSWERED: AtomicI32 = AtomicI32::new(0);
 ///
 /// Android drops the notifications themselves on a reboot, so this only
 /// bounds what a notification the person never tapped leaves behind.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "macos", test))]
 const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The seats of raised notifications, by the id a launch intent carries.
@@ -81,7 +81,7 @@ impl Seats {
 
     /// Remember the seat a raised notification opens, and drop what no
     /// notification can name any more.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "macos", test))]
     fn record(&self, id: i32, target: &TapTarget) {
         let held = match serde_json::to_string(target) {
             Ok(held) => held,
@@ -129,7 +129,7 @@ impl Seats {
         target
     }
 
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "macos", test))]
     fn prune(&self, now: SystemTime) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
@@ -147,11 +147,41 @@ impl Seats {
 
 /// The seat a notification tap launched the client on, taken once per launch.
 ///
-/// Every launch that no notification opened answers `None`, which is every
-/// launch on the desktop as well.
+/// Every launch that no notification opened answers `None`.
 pub(crate) async fn take(app: &tauri::AppHandle) -> Option<TapTarget> {
-    let ask = tapped(app).await?;
-    asked(&ask, Seats::open(app).as_ref())
+    #[cfg(target_os = "macos")]
+    let activated = crate::notify::take_activated(app);
+    #[cfg(not(target_os = "macos"))]
+    let activated: Option<TapTarget> = None;
+    let ask = if activated.is_none() { tapped(app).await } else { None };
+    pick_target(activated, ask, Seats::open(app).as_ref())
+}
+
+/// One launch ask's answer: **a macOS click activation outranks any plugin
+/// ask**, and a plugin ask answers through the remembered seat.
+fn pick_target(
+    activated: Option<TapTarget>,
+    ask: Option<Ask>,
+    seats: Option<&Seats>,
+) -> Option<TapTarget> {
+    if let Some(target) = activated {
+        return Some(target);
+    }
+    let ask = ask?;
+    asked(&ask, seats)
+}
+
+/// The seat one notification names, taken once by the macOS click delegate.
+#[cfg(target_os = "macos")]
+pub(crate) fn take_remembered(app: &tauri::AppHandle, id: i32) -> Option<TapTarget> {
+    Seats::open(app)?.take(id)
+}
+
+/// The seat one notification names, read without consuming it: a macOS route
+/// keeps its target until the page acknowledges it.
+#[cfg(target_os = "macos")]
+pub(crate) fn peek_remembered(app: &tauri::AppHandle, id: i32) -> Option<TapTarget> {
+    Seats::open(app)?.peek(id)
 }
 
 /// What one ask answers, and what it leaves behind.
@@ -238,7 +268,7 @@ async fn tapped(_app: &tauri::AppHandle) -> Option<Ask> {
 /// **The plugin invents its own id**, which the shell never sees, so one is
 /// chosen here: the clock seeds it and a counter keeps one run's notifications
 /// apart, so an id a dead process used is not this run's.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "macos", test))]
 fn next_id() -> i32 {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicI32, Ordering};
@@ -253,22 +283,28 @@ fn next_id() -> i32 {
     seed.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Remember a notification's seat before it is raised, and answer the id the
-/// notification must carry for a tap on it to name the seat.
-#[cfg(target_os = "android")]
-pub(crate) fn remember(app: &tauri::AppHandle, seat: &SessionSlot, board: bool) -> i32 {
+/// Remember one notification's target before it is raised, and answer the id
+/// the notification must carry for a tap on it to name that target.
+#[cfg(any(target_os = "android", target_os = "macos"))]
+pub(crate) fn remember_target(app: &tauri::AppHandle, target: &TapTarget) -> i32 {
     let id = next_id();
-    let target = TapTarget { seat: seat.clone(), board };
     match Seats::open(app) {
-        Some(seats) => seats.record(id, &target),
+        Some(seats) => seats.record(id, target),
         None => {
             tauri_plugin_log::log::warn!(
                 "the seat of {} was not remembered: the app's data dir is not there",
-                seat.display(),
+                target.seat.display(),
             );
         }
     }
     id
+}
+
+/// Remember a notification's seat before it is raised, and answer the id the
+/// notification must carry for a tap on it to name the seat.
+#[cfg(target_os = "android")]
+pub(crate) fn remember(app: &tauri::AppHandle, seat: &SessionSlot, board: bool) -> i32 {
+    remember_target(app, &TapTarget { seat: seat.clone(), board })
 }
 
 /// The Kotlin handle: the notification the activity was launched from.
@@ -506,5 +542,29 @@ mod tests {
     #[test]
     fn one_run_s_notifications_get_apart() {
         assert_ne!(next_id(), next_id());
+    }
+
+    /// **A stored macOS click outranks any plugin ask**, and a launch with
+    /// no activation still answers through the remembered seat.
+    #[test]
+    fn an_activation_outranks_a_plugin_ask() {
+        let (_dir, seats) = store();
+        seats.record(7, &seated(orchestrator()));
+        let activated = TapTarget { seat: orchestrator(), board: true };
+        assert_eq!(
+            pick_target(
+                Some(activated.clone()),
+                Some(Ask { id: Some(7), launch: 987_654 }),
+                Some(&seats),
+            ),
+            Some(activated),
+            "the queued macOS click wins",
+        );
+        assert_eq!(
+            pick_target(None, Some(Ask { id: Some(7), launch: 987_655 }), Some(&seats)),
+            Some(seated(orchestrator())),
+            "a plugin ask still answers through the seat store",
+        );
+        assert_eq!(pick_target(None, None, Some(&seats)), None);
     }
 }

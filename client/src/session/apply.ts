@@ -159,7 +159,7 @@ export const HANDLERS: Record<string, Apply> = {
   },
 
   /**
-   * An MCP operation the bridge could not finish - the mcp_status timeout
+   * An MCP operation the server could not finish - the mcp_status timeout
    * being the live one. The read's own failure rides `mcp_snapshot`; this is
    * a refresh that failed, so the servers the last good read gave stay and
    * the section draws the failure beside them rather than going on as if
@@ -459,7 +459,7 @@ export const REPLACES: readonly string[] = ['spawning', 'connected', 'session_re
  * The variants that touch nothing on this record.
  *
  * They are the rest of the stream: the fleet's own news, the composer's
- * queued-send bridge, the connector echoes, the plugin and account catalogue.
+ * queued-send echoes, the connector echoes, the plugin and account catalogue.
  * A page hears them because a connection carries every subject's frames, and
  * the record has no field for most of them.
  */

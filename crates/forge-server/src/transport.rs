@@ -560,16 +560,25 @@ pub mod wire;
 ///
 /// **v56 is explicit ask identity.** `subscribe` and `seat_range` carry a
 /// client-minted `ask` id: unique among the asks the client mints and
-/// strictly increasing. A fresh client and a fresh web connection object
-/// start at 1; the web connection keeps one counter across its automatic
-/// redials, and the desktop shell keeps one bridge-wide counter across its
-/// reconnects. The server treats the id opaquely and echoes it: the
-/// `snapshot` and `seat_frames` answers carry it, and an `error` echoes it
-/// (`ask`) for a subscribe or `seat_range` refusal - beside the `epoch` a
-/// `seat_range` ask named. A v55 or older client carries no `ask` and no
-/// longer decodes; it is answered as a `client_message` refusal and the skew
-/// notice names the halves. `baselines/socket/56/` is the record a v56
-/// server emits.
+/// strictly increasing. A fresh connection starts at 1 and keeps one counter
+/// across its automatic redials. The server treats the id opaquely and echoes
+/// it: the `snapshot` and `seat_frames` answers carry it, and an `error`
+/// echoes it (`ask`) for a subscribe or `seat_range` refusal - beside the
+/// `epoch` a `seat_range` ask named. A v55 or older client carries no `ask`
+/// and no longer decodes; it is answered as a `client_message` refusal and
+/// the skew notice names the halves. `baselines/socket/56/` is the record a
+/// v56 server emits.
+///
+/// **v57 marks a pushed whole record and adds call-output watches.** A
+/// `snapshot` carries exactly one of `ask` and `push`: `ask` answers a
+/// `subscribe` as before, and `push` (`session` or `replacement`) marks a
+/// whole record the server pushed on a live subscription - a sessionless
+/// seat's session coming up, or a numbered `connected`/`session_replaced`
+/// frame crossing a watched seat. A v56 client does not know `push` and does
+/// not adopt a pushed record; the two halves move together. A client gains
+/// the `call_output_watch` frame for a running call's tail, and the server
+/// pushes `call_output` updates while it is watched. `baselines/socket/57/`
+/// is the record a v57 server emits.
 ///
 /// **v58 makes a dependency wait's blockers a set and derives blocks.**
 /// `waiting.on` is a JSON array of task ids on board snapshots, archived
@@ -578,10 +587,15 @@ pub mod wire;
 /// on it directly, sorted, empty when none. The shape change moves the number;
 /// `baselines/socket/58/` is the record a v58 server emits.
 ///
+/// **v59 combines v57 and v58 on one wire.** A server at v59 speaks both
+/// v57's pushed whole records and call-output watches and v58's multi-blocker
+/// waits and derived blocks; the two moved in parallel and share no shape.
+/// `baselines/socket/59/` is the record a v59 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 58;
+pub const PROTOCOL_VERSION: u32 = 59;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

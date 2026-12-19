@@ -79,11 +79,12 @@ function draw(
     seats?: SessionSlot[];
   } = {},
 ) {
-  const { connection, dispatched } = stub(over.failing === true);
+  const { connection: fresh, dispatched } = stub(over.failing === true);
+  const connection = over.connection ?? fresh;
   app = mount(Share, {
     target: document.body,
     props: {
-      connection: over.connection ?? connection,
+      connection,
       seats: over.seats ?? [ORCHESTRATOR, THREAD],
       shared: {
         files: over.files ?? FILES,
@@ -97,7 +98,7 @@ function draw(
     },
   });
   flushSync();
-  return { dispatched };
+  return { connection, dispatched };
 }
 
 /** The seat picker's trigger, which names the chosen seat. */
@@ -140,10 +141,11 @@ describe('the share sheet', () => {
   });
 
   it('sends to the seat the picker was moved to', async () => {
-    const upload = vi.fn((_seat: SessionSlot, _files: SharedFile[], _id: number | null) =>
-      Promise.resolve({ paths: ['/inbox/photo.jpg'] }),
+    const upload = vi.fn(
+      (_connection: Connection, _seat: SessionSlot, _files: SharedFile[], _id: number | null) =>
+        Promise.resolve({ paths: ['/inbox/photo.jpg'] }),
     );
-    const { dispatched } = draw({ upload });
+    const { connection, dispatched } = draw({ upload });
     pick('proj \u{b7} w1');
 
     sendButton()?.click();
@@ -151,7 +153,8 @@ describe('the share sheet', () => {
       flushSync();
       expect(dispatched).toHaveLength(1);
     });
-    expect(upload.mock.calls[0]?.[0]).toEqual(THREAD);
+    expect(upload.mock.calls[0]?.[0]).toBe(connection);
+    expect(upload.mock.calls[0]?.[1]).toEqual(THREAD);
     expect(dispatched[0]?.at).toEqual(THREAD);
   });
 
@@ -159,6 +162,7 @@ describe('the share sheet', () => {
     let report: (progress: ShareProgress) => void = () => {};
     const upload = vi.fn(
       (
+        _connection: Connection,
         _seat: SessionSlot,
         _files: unknown,
         _id: number | null,
@@ -183,6 +187,7 @@ describe('the share sheet', () => {
     let report: (progress: ShareProgress) => void = () => {};
     const upload = vi.fn(
       (
+        _connection: Connection,
         _seat: SessionSlot,
         _files: unknown,
         _id: number | null,
@@ -207,6 +212,7 @@ describe('the share sheet', () => {
     let report: (progress: ShareProgress) => void = () => {};
     const upload = vi.fn(
       (
+        _connection: Connection,
         _seat: SessionSlot,
         _files: unknown,
         _id: number | null,
@@ -242,6 +248,7 @@ describe('the share sheet', () => {
     let attempt = 0;
     const upload = vi.fn(
       (
+        _connection: Connection,
         _seat: SessionSlot,
         _files: unknown,
         id: number | null,
@@ -380,6 +387,7 @@ describe('the share progress', () => {
     let report: (progress: ShareProgress) => void = () => {};
     const upload = vi.fn(
       (
+        _connection: Connection,
         _seat: SessionSlot,
         _files: unknown,
         _id: number | null,
@@ -426,6 +434,7 @@ describe('the share progress', () => {
     let report: (progress: ShareProgress) => void = () => {};
     const upload = vi.fn(
       (
+        _connection: Connection,
         _seat: SessionSlot,
         _files: unknown,
         _id: number | null,
@@ -458,6 +467,7 @@ describe('the share progress', () => {
     let report: (progress: ShareProgress) => void = () => {};
     const upload = vi.fn(
       (
+        _connection: Connection,
         _seat: SessionSlot,
         _files: unknown,
         _id: number | null,
@@ -503,6 +513,7 @@ describe('the share progress', () => {
     let report: (progress: ShareProgress) => void = () => {};
     const upload = vi.fn(
       (
+        _connection: Connection,
         _seat: SessionSlot,
         _files: unknown,
         _id: number | null,

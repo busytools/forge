@@ -37,8 +37,7 @@
  * follow the shared event list: a numbered `connected`/`session_replaced`
  * seal on an anchored or refused seat (a never-anchored or released seat's
  * seal passes through as fleet news without anchoring or bumping the
- * generation), a `seat_anchors` entry, a `handoff` snapshot, a fresh
- * `replacement` or `catch_up` snapshot, an adopted answer that changes the
+ * generation), a pushed snapshot, an adopted answer that changes the
  * occupant, an adopted answer that restarts the run, and an active
  * `seat_range` refusal.
  */
@@ -64,9 +63,9 @@ const HELD_DEADLINE_MS = 5000;
  * frames rather than answered on the wire.
  *
  * Wire ask ids are always >= 1 (the non-zero property this depends on): a
- * fresh client starts at 1 and the desktop shell continues its counter
- * across reconnects, so no wire ask mints 0; the synthetic frame carries it
- * so its id can never match a real `rangeAsks` entry.
+ * fresh connection starts at 1 and keeps one counter across its automatic
+ * redials, so no wire ask mints 0; the synthetic frame carries it so its id
+ * can never match a real `rangeAsks` entry.
  */
 const SYNTHETIC_ASK = 0;
 
@@ -117,13 +116,12 @@ interface StreamState {
   /**
    * Whether an active `seat_range` refusal reset the run without knowing
    * where the stream stands, leaving the seat unanchored until a tracked
-   * fresh answer, a numbered seal, a handoff or fresh replacement/catch_up
-   * snapshot, or a seat anchor re-anchors it.
+   * fresh answer, a numbered seal, or a pushed snapshot re-anchors it.
    *
-   * **A refused seat is not anchored by an untracked provenance-less
-   * snapshot**: that is a cancelled or raced answer, and anchoring on it
-   * would open range asks the seat store still freezes. A seat never
-   * anchored yet is not refused and keeps its initial untracked anchor.
+   * **A refused seat is not anchored by an untracked snapshot**: that is a
+   * cancelled or raced answer, and anchoring on it would open range asks the
+   * seat store still freezes. A seat never anchored yet is not refused and
+   * keeps its initial untracked anchor.
    */
   unanchoredByRefusal: boolean;
   /** The next number the run owes, in strict sequence. */
@@ -155,11 +153,10 @@ interface StreamState {
   /**
    * Bumped by every run reset - a numbered seal on an anchored or refused
    * seat (a never-anchored or released seat's seal passes through as fleet
-   * news without anchoring or bumping this), a seat anchor, a handoff or
-   * fresh replacement/catch-up snapshot, an occupant change, a restarting
-   * answer, and an active `seat_range` refusal. **A mark from before one
-   * cannot judge an answer to it**: the answer is counting a run that no
-   * longer exists.
+   * news without anchoring or bumping this), a pushed snapshot, an occupant
+   * change, a restarting answer, and an active `seat_range` refusal. **A
+   * mark from before one cannot judge an answer to it**: the answer is
+   * counting a run that no longer exists.
    */
   generation: number;
   /**
@@ -327,46 +324,27 @@ export class StreamGate {
           ?.header;
         const occupant = typeof header?.session_id === 'string' ? header.session_id : null;
         const seq = typeof header?.seq === 'number' ? header.seq : null;
-        const prov = message.provenance;
-        // **The shell names what a snapshot is.** A handoff is the folded
-        // record handed over; a fresh replacement/catch_up is the shell's own
-        // current read. Each resets the run to the record's epoch and seq. A
-        // stale shell answer leaves the run alone.
-        if (prov?.kind === 'handoff') {
+        // **A pushed record is the server's current full record.** It resets
+        // the run to the record's epoch and count like a fresh answer, and
+        // consumes no ask mark: a push answers no ask.
+        if (message.push !== undefined) {
           const owed = this.unanchoredOwed(state, occupant, false);
           this.resetRun(state, occupant, seq ?? 1);
           this.oweUnanchored(state, subject.session, seq, owed);
           return [message];
         }
-        if (prov?.kind === 'replacement' || prov?.kind === 'catch_up') {
-          if (prov.fresh === true) {
-            const owed = this.unanchoredOwed(state, occupant, false);
-            this.resetRun(state, occupant, seq ?? 1);
-            this.oweUnanchored(state, subject.session, seq, owed);
-          }
-          return [message];
-        }
-        // **A page answer the shell judged stale anchors nothing.** The
-        // shell kept its folded record and only merged read-only slices; the
-        // answer consumes its own ask but must not anchor a refused seat or
-        // move the run - page frames in the gap would be asked for here while
-        // the seat store is still unanchored.
-        if (prov?.kind === 'page' && prov.fresh === false) {
-          takeMark(state, message.ask);
-          return [message];
-        }
         // **The answer is matched to its ask by id.** A snapshot naming no
-        // tracked ask and no provenance is a cancelled or duplicate answer: on
-        // an anchored seat it is ignored, and on a never-anchored seat
+        // tracked ask is a cancelled or duplicate answer: on an anchored seat
+        // it is ignored, and on a never-anchored seat
         // (`!state.anchored && !state.unanchoredByRefusal`) it is the first
         // anchor (with no generation bump), while a refused seat
         // (`unanchoredByRefusal`) stays unanchored.
         const mark = takeMark(state, message.ask);
         if (mark === undefined) {
-          // **An untracked provenance-less snapshot is a cancelled or raced
-          // answer.** It may anchor a seat never anchored yet, but a refused
-          // seat awaits a tracked fresh answer: anchoring on it would open
-          // range asks the seat store still freezes.
+          // **An untracked snapshot is a cancelled or raced answer.** It may
+          // anchor a seat never anchored yet, but a refused seat awaits a
+          // tracked fresh answer: anchoring on it would open range asks the
+          // seat store still freezes.
           if (!state.anchored && !state.unanchoredByRefusal) {
             state.anchored = true;
             state.epoch = occupant ?? state.epoch;
@@ -460,9 +438,9 @@ export class StreamGate {
         // through the `seq === null` path below: the server leaves the family
         // unnumbered on purpose, which is what lets it ride the connection's
         // `dictate` subject without leaving a hole in the seat's run.
-        // **A seq-less seal is the parked shell's copy**: the shell stripped
-        // its number while parked and folded the reset itself. It resets
-        // nothing here; the anchors and the hand-off carry the parked reset.
+        // **A seq-less seal resets nothing here**: an unnumbered seal stands
+        // in no sequence, and the answer or push that follows carries the
+        // count.
         if (seq === null) return [message];
         const span = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
         const reach = seq + span - 1;
@@ -559,43 +537,34 @@ export class StreamGate {
           return [message];
         }
         state.origin = { slot, epoch: message.epoch ?? null };
+        const below: { seq: number; update: SessionUpdate }[] = [];
         for (const frame of message.frames) {
           const carried = frame as { seq: number; span?: unknown };
           const span = typeof carried.span === 'number' && carried.span > 0 ? carried.span : 1;
           filled(state.missing, frame.seq, frame.seq + span - 1);
           // A repair for numbers already delivered - a range answered twice,
           // which the gate and the store can both ask for - has nowhere to
-          // land; keeping it would hand the readers the same frame again on
-          // release.
-          if (frame.seq + span - 1 < state.expecting) continue;
+          // land in the sequence; keeping it would hand the readers the same
+          // frame again on release.
+          if (frame.seq + span - 1 < state.expecting) {
+            // **But the readers still see it.** The seat store's reconnect
+            // missed-range replay reads numbers the fresh record already
+            // passed, and drops record-backed repeats itself; a live frame
+            // holding a hole can leave the gate unsettled while that answer
+            // lands.
+            below.push(frame);
+            continue;
+          }
           state.framesSeen += 1;
           state.repairs.push({ seq: frame.seq, span, update: frame.update });
         }
         const out = this.drain(state);
         this.drainDeltas(state, out);
+        if (below.length > 0) {
+          out.unshift({ ...message, frames: below });
+        }
         this.arm(state);
         return out;
-      }
-      case 'seat_anchors': {
-        for (const anchor of message.seats) {
-          if (!this.deps.follows(anchor.slot)) continue;
-          const state = stateOf(this.streams, subjectKey({ session: anchor.slot }));
-          // **A parked stream starts over from the shell's folded record.**
-          // The shell folded every number the page did not see while parked;
-          // `anchor.seq` is that record's `header.seq` - the NEXT number the
-          // seat's stream owes, one past the newest folded number - so a hold
-          // in flight is not the truth any more and the next live frame
-          // continues from here. `session_id: null` names no occupant yet and
-          // is adopted as the epoch all the same. The held frames are
-          // discarded on purpose: the shell folded them into the record the
-          // anchor names, and the catch-up snapshot rebuilds them. A seat a
-          // refusal left unanchored owes the stretch it saw above the anchor's
-          // count when the anchor stays in its epoch.
-          const owed = this.unanchoredOwed(state, anchor.session_id, false);
-          this.resetRun(state, anchor.session_id, anchor.seq);
-          this.oweUnanchored(state, anchor.slot, anchor.seq, owed);
-        }
-        return [message];
       }
       case 'error': {
         if (message.what === 'seat_range' && message.seat != null) {
@@ -609,8 +578,7 @@ export class StreamGate {
             // A refusal answering an ask from before a reset is spent: ignore
             // it and keep the run. An active refusal clears the hold and
             // leaves the seat unanchored until a tracked fresh answer, a
-            // numbered seal, a handoff or fresh replacement/catch_up snapshot,
-            // or a seat anchor re-anchors it.
+            // numbered seal, or a pushed snapshot re-anchors it.
             if (typeof ask === 'number' && gen === state.generation) {
               // An active refusal starts a new run unanchored: the hold is
               // cleared and the seat stays unsequenced until an anchoring
@@ -895,9 +863,8 @@ export class StreamGate {
    *
    * **Anchored by default.** The one unanchored caller is an active
    * `seat_range` refusal: it starts a new run and leaves the seat unanchored
-   * until a tracked fresh answer, a numbered seal, a handoff or fresh
-   * replacement/catch_up snapshot, or a seat anchor re-anchors it, so frames
-   * pass through in arrival order and open no ask.
+   * until a tracked fresh answer, a numbered seal, or a pushed snapshot
+   * re-anchors it, so frames pass through in arrival order and open no ask.
    *
    * **Marks stay**, now from an older generation, so an answer to an ask sent
    * before the reset is refused as pre-reset. `asking`/`wanted` belong to the
@@ -927,9 +894,8 @@ export class StreamGate {
    * left, and a different epoch's answer drops the count.
    *
    * `nullKeepsEpoch` is true for tracked snapshots only: a tracked header
-   * naming no occupant keeps the seat's epoch. It is false for handoff, fresh
-   * replacement and catch_up snapshots and for seat anchors, each of which
-   * naming no occupant starts its own null epoch.
+   * naming no occupant keeps the seat's epoch. It is false for pushed
+   * snapshots, which naming no occupant start their own null epoch.
    */
   private unanchoredOwed(
     state: StreamState,

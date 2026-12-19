@@ -51,7 +51,7 @@ import {
 import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
-import { applyTake, applyUpdate, IGNORED, isTakeUpdate, REPLACES, variantOf } from './apply';
+import { applyTake, applyUpdate, IGNORED, isTakeUpdate, variantOf } from './apply';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
 
@@ -100,10 +100,10 @@ export interface SessionRead {
 const NOTHING: SessionRead = { wire: null, refused: null, review: false };
 
 /**
- * The ask lifecycle listener the transports report to the ordering layers.
+ * The ask lifecycle listener the connection reports to the ordering layers.
  *
- * The transport slice declares `onAsk` on `Connection`; the type is repeated
- * here so this module compiles against the ordering slice alone.
+ * The socket declares `onAsk` on `Connection`; the type is repeated here so
+ * this module compiles against the ordering slice alone.
  */
 interface AskSource {
   onAsk(listener: (event: AskEvent) => void): () => void;
@@ -131,8 +131,8 @@ interface Seat {
    *
    * **An anchor or a numbered seal can move the seat to another occupant
    * before the new record lands.** While this is set, record-backed frames
-   * are frozen by variant regardless of their number (the shell's folded
-   * record carries them and they advance no sequence); take frames are held
+   * are frozen by variant regardless of their number (the fresh record
+   * carries them and they advance no sequence); take frames are held
    * in `heldTakes`; record-ignored variants and `voice_audio` are skipped
    * unconditionally (other listeners on the connection receive frames from
    * the connection fanout independently, so nothing is dropped for them);
@@ -155,17 +155,15 @@ interface Seat {
    * than dropped, and no range ask goes out. A tracked same-epoch answer that
    * does not reset the run anchors the seat at its own count, owes back the
    * frozen stretch above that encode point, and replays the held takes,
-   * moments and patches in arrival order. A handoff, fresh
-   * replacement/catch_up or seat anchor resets the seat anchored at its own
-   * epoch and count, owes the frozen stretch above that count, and clears the
-   * held entries without replaying them. A numbered seal resets the seat
-   * anchored and clears the held entries and the seen count without owing or
-   * replaying. A stale page answer (`provenance.fresh === false`) or an
-   * untracked provenance-less snapshot leaves it unanchored; a stale page
-   * answer that spends the refusal's read asks again on the beat (or serves a
-   * latched want), never in a tight loop. The record the seat holds is
-   * treated as stale for frames without being marked `wireStale`, so a
-   * same-epoch fresh answer still adopts and clears it.
+   * moments and patches in arrival order. A pushed record resets the seat
+   * anchored at its own epoch and count, owes the frozen stretch above that
+   * count, and replays the held entries tagged with its epoch onto the record
+   * (entries from an earlier epoch are cleared). A numbered seal resets the
+   * seat anchored and clears the held entries and the seen count without
+   * owing; holds arriving before its pushed record wait and replay on it. An
+   * untracked ask-bearing snapshot leaves it unanchored. The record the seat
+   * holds is treated as stale for frames without being marked `wireStale`, so
+   * a same-epoch fresh answer still adopts and clears it.
    */
   unanchored: boolean;
   /**
@@ -181,8 +179,9 @@ interface Seat {
    */
   unanchoredSeen: number;
   /**
-   * Take lifecycles that arrived while `wire` was stale or the seat was
-   * unanchored, oldest first, waiting for the fresh record to land.
+   * Take lifecycles that arrived while `wire` was stale, the seat was
+   * unanchored, or a numbered seal's pushed record was still awaited, oldest
+   * first, waiting for the fresh record to land.
    *
    * **Coalesced by take, not a raw frame FIFO.** A live take streams
    * `dictate_level` at 20Hz, so a frame cap evicted `dictate_started` and
@@ -198,8 +197,9 @@ interface Seat {
    */
   heldTakes: HeldTake[];
   /**
-   * Non-record-backed updates that arrived while `wire` was stale or the
-   * seat was unanchored, waiting for the fresh record to land.
+   * Non-record-backed updates that arrived while `wire` was stale, the seat
+   * was unanchored, or a numbered seal's pushed record was still awaited,
+   * waiting for the fresh record to land.
    *
    * **The record does not rebuild these** - `mcp_operation_error` and
    * variants this client does not know - so they replay in `publish`, merged
@@ -266,24 +266,7 @@ interface Seat {
    * record and re-issuing it as the seat's review read would put a fetch
    * behind it that nobody asked for.
    */
-  wanted: { review?: boolean; replace?: string | null } | null;
-  /**
-   * The occupant an in-flight read was asked for by a REPLACES frame.
-   *
-   * `undefined` when an ordinary read is in flight, `null` when the frame
-   * that asked it named no occupant (`spawning`), and the occupant id
-   * otherwise. A burst of REPLACES frames for one swap joins the read it set:
-   * `spawning` then `connected` is one replacement, not two.
-   */
-  replaceFor: string | null | undefined;
-  /**
-   * The generation the replacement read in flight was sent under.
-   *
-   * A numbered seal bumps the generation before its burst's second frame joins
-   * the read: an ask sent before the seal cannot answer for the new run, so it
-   * is never joined and the new occupant's read is asked once its answer lands.
-   */
-  askingGeneration: number | null;
+  wanted: { review?: boolean } | null;
   /**
    * The wire ask id the `asking` wait belongs to: the newest subscribe ask
    * sent for the seat while the wait is open (a transport renewal ask
@@ -297,16 +280,13 @@ interface Seat {
    * newest current-generation mark still pending (or ended when none
    * remains). A superseded ask's loss leaves the wait on the renewal; the
    * renewal's own loss ends it, and a lost ask with no current-generation
-   * mark left ends it too. A stale page answer (`provenance.fresh === false`)
-   * consumes its mark and ends or retargets the wait the same way, then
-   * serves a latched want when no current-generation ask remains; an
-   * unattributable answer ends it on an anchored seat, while on a refused
-   * unanchored seat it keeps the wait and its pending mark for the tracked
-   * ask, ending it only when no current-generation mark remains (then serving
-   * a latched want or arming the retry beat). A handoff, a fresh
-   * replacement/catch_up, a subscribe refusal or untaken subscription, a
-   * socket drop and the seat's release end it as well. The mark itself stays
-   * across a reset as pre-reset until its own answer or loss consumes it.
+   * mark left ends it too. An unattributable answer ends it on an anchored
+   * seat, while on a refused unanchored seat it keeps the wait and its pending
+   * mark for the tracked ask, ending it only when no current-generation mark
+   * remains (then serving a latched want). A pushed record, a subscribe
+   * refusal or untaken subscription, a socket drop and the seat's release end
+   * it as well. The mark itself stays across a reset as pre-reset until its
+   * own answer or loss consumes it.
    */
   askingAsk: number | null;
   /**
@@ -372,9 +352,9 @@ interface Seat {
    */
   notedRepoEvents: Range[];
   /**
-   * Bumped by every run reset - a numbered seal, a seat anchor, a handoff or
-   * fresh replacement/catch-up snapshot, an occupant change, a restarting
-   * answer, and an active `seat_range` refusal. Marks and range-ask entries
+   * Bumped by every run reset - a numbered seal, a pushed snapshot, an
+   * occupant change, a restarting answer, and an active `seat_range` refusal.
+   * Marks and range-ask entries
    * from before a reset carry an older generation and are refused.
    */
   generation: number;
@@ -424,7 +404,7 @@ interface Seat {
    */
   open: () => void;
   /** Ask for the record again: see `reread`. */
-  reread: (options?: { review?: boolean; replace?: string | null }) => void;
+  reread: (options?: { review?: boolean }) => void;
   /** Write the view as it stands: see `flush`. */
   paint: () => void;
 }
@@ -500,19 +480,6 @@ const SEATS = new WeakMap<Connection, Map<string, Seat>>();
 const PAINT_WATCHDOG_MS = 250;
 
 /**
- * How long a refused seat waits before a page showing it asks again.
- *
- * **Nothing arrives to resolve a refusal, so the page has to ask.** A seat's
- * read is refused while the transport's copy is behind the number an answer
- * would carry - a seal the fold has not applied yet (#2446, #2514) - and the
- * fold catching up is transport state that emits no frame. The
- * refused seat is watched by nobody, so no frame could carry the cue either,
- * and the re-ask is what finds the answer ("asking again may find it", as a
- * refused `more` already says).
- */
-const REFUSED_RETRY_MS = 2_000;
-
-/**
  * How many frames one seat holds above a hole before it draws them unordered.
  *
  * The hold is the repair's round trip, so it is a handful of frames in every
@@ -552,18 +519,16 @@ const HELD_TAKES_CAP = 4;
 const HELD_MOMENTS_CAP = 256;
 
 /**
- * The update variants the desktop shell's folded record rebuilds.
+ * The update variants a whole record rebuilds.
  *
- * **Mirrors `records::rebuilt_by_record` in `client/src-tauri/src/records.rs`**
- * (the Rust source of truth), which excludes only the page-only
- * `mcp_operation_error` among the fold arms. A frame naming one of these
- * needs no replay while a seat's record is stale, whatever its envelope
- * number: the fresh record already carries its effect, so the variant is
- * frozen by variant. Record-ignored variants and `voice_audio` are skipped
+ * A frame naming one of these needs no replay while a seat's record is stale,
+ * whatever its envelope number, and none from a missed-range replay: the
+ * fresh record already carries its effect, so the variant is frozen by
+ * variant. Record-ignored variants and `voice_audio` are skipped
  * unconditionally (other listeners on the connection receive frames from the
  * connection fanout independently, so nothing is dropped for them); only
  * non-record-backed moments (`mcp_operation_error`) and unknown variants are
- * held for replay in `publish`.
+ * held for replay in `publish` or applied from a missed-range answer.
  */
 const RECORD_BACKED: ReadonlySet<string> = new Set([
   'machine_turn',
@@ -589,6 +554,7 @@ const RECORD_BACKED: ReadonlySet<string> = new Set([
   'terminal_changed',
   'settings_write_pending',
   'vault_ask_pending',
+  'vault_batch_ask_pending',
   'prompt_queued',
   'prompt_lifecycle',
   'prompt_cancel_resolved',
@@ -851,7 +817,7 @@ export function clearReview(connection: Connection, slot: SessionSlot): void {
   // so a stale diff is not retained for the next ordinary page.
   if (seat.wire !== null && seat.wire.diff !== null) seat.wire = { ...seat.wire, diff: null };
   seat.paint();
-  // **The transports learn it too.** Their held declaration is what a
+  // **The connection learns it too.** Its held declaration is what a
   // reconnect re-asks with; left saying `review`, every reconnect would pay
   // a base fetch and a pinned scan for a seat nobody is reviewing.
   connection.declare(subject, { review: false });
@@ -899,9 +865,9 @@ function createSeat(
     //
     // **The connection holds the answer, not the store.** A seat whose want it
     // no longer carries has a store all the same, so a return is the moment to
-    // ask again (#3002): `holds` is the whole test, and only a transport that
-    // really carries the want (a shell's string subject across its retry)
-    // leaves it alone - a seat is the page's to re-open after a socket change.
+    // ask again (#3002): `holds` is the whole test, and a transport that
+    // still carries the want leaves it alone - a seat is the page's to
+    // re-open after a socket change.
     if (!connection.holds(subject)) open();
     if (seat.wire === null) read();
     return leaving;
@@ -968,8 +934,6 @@ function createSeat(
     readReview: false,
     outran: false,
     wanted: null,
-    replaceFor: undefined,
-    askingGeneration: null,
     askingAsk: null,
     asking: false,
     epoch: null,
@@ -1011,6 +975,23 @@ function createSeat(
    * anchors a refused seat without a run reset; `publish` consumes it.
    */
   let replayHeld = false;
+
+  /**
+   * Whether a numbered seal reset the run and the pushed record for it is
+   * still awaited.
+   *
+   * **While set, non-record-backed updates are held the way `wireStale` holds
+   * them instead of applying live**: the pushed record replaces the wire, so
+   * a moment applied onto the old record would be lost. A push landing, a
+   * `snapshot_push` fault, or a fresh answer clears it, and the record that
+   * lands replays the held entries tagged with its epoch. **Armed only for a
+   * seat the connection still holds with a record behind it**: a refused
+   * seat's sessionless watch may drop its push silently (the session vanished
+   * before the record encoded), and a seat the connection does not hold is
+   * never pushed to, so arming either would strand held moments behind a push
+   * that cannot come.
+   */
+  let awaitingPush = false;
 
   /**
    * The frame a publish is waiting for, or `null`.
@@ -1139,10 +1120,9 @@ function createSeat(
 
   /**
    * Whether an active refusal on a hidden page deferred its whole read to the
-   * return. The return asks it on either transport: the shell's anchors and
-   * catch-up may cover the seat, but a hide the shell's heartbeat never
-   * observed gets no reconcile, so the page serves the deferred want itself.
-   * A handoff, fresh answer or reset clears it earlier.
+   * return. The return asks it: no push or reconnect answer covers a hide the
+   * page's own listeners never observed, so the page serves the deferred want
+   * itself. A fresh answer or reset clears it earlier.
    */
   let deferredReread = false;
 
@@ -1156,24 +1136,10 @@ function createSeat(
    * published or armed, and nothing else clears that.
    */
   function wake(): void {
-    // **The page's return is also the seat's re-ask.** A beat that stopped
-    // because the page was hidden has nothing else to start it, so a seat
-    // still refused - or one whose ask the connection never took - re-arms
-    // here; a visible return says the same.
-    if (
-      typeof document !== 'undefined' &&
-      !document.hidden &&
-      (seat.held?.state().kind === 'refused' || !connection.holds(subject) || seat.unanchored)
-    ) {
-      retrySeat();
-    }
     if (deferredReread && !cannotPaint()) {
-      // **The deferred read is the page's, on both transports.** A hidden
-      // active refusal deferred its whole read to the return; the shell's
-      // anchors and catch-up may cover the seat, but a hide too brief for
-      // the shell's heartbeat to observe gets no reconcile, so the return
-      // serves the deferred want itself. A handoff, fresh replacement or
-      // answer that landed first cleared `deferredReread` already.
+      // **The deferred read is the page's.** A hidden active refusal deferred
+      // its whole read to the return; a fresh answer that landed first cleared
+      // `deferredReread` already.
       deferredReread = false;
       reread();
     }
@@ -1193,7 +1159,7 @@ function createSeat(
    *
    * **Registered for the seat and taken back with it.** A handler left on the
    * document closes over this seat and, through it, the connection it was made
-   * on - and the shell replaces the connection when the address changes, so
+   * on - and the connection is replaced when the address changes, so
    * one left behind pins that connection's whole store for the page's life
    * (#2136).
    */
@@ -1228,7 +1194,6 @@ function createSeat(
     if (released) return;
     released = true;
     deferredReread = false;
-    clearRetry();
     stopAsks?.();
     stopMessages?.();
     stopStatus?.();
@@ -1254,6 +1219,7 @@ function createSeat(
     seat.rangeAsks.clear();
     seat.generation = 0;
     replayHeld = false;
+    awaitingPush = false;
     pageReturns?.release();
     visited.delete(key);
   }
@@ -1272,6 +1238,68 @@ function createSeat(
     reportedPatchesOverflow = false;
   }
 
+  /** Held takes, moments and patches tagged with `epoch`, in arrival order. */
+  function takeHeldEpoch(epoch: string | null): {
+    takes: HeldTake[];
+    moments: HeldMoment[];
+    patches: HeldPatch[];
+  } {
+    const takes: HeldTake[] = [];
+    const moments: HeldMoment[] = [];
+    const patches: HeldPatch[] = [];
+    for (let at = seat.heldTakes.length - 1; at >= 0; at -= 1) {
+      const heldTake = seat.heldTakes[at];
+      if (heldTake !== undefined && heldTake.epoch === epoch) {
+        seat.heldTakes.splice(at, 1);
+        takes.unshift(heldTake);
+      }
+    }
+    for (let at = seat.heldMoments.length - 1; at >= 0; at -= 1) {
+      const heldMoment = seat.heldMoments[at];
+      if (heldMoment !== undefined && heldMoment.epoch === epoch) {
+        seat.heldMoments.splice(at, 1);
+        moments.unshift(heldMoment);
+      }
+    }
+    for (let at = seat.heldPatches.length - 1; at >= 0; at -= 1) {
+      const heldPatch = seat.heldPatches[at];
+      if (heldPatch !== undefined && heldPatch.epoch === epoch) {
+        seat.heldPatches.splice(at, 1);
+        patches.unshift(heldPatch);
+      }
+    }
+    return { takes, moments, patches };
+  }
+
+  /** Put `held` back, in arrival order, after a run reset. */
+  function restoreHeldEpoch(held: {
+    takes: HeldTake[];
+    moments: HeldMoment[];
+    patches: HeldPatch[];
+  }): boolean {
+    const restored = held.takes.length > 0 || held.moments.length > 0 || held.patches.length > 0;
+    for (const take of held.takes) seat.heldTakes.push(take);
+    for (const moment of held.moments) seat.heldMoments.push(moment);
+    for (const patch of held.patches) seat.heldPatches.push(patch);
+    return restored;
+  }
+
+  /** Hold one non-record-backed update for the fresh record that lands. */
+  function holdMoment(update: SessionUpdate): void {
+    seat.heldMoments.push({ epoch: seat.epoch, order: holdOrder, update });
+    holdOrder += 1;
+    if (seat.heldMoments.length > HELD_MOMENTS_CAP) {
+      seat.heldMoments.shift();
+      if (!reportedMomentsOverflow) {
+        reportedMomentsOverflow = true;
+        report('a stale seat dropped held moments past the cap', {
+          slot: held,
+          cap: HELD_MOMENTS_CAP,
+        });
+      }
+    }
+  }
+
   /**
    * The highest number this seat saw while an active refusal left it
    * unanchored, spending the tracker. `null` when the seat was not unanchored
@@ -1279,9 +1307,8 @@ function createSeat(
    * run the seat left.
    *
    * `nullKeepsEpoch` is true for tracked snapshots only: a tracked header
-   * naming no occupant keeps the seat's epoch. It is false for handoff, fresh
-   * replacement and catch_up snapshots and for seat anchors, each of which
-   * naming no occupant starts its own null epoch.
+   * naming no occupant keeps the seat's epoch. It is false for a pushed
+   * snapshot, which naming no occupant starts its own null epoch.
    */
   function unanchoredOwed(epoch: string | null, nullKeepsEpoch: boolean): number | null {
     if (!seat.unanchored) return null;
@@ -1318,6 +1345,7 @@ function createSeat(
     seat.notedRepoEvents.length = 0;
     clearHeld();
     replayHeld = false;
+    awaitingPush = false;
     seat.epoch = epoch;
     seat.unanchored = !anchored;
     seat.unanchoredSeen = 0;
@@ -1340,8 +1368,12 @@ function createSeat(
     if (record !== null) {
       // Only a fresh record clears the stale mark: a refusal or a patch
       // leaves the previous occupant's record in place. Cleared before the
-      // replay so draw's stale guard never covers a held frame.
-      const stale = seat.wireStale || replayHeld;
+      // replay so draw's stale guard never covers a held frame. A patch that
+      // arrived before the seat's first record replays on the same path: it
+      // has no earlier record to apply to and the record that seeds carries
+      // its base.
+      const stale =
+        seat.wireStale || replayHeld || (seat.wire === null && seat.heldPatches.length > 0);
       seat.wireStale = false;
       replayHeld = false;
       if (stale) {
@@ -1412,17 +1444,32 @@ function createSeat(
    * few fields: it is the truth about the seat, and what a cold load, a
    * reconnect and a seat swap are owed.
    */
+  /**
+   * Hold one seat patch for the record that seeds or anchors it, bounded and
+   * reported once per overflow episode like the moments.
+   */
+  function holdPatch(data: unknown): void {
+    seat.heldPatches.push({ epoch: seat.epoch, order: holdOrder, data });
+    holdOrder += 1;
+    if (seat.heldPatches.length > HELD_MOMENTS_CAP) {
+      seat.heldPatches.shift();
+      if (!reportedPatchesOverflow) {
+        reportedPatchesOverflow = true;
+        report('a stale seat dropped held patches past the cap', {
+          slot: held,
+          cap: HELD_MOMENTS_CAP,
+        });
+      }
+    }
+  }
+
   function read(): void {
     if (seat.held === null) return;
     const state = seat.held.state();
     if (state.kind === 'refused') {
-      // **A refusal the seat already holds is not news.** The beat below reads
-      // the store on every retry, and publishing the same words again would
-      // redraw every reader of the page for nothing.
+      // **A refusal the seat already holds is not news.** Publishing the same
+      // words again would redraw every reader of the page for nothing.
       if (seat.wire !== null || seat.refused !== state.why) publish(null, state.why);
-      // The refusal is the seat's state now, and nothing else will move it:
-      // see `retrySeat`.
-      retrySeat();
       return;
     }
     const data = seat.held.snapshot();
@@ -1526,8 +1573,6 @@ function createSeat(
   function clearAsking(): void {
     seat.asking = false;
     seat.askingAsk = null;
-    seat.askingGeneration = null;
-    seat.replaceFor = undefined;
   }
 
   /**
@@ -1544,7 +1589,7 @@ function createSeat(
    * never stopped for it, so a reader that returns to a seat away from the
    * screen finds its record current rather than waiting on a read.
    */
-  function reread(options?: { review?: boolean; replace?: string | null }): void {
+  function reread(options?: { review?: boolean }): void {
     // **A read rides a subscription, so a seat the connection does not hold
     // asks nothing**: its store is not evidence (a refused or lost ask
     // answers one too), and the first subscribe is its read when one comes
@@ -1565,73 +1610,16 @@ function createSeat(
       const want = { ...(options ?? {}) };
       const prior = seat.wanted;
       const priorIsReview = prior !== null && (prior.review ?? seat.review);
-      if (want.replace === undefined && prior?.replace !== undefined) {
-        want.replace = prior.replace;
-      }
       if (!(priorIsReview && want.review === false)) seat.wanted = want;
       return;
     }
     seat.asking = true;
     seat.askingAsk = null;
-    // **What the ask is for**, so a burst of frames naming the same
-    // replacement joins it rather than buying a second encode.
-    seat.replaceFor = options?.replace;
-    seat.askingGeneration = seat.generation;
     // **A one-shot scope, not the seat's.** A notice-driven read needs the
     // record and not a base refresh; the held intent is left as it is.
     const scope = options?.review ?? seat.review;
     seat.askingReview = scope;
     connection.refresh(subject, { review: scope, ask: 'reread' });
-  }
-
-  /** The beat a refused seat is asked again on, or `null` when none is armed. */
-  let retry: ReturnType<typeof setTimeout> | null = null;
-
-  /**
-   * Ask a seat again, once a beat, while a page shows it and the connection
-   * does not hold what the seat needs.
-   *
-   * **A seat is unheld in two ways.** Its subscription can be refused - an
-   * answer rather than a subscription - and its ask can be lost before the
-   * transport took it; the shell reports that loss in the frame a refusal
-   * rides, and it is what arms this beat (#3002). **A refusal is
-   * sometimes an answer and sometimes a wait**: a seat forge holds no session
-   * for clears when it starts, and a copy behind a seal clears when the fold
-   * applies it (#2514) - so the ask that comes back refused arms the next
-   * beat, and the two continue until an answer lands.
-   *
-   * The re-ask differs by what stands behind the seat: a refused one has a
-   * subscription, so a read goes out on it; an unheld one has none, so the
-   * seat is opened. A refused seat whose read came back stale for the shell
-   * is still unanchored, so the beat re-asks it on its own; streaming frames
-   * never multiply the beat.
-   */
-  function retrySeat(): void {
-    if (retry !== null || released) return;
-    retry = setTimeout(() => {
-      retry = null;
-      if (released || !shown) return;
-      // **A hidden page has no reader to redraw and no reason to ask.** The
-      // beat stops here, and the page's own return re-arms it (`wake`).
-      if (typeof document !== 'undefined' && document.hidden) return;
-      // A dropped socket has nothing to ask on; the reconnect's own subscribe
-      // is its ask, and a refusal it meets arms this beat again.
-      if (connection.status() !== 'open') return;
-      if (!connection.holds(subject)) {
-        open();
-        return;
-      }
-      if (seat.held?.state().kind === 'refused' || (seat.unanchored && !seat.asking)) {
-        reread();
-      }
-    }, REFUSED_RETRY_MS);
-  }
-
-  /** The seat's lifetime has ended: nothing is owed a re-ask. */
-  function clearRetry(): void {
-    if (retry === null) return;
-    clearTimeout(retry);
-    retry = null;
   }
 
   /**
@@ -1696,8 +1684,6 @@ function createSeat(
     // The read gates on the same answer, so this is the only mirror of it.
     seat.asking = connection.holds(subject);
     seat.askingReview = seat.review;
-    seat.replaceFor = undefined;
-    seat.askingGeneration = seat.asking ? seat.generation : null;
     seat.askingAsk = null;
     if (seat.asking && seat.marks.length > marksBefore) {
       // The subscribe ask a synchronous transport reported on its way out.
@@ -1708,16 +1694,35 @@ function createSeat(
   }
 
   /**
-   * Listen to the seat: its frames, its refusals, and the socket's own life.
+   * Ask for the frames a reconnect's fresh answer skipped over.
    *
-   * Setup at the seat's creation rather than at its subscription: the seat
-   * outlives any one subscription, and a listener that came and went with it
-   * would drop the frames that crossed in the gap.
-   *
-   * **`release` unregisters them.** A released seat that kept listening would
-   * pin its record and keep folding a same-slot successor's frames into a
-   * seat nothing draws.
+   * A whole record carries the seat's state at its encode point but not the
+   * momentary updates the record does not rebuild, so the stretch between the
+   * last number this seat drew and the answer's next number is asked back
+   * once through the existing `seat_range`. A push never calls this: a
+   * sessionless push has no prior record and a replacement push opens a new
+   * epoch.
    */
+  function replayMissedRange(
+    prevLastSeq: number,
+    prevEpoch: string | null,
+    reach: { epoch: string | null; seq: number | null },
+    hadRecord: boolean,
+  ): void {
+    if (
+      hadRecord &&
+      held !== null &&
+      prevEpoch !== null &&
+      reach.epoch === prevEpoch &&
+      !seat.wireStale &&
+      !seat.unanchored &&
+      typeof reach.seq === 'number' &&
+      prevLastSeq + 1 <= reach.seq - 1
+    ) {
+      connection.seatRange(held, reach.epoch, prevLastSeq + 1, reach.seq - 1);
+    }
+  }
+
   /**
    * Ask the seat for the frames between two numbers.
    *
@@ -1904,7 +1909,7 @@ function createSeat(
    */
   function drawTake(update: SessionUpdate): void {
     if (seat.wire === null) return;
-    if (seat.wireStale || seat.unanchored) {
+    if (seat.wireStale || seat.unanchored || awaitingPush) {
       // **The record in hand is the previous occupant's.** The take is this
       // connection's own live state, so it waits for the fresh record rather
       // than drawing onto a record that is about to be replaced.
@@ -1989,19 +1994,23 @@ function createSeat(
   function applyFrame(frame: { seq?: unknown; span?: unknown; update: SessionUpdate }): void {
     const [name, payload] = variantOf(frame.update);
 
-    // The three variants that REPLACE the record rather than patching it: a
-    // seat waking up, connecting, or taking a new occupant. What they carry
-    // is not a record - the seat's own session facts, and no transcript (the
-    // wire empties it; a seat's history arrives as a page, never as an update
-    // payload) - so the new occupant's state is owed one whole read.
-    if (name !== null && REPLACES.includes(name)) {
-      // **A live numbered seal restarts the count at 1**, whatever the
-      // occupant id says: the server resets its counter for every
-      // `Connected`/`SessionReplaced`, a same-occupant restart included, so
-      // the epoch and counts move with it. `spawning` names no occupant and
-      // resets nothing. A seq-less seal is one the desktop shell stripped
-      // while parked - its anchor and records already hold where the stream
-      // stands - so it passes through without resetting the run.
+    // The two seals that replace the record rather than patch it: a seat
+    // connecting, or taking a new occupant. What they carry is not a record
+    // - the seat's own session facts, and no transcript (the wire empties
+    // it; a seat's history arrives as a page, never as an update payload) -
+    // so the new occupant's state is owed one whole read, and a numbered
+    // seal restarts the run at 1: the server resets its counter for every
+    // `Connected`/`SessionReplaced`, a same-occupant restart included. A
+    // seq-less seal carries no number to reset from, so it passes through
+    // without touching the run.
+    //
+    // `spawning` is also in `REPLACES` (the record has no field for it) but
+    // is no seal: the workspace numbers it on the seat's stream like every
+    // other update, so it falls through below to take its number, drawing
+    // nothing since no handler folds it. Treating it as a seal left its
+    // number uncounted, and the next frame looked like a jump the page then
+    // asked `seat_range` to fill.
+    if (name === 'connected' || name === 'session_replaced') {
       const occupant = typeof payload['session_id'] === 'string' ? payload['session_id'] : null;
       if (name === 'session_replaced') {
         // The seat's own place settles here as well as in a live Chat's
@@ -2018,36 +2027,25 @@ function createSeat(
         // before the successor's ask goes out.
         if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
       }
-      if ((name === 'connected' || name === 'session_replaced') && typeof frame.seq === 'number') {
+      if (typeof frame.seq === 'number') {
         resetRun(occupant, 1);
+        // **Only a watched seat with a record behind it gets a push.** A
+        // refused sessionless watch can be answered with silence (its session
+        // vanished before the record encoded), and a seat the connection does
+        // not hold is never pushed to; arming the wait there would hold
+        // moments behind a push that cannot come.
+        awaitingPush =
+          connection.holds(subject) && seat.held !== null && seat.held.state().kind !== 'refused';
       }
-      // **One replacement is one read.** The shell holds the socket and folds
-      // every seat's record, so it answers a replacement itself (`acted`) and
-      // forwards the answer here as the ordinary snapshot frame; a read from
-      // this page too spends a second whole encode of the same seat (measured
-      // at 2-6 re-subscribes per swap). Where the page is the only reader -
-      // the web - its own read is the one the replacement gets.
-      if (connection.answersReplacements !== true) {
-        // **A burst for one swap joins the read it started.** `spawning`
-        // names no occupant and joins any replacement read in flight, so a
-        // `spawning` then `connected` pair is one read; a frame naming an
-        // occupant joins the read asked for that same one, and a different
-        // occupant asks anew. **Only a read sent in the current generation
-        // joins**: a numbered seal has reset the run past an in-flight read,
-        // whose answer is pre-reset, so the new occupant owes its own read.
-        const joined =
-          seat.asking &&
-          seat.askingGeneration === seat.generation &&
-          seat.replaceFor !== undefined &&
-          (seat.replaceFor === null || seat.replaceFor === occupant);
-        if (!joined) reread({ replace: occupant });
-      }
+      // **A seal asks no read.** The server pushes the new occupant's current
+      // full record on the same subscription, and that push is what lands
+      // here.
       return;
     }
 
     // **A stale wire freezes record-backed updates by variant, not by
-    // number.** Anything the shell's folded record rebuilds cannot draw onto
-    // the previous occupant's record, and advancing the sequence onto it
+    // number.** Anything the server's record rebuilds cannot draw onto the
+    // previous occupant's record, and advancing the sequence onto it
     // would make the fresh record look stale when it lands - the fresh record
     // carries it (a forged delivery-turn row with no number included).
     // Record-ignored variants and `voice_audio` are skipped unconditionally:
@@ -2078,19 +2076,25 @@ function createSeat(
       if (name !== null && (name === 'voice_audio' || RECORD_IGNORED.has(name))) {
         return;
       }
-      seat.heldMoments.push({ epoch: seat.epoch, order: holdOrder, update: frame.update });
-      holdOrder += 1;
-      if (seat.heldMoments.length > HELD_MOMENTS_CAP) {
-        seat.heldMoments.shift();
-        if (!reportedMomentsOverflow) {
-          reportedMomentsOverflow = true;
-          report('a stale seat dropped held moments past the cap', {
-            slot: held,
-            cap: HELD_MOMENTS_CAP,
-          });
-        }
-      }
+      holdMoment(frame.update);
       return;
+    }
+
+    // **Between a numbered seal and its pushed record, hold what the push
+    // will not rebuild.** Record-backed frames apply live as usual (the
+    // pushed record either carries them or the sequence carries them past
+    // it); record-ignored frames and `voice_audio` are skipped as in the
+    // stale branch; every other update is a moment the pushed record will not
+    // carry, so it waits for the record to replay onto.
+    if (awaitingPush) {
+      if (name !== null && RECORD_BACKED.has(name)) {
+        // Applies live below.
+      } else if (name !== null && (name === 'voice_audio' || RECORD_IGNORED.has(name))) {
+        return;
+      } else {
+        holdMoment(frame.update);
+        return;
+      }
     }
 
     // **A machine turn's ending and a review's write are the record's to
@@ -2170,6 +2174,17 @@ function createSeat(
   let stopMessages: (() => void) | null = null;
   let stopStatus: (() => void) | null = null;
 
+  /**
+   * Listen to the seat: its frames, its refusals, and the socket's own life.
+   *
+   * Setup at the seat's creation rather than at its subscription: the seat
+   * outlives any one subscription, and a listener that came and went with it
+   * would drop the frames that crossed in the gap.
+   *
+   * **`release` unregisters them.** A released seat that kept listening would
+   * pin its record and keep folding a same-slot successor's frames into a
+   * seat nothing draws.
+   */
   function watch(): void {
     const source = connection as Connection & Partial<AskSource>;
     stopAsks =
@@ -2185,12 +2200,12 @@ function createSeat(
         if (event.state === 'sent') {
           if (event.kind === 'subscribe') {
             seat.marks.push({ ask: event.ask, generation: seat.generation, seen: seat.seen });
-            // **A renewal ask carries the asking wait.** The read bound
-            // re-asks a loading seat with a replacement subscribe ask while
-            // the first is still out; the wait belongs to the newest ask
-            // sent, so the newest ask's answer ends the wait, a superseded
-            // ask's release leaves the wait on the renewal, and the
-            // renewal's own loss ends it.
+            // **A renewal ask carries the asking wait.** A second subscribe
+            // ask for a loading seat can go out while the first is still
+            // unanswered; the wait belongs to the newest ask sent, so the
+            // newest ask's answer ends the wait, a superseded ask's release
+            // leaves the wait on the renewal, and the renewal's own loss ends
+            // it.
             if (seat.asking) seat.askingAsk = event.ask;
           } else {
             seat.rangeAsks.set(event.ask, seat.generation);
@@ -2216,41 +2231,24 @@ function createSeat(
         }
       }) ?? null;
     stopMessages = connection.onMessage((message) => {
-      if (message.kind === 'seat_anchors') {
-        for (const anchor of message.seats) {
-          if (
-            held === null ||
-            anchor.slot.org !== held.org ||
-            anchor.slot.project !== held.project ||
-            anchor.slot.label !== held.label
-          ) {
-            continue;
-          }
-          // **The record carries the parked stretch.** The shell folded it;
-          // a repair owed before the park answers a stream that has moved on.
-          //
-          // **`anchor.seq` is the shell record's `header.seq`**: the NEXT
-          // number the seat's stream owes (one past the newest folded number),
-          // not the last delivered one. `session_id: null` means the header
-          // names no occupant yet; it is adopted as the epoch all the same.
-          //
-          // **Every anchor runs the shared run reset**: generation bump,
-          // `owed`/`repairHeld`/`rangeAsks`/`notedRepoEvents` and held takes,
-          // moments and patches cleared, `epoch`/`lastSeq`/`seen` set to the
-          // anchor's baseline (never a high-water `Math.max`), and a record of
-          // another occupant (`null` included) marked stale until the fresh
-          // record lands. `asking` and `wanted` stay: a read in flight is
-          // answered by the catch-up snapshot. A refused seat's frozen stretch
-          // above the anchor's count is owed back when the anchor stays in its
-          // epoch.
-          const owed = unanchoredOwed(anchor.session_id, false);
-          resetRun(anchor.session_id, anchor.seq);
-          if (owed !== null && owed >= anchor.seq) owe(anchor.seq, owed);
-          break;
-        }
-        return;
-      }
       if (message.kind === 'error') {
+        // **A refused push draws on the seat.** The server could not build the
+        // pushed record within its bound; the refusal is the seat's own state
+        // and a later push or fresh answer clears it.
+        if (message.what === 'snapshot_push') {
+          if (message.seat == null || subjectKey({ session: message.seat }) !== key) return;
+          awaitingPush = false;
+          if (
+            seat.heldTakes.length > 0 ||
+            seat.heldMoments.length > 0 ||
+            seat.heldPatches.length > 0
+          ) {
+            replayHeld = true;
+          }
+          seat.held?.refuse(message.why);
+          read();
+          return;
+        }
         // **A refused subscribe is this seat's own answer only when the socket
         // says so.** The socket hangs a refusal on the ask it answers and
         // names that ask's subject on the frame; this client holds every seat
@@ -2274,20 +2272,16 @@ function createSeat(
             clearAsking();
             // A refusal is the seat's own answer and a page draws why from it,
             // rather than keeping the record it read before the refusal.
-            // A read wanted mid-flight is served by the refusal beat, which
-            // asks again with the seat's own declaration.
             seat.wanted = null;
             read();
             return;
           }
-          // **A subscribe the transport never took holds nothing, and the beat
-          // is its re-ask.** No server answered this one, so the store is not
-          // refused and the branch above cannot see it; without the beat the
-          // seat stays blank for the connection's life (#3002). The ask that
-          // goes is an open - a read has no subscription to ride.
+          // **A subscribe the transport never took holds nothing.** No server
+          // answered this one, so the store is not refused and the branch
+          // above cannot see it; the ask in flight ended with the loss. The
+          // seat re-attaches on the connection opening or its next visit.
           if (ours && !connection.holds(subject)) {
             clearAsking();
-            retrySeat();
           }
           return;
         }
@@ -2329,37 +2323,23 @@ function createSeat(
         // carries `null` and leaves the held value while the review page
         // holds the seat.
         if (subjectKey(message.subject) !== key) return;
-        // **A patch is the shell's fold for the fresh record.** While the
-        // record in hand belongs to a previous occupant it is not the stale
+        // **A patch is a whole-field delta of what no frame can carry.** While
+        // the record in hand belongs to a previous occupant it is not the stale
         // record's to apply; the fresh record carries the patch. While the
         // seat is unanchored the patch is held for the anchoring record, like
         // takes and moments, rather than dropped in silence.
         if (seat.wireStale || seat.unanchored) {
-          if (seat.unanchored) {
-            seat.heldPatches.push({ epoch: seat.epoch, order: holdOrder, data: message.data });
-            holdOrder += 1;
-            if (seat.heldPatches.length > HELD_MOMENTS_CAP) {
-              seat.heldPatches.shift();
-              if (!reportedPatchesOverflow) {
-                reportedPatchesOverflow = true;
-                report('a stale seat dropped held patches past the cap', {
-                  slot: held,
-                  cap: HELD_MOMENTS_CAP,
-                });
-              }
-            }
-          }
+          if (seat.unanchored) holdPatch(message.data);
           return;
         }
         if (seat.wire === null) {
-          // **A patch before the seat's first read has no base to apply to**,
-          // and it can be the ONLY delivery of a landing: the take's own
-          // frames reach the connection that dictated, which a reconnected or
-          // rebuilt page no longer is. The answer the read in flight brings
-          // was encoded before this patch, so the seat asks for one more whole
-          // read - the lost-data door rule 32 keeps for exactly a frame the
-          // client cannot place.
-          reread();
+          // **A patch before the seat's first read has no base to apply to**
+          // and is held instead: the record that seeds applies it. It can be
+          // the only delivery of a landing - the take's own frames reach the
+          // connection that dictated, which a reconnected or rebuilt page no
+          // longer is - and no whole read is asked beside the answer already
+          // on its way.
+          holdPatch(message.data);
           return;
         }
         const patched = patchRecord(seat.wire, message.data);
@@ -2385,126 +2365,55 @@ function createSeat(
         // thing, so `===` never matches it.
         if (subjectKey(message.subject) !== key) return;
         const reach = reachOf(message.data);
-        const prov = message.provenance;
-        // **The shell names what a snapshot is.** A handoff is the folded
-        // record handed over; a fresh replacement/catch_up is the shell's own
-        // current read. Both reset the run and end any pending read wait, and
-        // owe back a refused seat's frozen stretch above the answer's count
-        // when the answer stays in the seat's epoch. A stale shell answer
-        // leaves the run alone and absorbs only the four read-only slices when
-        // same-epoch and not stale-wired.
-        if (prov?.kind === 'handoff') {
+        // **A wire snapshot carries exactly one of `ask` and `push`.** The
+        // socket reports and drops a both/neither frame; a page listening
+        // beside it ignores one too.
+        const pushed = message.push !== undefined;
+        if (pushed === (message.ask !== undefined)) return;
+        if (pushed) {
+          // **A pushed record is the server's current full record.** It resets
+          // the run to its epoch and count like a fresh replacement answer,
+          // clears any refusal, and consumes no ask mark: a push answers no
+          // ask.
+          // **A patch that arrived before the first record belongs to the
+          // occupant that record names.** There was no earlier epoch to
+          // mismatch, so it waits through the first identification and
+          // replays onto the pushed record.
+          const firstRecord = seat.wire === null;
+          const preRecordPatches = firstRecord ? seat.heldPatches.splice(0) : [];
+          // **Holds tagged with the pushed epoch survive the reset.** A seal
+          // opens a new run and the pushed record seeds it; takes, moments and
+          // patches buffered for that occupant wait for this record and replay
+          // onto it. Entries from any other epoch (pre-seal holds included)
+          // are cleared by the reset.
+          const kept = takeHeldEpoch(reach.epoch);
           const owed = unanchoredOwed(reach.epoch, false);
           resetRun(reach.epoch, reach.seq);
+          if (restoreHeldEpoch(kept) || preRecordPatches.length > 0) replayHeld = true;
+          if (preRecordPatches.length > 0) {
+            for (const patch of preRecordPatches) {
+              seat.heldPatches.push({ ...patch, epoch: reach.epoch });
+            }
+          }
           clearAsking();
           answeredRead();
           if (owed !== null && reach.seq !== null && owed >= reach.seq) owe(reach.seq, owed);
           return;
         }
-        if (prov?.kind === 'replacement' || prov?.kind === 'catch_up') {
-          if (prov.fresh === true) {
-            const owed = unanchoredOwed(reach.epoch, false);
-            resetRun(reach.epoch, reach.seq);
-            clearAsking();
-            answeredRead();
-            if (owed !== null && reach.seq !== null && owed >= reach.seq) owe(reach.seq, owed);
-            return;
-          }
-          // **A stale shell answer naming another occupant can be the swap a
-          // dropped frame announced.** The `session_replaced` that would
-          // have moved the seat can be lost to a ring overflow; the record
-          // still holds the previous occupant while the anchor or seal has
-          // already named the new one. The stale record is not adopted
-          // across occupants, but when its epoch is the seat's live one (or
-          // the seat holds no epoch to call it old) one fresh whole read is
-          // armed so the new occupant's record lands. An answer naming any
-          // other non-null occupant is one the seat has already left and
-          // stays ignored.
-          const heldEpoch = seat.wire?.header.session_id ?? null;
-          const otherOccupant =
-            reach.epoch !== null &&
-            (seat.wire === null || seat.wireStale || heldEpoch !== reach.epoch);
-          if (otherOccupant && (seat.epoch === null || reach.epoch === seat.epoch)) {
-            reread();
-          }
-          absorbSameEpoch(reach.epoch);
-          // **A latched want waits for the in-flight page ask's answer.**
-          // While a tracked ask of this generation is still out, serving the
-          // want here would launch a second whole encode beside the answer
-          // already on its way; the answer's own landing serves it.
-          if (!seat.asking && !pendingMarks()) serveWanted();
-          return;
-        }
-        // **A page answer the shell judged stale seeds nothing.** The shell
-        // keeps its folded record and merges only the four read-only slices
-        // into the store; adopting from the unseeded store would republish
-        // the old record and revert drawn rows, and on a loading seat it
-        // would advance the count for a record the store never received. It
-        // still answers its ask: the mark is consumed, the asking wait is
-        // retargeted or ended, a latched want is served, and a refused seat
-        // stays unanchored, asking again on the beat rather than in a tight
-        // loop.
-        if (prov?.kind === 'page' && prov.fresh === false) {
-          const mark = takeMark(message.ask);
-          const preReset = mark !== undefined && mark.generation !== seat.generation;
-          if (mark === undefined) {
-            if (seat.asking) {
-              if (seat.askingAsk !== null) takeMark(seat.askingAsk);
-              clearAsking();
-            }
-          } else {
-            if (seat.asking && seat.askingAsk === mark.ask) clearAsking();
-            if (!preReset && seat.asking) {
-              const pending = seat.marks.filter((entry) => entry.generation === seat.generation);
-              if (pending.length === 0) {
-                clearAsking();
-              } else if (!pending.some((entry) => entry.ask === seat.askingAsk)) {
-                const newest = pending[pending.length - 1];
-                if (newest !== undefined) seat.askingAsk = newest.ask;
-              }
-            }
-          }
-          // A seat with no run yet still learns its occupant for a hole a
-          // later frame opens; the count itself is not advanced from an
-          // answer the shell kept out of the store.
-          if (seat.epoch === null && reach.epoch !== null) seat.epoch = reach.epoch;
-          absorbSameEpoch(reach.epoch);
-          if (!seat.unanchored) {
-            if (!seat.asking && !pendingMarks()) serveWanted();
-            return;
-          }
-          // **The refused seat stays unanchored** until a tracked fresh
-          // answer anchors it. Its read is owed again, on the beat or at
-          // once for a want already latched, never as a synchronous re-ask.
-          if (!seat.asking && !pendingMarks()) {
-            if (seat.wanted !== null) {
-              serveWanted();
-            } else {
-              retrySeat();
-            }
-          }
-          return;
-        }
         // **The answer is matched to its ask by id.** A snapshot naming no
-        // tracked ask and no provenance is a cancelled or duplicate answer:
-        // ignored as stale.
+        // tracked ask is a cancelled or duplicate answer: ignored as stale.
         const mark = takeMark(message.ask);
         if (mark === undefined) {
           // **On a refused seat an untracked answer cannot judge the wait.**
           // Its tracked ask is still in flight, so the mark and the asking
           // wait stay for the answer that anchors the seat; with no
-          // current-generation ask left the wait ends and the refused seat's
-          // read is served or re-armed on the beat, never as a synchronous
-          // re-ask.
+          // current-generation ask left the wait ends and a latched want is
+          // served, never as a synchronous re-ask.
           if (seat.unanchored) {
             absorbSameEpoch(reach.epoch);
             if (!pendingMarks()) {
               if (seat.asking) clearAsking();
-              if (seat.wanted !== null) {
-                serveWanted();
-              } else if (!seat.asking) {
-                retrySeat();
-              }
+              if (seat.wanted !== null) serveWanted();
             }
             return;
           }
@@ -2574,7 +2483,18 @@ function createSeat(
             places.settle(key, next);
             if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
           }
+          // **A patch that arrived before the first record belongs to the
+          // occupant that record names.** There was no earlier epoch to
+          // mismatch, so it waits through the first identification and
+          // replays onto the record.
+          const firstRecord = seat.wire === null;
+          const preRecordPatches = firstRecord ? seat.heldPatches.splice(0) : [];
           resetRun(next, reach.seq);
+          if (preRecordPatches.length > 0) {
+            for (const patch of preRecordPatches) {
+              seat.heldPatches.push({ ...patch, epoch: next });
+            }
+          }
           answeredRead();
           return;
         }
@@ -2592,6 +2512,10 @@ function createSeat(
               seat.repairHeld.length = 0;
               seat.owed.length = 0;
               seat.lastSeq = reach.seq - 1;
+              if (awaitingPush) {
+                awaitingPush = false;
+                replayHeld = true;
+              }
               answeredRead();
               owe(reach.seq, above);
               return;
@@ -2612,23 +2536,32 @@ function createSeat(
           // **With no frame since the ask, a lowering answer is a server
           // restart**: the same occupant counts from 1 again, so it resets
           // the whole run rather than rewinding a high-water mark.
+          const kept = takeHeldEpoch(reach.epoch);
           resetRun(reach.epoch, reach.seq);
+          if (restoreHeldEpoch(kept)) replayHeld = true;
           answeredRead();
           return;
         }
         if (reach.seq !== null) {
+          const prevLastSeq = seat.lastSeq;
+          const prevEpoch = seat.epoch;
+          const hadRecord = seat.wire !== null;
           seat.lastSeq = reach.seq - 1;
           seat.seen = Math.max(seat.seen, seat.lastSeq);
           acceptCarry();
+          replayMissedRange(prevLastSeq, prevEpoch, reach, hadRecord);
         }
         // **The answer anchors the seat**: a refused seat sequences again
         // from the count this answer names, the numbered frames frozen above
         // that encode point are owed back, and the takes, moments and patches
-        // held while it was unanchored replay onto the fresh record.
+        // held while it was unanchored - or while a seal's push was awaited -
+        // replay onto the fresh record.
         const wasUnanchored = seat.unanchored;
+        const wasAwaitingPush = awaitingPush;
+        awaitingPush = false;
         const highest = unanchoredOwed(reach.epoch, true);
         seat.unanchored = false;
-        if (wasUnanchored) replayHeld = true;
+        if (wasUnanchored || wasAwaitingPush) replayHeld = true;
         answeredRead();
         if (highest !== null && reach.seq !== null && highest >= reach.seq) {
           owe(reach.seq, highest);
@@ -2643,11 +2576,43 @@ function createSeat(
       if (message.kind === 'seat_frames') {
         if (subjectKey({ session: message.slot }) !== key) return;
         if (typeof message.ask === 'number') seat.rangeAsks.delete(message.ask);
-        for (const frame of message.frames) applyFrame(frame);
+        let replayed = false;
+        for (const frame of message.frames) {
+          const reach = typeof frame.seq === 'number' ? frame.seq : null;
+          if (
+            reach !== null &&
+            reach <= seat.lastSeq &&
+            seat.wire !== null &&
+            !seat.wireStale &&
+            !seat.unanchored &&
+            !awaitingPush &&
+            !overlaps(seat.owed, frame.seq, reach)
+          ) {
+            // A number at or below the highest drawn one is a missed-range
+            // replay or a duplicate: only the momentary variants a fresh
+            // snapshot does not rebuild apply. Record-backed frames are
+            // skipped (the snapshot has them); record-ignored frames have no
+            // handler and applyUpdate returns the record unchanged. A number
+            // inside an owed range still goes to applyFrame: a hold-cap
+            // release can carry lastSeq past a frame that was never drawn
+            // (#2564).
+            const [name] = variantOf(frame.update);
+            if (name !== null && !RECORD_BACKED.has(name)) {
+              const next = applyUpdate(seat.wire, frame.update);
+              if (next !== seat.wire) {
+                seat.wire = next;
+                replayed = true;
+              }
+            }
+            continue;
+          }
+          applyFrame(frame);
+        }
+        if (replayed) soon();
         return;
       }
       if (message.kind !== 'update') return;
-      // **The connection is not this seat's alone.** The shell holds the home
+      // **The connection is not this seat's alone.** The page holds the home
       // for its whole life, and the server filters per CONNECTION over the
       // union of the subjects watched, so every other seat's frames arrive
       // here too. This is the server's own covering rule for a session - a
@@ -2675,7 +2640,7 @@ function createSeat(
       if (next === 'closed') {
         // **The seat's lifetime ends where its connection's does.** A drop
         // leaves the same connection reconnecting and this seat drawing what
-        // it holds, so only a close - the shell replacing the socket on an
+        // it holds, so only a close - a new connection replacing it on an
         // address change - releases it.
         release();
         return;
@@ -2695,7 +2660,7 @@ function createSeat(
         // **Every ask still outstanding on the dead socket is gone**, not
         // only the one `asking` tracked: no answer can arrive for their marks
         // or range-ask entries, so they are dropped with the socket. Mirrors
-        // the transports' own ask-lost sweep on a drop.
+        // the connection's own ask-lost sweep on a drop.
         seat.marks.length = 0;
         seat.rangeAsks.clear();
         // **The run is unknown while the socket is down.** A reconnect's
@@ -2712,17 +2677,11 @@ function createSeat(
         }
         return;
       }
-      // **The socket re-asks the subjects it holds, and this seat's own
-      // re-attach is below**, so a beat armed across the drop would be a
-      // second ask behind them. The attach below is the one that answers -
-      // and a refusal it meets arms the beat again.
-      clearRetry();
       // **Only the seat on screen comes back live.** The rest stay stale and
       // re-attach on their next click, which is the resume rule; the shown
       // seat's own answer is the whole record. **A seat the connection still
-      // holds is left alone** - a watch the shell never got to carry is its
-      // own re-ask at `client_connect` - and one it does not hold is reopened
-      // here, which is the page's own door (#3002).
+      // holds is left alone** - its want survived the drop - and one it does
+      // not hold is reopened here, which is the page's own door (#3002).
       if (shown && !connection.holds(subject)) open();
     });
   }

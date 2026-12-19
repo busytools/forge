@@ -167,7 +167,7 @@
     text-transform: uppercase; flex: none;
   }
 
-  /* The shell's own line, above whatever page is drawn. A raised surface in
+  /* The Svelte app shell's own line, above whatever page is drawn. A raised surface in
      the theme's tokens rather than a wash of its own, and wide rather than
      boxed: it is the frame speaking, not a card on the page. */
   .shellline {
@@ -1061,12 +1061,12 @@
     </div>
 
     <div class="cat">
-      <h4>a forge on another protocol <span class="why">the shell's own line, above whatever page is drawn: the connection is live and nothing is refused, so it names the command that updates the stale half rather than stopping</span></h4>
+      <h4>a forge on another protocol <span class="why">the Svelte app shell's own line, above whatever page is drawn, computed from the greeting frame the page socket received on every client (its protocol and version): the connection is live and nothing is refused, so it names the command that updates the stale half rather than stopping; other inbound frames do not move the skew line (every inbound frame advances the quiet-link stamp; a settings frame also moves the client's axes and the shell's settings-failed line)</span></h4>
       <p class="shellline">this forge server is v1.1.6+6d6a71b55 (protocol 7); this client is v1.1.8+2fed5f872 (protocol 8). In the forge checkout run <code>just install</code> and restart forge.</p>
     </div>
 
     <div class="cat">
-      <h4>a link that has gone quiet <span class="why">the shell's own line, drawn above the page or in a session page's rail footer: its status still says open and nothing has arrived past the transports' own probe windows, so it names how long rather than keep drawing the last read as live</span></h4>
+      <h4>a link that has gone quiet <span class="why">the Svelte app shell's own line, drawn above the page or in a session page's rail footer from the page socket's status: the link still says open and nothing has arrived past the page socket's probe window, so it names how long rather than keep drawing the last read as live</span></h4>
       <p class="shellline">No word from 127.0.0.1:8790 for 2h - showing the last read</p>
     </div>
 

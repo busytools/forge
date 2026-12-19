@@ -1,7 +1,7 @@
 # forge client
 
 The app that connects to a running forge and draws it. Svelte 5 on Vite,
-with a Tauri shell for the desktop and Android.
+with a thin Tauri OS host for the desktop and Android.
 
 It is not a second forge. Every client connects to a forge someone else
 started, and the socket carries everything the pages draw.
@@ -30,12 +30,33 @@ bundle built.
 
 ## The shell
 
-`src-tauri/` is a Tauri 2 app that wraps the built bundle. The crate is
-its own cargo workspace root, so the repo's cargo gates and CI's other
-cargo jobs do not reach it: CI's `client-tauri` job runs its clippy and
-tests, and the `cargo fmt --check` job runs the rustfmt check against its
-manifest. Both run when the shell, `crates/forge-capture`, `clippy.toml`,
-the root `Cargo.toml` or the toolchain changes. The ruleset requires two
+Two layers are called the shell and they are not interchangeable. **The
+Svelte app shell** is `client/src/shell/Shell.svelte`, the page root on
+every client: it owns the page's one socket connection, the route, and the
+top-line strips drawn over the pages - the protocol-skew line, a settings
+frame that could not be read, and the stale or quiet connection line -
+handing pages that connection; a drawn session page takes the line into its
+rail footer. **The Tauri shell** (`src-tauri/`) is the thin Tauri 2 OS host
+around the page: the page holds the socket on every client and shares one
+TypeScript core, with the capabilities that differ by client behind the
+no-defaults `Platform` seam (`src/platform/index.ts`, `src/platform/web.ts`
+in a browser, `src/platform/tauri.ts` in the Tauri shell): the seam's 32
+members - including `shellBrowserChords()` and a `setBrowserKeyboard()`
+returning a Promise - are all required and both clients implement each
+explicitly, with no base implementation and no default method; a source
+sweep (`src/platform-boundary.test.ts`) forbids `@tauri-apps`,
+`__TAURI_INTERNALS__`, `isTauri` and `canHost(` in non-test `.ts` and
+`.svelte` sources under `src/` outside `src/platform/` (test files are
+skipped). The Tauri shell carries the native picker and save dialog,
+notifications, share intake, microphone capture, clipboard, biometrics,
+updates and the perf sink, and on macOS the local key monitor for the browser
+takeover's chords; it holds none of the socket, the records or the browser
+viewer and canvas. The crate is its own cargo workspace
+root, so the repo's cargo gates and CI's other cargo jobs do not reach it:
+CI's `client-tauri` job runs its clippy and tests, and the `cargo fmt
+--check` job runs the rustfmt check against its manifest. Both run when the
+shell, `crates/forge-capture`, `clippy.toml`, the root `Cargo.toml` or the
+toolchain changes. The ruleset requires two
 checks: `ci-required`, which
 fails if a job whose paths changed was skipped, and the docs workflow's
 `build site`. `just check`
@@ -84,18 +105,18 @@ this app carries no engine, no driver and no profile. A surface attaches to
 a profile over the socket, receives the frames the server relays, and sends
 the person's gestures back.
 
-`src-tauri/src/browser/` is the viewer, and three things in it are worth
-knowing before changing them:
+`src-tauri/src/browser/` is gone: the page owns the browser viewer on every
+client, and three things about it are worth knowing before changing them:
 
-- **The picture has two painters and one interface.** On macOS the shell lays
-  a native view over the takeover's page area and decodes each WebP frame into
-  it; on the phone there is no native layer, so the Rust half hands each frame
-  to the page and `src/browser/BrowserSurface.svelte` paints it on a canvas.
-  A plain browser has no shell at all: the page draws the whole takeover as a
-  fixed overlay, paints the canvas itself, and sends what the shell's invoke
-  surface carries as the socket's own messages. `src/browser/link.ts` is the
-  one seam - `shell.ts` and `wire.ts` are its two implementations - so the
-  surface, the strip and the dock never ask which platform they are on.
+- **One canvas viewer on every client.** `src/browser/BrowserSurface.svelte`
+  paints each WebP frame the server relays on a canvas and sends the
+  person's gestures back over the page socket. `src/browser/link.ts` is the
+  one seam, with `src/browser/wire.ts` as its one implementation, so the
+  surface, the strip and the dock never ask which platform they are on. The
+  file picker and the download save go through the `Platform` seam: a
+  browser answers them with its own page prompt and Blob save, while the
+  shell's native dialog and save window are thin commands
+  (`client_pick_files`, `client_save_download`).
 - **Exactly one viewer controls the browser.** A surface attaches as a
   watcher; the bar's **take control** sends `browser_control`, the server
   moves the role, and only the holder's input reaches the page. The server
@@ -105,13 +126,15 @@ knowing before changing them:
   that opened it.** No tool names a profile: `forge.toml` resolves the org's
   (or a project's override), and a session's calls land on its own tab. A
   hand-off names the tab to show, so the person sees exactly the page the
-  agent meant, and the bar carries a picker over the profile's tabs.
+  agent meant; the bar's page label names the one page the surface shows
+  (never a list of the profile's tabs), and a popup opened by the page follows
+  the surface in while the takeover is up.
 
-`src-tauri/src/socket.rs` and `src/socket.ts` are the two transports' frame
-readers; `src/browser/host.ts` is the browser's wire narrowing and its pure
-tab-row helpers, and `src/browser/link.ts` is the page's window onto the
-browser - the shell's viewer commands inside the shell, and the socket's own
-messages everywhere else.
+`src/socket.ts` is the one transport's frame reader on every client;
+`src/browser/host.ts` is the browser's wire narrowing and its pure tab-row
+helpers, and `src/browser/wire.ts` drives the server's browser over the page
+socket's own messages (`browser_view`, `browser_tabs`, the input and resize
+frames).
 
 A start has no terminal to report to, so it writes to
 `~/Library/Logs/dev.vedhavyas.forge/forge.log` instead. That file is
@@ -225,31 +248,30 @@ and quiet records carry the time since the switch, and `quiet` carries
 quiet log is a client that is keeping up.
 
 **A switch's client-side gap has marks of its own (#2513).** `click` is
-written at the shell's delegated click handler, before the route moves, and
-carries the seat. `subscribe` is written where the frame leaves this side -
-the desktop shell half's reported write, carrying `write_waited_ms` for its
-queue and write - with `declare`, `since_click_ms` on the first subscribe a
-click causes, and `auto`: `auto` is true when no click or conversation
-opening happened after the last snapshot completed, which is the repeated
-re-subscribe shape. `snapshot` carries the raw frame's bytes and its parse
-time (`parse_ms`), both the shell half's own measurement. A `connection`
-record, written once a second while anything happened, carries `subscribes`
-and `snapshot_chars` with `subscribe_rate` and `snapshot_chars_per_s` - the
-pair that tells a switch's own subscribe apart from a client re-subscribing
-back to back. **The browser takeover's own round trip has marks (#2645):**
-`input` where a gesture leaves and `paint` for the first frame after it,
-with the frame's `seq`; `input` names the gesture (`mouse:press`,
-`mouse:release`, `key`, `text`, `wheel`; a pointer move is a stream and is
-not marked). Both carry `surface: "browser"`, the profile and the tab, so
-one gesture pairs with the frame that answered it. **One writer per
-client**: the desktop's shell marks, because its native overlay draws the
-picture and the page never sees the gesture; the page marks wherever it
-paints its own canvas, which is the phone and the web. **The shell's
-`paint` is where the frame is handed to the layer that draws it**, not
-after the draw: a desktop round trip excludes the main-thread dispatch, and
-a canvas's mark follows its `drawImage`. Both halves run the probe: the web
-page's records are the same shape, written by the server to its own
-`forge-perf-web.log`.
+written at the page's delegated click handler (`Shell.svelte`), before the
+route moves, and carries the seat. `subscribe` is written where the frame
+leaves this side - after the socket write in `socket.ts`, for every client -
+with `declare`, `since_click_ms` on the first subscribe a click causes, and
+`auto`: `auto` is true when no click or conversation opening happened after
+the last snapshot completed, which is the repeated re-subscribe shape.
+`snapshot` carries the frame's JSON length in string units (`chars`) and its
+parse time (`parse_ms`), measured at the page's own boundary, plus `via`
+and `frame_kind`. A `connection` record, written once a second while
+anything happened, carries `subscribes` and `snapshot_chars` with
+`subscribe_rate` and `snapshot_chars_per_s` - the pair that tells a switch's
+own subscribe apart from a client re-subscribing back to back. **The browser
+takeover's own round trip has marks (#2645):** `input` where a gesture leaves
+and `paint` for the first frame after it, with the frame's `seq`; `input`
+names the gesture (`mouse:press`, `mouse:release`, `key`, `text`, `wheel`; a
+pointer move is a stream and is not marked). Both carry `surface: "browser"`,
+the profile and the tab, so one gesture pairs with the frame that answered
+it. **One writer per client**: the page marks on every client, since
+`BrowserSurface.svelte` paints the canvas and sends the gesture on every
+client. `input` is written after the socket accepted the gesture and `paint`
+follows `drawImage`, so the round trip includes the main-thread dispatch. All
+clients run the page's probe: the desktop's records go through the shell's
+`client_perf` command to `forge-perf.log`, and the web page's records are the
+same shape, written by the server to its own `forge-perf-web.log`.
 
 ## Notifications
 
@@ -258,13 +280,29 @@ notification: a question, a permission, a browser hand-off or a document
 hand-off, read from the home roster's per-seat pending state and fired on the
 transition into it, once per ask. The seat on screen is not announced while
 the page has focus, and answering an ask clears its mark so the next one on
-that seat is news again. The shell delivers through `tauri-plugin-notification`
-(`src-tauri/src/notify.rs`): the notification carries the seat, a click brings
-the window forward and the page opens that seat. **Android needs both the
-`POST_NOTIFICATIONS` permission and the `asks` channel**, and both are
-registered at startup. A page with no shell uses its own `Notification` API,
-asks for permission on the first ask that would fire rather than at load, and
-respects a refusal silently.
+that seat is news again. A decision wait on the board notifies once per raise,
+with no focus exemption. The page runs the rule on every client
+(`src/notify.ts`) and hands the notice to `platform.notify`.
+
+The Tauri shell delivers per platform (`src-tauri/src/notify.rs`). On macOS
+`src-tauri/src/notify/macos.rs` posts through `NSUserNotificationCenter` with
+a delegate installed before the app runs, remembers each notification's
+target (the seat, or the project's board for a decision wait) under its
+identifier, presents a wait even while the app is focused, and routes a click
+(whether the app was already running or launched by that click) once the
+page's `client://notification` listener has acknowledged it is attached
+(`client_notifications_ready`); a cold launch answers `client_tap_seat` from
+the same remembered target. On Android the shell delivers through
+`tauri-plugin-notification`: the notification carries the seat, a click brings
+the window forward and the page opens that seat (or the board, for a decision
+wait), and a cold launch asks `client_tap_seat` for the remembered target.
+**Android needs both the `POST_NOTIFICATIONS` permission and the
+`asks` channel**, and both are registered at startup; the Tauri host holds a
+notice while Android cannot show a permission prompt and asks when the person
+is back in the app. A browser page delivers through its own `Notification`
+API: it queues what would fire until the next pointer or key gesture and asks
+for permission then, because browsers refuse a request made without user
+activation, and it respects a refusal silently and never asks again.
 
 The icon is the `panes` mark from `src/brand.ts`, on the `--bg` ground in
 the `--accent` colour. Render the mark to a 1024 PNG and pass that to
@@ -287,8 +325,9 @@ The desktop shell checks for a newer release once at launch: one request to
 `↑ v1.0.116 available` notice beside the `client` build pair when there is
 one; clicking downloads and
 installs it, and the line then offers the restart that finishes the swap.
-Nothing restarts on its own. A browser tab against the same forge draws none
-of it - there is no shell to update.
+Nothing restarts on its own. A browser page served beside the manifest draws
+`latest vX` as text when a newer release is published; the next load carries
+it, because there is no shell to update.
 
 The bundles are signed with a minisign keypair of their own, separate from
 the app's codesign and from the Android release keystore:
@@ -560,8 +599,8 @@ the phone first, since Android cannot replace an app across signatures.
   card, the lifecycle mark, the brand mark, the icon sprite. One theme, one
   copy of each.
 
-**The sprite is inlined by the shell on every page, and every icon a page
-draws is a `<use>` reference to it.** `Sprite.svelte` inlines it once per
+**The sprite is inlined by the Svelte app shell on every page, and every icon
+a page draws is a `<use>` reference to it.** `Sprite.svelte` inlines it once per
 page and rows and pages draw through `Icon.svelte`, which is what lets a
 page's own rule colour an icon by the row it sits in. The set is Lucide's
 (MIT) with one exception: the Slack brand mark ships beside it, because a
@@ -634,5 +673,5 @@ the one URL that names no page of its own.
 
 `/connect` is where a failed launch is easiest to see: the door is already on
 screen when the attempt lands, so the reason arrives on it after the fact
-rather than opening it. That is why the door follows the shell's failure
-instead of seeding it once.
+rather than opening it. That is why the door follows the Svelte app shell's
+failure instead of seeding it once.

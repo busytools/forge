@@ -52,13 +52,6 @@
   .bt.arrow svg { width: 15px; height: 15px; }
   .bt.off { opacity: .45; }
   .btitle { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
-  /* The pane chord's hint, drawn only where a native page holds the keys: the
-     title row names the keys that bring the keyboard into the bar. */
-  .bhint { display: inline-flex; align-items: center; gap: 4px;
-    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
-    white-space: nowrap; }
-  .bhint kbd { font-family: inherit; font-size: inherit; color: inherit;
-    border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; }
   .bacts { margin-left: auto; display: flex; gap: 8px; }
   /* The parked ask's words, on the bar that answers it: the card carrying them
      is behind the page, so this row is where they are read. */
@@ -162,6 +155,11 @@
   /* The bar's page label: the one page this surface shows, never a picker. */
   .bpage { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  /* The pane chord hint: drawn while the page field actually holds the keyboard
+     (live surface, this viewer holding control, field and window focused). */
+  .bhint { display: inline-flex; align-items: center; gap: 4px; flex: none;
+    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
+    white-space: nowrap; }
   @media (pointer: coarse) { button, input, select, textarea { min-height: 44px; } }
 </style>
 </head>
@@ -195,7 +193,7 @@
         <span class="bhint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
         <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
         <span class="bacts">
-          <span class="bt">take control</span>
+          <span class="bt">release control</span>
           <span class="bt">Done</span>
           <span class="bt d">Not now</span>
         </span>
@@ -228,13 +226,34 @@
     followed the surface in - and on the ask's own tab it drops the number the title already
     gives, reading <b>&middot; Senior Rust engineer</b>. There is no picker: the surface never lists the
     profile's other tabs or the person's windows.
-    take control makes this surface the one viewer whose clicks, keys, wheel
-    and history arrows reach the page; a watcher's arrows are drawn disabled, and the server
+    this surface holds control: its clicks, keys, wheel and history arrows reach the page; a
+    watcher draws <b>take control</b>, sees no hint, its arrows are drawn disabled, and the server
     refuses a move from anyone but the holder. The server pushes who holds the role, so another
     surface says take control rather than guessing. The gestures land as trusted input, and the person's own cursor is
     drawn by the page, not by the client. The two arrows are the page's own history: back was
-    enabled by the link that reached this page, forward has nowhere to go yet, and Cmd+[ and
-    Cmd+] are their keys. The ask's own words sit under the bar because the hand-off's card is
+    enabled by the link that reached this page and forward has nowhere to go yet. The DOM claims
+    only the cancelable exact-Command chords on the hidden field: Cmd+A, Cmd+X, Cmd+C and Cmd+Z
+    reach the remote page as editing commands, and Cmd+V pastes through the field's own paste.
+    Cmd+W, Cmd+[ and Cmd+] are not claimed in the DOM: on a browser tab they stay the browser's -
+    Cmd+W closes the tab, and Cmd+[ and Cmd+] are browser Back and Forward - so the bar's back to
+    chat and arrows and the browser's Back are the doors there. On the macOS shell a thin local
+    key monitor (<code>chords.rs</code>) claims the eight exact-Command chords only while the page
+    field holds the keyboard and the main window is key with no native panel or alert up - the
+    native picker, save dialog and alerts keep their own Command chords - and forwards them as
+    <code>client://browser-chord</code>, reading the pasteboard for Cmd+V; the bar's back and
+    forward titles carry <code>(Cmd+[)</code> / <code>(Cmd+])</code> only on a client whose shell
+    has the monitor. Android is a Tauri shell without that monitor: its DOM path claims only the
+    editing chords too, and its bar buttons and hardware Back are the doors. The page clears the
+    shell's claim when the window loses focus, on pagehide, before a native picker or save dialog,
+    and at boot; the shell resets it when the window is destroyed or the app exits, and on the
+    macOS shell when the webview's content process terminates, where it also reloads the
+    webview. Cmd+Option+Up and
+    Cmd+Option+Down hand the keyboard between the page field and the bar, also from body focus
+    while the surface is live and controlled, and while the page field actually holds the
+    keyboard - live surface, this viewer holding control, field and window focused - the bar
+    draws the Cmd Opt Down hint above and carries <code>aria-keyshortcuts</code>; a watcher sees
+    no hint. The ask's own words sit under the bar
+    because the hand-off's card is
     drawn in the chat behind this page. A window that follows the surface in is the ask's too
     while its opener chain reaches the ask's tab, so the answers stay on the bar; a page raised
     for another seat is lowered when that seat is left, so it never covers the seat whose ask is
@@ -283,7 +302,7 @@
 
   <h2>The phone</h2>
   <div class="tile">
-    <div class="tcap"><b>the same page on the phone</b> - the same bar, a canvas instead of a native layer</div>
+    <div class="tcap"><b>the same page on the phone</b> - the same bar and the same canvas</div>
     <div style="display:flex; justify-content:center;">
       <div class="takeover" style="width:300px; min-height:0;">
         <div class="bar" style="padding:5px 8px; gap:6px; flex-wrap:wrap; row-gap:4px;">
@@ -315,8 +334,8 @@
         </div>
       </div>
     </div>
-    <div class="tnote">the phone's shell has no native overlay, so each relayed frame is a WebP still
-    the page draws on a canvas. The picture keeps its own shape - a wide page in a portrait phone is
+    <div class="tnote">each relayed frame is a WebP still the page draws on its canvas, on every
+    client. The picture keeps its own shape - a wide page in a portrait phone is
     letterboxed, and taking control lays it out at the phone's shape. The bar over it is the same
     bar, and a hand-off's row is wider than the phone in portrait: the page label takes a line of
     its own and the actions wrap onto another, so <b>Done</b>, <b>send feedback</b> once the note has
@@ -369,14 +388,13 @@
         </div>
       </div>
     </div>
-    <div class="tnote">a plain browser tab has no shell, so the page draws the whole takeover itself:
+    <div class="tnote">the page draws the whole takeover itself on every client:
     a fixed overlay over the viewport, the bar at its top and a canvas under it. Attaching,
     reading the tab list, lowering, taking control, moving through history and laying the page
-    out are the socket's own messages rather than the shell's invokes - the list is still read on
-    both halves, for the bar's page label and the popup follow (the check for a row newly pushed
-    under the page on screen) - and there is no rect to report: the
-    overlay's own box is the surface. Back to chat lowers it and leaves the hand-off parked, and
-    the chat is still under it, so the tab never leaves the app.</div>
+    out are the socket's own messages - the list is read in the page for the bar's page label and
+    the popup follow (the check for a row newly pushed under the page on screen) - and there is
+    no rect to report: the overlay's own box is the surface. Back to chat lowers it and leaves
+    the hand-off parked, and the chat is still under it, so the tab never leaves the app.</div>
   </div>
 
   <h2>The bar's other two doors</h2>
@@ -592,7 +610,7 @@
     engineer</b>. The note line waits with its words held, and the answers wait for the page.</div>
   </div>
   <div class="tile">
-    <div class="tcap"><b>failed</b> - the shell's sentence, the hand-off still parked</div>
+    <div class="tcap"><b>failed</b> - the server's sentence, the hand-off still parked</div>
     <div class="takeover" style="min-height: 0;">
       <div class="bar">
         <span class="bt d">back to chat</span>
@@ -613,13 +631,14 @@
         <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
       </div>
       <div class="stage" style="display:flex;align-items:center;justify-content:center;background:var(--s1)">
-        <span class="mono" style="color:var(--bad)">the browser did not start in time - try again</span>
+        <span class="mono" style="color:var(--bad)">the browser host exited (signal 9; pid 1234); the next call brings it back</span>
       </div>
     </div>
-    <div class="tnote">a failure draws the shell's own sentence - the port, the profile, the
-    framework, or a page area that could not be placed - and the hand-off stays parked until
-    Done, Not now or send feedback once the note has words; <b>try again</b> asks the shell for
-    the surface once more, and the bar's label still names the page the hand-off raised.</div>
+    <div class="tnote">a failure draws the server's own sentence - the host's death or stopped-answering
+    sentence, <b>the tab or window N is not open</b>, or a refused hand-off page's <b>the page the
+    hand-off named (X) is gone from profile ...</b> - and the hand-off stays parked until Done, Not
+    now or send feedback once the note has words; <b>try again</b> asks for the surface once more,
+    and the bar's label still names the page the hand-off raised.</div>
   </div>
 </div>
 </body>

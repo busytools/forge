@@ -108,10 +108,9 @@ second `[client] theme` palette themes the terminal for free. The component
 maps those tokens onto xterm's theme, with a fallback hex for each token a
 theme does not set and nothing else of its own.
 
-**The desktop shell forwards the bytes itself.** On the desktop the page does
-not hold the socket, so kind-4 frames reach it as a `client://terminal-frame`
-event carrying the id, the sequence and the bytes base64, and the page
-writes each frame to xterm as it lands - the frames are the shell's own
+**Every client receives the bytes on its own socket.** The page's connection
+decodes kind-4 frames and writes each one to xterm as it lands, on the
+desktop, the phone and the web alike - the frames are the shell's own
 bytes, so a frame is a write, not a repaint.
 
 **xterm.js is its own chunk.** The surface is imported when a terminal is

@@ -146,14 +146,12 @@ fn flag(session: &CFDictionary<CFString, CFType>, name: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use forge_capture::Device;
 
     use super::*;
-    use crate::bridge::Bridge;
-    use crate::mic::{AWAY, Carry, Held, Restraint};
+    use crate::mic::{AWAY, Carry, Held};
 
     /// A stand-in capture: it counts its opens and holds no device.
     struct Fake {
@@ -174,27 +172,21 @@ mod tests {
     }
 
     /// A microphone over the stand-in, and the opens it made.
-    fn rig() -> (Arc<Mic>, Arc<Bridge>, Arc<AtomicUsize>) {
+    fn rig() -> (Arc<Mic>, Arc<AtomicUsize>) {
         let opens = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&opens);
-        let mic = Arc::new(Mic {
-            warm: Mutex::new(None),
-            screen_away: AtomicBool::new(false),
-            hidden_away: AtomicBool::new(false),
-            restraint: Mutex::new(Restraint::default()),
-            opener: Box::new(move |device, carry| {
-                counted.fetch_add(1, Ordering::SeqCst);
-                Ok(Box::new(Fake {
-                    device: Device {
-                        id: device.unwrap_or("default").to_owned(),
-                        name: "stand-in".to_owned(),
-                    },
-                    carry,
-                }))
-            }),
+        let mut mic = Mic::new(Arc::new(|_| {}));
+        mic.opener = Box::new(move |device, carry| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Fake {
+                device: Device {
+                    id: device.unwrap_or("default").to_owned(),
+                    name: "stand-in".to_owned(),
+                },
+                carry,
+            }))
         });
-        let (events, _frames) = tokio::sync::mpsc::unbounded_channel();
-        (mic, Bridge::new(None, events), opens)
+        (Arc::new(mic), opens)
     }
 
     /// **A process launched while the screen is already locked opens
@@ -203,15 +195,15 @@ mod tests {
     /// and the test sees it without waiting for a transition.
     #[test]
     fn a_locked_boot_reading_keeps_every_open_path_shut() {
-        let (mic, bridge, opens) = rig();
+        let (mic, opens) = rig();
         watch_with(Arc::clone(&mic), || {}, || Screen { away: true, blind: false });
 
         assert!(
-            mic.hold(&bridge, None, "page").expect("the hold answers").is_none(),
+            mic.hold(None, "page").expect("the hold answers").is_none(),
             "a hold behind a locked screen opens nothing",
         );
         assert_eq!(
-            mic.start(&bridge, None, "page", "take").err().as_deref(),
+            mic.start(None, "page", "take").err().as_deref(),
             Some(AWAY),
             "a press racing the lock is refused by name",
         );
@@ -220,7 +212,7 @@ mod tests {
         // And the reading that says the screen is back is what opens it.
         mic.set_screen_away(false);
         assert!(
-            mic.hold(&bridge, None, "page").expect("the hold opens").is_some(),
+            mic.hold(None, "page").expect("the hold opens").is_some(),
             "the hold is taken once the screen is back",
         );
         assert_eq!(opens.load(Ordering::SeqCst), 1);

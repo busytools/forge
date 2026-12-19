@@ -37,6 +37,8 @@ vi.mock('../biometric/vault-enrolment', () => ({
 }));
 
 import Dock from './Dock.svelte';
+import { setPlatform } from '../platform';
+import { tauriPlatform } from '../platform/tauri';
 import type { ServerMessage } from '../protocol';
 import type { Ask } from './wire';
 
@@ -202,12 +204,14 @@ beforeEach(() => {
   consumer.releaseVaultMaterial.mockReset();
   consumer.enrolmentIdIfMinted.mockReset();
   consumer.enrolmentIdIfMinted.mockReturnValue(null);
+  setPlatform(tauriPlatform);
 });
 
 afterEach(() => {
   if (app !== null) void unmount(app);
   app = null;
   document.body.innerHTML = '';
+  setPlatform(null);
 });
 
 describe('the unlocked vault batch card', () => {

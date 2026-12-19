@@ -164,7 +164,10 @@ import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { axesFor, deviceFor, rememberAxes, rememberDevice } from './dictation';
 import { inputs } from './mic';
 import { MAX_IMAGE_BYTES } from './paste';
-import { DRAIN_MS, FLUSH_SETTLE_MS } from './take';
+import { setPlatform } from '../platform';
+import { fakePlatform } from '../platform/testing';
+import { tauriPlatform } from '../platform/tauri';
+import { DRAIN_MS, FLUSH_SETTLE_MS, type MicSource } from './take';
 import { SILENT_NOTICE_MS } from './dictate.svelte';
 import { TRUNCATED, type ComposerProps, type ComposerRecord, type SeatRead } from './view';
 
@@ -213,6 +216,7 @@ function inShell(on: boolean): void {
   const held = window as unknown as Record<string, unknown>;
   if (on) held['__TAURI_INTERNALS__'] = {};
   else delete held['__TAURI_INTERNALS__'];
+  setPlatform(null);
 }
 
 /** The clipboard jsdom does not carry, where a case wants one. */
@@ -10881,7 +10885,7 @@ describe('the dock', () => {
   });
 
   /** **A key inside the raised takeover is the page's, not the dock's.** The
-   *  native overlay holds the keyboard while the surface is up, and a key the
+   *  raised takeover holds the keyboard while the surface is up, and a key the
    *  bar itself receives must not reach the dock's refusal - Escape in a
    *  raised takeover declining the hand-off was the first suspect in the live
    *  incident, and this is the property that rules it out. */
@@ -14727,6 +14731,12 @@ describe('dictation in the send-back box', () => {
    */
   it("copies the composer's landing through the shell's clipboard plugin", async () => {
     inShell(true);
+    setPlatform(
+      fakePlatform({
+        copyText: (text) => tauriPlatform.copyText(text),
+        openMic: async () => (await mic.open()) as MicSource,
+      }),
+    );
     const browserWrite = clipboard(() => Promise.resolve());
     const harness = open({ dictation: true });
     await beginTake(harness);

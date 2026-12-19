@@ -12,23 +12,17 @@
  * second suite written under the lowercase name silently replaces it.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** The shell's hold, as the pick module reaches it: what it asked to keep. */
 const shell = vi.hoisted(() => {
   const holds: (string | null)[] = [];
-  return {
-    holds,
-    holdShellMic: (device: string | null): Promise<void> => {
-      holds.push(device);
-      return Promise.resolve();
-    },
-    openShellMic: (): Promise<never> => Promise.reject(new Error('a browser does not open here')),
-  };
+  return { holds };
 });
-vi.mock('./mic-shell', () => shell);
 
 import { DEFAULT_AXES } from '../session/wire';
+import { setPlatform } from '../platform';
+import { fakePlatform } from '../platform/testing';
 import {
   axesFor,
   defaultDeviceFor,
@@ -47,6 +41,18 @@ import {
 
 beforeEach(() => {
   shell.holds.length = 0;
+  setPlatform(
+    fakePlatform({
+      holdMic: (device) => {
+        shell.holds.push(device);
+        return Promise.resolve(null);
+      },
+    }),
+  );
+});
+
+afterEach(() => {
+  setPlatform(null);
 });
 
 describe('the axes', () => {

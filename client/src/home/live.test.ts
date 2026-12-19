@@ -544,6 +544,7 @@ function fakeConnection() {
     declare() {},
     release() {},
     browserInput: () => false,
+    browserFileAnswer: () => false,
     onBrowserFrame: () => () => {},
     onMessage(fn) {
       messages.add(fn);
@@ -565,6 +566,8 @@ function fakeConnection() {
     readDocument: () => false,
     seatRange: () => false,
     frame: () => false,
+    sendChunk: () => Promise.resolve(false),
+    watchCallOutput: () => {},
     store: () => undefined,
     settings: () => null,
     skew: () => null,

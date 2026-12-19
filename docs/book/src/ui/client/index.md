@@ -88,8 +88,8 @@ on the row lands on the row.
 The Android window draws edge-to-edge under a transparent status bar and
 gesture bar, and the system claims the bands before the page sees them -
 taps in the status bar's, and swipes in the gesture bar's, which in
-three-button navigation is fully system-owned. So the shell measures both
-and writes the four lengths as
-`--safe-*`, and every page root - plus the overlays that carry their own
-top or bottom edge - pads itself by them. On the desktop and the web the
-four are zero and nothing moves.
+three-button navigation is fully system-owned. So the Android native host
+(`MainActivity.kt`) measures both and writes the four lengths as
+`--safe-*` into the page, and every page root - plus the overlays that carry
+their own top or bottom edge - pads itself by them. On the desktop and the web
+the four are zero and nothing moves.

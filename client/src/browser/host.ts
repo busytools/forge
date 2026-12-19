@@ -2,39 +2,24 @@
  * The browser's data, as every client reads it: the tab rows a strip draws and
  * the narrowing every wire shape goes through.
  *
- * **What draws the browser is `link.ts`.** The shell paints the server's
- * frames in a native overlay and a page with no shell paints them on its own
- * canvas; both talk to the same server, and the tab list, the tab rows and the
- * refusal sentences are the same on both.
+ * **What draws the browser is `link.ts`.** The tab list, the tab rows and the
+ * refusal sentences are the same on every client.
  */
 
 import type { BrowserTabList } from '../protocol';
 
 /**
- * Whether this page runs inside the client shell: the Tauri marker is the one
- * gate.
- *
- * **The platform gate the browser code shares**: it picks the link the
- * browser surface drives, and the notification path asks it too. It is not
- * the only platform check in the code - the shell's own link also asks
- * whether the phone paints its frames itself. What the surface, the strip and
- * the dock talk to is the link, never this.
- */
-export function canHost(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
-/**
  * The reason a rejected command carried, as a sentence.
  *
- * Exported for the strip's own reads: a failed read has the shell's own words
- * in its rejection, and a caller that drew anything else would be inventing a
- * reason.
+ * Exported for the strip's own reads: a failed read carries the refusal's own
+ * words in its rejection, and a caller that drew anything else would be
+ * inventing a reason.
  */
 export function whyText(why: unknown): string {
   if (typeof why === 'string' && why !== '') return why;
   // A socket refusal rejects with an Error carrying the server's sentence;
-  // the shell's invoke rejects with the sentence itself.
+  // a plain sentence is accepted too, for a link that refuses with its own
+  // words rather than an Error.
   if (why instanceof Error && why.message !== '') return why.message;
   return `the client's browser viewer failed: ${String(why)}`;
 }
@@ -49,12 +34,12 @@ export function bytesOf(base64: string): Uint8Array {
   return bytes;
 }
 
-/** The profile and tab an attach actually took, or the shell's reason. */
+/** The profile and tab an attach actually took, or the reason it failed. */
 export type OpenAnswer = { profile: string; tab: number } | string;
 
 /**
  * What a lower answered: `true` when the page the person sees is down, or
- * the shell's own sentence for why it is not.
+ * the refusal's own sentence for why it is not.
  */
 export type HideAnswer = true | string;
 
@@ -69,7 +54,7 @@ export interface TabRow {
   /**
    * **The row's own name, kind included**: `window 4` for a person window,
    * `tab 4` otherwise. The strips and the title fallback read this one
-   * value, and the picker names a window by it and a tab by its bare number.
+   * value, and the bar names a window by it and a tab by its bare number.
    */
   name: string;
   /**

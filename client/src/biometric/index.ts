@@ -10,9 +10,9 @@
  * (2026-12-09); a future enrol door brings it back with that path.
  */
 
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { platform } from '../platform';
 
-import * as web from './web';
+export { reasonOf } from './reason';
 
 /** Whether this device can answer, and with which gesture. */
 export interface Availability {
@@ -31,42 +31,16 @@ export type Release =
   | { outcome: 'not_enrolled' };
 
 /** Whether this device can release a purpose's blob at all. */
-export async function availability(): Promise<Availability> {
-  if (!isTauri()) return web.availability();
-  try {
-    return await invoke<Availability>('biometric_availability');
-  } catch (why) {
-    return { available: false, biometric: false, reason: reasonOf(why) };
-  }
+export function availability(): Promise<Availability> {
+  return platform().biometricAvailability();
 }
 
 /** Release `purpose`'s blob, asking the platform authenticator first. */
-export async function release(purpose: string): Promise<Release> {
-  try {
-    if (!isTauri()) return await web.release(purpose);
-    return await invoke<Release>('biometric_release', { purpose });
-  } catch (why) {
-    // A cancelled passkey prompt or a refused one reaches here as its own
-    // error; the card draws the platform's words and keeps the password.
-    return { outcome: 'refused', reason: reasonOf(why) };
-  }
+export function release(purpose: string): Promise<Release> {
+  return platform().biometricRelease(purpose);
 }
 
 /** Drop `purpose`'s blob. */
-export async function remove(purpose: string): Promise<void> {
-  if (!isTauri()) {
-    web.remove(purpose);
-    return;
-  }
-  await invoke<void>('biometric_remove', { purpose });
-}
-
-/**
- * The platform's own words, which the card quotes. A rejection from the shell
- * is a string; anything else is not worded for a reader and gets a plain one.
- */
-export function reasonOf(why: unknown): string {
-  if (typeof why === 'string' && why !== '') return why;
-  if (why instanceof Error && why.message !== '') return why.message;
-  return 'the platform authenticator did not answer';
+export function remove(purpose: string): Promise<void> {
+  return platform().biometricRemove(purpose);
 }

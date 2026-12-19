@@ -490,13 +490,14 @@ jobs:
       - run: just client-tauri-clippy
       - run: just client-tauri-test
 
-  # **The macOS-only halves, built and run.** The CEF code is macOS-gated on
-  # BOTH sides: the workspace's `forge-browser` (the host, its ring, the
-  # driver and the service) and the shell's native overlay. The clippy job
-  # above lints the workspace half, but Ubuntu jobs prove the rest compiles
-  # and the stubs refuse by name, and no Linux runner can build either half.
-  # This job does: the workspace's macOS-only crates in the server binary's
-  # configuration, then the shell's own steps.
+  # **The macOS-only halves, built and run.** The CEF code lives in the
+  # workspace's `forge-browser` (the host, its ring, the driver and the
+  # service), and the shell carries its own macOS-gated pieces behind its
+  # clippy and test steps. The clippy job above lints the workspace half,
+  # but Ubuntu jobs prove the rest compiles and the stubs refuse by name,
+  # and no Linux runner can build either half. This job does: the
+  # workspace's macOS-only crates in the server binary's configuration,
+  # then the shell's own steps.
   client-tauri-macos:
     name: client shell and browser host (macOS)
     needs: changes

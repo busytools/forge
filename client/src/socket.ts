@@ -12,7 +12,6 @@
 
 import { dropAsks, retireFor } from './ask-ledger';
 import { journalRefusal, journalUpdate } from './eviction-journal';
-import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
 import { report } from './report';
 import { refused, NOT_SENT } from './refusals';
 import { StreamGate } from './session/stream';
@@ -25,6 +24,7 @@ import {
   slotOf,
   subjectKey,
   type AskEvent,
+  type BrowserFileWire,
   type BrowserInputEvent,
   type ClientMessage,
   type Command,
@@ -48,9 +48,22 @@ import { terminalInputFrame, terminalOutputFrame, type TerminalOutputFrame } fro
 import { settingsFrom } from './wire/types';
 import { takeSettings } from './shell/settings-frame';
 import type { ClientSettings, SessionSlot } from './wire/types';
+import { playSamples } from './browser/audio';
 
 /** Where a connection is in its life. */
 export type ConnectionStatus = 'connecting' | 'open' | 'closed';
+
+/**
+ * A chunk send waited out its drain deadline without the write buffer
+ * falling below the mark. Distinct from a closed socket: the link is still
+ * open, it just did not drain in time.
+ */
+export class ChunkDrainTimeout extends Error {
+  constructor() {
+    super('the link did not drain a chunk in time');
+    this.name = 'ChunkDrainTimeout';
+  }
+}
 
 export interface Connection {
   /**
@@ -99,10 +112,8 @@ export interface Connection {
    * filters every update against, so a second subscribe with nothing given
    * back would grow the list for the life of the connection.
    *
-   * **Answers whether the ask really went**, which a page's own refresh has
-   * no use for and the read bound has: a connection that is down or closed
-   * has nothing to ask on, and a bound must not re-arm for a read it did not
-   * ask.
+   * **Answers whether the ask really went**, which a caller racing a drop
+   * needs: a connection that is down or closed has nothing to ask on.
    */
   /**
    * Ask for a subject again. `review` is the review page's own read: the
@@ -162,12 +173,12 @@ export interface Connection {
   /**
    * Send a core command, answering whether it crossed.
    *
-   * The five commands whose outcome rides a reply promise that reply's body.
+   * The commands in `ANSWERS_THROUGH_A_REPLY` whose outcome rides a reply
+   * promise that reply's body.
    * Every other command promises `null` once the transport has taken it -
-   * the frame handed to the socket on the web, written by the shell's own
-   * writer on the desktop - so a caller that clears state on send clears
-   * only what actually left. A rejection on that path is a command that did
-   * NOT cross: the socket went between the open check and the write.
+   * the frame handed to the socket - so a caller that clears state on send
+   * clears only what actually left. A rejection on that path is a command
+   * that did NOT cross: the socket went between the open check and the write.
    *
    * **A fire-and-forget caller may ignore the promise**, and the transport
    * still reports a loss; one that needs certainty awaits it.
@@ -186,10 +197,10 @@ export interface Connection {
    * nobody sees.
    *
    * **A reply command's rejection is ambiguous on purpose**: the command may
-   * never have crossed (the shell's writer failed) or it may have crossed
+   * never have crossed (the socket write failed) or it may have crossed
    * with no usable answer (its connection closed, or the reply never came -
    * an older server answers a command it does not know with an `error`
-   * frame naming no reply). A caller that dispatches one of the five owes
+   * frame naming no reply). A caller that dispatches one of those commands owes
    * the returned promise an answer: nothing else carries the outcome.
    */
   dispatch(command: Command, at?: SessionSlot): Promise<unknown>;
@@ -257,6 +268,24 @@ export interface Connection {
    */
   frame(bytes: Uint8Array): boolean;
   /**
+   * Send one binary chunk, paced on the socket's write buffer.
+   *
+   * The bytes are handed to the socket at once. Resolves `true` when the
+   * socket is open and its write buffer is at or below 256 KiB, or once a
+   * shared 8 ms drain check sees it there; resolves `false` when the socket
+   * is not open, the write threw, or the socket closed before it drained;
+   * rejects with a [`ChunkDrainTimeout`] when 30 s passed without draining.
+   */
+  sendChunk(bytes: Uint8Array): Promise<boolean>;
+  /**
+   * Start or stop tailing one call's output on this connection.
+   *
+   * A state assertion, not a request: set semantics per connection, session
+   * and call id. Nothing answers it; a closed socket does nothing, and the
+   * caller re-arms watches when the connection opens again.
+   */
+  watchCallOutput(session: SessionSlot, callId: string, watch: boolean): void;
+  /**
    * One input event from the controlling viewer.
    *
    * **The wire carries the gesture, not CDP**: a press, a wheel, a key or
@@ -265,20 +294,27 @@ export interface Connection {
    */
   browserInput(event: BrowserInputEvent): boolean;
   /**
-   * The page's own perf records, carried over the socket for a client with no
-   * shell to write them.
+   * Answer one `browser_file_dialog` with the files the person chose, or none
+   * for a cancel or an empty pick.
+   *
+   * Answers `false` when the socket is not open; no answer crosses.
+   */
+  browserFileAnswer(id: number, files: BrowserFileWire[]): boolean;
+  /**
+   * The page's own perf records, carried over the socket. Every connection
+   * `connect()` returns carries it: the web platform sends its records here
+   * to reach the server's `forge-perf-web.log`, while the shell platform
+   * writes the same records through its `client_perf` command.
    *
    * Answers whether the batch went: `false` means the socket is down, and the
-   * caller drops it rather than queueing an unbounded backlog. **Absent on a
-   * connection with no socket of its own** - the desktop bridge, whose page
-   * writes through the shell's invoke instead.
+   * caller drops it rather than queueing an unbounded backlog. Optional only
+   * for a connection double that omits it.
    */
   clientPerf?(records: PerfRecord[]): boolean;
   /**
    * Hear each browser frame the server relays, as its host's own wire: the
    * profile id, the sequence, the view size, the key flag and the encoded
-   * pixels. The phone draws them on a canvas; the desktop hands them to its
-   * shell, which has no page listener.
+   * pixels. The page draws them on its canvas on every client.
    */
   onBrowserFrame(fn: (frame: BrowserFrame) => void): () => void;
   /** Every message the server sent, unparsed by anything here. Answers a function that stops listening. */
@@ -333,15 +369,11 @@ export interface Connection {
   status(): ConnectionStatus;
   /**
    * When the link last delivered, stamped at each open and on every inbound
-   * frame (the shell also stamps its liveness and byte-progress reports),
-   * or `null` before the connection has ever opened.
+   * frame, or `null` before the connection has ever opened.
    *
-   * **The page's own silence clock, and the read bound's evidence.** Two
-   * consumers read it: `silence.ts`'s line (what actually arrived, against
+   * **The page's own silence clock.** `silence.ts`'s line reads it against
    * `status()`, the transport's account of the link; `Shell.svelte` seeds
-   * that line from here at boot) and `read-bound.ts`'s late-versus-lost
-   * test, where a frame inside the bound means a still-loading named read is
-   * queued rather than lost. A transport whose own loop has stopped
+   * that line from here at boot. A transport whose own loop has stopped
    * reporting leaves the page only this; the measured case is the 8 November
    * server wedge, where the process stayed up and the page heard nothing.
    */
@@ -351,8 +383,8 @@ export interface Connection {
    * stops watching.
    *
    * **A frame can arrive without any state the page tracks changing** - a
-   * pong carries nothing, and the shell forwards the browser's and
-   * terminal's binary frames on events of their own - so a surface that read
+   * pong carries nothing, and the browser's and terminal's binary frames
+   * arrive on events of their own - so a surface that read
    * `lastHeard()` on a timer would lag a frame by up to a tick, and in a
    * throttled background tab by much more. This is the edge that moves: one
    * call per frame, with the stamp the connection recorded.
@@ -370,23 +402,6 @@ export interface Connection {
    * a person returning every few seconds must not keep a dead link open.
    */
   probe(): void;
-  /**
-   * Whether this transport keeps each seat's record itself and answers a
-   * replacement with its own whole read.
-   *
-   * **One replacement is one read.** A REPLACES frame (`connected`,
-   * `session_replaced`, `spawning`) carries the occupant's session facts and
-   * no transcript, so the new occupant's state is owed one whole read. The
-   * desktop's shell holds the socket and folds every seat's frames into the
-   * record a parked page is later handed, so it asks that read and forwards
-   * the answer; a page asking too spends a second whole encode of the same
-   * seat on every replacement (measured at 2-6 re-subscribes per swap).
-   *
-   * Absent where the page is the only reader - the web transport's
-   * connection is the socket itself - and there the page's own read is the
-   * one a replacement gets.
-   */
-  answersReplacements?: boolean;
   close(): void;
 }
 
@@ -398,10 +413,9 @@ export interface Connection {
  * the page commands with nothing behind them on the wire: a client that omits
  * `reply_to` for one of them has no second way to learn what happened.
  *
- * **One list for every transport.** The desktop half has its own dispatch
- * path (`connect/rust.ts`) and imports this set rather than keeping a copy:
- * the second copy drifted once already and left the vault's three commands
- * reply-less on every native client.
+ * **One list for every client.** Every client dispatches through this set
+ * rather than keeping a copy: a second copy once drifted and left the vault's
+ * three commands reply-less on every native client.
  */
 export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   'spawn_thread',
@@ -414,6 +428,12 @@ export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   // `true`/`false`, which decides whether the vault locks.
   'biometric_release',
   'biometric_rewrite',
+  // The three share-upload commands: the transport answers them from its
+  // own inbox registry, and the reply carries the upload id, the offsets or
+  // the written paths.
+  'file_upload_begin',
+  'file_upload_resume',
+  'file_upload_end',
 ]);
 
 /**
@@ -481,8 +501,8 @@ export const LIVENESS_EVERY_MS = 15_000;
  * frame - a 3.5 MB seat, measured at 31.6 s to a slow client - its pong
  * queues behind that frame, however early the probe is read. A 10 s deadline
  * here would close a live socket mid-frame, redial, and re-ask the same
- * record for ever. The shell's transport counts bytes instead and keeps the
- * tight bound; a browser has no byte-level event to count.
+ * record for ever. A page has no byte-level event to count, so it waits out
+ * a whole frame instead of probing mid-write.
  *
  * The expiry closes the socket, which is the existing drop path: the status
  * moves to `connecting` and the retry is scheduled. Worst-case detection is
@@ -507,7 +527,7 @@ export const LIVENESS_PROTOCOL = 20;
  * **The greeting bound is not this one**: `attempt.ts`'s `HANDSHAKE_MS` runs on
  * the connect screen only, and a reconnect's `new WebSocket` had no timer at
  * all - a peer that accepted TCP and stalled the handshake waited on the
- * browser's own timeout. Mirrors the shell transport's dial bound.
+ * browser's own timeout.
  */
 export const DIAL_BOUND_MS = 10_000;
 
@@ -544,6 +564,12 @@ function sameSeat(a: SessionSlot, b: SessionSlot): boolean {
 /** The kind tag a browser frame carries, which is the wire's own. */
 const BROWSER_FRAME_TAG = 1;
 
+/** The kind tag a browser's audio packet carries. */
+const BROWSER_AUDIO_TAG = 2;
+
+/** One browser audio frame's header, the tag included. */
+const BROWSER_AUDIO_HEADER_BYTES = 14;
+
 /**
  * The binary kind a compressed JSON frame crosses as.
  *
@@ -559,10 +585,9 @@ const COMPRESSED_JSON_TAG = 3;
 /**
  * The bound on what a compressed frame may inflate to, in bytes.
  *
- * **The same bound the shell's socket documents**: the socket's own frame
- * bound limits the COMPRESSED bytes, and a gzip body can inflate far past
- * them, so both halves stop one byte past the limit rather than grow without
- * bound.
+ * **Compressed bytes do not bound the inflated size**: a gzip body can
+ * inflate far past what crossed the socket, so the page stops one byte past
+ * this limit rather than grow without bound.
  */
 export const MAX_INFLATED_BYTES = 256 << 20;
 
@@ -645,8 +670,8 @@ export interface BrowserFrame {
  *
  * **These are not core commands.** `browser_view` and `browser_tabs` answer
  * through replies of their own, and the rest are fire-and-forget assertions
- * about what this viewer is doing. A connection without them is the desktop
- * bridge, whose shell drives the browser through its native overlay instead.
+ * about what this viewer is doing. Every client's connection carries them:
+ * the page owns the viewer on every platform.
  */
 export interface BrowserWire {
   /**
@@ -771,32 +796,70 @@ function browserFrame(bytes: Uint8Array): BrowserFrame | null {
   };
 }
 
+/** One browser audio packet: its header and the interleaved i16 samples. */
+interface BrowserAudioPacket {
+  profile: number;
+  tab: number;
+  seq: number;
+  sampleRate: number;
+  channels: number;
+  samples: Int16Array;
+}
+
+/**
+ * One binary message, decoded as a browser audio packet, when it is a kind-2
+ * frame.
+ *
+ * The header is the tag, the profile and tab u16s, the sequence and sample
+ * rate u32s and the channel count u8; the tail is interleaved i16 LE samples.
+ * A short header, an invalid rate or channel count, or an empty packet is
+ * `null`, so the caller reports it rather than dropping it silently.
+ */
+export function browserAudioFrame(bytes: Uint8Array): BrowserAudioPacket | null {
+  if (bytes.length < BROWSER_AUDIO_HEADER_BYTES || bytes[0] !== BROWSER_AUDIO_TAG) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sampleRate = view.getUint32(9, true);
+  const channels = bytes[13] ?? 0;
+  if (sampleRate <= 0 || channels <= 0) return null;
+  const count = Math.floor((bytes.length - BROWSER_AUDIO_HEADER_BYTES) / 2);
+  if (count <= 0) return null;
+  const start = bytes.byteOffset + BROWSER_AUDIO_HEADER_BYTES;
+  let samples: Int16Array;
+  if (start % 2 === 0) {
+    // The header is 14 bytes over the wire's ArrayBuffer, so a two-byte
+    // aligned payload is the normal case and reads in place as a view.
+    samples = new Int16Array(bytes.buffer, start, count);
+  } else {
+    // Reading through the DataView handles a slice that is not two-byte
+    // aligned and the wire's little-endian order on any host.
+    samples = new Int16Array(count);
+    for (let at = 0; at < count; at += 1) {
+      samples[at] = view.getInt16(BROWSER_AUDIO_HEADER_BYTES + at * 2, true);
+    }
+  }
+  return {
+    profile: view.getUint16(1, true),
+    tab: view.getUint16(3, true),
+    seq: view.getUint32(5, true),
+    sampleRate,
+    channels,
+    samples,
+  };
+}
+
 export { report } from './report';
 
 export function connect(
   url: string,
-  boundMs: number = READ_BOUND_MS,
+  /** Ignored: the subscription promise needs no read timer. Kept until callers stop passing it. */
+  _boundMs?: number,
   replyBoundMs: number = REPLY_BOUND_MS,
 ): Connection & BrowserWire & TerminalWire {
   const stores = new Stores();
   const settingsOwner: object = {};
   /**
-   * The bound on a subscription's first read: a subject still loading when
-   * it runs out is asked again, so a snapshot lost on a live socket is not
-   * a wait with nothing behind it.
-   */
-  const bounds = new ReadBounds(
-    stores,
-    (what) => refresh(what),
-    boundMs,
-    SLOW_RETRY_MS,
-    () => heardAt,
-    (why) => report('a read deferred past its span; asking it again', why),
-  );
-  /**
-   * The whole-read and patch rule this transport shares with the shell's:
-   * see `wire/apply.ts`. Only the three things that are this connection's own
-   * are handed over.
+   * The whole-read and patch rule (`wire/apply.ts`): only the three things
+   * that are this connection's own are handed over.
    */
   const streams = new SubjectStreams({
     store: (subject) => stores.get(subject),
@@ -869,6 +932,58 @@ export function connect(
    * the moment it could first have spoken rather than from a pre-drop frame.
    */
   let heardAt: number | null = null;
+
+  /** The socket write-buffer mark above which a chunk send waits for drain. */
+  const SEND_CHUNK_HIGH_WATER = 256 * 1024;
+  /** How often a waiting chunk send rechecks the socket's write buffer. */
+  const SEND_CHUNK_POLL_MS = 8;
+  /** The longest one chunk send waits for buffer drain before timing out. */
+  const SEND_CHUNK_TIMEOUT_MS = 30_000;
+  /** The drain loop's timer and the socket it polls, or `null` when idle. */
+  let drainTimer: ReturnType<typeof setInterval> | null = null;
+  let drainSock: WebSocket | null = null;
+  /** The chunk sends waiting for the write buffer to fall below the mark. */
+  let drainWaiters: {
+    resolve: (sent: boolean) => void;
+    reject: (why: unknown) => void;
+    deadline: number;
+  }[] = [];
+
+  /** Resolve every waiting chunk send with the same drain verdict. */
+  function stopDrain(sent: boolean): void {
+    if (drainTimer !== null) clearInterval(drainTimer);
+    drainTimer = null;
+    drainSock = null;
+    const waiting = drainWaiters;
+    drainWaiters = [];
+    for (const waiter of waiting) waiter.resolve(sent);
+  }
+
+  /** One drain check: a drained buffer or a closed socket settles every waiter. */
+  function drainTick(): void {
+    const sock = drainSock;
+    if (sock === null || sock !== socket || !isOpen()) {
+      stopDrain(false);
+      return;
+    }
+    if (sock.bufferedAmount <= SEND_CHUNK_HIGH_WATER) {
+      stopDrain(true);
+      return;
+    }
+    const now = Date.now();
+    const waiting = drainWaiters;
+    const keep: typeof drainWaiters = [];
+    for (const waiter of waiting) {
+      if (now >= waiter.deadline) waiter.reject(new ChunkDrainTimeout());
+      else keep.push(waiter);
+    }
+    drainWaiters = keep;
+    if (drainWaiters.length === 0) {
+      if (drainTimer !== null) clearInterval(drainTimer);
+      drainTimer = null;
+      drainSock = null;
+    }
+  }
 
   /**
    * Stamp the link and tell its watchers, which is what makes the stamp
@@ -986,6 +1101,10 @@ export function connect(
   /** Arm the probe for a link that has been quiet since now. */
   function armQuiet(): void {
     clearLiveness();
+    // **A server older than the probe is never asked**, so it owes no timer
+    // either: a probe that returns unanswered would only keep the page's
+    // clock awake for a question that cannot go out.
+    if (!speaksLiveness()) return;
     quiet = setTimeout(probe, LIVENESS_EVERY_MS);
   }
 
@@ -1090,7 +1209,6 @@ export function connect(
       return null;
     }
     // A refusal is an answer: nothing is owed on that subject any more.
-    bounds.clearKey(key);
     // **A refusal the store already holds is not news.** A page that asks a
     // refused subject again on a beat meets the same words every time, and
     // reporting them again would warn once per retry for no new information.
@@ -1144,10 +1262,6 @@ export function connect(
       emitAsk({ seat, ask, kind: 'subscribe', state: 'sent' });
     }
     subscribed.set(key, (subscribed.get(key) ?? 0) + 1);
-    // The read this ask owes is bounded from here: nothing else would ask
-    // again for a snapshot that simply never came. The review page's own read
-    // gets the same bound: its server-side read no longer waits on the network.
-    bounds.arm(what);
   }
 
   /**
@@ -1218,6 +1332,9 @@ export function connect(
         protocolSkew = skewOf(message);
         greetingProtocol = typeof message.version === 'number' ? message.version : null;
         greeted = true;
+        // The greeting decides whether a quiet probe will ever be asked: an
+        // older server leaves no quiet timer armed.
+        armQuiet();
         // **The claim is a v40 message, and the greeting decides.** A server
         // below that version answers it as one it does not know, and the
         // refusal is booked on a subscription still waiting for its own
@@ -1240,20 +1357,24 @@ export function connect(
         takeSettings(message.document, settingsOwner);
         return;
       case 'snapshot': {
-        // **The answer names the ask it answers.** An ask id this side does
-        // not know (or a frame that carries none) is reported rather than
-        // matched to another outstanding ask by position; the snapshot still
-        // reaches the stream and the listeners.
-        const ask = typeof message.ask === 'number' ? message.ask : null;
-        if (ask === null || !awaiting.has(ask)) {
-          report('a snapshot arrived for an ask this client cannot account for', {
-            subject: message.subject,
-            ask: message.ask,
-          });
-        } else {
-          awaiting.delete(ask);
+        // **A pushed record answers no ask.** Its identity was checked at the
+        // boundary; it seeds the stream and reaches the listeners as the
+        // current full record, spending no awaiting entry.
+        if (message.push === undefined) {
+          // **The answer names the ask it answers.** An ask id this side does
+          // not know is reported rather than matched to another outstanding
+          // ask by position; the snapshot still reaches the stream and the
+          // listeners.
+          const ask = typeof message.ask === 'number' ? message.ask : null;
+          if (ask === null || !awaiting.has(ask)) {
+            report('a snapshot arrived for an ask this client cannot account for', {
+              subject: message.subject,
+              ask: message.ask,
+            });
+          } else {
+            awaiting.delete(ask);
+          }
         }
-        bounds.clear(message.subject);
         // The shared rule seeds the record and its version, and ends any
         // resync the subject was waiting on: this IS the read that gap asked
         // for.
@@ -1363,12 +1484,14 @@ export function connect(
       case 'file_content':
       case 'document_read':
         return;
-      // The browser's own frames are the shell's or a phone canvas': this
-      // connection knows them and draws none of them itself.
+      // The browser's own messages are the canvas viewer's: this connection
+      // knows them and draws none of them itself.
       case 'browser_view':
       case 'browser_nav_state':
       case 'browser_surface_failed':
       case 'browser_tabs':
+      case 'browser_file_dialog':
+      case 'browser_download':
         return;
       // `seat_frames` is the conversation's too, and the same way: a repaired
       // stretch folds through the chat's own listener, so this switch knows
@@ -1601,20 +1724,29 @@ export function connect(
           return;
         }
         const frame = browserFrame(bytes);
-        if (frame === null) {
-          // **A binary frame this page cannot read is said**, not dropped:
-          // an unknown kind or a short header would otherwise vanish with no
-          // trace at all.
-          report('a binary frame was not a browser frame', bytes.byteLength);
+        if (frame !== null) {
+          for (const fn of frameListeners) {
+            try {
+              fn(frame);
+            } catch (why) {
+              report('a browser frame listener threw', why);
+            }
+          }
           return;
         }
-        for (const fn of frameListeners) {
-          try {
-            fn(frame);
-          } catch (why) {
-            report('a browser frame listener threw', why);
+        if (bytes[0] === BROWSER_AUDIO_TAG) {
+          const packet = browserAudioFrame(bytes);
+          if (packet === null) {
+            report('a browser audio frame could not be read', bytes.byteLength);
+            return;
           }
+          playSamples(packet.samples, packet.sampleRate, packet.channels);
+          return;
         }
+        // **A binary frame this page cannot read is said**, not dropped:
+        // an unknown kind or a short header would otherwise vanish with no
+        // trace at all.
+        report('a binary frame was not a browser frame', bytes.byteLength);
         return;
       }
       if (typeof data !== 'string') {
@@ -1634,15 +1766,37 @@ export function connect(
         // after it as well.
         const at = performance.now();
         message = JSON.parse(raw) as ServerMessage;
-        // **The parse's own mark (#2513).** A large snapshot's parse is a
-        // main-thread cost between a click and its subscribe's answer, so the
-        // record carries the frame's length and the time the parse took.
+        // **A wire snapshot carries exactly one of `ask` and `push`.** A
+        // both/neither frame is reported and dropped: it is not the read that
+        // gap asked for, not a push, and nothing here can say which ask or
+        // store it belonged to.
         if (message.kind === 'snapshot') {
-          // **A parsed frame is a wire frame here**: this transport has no
-          // stored record to hand over, and its own parse can quantise to
-          // zero on a coarse clock (#aa9ff6bf). This branch runs only for a
-          // kind-'snapshot' message, and says so (#193d9eac).
-          noteSnapshot(message.subject, raw.length, performance.now() - at, 'wire', 'snapshot');
+          const hasAsk = message.ask !== undefined;
+          const hasPush = message.push !== undefined;
+          if (hasAsk === hasPush) {
+            report(
+              hasAsk
+                ? 'a snapshot carried both an ask and a push'
+                : 'a snapshot carried neither an ask nor a push',
+              { subject: message.subject, ask: message.ask, push: message.push },
+            );
+            return;
+          }
+          // **The parse's own mark (#2513).** A large snapshot's parse is a
+          // main-thread cost between a click and its subscribe's answer, so
+          // the record carries the frame's length, the time the parse took,
+          // and whether this frame was a server push. **A parsed frame is a
+          // wire frame here**: this transport has no stored record to hand
+          // over (#aa9ff6bf). This branch runs only for a kind-'snapshot'
+          // message, and says so (#193d9eac).
+          noteSnapshot(
+            message.subject,
+            raw.length,
+            performance.now() - at,
+            'wire',
+            'snapshot',
+            hasPush,
+          );
         }
       } catch (why) {
         report('the server sent a frame this client could not read', why);
@@ -1681,6 +1835,7 @@ export function connect(
       if (next !== socket) return;
       clearLiveness();
       socket = null;
+      stopDrain(false);
       currentDrop = null;
       // **The greeting died with the connection.** The footer keeps its
       // number; a probe must wait for the next server to say what it speaks.
@@ -1988,9 +2143,7 @@ export function connect(
     if (!ANSWERS_THROUGH_A_REPLY.has(variant)) {
       // **The write is synchronous here**, so by the time this line is
       // reached the frame has crossed or `sendNow` has thrown: there is no
-      // window after it in which the answer could turn out wrong. The
-      // promise is the same shape the desktop answers with, so a caller
-      // cannot tell which transport it holds.
+      // window after it in which the answer could turn out wrong.
       sendNow({ kind: 'command', command, reply_to: null });
       return Promise.resolve(null);
     }
@@ -2137,11 +2290,39 @@ export function connect(
       }
       return true;
     },
+    sendChunk(bytes) {
+      if (!isOpen() || socket === null) return Promise.resolve(false);
+      const sock = socket;
+      try {
+        sock.send(bytes as Uint8Array<ArrayBuffer>);
+      } catch (why) {
+        report('a binary chunk could not be sent', why);
+        return Promise.resolve(false);
+      }
+      if (sock.bufferedAmount <= SEND_CHUNK_HIGH_WATER) return Promise.resolve(true);
+      if (drainSock !== sock) {
+        // One drain loop per socket: a different socket's loop (a reconnect)
+        // is ended first, and its waiters answer false.
+        stopDrain(false);
+        drainSock = sock;
+        drainWaiters = [];
+        drainTimer = setInterval(drainTick, SEND_CHUNK_POLL_MS);
+      }
+      return new Promise<boolean>((resolve, reject) => {
+        drainWaiters.push({ resolve, reject, deadline: Date.now() + SEND_CHUNK_TIMEOUT_MS });
+      });
+    },
+    watchCallOutput(session, callId, watch) {
+      sendClient({ kind: 'call_output_watch', session, call_id: callId, watch });
+    },
     browserInput(event) {
       if (!isOpen()) return false;
       inputSeq += 1;
       sendNow({ kind: 'browser_input', seq: inputSeq, event });
       return true;
+    },
+    browserFileAnswer(id, files) {
+      return sendClient({ kind: 'browser_file_answer', id, files });
     },
     onBrowserFrame(fn) {
       frameListeners.add(fn);
@@ -2191,7 +2372,7 @@ export function connect(
       // receive its snapshot.
       gate?.asksLost();
       rangeAsks.clear();
-      bounds.stop();
+      stopDrain(false);
       if (retry !== null) clearTimeout(retry);
       retry = null;
       failPending('the connection was closed');
@@ -2205,8 +2386,8 @@ export function connect(
   // The server emits `dictate_started` the moment a take begins, so a
   // subscription racing that press would miss the frame and the take's row
   // would never draw. One subscription per connection is free, its answer is
-  // an empty snapshot that clears the read bound at once, and `onopen`
-  // re-asks every held subject - so a reconnect takes it again.
+  // an empty snapshot that settles the store at once, and `onopen` re-asks
+  // every held subject - so a reconnect takes it again.
   subscribe('dictate');
 
   open();

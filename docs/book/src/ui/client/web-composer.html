@@ -1210,7 +1210,7 @@ on the folded bar.</p>
       </div></div>
       <p class="note" style="margin:8px 0 0">A crossing that hears nothing for the 30 s bound
       releases the wait without confirming the answer. The timed-out verb stays live so it can be
-      sent again; the others stay unavailable, because the shell's writer is FIFO and a different
+      sent again; the others stay unavailable, because the connection's writer is FIFO and a different
       decision would queue behind the earlier answer. Escape is offered only when it re-sends a
       timed-out decline.</p>
     </div>
@@ -1504,12 +1504,15 @@ on the folded bar.</p>
       has run before this card: the <span class="mono">get</span> runs only after the
       confirmation is approved. A decline or send-back at it runs nothing (the whole batch
       audited not run); a retry card re-parks from the as-parked rows with the confirmed
-      destinations and never refilled names or summaries; a lock during its wait that clears the
-      root fails the batch as <span class="mono">Locked</span> before any action runs and never
-      parks another confirmation card; when the card's own unlock opens the session but the
-      destination moved again, the batch fails with
-      <span class="mono">the reveal destination moved again; nothing ran</span>. When no
-      destination moved there is no second card.</p>
+      destinations and never refilled names or summaries. A lock that leaves the session locked
+      before the confirmation card can park fails the batch as
+      <span class="mono">Locked</span> before any action runs and parks no confirmation card.
+      A lock during its wait that clears the root re-parks a failure card naming the lock
+      (<span class="mono">the vault locked while the card waited; unlock it again to retry</span>)
+      when the confirmation's approval carries no unlock material, and fails the batch with
+      <span class="mono">the reveal destination moved again; nothing ran</span> when the card's
+      own unlock opens the session but the destination moved again, the audit recording the
+      same. When no destination moved there is no second card.</p>
     </div>
     <div class="col vb-col">
       <div class="lab">held vault batch, locked</div>
@@ -1574,13 +1577,16 @@ on the folded bar.</p>
       after the confirmation is approved, and when no destination changed there is no second
       card. A decline or send-back at the confirmation card runs nothing (the whole batch is
       audited not run). A retry card from it re-parks from the as-parked rows with the confirmed
-      destinations, never the names or summaries the unlock refilled. A lock during the
-      confirmation card's wait that clears the root fails the batch with the <span
+      destinations, never the names or summaries the unlock refilled. A lock that leaves the
+      session locked before the confirmation card can park fails the batch with the <span
       class="mono">Locked</span> error (the vault session is locked; the next call asks for the
-      master password) before any action runs and never parks another confirmation card; when
-      the card's own unlock opens the session but the refreshed destination moved again, the
-      batch fails with <span class="mono">the reveal destination moved again; nothing ran</span>
-      and the audit records the same.
+      master password) before any action runs and parks no confirmation card. A lock during the
+      confirmation card's wait that clears the root re-parks a failure card naming the lock
+      (<span class="mono">the vault locked while the card waited; unlock it again to retry</span>)
+      when the confirmation's approval carries no unlock material, and fails the batch with
+      <span class="mono">the reveal destination moved again; nothing ran</span> when the card's
+      own unlock opens the session but the refreshed destination moved again, and the audit
+      records the same.
 
       The locked rows carry only what needs no keys: a row naming an existing item or folder
       draws the id in place of the decrypted name, each summary naming its item id; a create or
@@ -1898,7 +1904,7 @@ on the folded bar.</p>
       </div></div>
       <p class="note" style="margin:8px 0 0">A crossing that hears nothing for the 30 s bound
       releases the wait without confirming the answer. The timed-out verb stays live so it can
-      be sent again; the others stay unavailable, because the shell's writer is FIFO and a
+      be sent again; the others stay unavailable, because the connection's writer is FIFO and a
       different decision would queue behind the earlier answer. Escape is offered only when it
       re-sends a timed-out decline.</p>
     </div>

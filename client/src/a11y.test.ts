@@ -97,7 +97,10 @@ function untouched(): Connection {
     readDocument: refuse,
     seatRange: refuse,
     frame: refuse,
+    sendChunk: refuse,
+    watchCallOutput: refuse,
     browserInput: refuse,
+    browserFileAnswer: refuse,
     onBrowserFrame: refuse,
     onMessage: refuse,
     onStatus: refuse,
@@ -367,8 +370,8 @@ describe('axe over the rendered pages', () => {
    * **The takeover's bar draws over the composer**, and the closed render
    * never reached it: a regression in the bar's own semantics was unpinned
    * (#2571). **The bar's own names are asserted**, and the role is held with
-   * a tab list so the arrows and the picker are in the audited markup too,
-   * not only the bar's empty state. The surface state is left as it was
+   * a tab list so the arrows and the page label are in the audited markup
+   * too, not only the bar's empty state. The surface state is left as it was
    * found, the way the store's other case in this file leaves it.
    */
   it('draws the open browser takeover with no violations', async () => {

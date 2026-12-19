@@ -14,6 +14,8 @@ import { noteAsk } from './ask-ledger';
 import { pendingAsksFor } from './ask-ledger.testing';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
+  browserAudioFrame,
+  ChunkDrainTimeout,
   connect,
   DIAL_BOUND_MS,
   inflate,
@@ -52,6 +54,10 @@ vi.mock('./perf', async (importOriginal) => {
 
 const mockSubscribe = vi.mocked(noteSubscribe);
 const mockSnapshot = vi.mocked(noteSnapshot);
+
+/** The page's sound, captured: the socket's job is the decoding, not the audio. */
+const audio = vi.hoisted(() => ({ playSamples: vi.fn() }));
+vi.mock('./browser/audio', () => ({ playSamples: audio.playSamples }));
 
 /** A forge that speaks the protocol and nothing else. */
 async function stubServer() {
@@ -170,6 +176,29 @@ function frame(data: RawData): string {
   return data.toString('utf8');
 }
 
+/**
+ * One browser audio packet as the server sends it: kind 2, the 13-byte
+ * profile/tab/sequence/rate/channels header, then interleaved i16 samples.
+ */
+function audioFrame(packet: {
+  profile: number;
+  tab: number;
+  seq: number;
+  rate: number;
+  channels: number;
+  samples: number[];
+}): Buffer {
+  const bytes = Buffer.alloc(14 + packet.samples.length * 2);
+  bytes[0] = 2;
+  bytes.writeUInt16LE(packet.profile, 1);
+  bytes.writeUInt16LE(packet.tab, 3);
+  bytes.writeUInt32LE(packet.seq, 5);
+  bytes.writeUInt32LE(packet.rate, 9);
+  bytes[13] = packet.channels;
+  packet.samples.forEach((sample, index) => bytes.writeInt16LE(sample, 14 + index * 2));
+  return bytes;
+}
+
 /** The commands among what the server received, which is where `reply_to` is decided. */
 function commands(received: ClientMessage[]) {
   return received.filter(
@@ -267,8 +296,6 @@ function untilStatus(conn: Connection, wanted: ConnectionStatus, what: string): 
  */
 const ABSENCE_MS = RETRY_MS * 2;
 
-/** A short read bound, injected: the shipping figure is five seconds. */
-const SHORT_READ_BOUND_MS = 40;
 /** A short reply bound, injected: the shipping figure is ten seconds. */
 const SHORT_REPLY_BOUND_MS = 40;
 
@@ -327,6 +354,90 @@ describe('the connection', () => {
     expect(store?.snapshot()).toEqual({ projects: [] });
     expect(store?.updates()).toEqual(['catalog_loaded', 'cli_version_changed']);
     expect(store?.state()).toEqual({ kind: 'ready' });
+  });
+
+  /**
+   * **A pushed snapshot is the server's current full record.** It answers no
+   * ask, spends no awaiting entry and raises no unknown-ask report; the store
+   * is seeded and the perf record marks it a push.
+   */
+  it('accepts a pushed snapshot without an ask and seeds the store', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mockSnapshot.mockClear();
+      const store = conn.subscribe(HOME); // ask 2
+      await until(() => server.received.length === 1, 'the subscribe');
+      server.send({
+        kind: 'snapshot',
+        subject: HOME,
+        push: 'session',
+        data: { projects: ['pushed'] },
+      });
+      await until(() => store.state().kind === 'ready', 'the pushed snapshot to seed the store');
+      expect(store.snapshot()).toEqual({ projects: ['pushed'] });
+      expect(
+        warned.mock.calls.flat().join(' '),
+        'a push is not an ask this client cannot account for',
+      ).not.toContain('cannot account');
+      const mark = mockSnapshot.mock.calls.find(([subject]) => subject === HOME);
+      expect(mark?.[3], 'a pushed snapshot crossed the wire').toBe('wire');
+      expect(mark?.[4], 'and says it is a snapshot').toBe('snapshot');
+      expect(mark?.[5], 'with the push label').toBe(true);
+
+      // The ask the push did not answer is still outstanding: its own
+      // refusal still lands on this store.
+      server.send({ kind: 'error', what: 'subscribe', why: 'gone now', ask: 2 });
+      await until(() => store.state().kind === 'refused', 'the ask to still be tracked');
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
+   * **A wire snapshot carries exactly one of `ask` and `push`.** One with
+   * both, or with neither, is reported and dropped: it seeds nothing, reaches
+   * no listener, and consumes no awaiting ask.
+   */
+  it('reports and drops a snapshot with both or neither identity', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const store = conn.subscribe(HOME); // ask 2
+      await until(() => server.received.length === 1, 'the subscribe');
+      const seen: ServerMessage[] = [];
+      conn.onMessage((message) => seen.push(message));
+
+      server.send({
+        kind: 'snapshot',
+        subject: HOME,
+        ask: 2,
+        push: 'replacement',
+        data: { projects: ['both'] },
+      });
+      await until(
+        () => warned.mock.calls.some((call) => String(call[0]).includes('both')),
+        'the both-identity report',
+      );
+      server.send({ kind: 'snapshot', subject: HOME, data: { projects: ['neither'] } });
+      await until(
+        () => warned.mock.calls.some((call) => String(call[0]).includes('neither')),
+        'the neither-identity report',
+      );
+
+      expect(
+        seen.filter((message) => message.kind === 'snapshot'),
+        'a dropped snapshot reached a listener',
+      ).toEqual([]);
+      expect(store.state(), 'the store was seeded by a dropped snapshot').toEqual({
+        kind: 'loading',
+      });
+      // The ask the both frame named was not consumed either.
+      server.send({ kind: 'error', what: 'subscribe', why: 'gone now', ask: 2 });
+      await until(() => store.state().kind === 'refused', 'the ask to stay outstanding');
+    } finally {
+      warned.mockRestore();
+    }
   });
 
   /**
@@ -1139,6 +1250,24 @@ describe('the connection', () => {
     await Promise.allSettled(asks.filter((ask) => ask !== null));
   });
 
+  /** The three file-upload commands answer through a reply too. */
+  it('sends reply_to for the file upload commands', async () => {
+    const { server, conn } = await connected();
+
+    const asks = [
+      conn.dispatch({ file_upload_begin: { key: ORCHESTRATOR, files: [] } }),
+      conn.dispatch({ file_upload_resume: { key: ORCHESTRATOR, upload_id: 1 } }),
+      conn.dispatch({ file_upload_end: { key: ORCHESTRATOR, upload_id: 1 } }),
+    ];
+    await until(() => commands(server.received).length === 3, 'the upload commands');
+    const ids = commands(server.received).map((command) => command.reply_to);
+    for (const id of ids) expect(typeof id).toBe('number');
+    expect(new Set(ids).size, 'each upload ask gets its own channel').toBe(3);
+
+    conn.close();
+    await Promise.allSettled(asks);
+  });
+
   /**
    * **A unit variant is its name alone.** The core's externally-tagged enum
    * writes `DictateCatalogueCheck` as the string `"dictate_catalogue_check"`,
@@ -1556,6 +1685,24 @@ describe('the connection', () => {
     ]);
   });
 
+  /// **A call-output watch is a set assertion on the connection**, sent for a
+  /// call id and ignored while the socket is down.
+  it('sends a call-output watch frame, and nothing while the socket is down', async () => {
+    const { server, conn } = await connected();
+    conn.watchCallOutput(ORCHESTRATOR, 'toolu_1', true);
+    conn.watchCallOutput(ORCHESTRATOR, 'toolu_1', false);
+    await until(() => server.received.length === 2, 'both watch frames');
+    expect(server.received).toEqual([
+      { kind: 'call_output_watch', session: ORCHESTRATOR, call_id: 'toolu_1', watch: true },
+      { kind: 'call_output_watch', session: ORCHESTRATOR, call_id: 'toolu_1', watch: false },
+    ]);
+    conn.close();
+    const before = server.received.length;
+    expect(() => conn.watchCallOutput(ORCHESTRATOR, 'toolu_1', true)).not.toThrow();
+    await quiet(50);
+    expect(server.received.length, 'a closed socket sent a watch frame').toBe(before);
+  });
+
   /// **The page's perf records ride its own socket**, and a socket that is
   /// down answers `false` so its sink drops the batch rather than queueing it.
   it('carries a perf batch over the socket', async () => {
@@ -1852,10 +1999,10 @@ describe('the connection', () => {
 
   /**
    * **A refused seat ask will get no snapshot**, so its pending mark goes by
-   * its ask id: an orphan mark would judge a later answer. Here the anchor
-   * runs first, a refresh asks after it, and the refusal names the refresh's
-   * ask - so a snapshot carrying that id is untracked and ignored on the
-   * anchored run.
+   * its ask id: an orphan mark would judge a later answer. Here the first
+   * answer anchors the run, a refresh asks after it, and the refusal names
+   * the refresh's ask - so a snapshot carrying that id is untracked and
+   * ignored on the anchored run.
    */
   it('drops a refused seat ask mark by its ask id', async () => {
     const { server, conn } = await connected();
@@ -1863,9 +2010,12 @@ describe('the connection', () => {
     const store = conn.subscribe(seat); // ask 2
     await until(() => server.received.length === 1, 'the seat subscribe');
     server.send({
-      kind: 'seat_anchors',
-      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+      kind: 'snapshot',
+      subject: seat,
+      ask: 2,
+      data: { header: { session_id: 'occ', seq: 6 } },
     });
+    await until(() => store.state().kind === 'ready', 'the first answer to land');
     const asks: AskEvent[] = [];
     conn.onAsk((event) => asks.push(event));
     conn.refresh(seat); // unsubscribe + subscribe ask 3
@@ -1981,24 +2131,6 @@ describe('the connection', () => {
     const seat: Subject = { session: ORCHESTRATOR };
     const store = conn.subscribe(seat); // ask 2
     await until(() => server.received.length === 1, 'the seat subscribe');
-    // The anchor and one numbered frame move the stream off its baseline while
-    // the seat's first read is still in flight.
-    server.send({
-      kind: 'seat_anchors',
-      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 5 }],
-    });
-    server.send({
-      kind: 'update',
-      seq: 5,
-      span: 1,
-      update: {
-        chat_appended: {
-          key: ORCHESTRATOR,
-          msg: { type: 'user', uuid: 'u5', message: { role: 'user', content: 'm5' } },
-        },
-      },
-    });
-    await until(() => store.updates().length === 1, 'the anchor and its frame to fold');
 
     const asks: AskEvent[] = [];
     conn.onAsk((event) => asks.push(event));
@@ -2031,8 +2163,7 @@ describe('the connection', () => {
     ]);
 
     // The snapshot answering the refresh lands, carrying the refresh's ask id.
-    // The same-epoch lowering with nothing moved since the ask is a server
-    // restart, counting from one rather than refused as pre-reset.
+    // The first answer anchors the run at its count.
     server.send({
       kind: 'snapshot',
       subject: seat,
@@ -2060,7 +2191,7 @@ describe('the connection', () => {
     );
     expect(
       server.received.filter((message) => message.kind === 'seat_range'),
-      'the lowered snapshot was not adopted fresh',
+      'the refresh snapshot was not adopted fresh',
     ).toEqual([{ kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 1, to: 1, ask: 4 }]);
     expect(asks.at(-1), 'the range ask reported its own wire id').toEqual({
       seat: ORCHESTRATOR,
@@ -2206,114 +2337,12 @@ describe('the connection', () => {
   });
 
   /**
-   * **A read that goes unanswered is asked again, once.** Every re-ask the
-   * client makes before this bound is driven by something ARRIVING - a
-   * reconnect, a page's own refresh, a patch that skipped a version - so a
-   * first snapshot lost on a live socket left the store loading for the life
-   * of the connection: the page sat at "Reading the fleet..." over LAN and
-   * WireGuard alike, and only exit-and-re-enter ever cleared it. The bound is
-   * what asks unprompted - and past that one re-ask a read is a slow answer
-   * rather than a lost one, so the cadence stops (#2561).
-   */
-  it('asks a read again when the bound runs out, then leaves it to the slow beat', async () => {
-    const server = await stubServer();
-    servers.push(server);
-    // A short bound, injected: the shipping figure is five seconds, and the
-    // rule being tested is the re-ask rather than the number.
-    const conn = connect(server.url, SHORT_READ_BOUND_MS);
-    opened.push(conn);
-    const store = conn.subscribe(HOME);
-    await until(() => server.received.length >= 1, 'the first subscribe');
-
-    await until(() => server.received.length >= 3, 'the re-ask pair');
-    expect(
-      server.received.slice(0, 3).map((message) => message.kind),
-      'the re-ask is the refresh pair rather than a bare subscribe',
-    ).toEqual(['subscribe', 'unsubscribe', 'subscribe']);
-    expect(server.received[2], 'and it is the same subject').toMatchObject({ what: HOME });
-    expect(store.state(), 'the store still waits for its answer').toEqual({ kind: 'loading' });
-
-    // **The cadence ends after that re-ask.** The slow beat is a minute at the
-    // shipping bound, so six cadences of quiet is the claim: a slow answer
-    // buys one retry, not a whole record per bound while it travels.
-    await quiet(SHORT_READ_BOUND_MS * 6);
-    expect(
-      server.received.length,
-      "the bound kept asking on its cadence past the read's one retry",
-    ).toBe(3);
-  });
-
-  /**
-   * **A delivering link does not re-ask a read it has not lost.** A whole
-   * read queued behind other frames on one ordered connection is late, not
-   * lost; the check stacking a second whole record behind it is the storm
-   * measured on the phone (five 364 KB board reads in seven minutes, the
-   * second one bound after the first).
-   */
-  it('leaves a loading read alone while frames keep arriving', async () => {
-    const server = await stubServer();
-    servers.push(server);
-    // **Ten frames per bound window**, so the last frame a check sees is at
-    // most a tenth of a bound old; a loaded runner would have to stall past
-    // nine tenths of one to let an expiry find no frame inside its window.
-    // The rule being tested is the gate, not the number.
-    const bound = SHORT_READ_BOUND_MS * 5;
-    const conn = connect(server.url, bound);
-    opened.push(conn);
-    conn.subscribe(HOME);
-    await until(() => server.received.length === 1, 'the subscribe');
-
-    // The link keeps delivering: any frame on the connection keeps the
-    // read's answer "late, not lost".
-    const beat = setInterval(() => server.send({ kind: 'pong' }), bound / 10);
-    try {
-      await quiet(bound * 6);
-    } finally {
-      clearInterval(beat);
-    }
-    expect(
-      server.received.length,
-      'a delivering link stacked a whole re-read behind the answer in flight',
-    ).toBe(1);
-
-    // Once the link falls quiet, the same read is asked again.
-    await until(() => server.received.length >= 3, "the quiet link's re-ask pair");
-  });
-
-  /**
-   * **A review subscribe is bounded like any other.** Nothing at this
-   * transport exempts it: its server-side wait is bounded, so an unanswered
-   * review read is presumed lost at the pass and asked again with its scope.
-   */
-  it('re-asks a review subscribe that goes unanswered', async () => {
-    const server = await stubServer();
-    servers.push(server);
-    const conn = connect(server.url, SHORT_READ_BOUND_MS);
-    opened.push(conn);
-    const seat: Subject = { session: ORCHESTRATOR };
-    conn.subscribe(seat, { review: true });
-    await until(() => server.received.length === 1, 'the review subscribe');
-
-    await until(() => server.received.length >= 3, "the bound's re-ask pair");
-    expect(server.received[2], 'and the re-ask keeps the review scope').toEqual({
-      kind: 'subscribe',
-      what: seat,
-      answering: false,
-      review: true,
-      ask: 3,
-    });
-  });
-
-  /**
    * **A re-ask that states no scope keeps the review read's.** The refresh
    * falls back to the scope the seat was last asked with, so a fallback that
    * dropped it would turn a review read's retry into an ordinary record.
    */
   it('keeps the held review scope on a re-ask that states none', async () => {
-    const server = await stubServer();
-    servers.push(server);
-    const conn = connect(server.url, SHORT_READ_BOUND_MS);
-    opened.push(conn);
+    const { server, conn } = await connected();
     const seat: Subject = { session: ORCHESTRATOR };
     conn.subscribe(seat, { review: true });
     await until(() => server.received.length === 1, 'the review subscribe');
@@ -2329,47 +2358,28 @@ describe('the connection', () => {
     });
   });
 
-  it('asks nothing again for a read that was answered', async () => {
-    const server = await stubServer();
-    servers.push(server);
-    const conn = connect(server.url, SHORT_READ_BOUND_MS);
-    opened.push(conn);
-    const store = conn.subscribe(HOME);
-    await until(() => server.received.length === 1, 'the subscribe');
-    server.send({ kind: 'snapshot', subject: HOME, ask: 1, data: { fleet: [] } });
-    await until(() => store.state().kind === 'ready', 'the answer to land');
-
-    // Two bounds of quiet: an answered read owes nothing.
-    await quiet(SHORT_READ_BOUND_MS * 2);
-    expect(server.received.length, 'an answered read is not re-asked').toBe(1);
-  });
-
   /**
    * **A re-ask supersedes the ask it replaces.** A lost answer leaves its
-   * entry in the outstanding queue; the retry adds another, and `refuse` -
+   * entry in the outstanding queue; the refresh adds another, and `refuse` -
    * which carries no subject and takes the OLDEST key - would then hand a
    * later refusal to the subject of the lost ask rather than to the
    * subscription the server actually refused. The refresh pair is net-zero
    * on the wire, so the bookkeeping is net-zero too.
    */
   it('sends a later refusal to the subscription the server refused', async () => {
-    const server = await stubServer();
-    servers.push(server);
+    const { server, conn } = await connected();
     const seats = { org: 'TestOrg', project: 'proj' };
     const w1: Subject = { session: { ...seats, label: 'w1' } };
     const w2: Subject = { session: { ...seats, label: 'w2' } };
-    const conn = connect(server.url, 120);
-    opened.push(conn);
 
     const recovered = conn.subscribe(w1); // ask 2
-    // Floors rather than exact counts: the bound is 120 ms and the poll is
-    // 10 ms, so a slow pass can have asked more than once before this runs.
     await until(() => server.received.length >= 1, 'the first subscribe');
-    // The first answer is lost, so the bound re-asks (ask 3); that answer
-    // lands, named by the refresh's ask id.
-    await until(() => server.received.length >= 3, 'the re-ask pair');
+    // The first answer is lost, so a refresh supersedes it (ask 3); that
+    // answer lands, named by the refresh's ask id.
+    expect(conn.refresh(w1)).toBe(true);
+    await until(() => server.received.length >= 3, 'the refresh pair');
     server.send({ kind: 'snapshot', subject: w1, ask: 3, data: { who: 'w1' } });
-    await until(() => recovered.state().kind === 'ready', 'the re-ask to answer');
+    await until(() => recovered.state().kind === 'ready', 'the refresh to answer');
 
     // A second subscription, still loading, and then the refusal: it is w2's,
     // named by the ask id the second subscribe minted (ask 4).
@@ -3051,6 +3061,145 @@ describe('the browser viewer', () => {
     expect(conn.browserInput({ kind: 'text', text: 'x' })).toBe(false);
     expect(server.received).toEqual([]);
   });
+
+  /** One answered chooser goes under its dialog id, and none crosses closed. */
+  it('answers a file dialog and refuses while closed', async () => {
+    const { server, conn } = await connected();
+    const files = [{ name: 'cv.pdf', data: 'AAEC' }];
+    expect(conn.browserFileAnswer(7, files)).toBe(true);
+    await until(() => server.received.length === 1, 'the file answer to arrive');
+    expect(server.received[0]).toEqual({ kind: 'browser_file_answer', id: 7, files });
+    conn.close();
+    expect(conn.browserFileAnswer(8, [])).toBe(false);
+  });
+
+  /**
+   * **The page's sound is raw PCM on the binary channel.** The kind-2 header
+   * names the packet's identity, rate and channels; the tail is the
+   * interleaved i16 samples themselves.
+   */
+  it('hands a browser audio packet to playSamples', async () => {
+    audio.playSamples.mockClear();
+    const { server } = await connected();
+    server.sendBinary(
+      audioFrame({
+        profile: 5,
+        tab: 2,
+        seq: 7,
+        rate: 48000,
+        channels: 2,
+        samples: [0, 16384, -16384, 32767],
+      }),
+    );
+    await until(() => audio.playSamples.mock.calls.length > 0, 'the audio frame to play');
+    const call = audio.playSamples.mock.calls[0] as [Int16Array, number, number] | undefined;
+    expect(call?.[0]).toBeInstanceOf(Int16Array);
+    expect([...(call?.[0] ?? [])]).toEqual([0, 16384, -16384, 32767]);
+    expect(call?.[1]).toBe(48000);
+    expect(call?.[2]).toBe(2);
+  });
+
+  /** A kind-2 frame too short for its header is said, never dropped silently. */
+  it('reports a short browser audio frame', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      audio.playSamples.mockClear();
+      const { server } = await connected();
+      server.sendBinary(Buffer.from([2, 0, 1]));
+      await until(
+        () => warn.mock.calls.some((call) => String(call[0]).includes('browser audio frame')),
+        'the refusal to be said',
+      );
+      expect(audio.playSamples, 'nothing is played from it').not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('the terminal wire', () => {
+  /** One kind-4 output frame: the tag, id u16 LE, seq u32 LE, then bytes. */
+  function terminalFrame(id: number, seq: number, payload: number[]): Buffer {
+    const bytes = Buffer.alloc(7 + payload.length);
+    bytes[0] = 4;
+    bytes.writeUInt16LE(id, 1);
+    bytes.writeUInt32LE(seq, 3);
+    Buffer.from(payload).copy(bytes, 7);
+    return bytes;
+  }
+
+  it('hands a kind-4 terminal frame to onTerminalFrame', async () => {
+    const { server, conn } = await connected();
+    const heard: { id: number; seq: number; bytes: Uint8Array }[] = [];
+    const stop = conn.onTerminalFrame((frame) => heard.push(frame));
+
+    server.sendBinary(terminalFrame(258, 9, [0x1b, 0x5b, 0x41]));
+    await until(() => heard.length === 1, 'the terminal frame to arrive');
+    expect(heard[0]?.id, 'the id reads little-endian').toBe(258);
+    expect(heard[0]?.seq).toBe(9);
+    expect([...(heard[0]?.bytes ?? [])], 'the payload is untouched').toEqual([0x1b, 0x5b, 0x41]);
+    stop();
+  });
+
+  it('sends terminal input as the kind-5 binary frame', async () => {
+    const { server, conn } = await connected();
+    expect(conn.terminalInput(258, new Uint8Array([0x61, 0x62]))).toBe(true);
+    await until(() => server.binary.length === 1, 'the terminal input frame');
+    expect([...(server.binary[0] ?? [])], 'the input frame header and bytes').toEqual([
+      5, 2, 1, 0x61, 0x62,
+    ]);
+
+    conn.close();
+    expect(conn.terminalInput(1, new Uint8Array([0x63])), 'a closed socket took input').toBe(false);
+  });
+});
+
+describe('the browser audio packet decode', () => {
+  /** One packet's bytes, starting at `at` in its own buffer. */
+  function packetAt(samples: number[], at: number): Uint8Array {
+    const backing = new ArrayBuffer(at + 14 + samples.length * 2);
+    const bytes = new Uint8Array(backing, at);
+    const view = new DataView(backing, at);
+    view.setUint8(0, 2);
+    view.setUint16(1, 5, true);
+    view.setUint16(3, 2, true);
+    view.setUint32(5, 7, true);
+    view.setUint32(9, 48000, true);
+    view.setUint8(13, 2);
+    samples.forEach((sample, index) => view.setInt16(14 + index * 2, sample, true));
+    return bytes;
+  }
+
+  /**
+   * **An aligned payload is a view over the packet's own buffer.** The header
+   * is 14 bytes over the wire's ArrayBuffer, so the normal case reads the
+   * samples in place rather than copying them through DataView one at a time.
+   */
+  it('views an aligned payload over the packet buffer', () => {
+    const bytes = packetAt([0, 16384, -16384, 32767], 0);
+    const decoded = browserAudioFrame(bytes);
+    expect(decoded, 'the packet did not decode').not.toBeNull();
+    expect([...(decoded?.samples ?? [])]).toEqual([0, 16384, -16384, 32767]);
+    expect(decoded?.samples.buffer, 'the samples were copied off the wire buffer').toBe(
+      bytes.buffer,
+    );
+    expect(decoded?.samples.byteOffset).toBe(14);
+  });
+
+  /**
+   * **An unaligned slice still decodes**: a view whose sample payload is not
+   * two-byte aligned cannot be an Int16Array over the buffer, so the DataView
+   * fallback reads it sample by sample.
+   */
+  it('decodes an unaligned slice through the DataView fallback', () => {
+    const bytes = packetAt([0, 16384, -16384, 32767], 1);
+    const decoded = browserAudioFrame(bytes);
+    expect(decoded, 'the packet did not decode').not.toBeNull();
+    expect([...(decoded?.samples ?? [])]).toEqual([0, 16384, -16384, 32767]);
+    expect(decoded?.samples.buffer, 'the unaligned samples read the packet buffer').not.toBe(
+      bytes.buffer,
+    );
+  });
 });
 
 describe('frames this client draws', () => {
@@ -3162,6 +3311,44 @@ describe('frames this client draws', () => {
       ).not.toContain('does not know');
       expect(get(settingsFrame).status, 'the shell holds the document').toBe('ready');
       expect(mockSnapshot, 'a settings frame writes no perf record').not.toHaveBeenCalled();
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
+   * **The browser's two page doors are frames this client draws.** The
+   * takeover answers `browser_file_dialog` and saves `browser_download` on
+   * its own listener, so this switch knows both; reported as unknown, the
+   * whole frame - the download's base64 bytes included - would be logged.
+   */
+  it('knows the browser file dialog and download frames', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const heard: ServerMessage[] = [];
+    conn.onMessage((message) => heard.push(message));
+    try {
+      server.send({
+        kind: 'browser_file_dialog',
+        id: 3,
+        tab: 2,
+        multiple: true,
+      });
+      server.send({
+        kind: 'browser_download',
+        tab: null,
+        name: 'report.pdf',
+        data: 'aGk=',
+        error: null,
+        dropped: false,
+        lost: null,
+      });
+
+      await until(() => heard.length === 2, 'the browser frames to arrive');
+      expect(
+        warned.mock.calls.flat().join(' '),
+        'a browser frame the client draws was reported as one it does not know',
+      ).not.toContain('does not know');
     } finally {
       warned.mockRestore();
     }
@@ -3467,6 +3654,26 @@ describe('the liveness probe', () => {
     expect(socket.closed, 'the answer cleared the deadline').toBe(false);
     connection.close();
   });
+
+  /** **A dropped socket reconnects on a doubling backoff.** */
+  it('reconnects on a doubling backoff after a drop', async () => {
+    vi.useFakeTimers();
+    const { connection, socket } = live();
+
+    socket.onclose?.();
+    expect(connection.status(), 'the dropped link is connecting').toBe('connecting');
+    await vi.advanceTimersByTimeAsync(RETRY_MS - 1);
+    expect(FakeSocket.made, 'no retry before the first beat').toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeSocket.made, 'the first retry dials at the beat').toHaveLength(2);
+
+    FakeSocket.made[1]?.onclose?.();
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(FakeSocket.made, 'the backoff doubled, so no second retry yet').toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(FakeSocket.made, 'the doubled beat dials').toHaveLength(3);
+    connection.close();
+  });
 });
 
 /**
@@ -3696,5 +3903,141 @@ describe('the versioned stream', () => {
       'the read an unnumbered patch asks for',
     );
     expect(conn.store(HOME)?.unexpected()).toHaveLength(1);
+  });
+});
+
+/**
+ * Binary chunk pacing: the socket's write-buffer mark is 256 KiB, the drain
+ * check runs every 8 ms, and one chunk waits at most 30 s.
+ */
+describe('chunk sends', () => {
+  class FakeChunkSocket {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    static readonly CLOSING = 2;
+    static readonly CLOSED = 3;
+    static made: FakeChunkSocket[] = [];
+
+    readyState = FakeChunkSocket.CONNECTING;
+    binaryType = 'arraybuffer';
+    bufferedAmount = 0;
+    throwOnSend = false;
+    readonly binary: Uint8Array[] = [];
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: ((event: unknown) => void) | null = null;
+
+    constructor(readonly url: string) {
+      FakeChunkSocket.made.push(this);
+    }
+
+    send(data: string | Uint8Array): void {
+      if (this.throwOnSend) throw new Error('the socket write failed');
+      if (typeof data !== 'string') this.binary.push(new Uint8Array(data));
+    }
+
+    close(): void {
+      this.readyState = FakeChunkSocket.CLOSED;
+    }
+
+    open(): void {
+      this.readyState = FakeChunkSocket.OPEN;
+      this.onopen?.();
+    }
+  }
+
+  /** A connection whose first fake socket has opened. */
+  function live(): { connection: Connection; socket: FakeChunkSocket } {
+    FakeChunkSocket.made = [];
+    vi.stubGlobal('WebSocket', FakeChunkSocket);
+    const connection = connect('ws://127.0.0.1:1/socket');
+    const socket = FakeChunkSocket.made[0];
+    expect(socket, 'the connection dialled').toBeDefined();
+    socket?.open();
+    return { connection, socket: socket as FakeChunkSocket };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('sends bytes and resolves true under the write-buffer mark', async () => {
+    const { connection, socket } = live();
+    const bytes = new Uint8Array([1, 2, 3]);
+    await expect(connection.sendChunk(bytes)).resolves.toBe(true);
+    expect(socket.binary).toEqual([bytes]);
+    connection.close();
+  });
+
+  it('answers false when closed or the write throws', async () => {
+    const { connection, socket } = live();
+    socket.throwOnSend = true;
+    await expect(connection.sendChunk(new Uint8Array([1]))).resolves.toBe(false);
+    socket.throwOnSend = false;
+    connection.close();
+    await expect(connection.sendChunk(new Uint8Array([1]))).resolves.toBe(false);
+  });
+
+  it('waits for the write buffer to drain, rechecking every 8 ms', async () => {
+    vi.useFakeTimers();
+    const { connection, socket } = live();
+    socket.bufferedAmount = 256 * 1024 + 1;
+    let result: boolean | null = null;
+    const first = connection.sendChunk(new Uint8Array([1]));
+    void first.then((sent) => {
+      result = sent;
+    });
+    await vi.advanceTimersByTimeAsync(7);
+    expect(result, 'below the beat, nothing is rechecked').toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(result, 'still over the mark at the first check').toBeNull();
+    socket.bufferedAmount = 256 * 1024;
+    await vi.advanceTimersByTimeAsync(8);
+    await expect(first).resolves.toBe(true);
+    expect(result).toBe(true);
+    connection.close();
+  });
+
+  it('resolves every waiter together on one shared drain loop', async () => {
+    vi.useFakeTimers();
+    const { connection, socket } = live();
+    socket.bufferedAmount = 300 * 1024;
+    const one = connection.sendChunk(new Uint8Array([1]));
+    const two = connection.sendChunk(new Uint8Array([2]));
+    socket.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(8);
+    await expect(Promise.all([one, two])).resolves.toEqual([true, true]);
+    connection.close();
+  });
+
+  it('answers false when the socket closes while waiting', async () => {
+    vi.useFakeTimers();
+    const { connection, socket } = live();
+    socket.bufferedAmount = 300 * 1024;
+    const waiting = connection.sendChunk(new Uint8Array([1]));
+    socket.onclose?.();
+    await expect(waiting).resolves.toBe(false);
+    connection.close();
+  });
+
+  it('rejects with a drain timeout after the 30 s deadline', async () => {
+    vi.useFakeTimers();
+    const { connection, socket } = live();
+    socket.bufferedAmount = 300 * 1024;
+    let rejected: unknown = null;
+    const waiting = connection.sendChunk(new Uint8Array([1]));
+    void waiting.catch((why: unknown) => {
+      rejected = why;
+    });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(rejected, 'under the deadline').toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rejected, 'the timeout did not reject as a drain stall').toBeInstanceOf(
+      ChunkDrainTimeout,
+    );
+    expect((rejected as Error).message).toContain('did not drain');
+    connection.close();
   });
 });

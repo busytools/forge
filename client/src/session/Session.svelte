@@ -241,7 +241,7 @@
 
   /**
    * The MCP rows follow the seat's own record, not the home: the servers are
-   * this session's bridge read, and a failed read draws as itself.
+   * this session's own record read, and a failed read draws as itself.
    */
   $effect(() => {
     mcp.sync(mcpRows(record));

@@ -45,10 +45,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use forge_primitives::SessionSlot;
 use serde::{Deserialize, Serialize};
-
-use crate::bridge::Bridge;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod screen;
@@ -238,7 +235,7 @@ impl GivenUp {
 /// pre-press sample can land in a take and none of a take's tail can be
 /// dropped for a callback that ran late.
 struct Carry {
-    bridge: Arc<Bridge>,
+    sink: FrameSink,
     /// `true` while a take is recording on this capture; `false` while it is
     /// held between takes, when its frames are dropped rather than sent.
     recording: AtomicBool,
@@ -264,12 +261,8 @@ impl Partial {
 }
 
 impl Carry {
-    fn new(bridge: &Arc<Bridge>, recording: bool) -> Self {
-        Self {
-            bridge: Arc::clone(bridge),
-            recording: AtomicBool::new(recording),
-            held: Mutex::new(Partial::new()),
-        }
+    fn new(sink: FrameSink, recording: bool) -> Self {
+        Self { sink, recording: AtomicBool::new(recording), held: Mutex::new(Partial::new()) }
     }
 
     /// One block from the device: dropped while no take records, framed and
@@ -285,7 +278,7 @@ impl Carry {
         held.samples.extend_from_slice(samples);
         while held.samples.len() >= FRAME_SAMPLES {
             let frame: Vec<f32> = held.samples.drain(..FRAME_SAMPLES).collect();
-            self.bridge.mic_frame(encode_frame(&frame));
+            (self.sink)(encode_frame(&frame));
         }
     }
 
@@ -611,17 +604,11 @@ fn log_reopen(device: Option<&str>, attempts: usize, spent: bool) {
 /// it was not serving the take, so a slow open is explained by the line that
 /// opened it. It is `debug` - one session's own work, not forge's (rule 20) -
 /// and [`crate::DEBUG_TARGETS`] is what keeps it in `forge.log`.
-fn log_press(
-    session: Option<&SessionSlot>,
-    device: Option<&str>,
-    hold: Option<&Warm>,
-    found: &Found,
-) {
-    let session = session.map_or_else(|| "none".to_owned(), SessionSlot::display);
+fn log_press(device: Option<&str>, hold: Option<&Warm>, found: &Found) {
     tauri_plugin_log::log::debug!(
         target: LOG_TARGET,
-        "a press asks for the microphone (event_name client_mic_press, session {session}, \
-         requested {device:?}, held {held:?}, held_for {held_for:?}, delivering {}, path {})",
+        "a press asks for the microphone (event_name client_mic_press, requested {device:?}, \
+         held {held:?}, held_for {held_for:?}, delivering {}, path {})",
         found.delivering,
         found.path.name(),
         held = hold.map(|hold| hold.held.device().id.as_str()),
@@ -629,10 +616,16 @@ fn log_press(
     );
 }
 
+/// Where a take's encoded frames go: the `client://mic` emit in the shell, a
+/// collector in the tests.
+pub type FrameSink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
+
 /// The microphone, as this half holds it: at most one capture, open from the
 /// page's first hold to its release, serving every take between - and let go
 /// while the screen is away or the page hidden.
 pub struct Mic {
+    /// Where a take's frames go once a capture frames them.
+    sink: FrameSink,
     warm: Mutex<Option<Warm>>,
     /// The screen, the page, and the reopen budget the hold keeps.
     restraint: Mutex<Restraint>,
@@ -651,9 +644,12 @@ pub struct Mic {
     opener: Opener,
 }
 
-impl Default for Mic {
-    fn default() -> Self {
+impl Mic {
+    /// The microphone over the real capture leaf, sending each take's frames
+    /// to `sink`.
+    pub fn new(sink: FrameSink) -> Self {
         Self {
+            sink,
             warm: Mutex::new(None),
             screen_away: AtomicBool::new(false),
             hidden_away: AtomicBool::new(false),
@@ -666,9 +662,7 @@ impl Default for Mic {
             }),
         }
     }
-}
 
-impl Mic {
     /// Open the picked device - or the system default when nothing is
     /// picked - and keep it open until [`Mic::release`], the screen goes
     /// away, or the page hides.
@@ -697,7 +691,6 @@ impl Mic {
     /// there was one.
     pub fn hold(
         &self,
-        bridge: &Arc<Bridge>,
         device: Option<String>,
         page: &str,
     ) -> Result<Option<forge_capture::Device>, String> {
@@ -761,7 +754,7 @@ impl Mic {
         // **An attempt is counted once it was made**: a retry, or a fresh
         // open that failed. A fresh open that succeeds is the state, not a
         // retry, so the first staleness after it is taken at once.
-        let next = match self.open(bridge, device.as_deref(), None) {
+        let next = match self.open(device.as_deref(), None) {
             Ok(next) => {
                 if retrying {
                     restraint.attempted(Instant::now());
@@ -807,12 +800,11 @@ impl Mic {
     /// be, because one page runs take after take.
     pub fn start(
         &self,
-        bridge: &Arc<Bridge>,
         device: Option<String>,
         page: &str,
         take: &str,
     ) -> Result<forge_capture::Device, String> {
-        self.start_inner(bridge, device, page, take, None)
+        self.start_inner(device, page, take, None)
     }
 
     /// [`Mic::start`], with `abandoned` read as the LAST act - once the take is
@@ -822,7 +814,6 @@ impl Mic {
     /// it - and no take nobody owns is left recording.
     fn start_inner(
         &self,
-        bridge: &Arc<Bridge>,
         device: Option<String>,
         page: &str,
         take: &str,
@@ -847,9 +838,6 @@ impl Mic {
         // starts the budget over on its own.
         restraint.ask(device.as_deref());
         restraint.fresh();
-        // Read before the hold's lock: the on-screen seat is the bridge's
-        // state, and the two locks never nest.
-        let session = bridge.shown();
         let mut warm = self.warm.lock().unwrap_or_else(PoisonError::into_inner);
         let found = match warm.as_mut() {
             Some(held) => {
@@ -858,7 +846,7 @@ impl Mic {
             }
             None => Found { path: PressPath::Cold, delivering: false },
         };
-        log_press(session.as_ref(), device.as_deref(), warm.as_ref(), &found);
+        log_press(device.as_deref(), warm.as_ref(), &found);
         let mut crossed = false;
         if let Some(held) = warm.as_mut() {
             match found.path {
@@ -895,7 +883,7 @@ impl Mic {
             }
             return Err(AWAY.to_owned());
         }
-        let next = self.open(bridge, device.as_deref(), Some((page, take)))?;
+        let next = self.open(device.as_deref(), Some((page, take)))?;
         let resolved = next.held.device().clone();
         if let Some(stale) = warm.replace(next) {
             stale.held.release();
@@ -937,7 +925,6 @@ impl Mic {
     /// the take nobody owns rather than leaving it recording.
     pub async fn start_within(
         self: &Arc<Self>,
-        bridge: &Arc<Bridge>,
         device: Option<String>,
         page: &str,
         take: &str,
@@ -950,11 +937,10 @@ impl Mic {
             GivenUp { flag: Arc::new(AtomicBool::new(false)), deadline: Instant::now() + limit };
         let flag = Arc::clone(&signal.flag);
         let mic = Arc::clone(self);
-        let bridge = Arc::clone(bridge);
         let (page, take) = (page.to_owned(), take.to_owned());
         let logged = device.clone();
         let started = guarded("the take's open", logged, move || {
-            mic.start_inner(&bridge, device, &page, &take, Some(&signal))
+            mic.start_inner(device, &page, &take, Some(&signal))
         });
         if let Ok(joined) = tokio::time::timeout(limit, started).await {
             joined?
@@ -1011,7 +997,7 @@ impl Mic {
             }
             let tail = held.end();
             if !tail.is_empty() {
-                held.held.carry().bridge.mic_frame(encode_frame(&tail));
+                (held.held.carry().sink)(encode_frame(&tail));
             }
         }
         // The take's own end is what lets the device go behind an away screen.
@@ -1153,13 +1139,8 @@ impl Mic {
 
     /// Open one capture; a take's while `owner` names the page and the take
     /// recording on it, a hold's while it is `None`.
-    fn open(
-        &self,
-        bridge: &Arc<Bridge>,
-        device: Option<&str>,
-        owner: Option<(&str, &str)>,
-    ) -> Result<Warm, String> {
-        let carry = Arc::new(Carry::new(bridge, owner.is_some()));
+    fn open(&self, device: Option<&str>, owner: Option<(&str, &str)>) -> Result<Warm, String> {
+        let carry = Arc::new(Carry::new(Arc::clone(&self.sink), owner.is_some()));
         let held = (self.opener)(device, Arc::clone(&carry))?;
         Ok(Warm {
             requested: device.map(str::to_owned),
@@ -1209,6 +1190,18 @@ pub struct MicState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sink that drops every frame, for a rig that only watches opens.
+    fn silent_sink() -> FrameSink {
+        Arc::new(|_| {})
+    }
+
+    /// A sink that collects every frame, and the collector it fills.
+    fn collecting_sink() -> (Arc<Mutex<Vec<Vec<u8>>>>, FrameSink) {
+        let frames: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let held = Arc::clone(&frames);
+        (frames, Arc::new(move |bytes| held.lock().unwrap().push(bytes)))
+    }
 
     /// **A panicking device layer answers rather than aborting.** A Rust
     /// unwind escaping the blocking task reaches a foreign frame and becomes
@@ -1340,9 +1333,8 @@ mod tests {
         struct Rig {
             mic: Mic,
             log: Arc<Mutex<Vec<String>>>,
-            bridge: Arc<Bridge>,
             /// What the take sent, where a test that watches the wire reads it.
-            frames: tokio::sync::mpsc::UnboundedReceiver<crate::bridge::ClientEvent>,
+            frames: Arc<Mutex<Vec<Vec<u8>>>>,
             /// Per open, whether that open's own press line was already in
             /// the log: the value of the line is that it exists WHILE the
             /// device is being opened, not only once it answers.
@@ -1355,40 +1347,34 @@ mod tests {
                 let opened = Arc::clone(&log);
                 let opening: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
                 let watching = Arc::clone(&opening);
-                let mic = Mic {
-                    warm: Mutex::new(None),
-                    screen_away: AtomicBool::new(false),
-                    hidden_away: AtomicBool::new(false),
-                    // Every reopen is taken at once here: the waits are the
-                    // budget's own business, and this rig's tests are about
-                    // what each attempt did, not when.
-                    restraint: Mutex::new(Restraint {
-                        waits: [Duration::ZERO; REOPEN_ATTEMPTS],
-                        ..Restraint::default()
-                    }),
-                    opener: Box::new(move |device, carry| {
-                        let name = device.unwrap_or("default").to_owned();
-                        // The press's line names the device it asked for; one
-                        // this test asks for only once is what makes this look
-                        // that press's own - a repeated device can be
-                        // answered by an earlier press's line.
-                        let asked = format!("requested Some(\"{name}\")");
-                        let seen = crate::log_capture::records().iter().any(|line| {
-                            line.message.contains("client_mic_press")
-                                && line.message.contains(&asked)
-                        });
-                        watching.lock().unwrap().push(seen);
-                        opened.lock().unwrap().push(format!("open {name}"));
-                        Ok(Box::new(Fake {
-                            device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
-                            carry,
-                            log: Arc::clone(&opened),
-                        }))
-                    }),
-                };
-                let (events, frames) = tokio::sync::mpsc::unbounded_channel();
-                let bridge = Bridge::new(None, events);
-                Self { mic, log, bridge, frames, opening }
+                let (frames, sink) = collecting_sink();
+                let mut mic = Mic::new(sink);
+                // Every reopen is taken at once here: the waits are the
+                // budget's own business, and this rig's tests are about
+                // what each attempt did, not when.
+                mic.restraint = Mutex::new(Restraint {
+                    waits: [Duration::ZERO; REOPEN_ATTEMPTS],
+                    ..Restraint::default()
+                });
+                mic.opener = Box::new(move |device, carry| {
+                    let name = device.unwrap_or("default").to_owned();
+                    // The press's line names the device it asked for; one
+                    // this test asks for only once is what makes this look
+                    // that press's own - a repeated device can be
+                    // answered by an earlier press's line.
+                    let asked = format!("requested Some(\"{name}\")");
+                    let seen = crate::log_capture::records().iter().any(|line| {
+                        line.message.contains("client_mic_press") && line.message.contains(&asked)
+                    });
+                    watching.lock().unwrap().push(seen);
+                    opened.lock().unwrap().push(format!("open {name}"));
+                    Ok(Box::new(Fake {
+                        device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
+                        carry,
+                        log: Arc::clone(&opened),
+                    }))
+                });
+                Self { mic, log, frames, opening }
             }
 
             fn calls(&self) -> Vec<String> {
@@ -1404,34 +1390,22 @@ mod tests {
         #[test]
         fn a_hold_opens_the_device_and_keeps_it() {
             let rig = Rig::new();
-            let opened = rig
-                .mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
+            let opened =
+                rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
             assert_eq!(opened.id, "one");
             assert_eq!(rig.calls(), vec!["open one"], "the hold is the open, and nothing else");
 
             // A second hold for the same pick is the same capture, not a
             // second open: the page re-states the pick it is holding.
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("idempotent")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("idempotent").expect("held");
             assert_eq!(rig.calls(), vec!["open one"], "the same pick does not reopen");
         }
 
         #[test]
         fn a_take_consumes_the_held_capture_without_reopening() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
-            let started = rig
-                .mic
-                .start(&rig.bridge, Some("one".to_owned()), "page", "take-1")
-                .expect("starts");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
+            let started = rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
             assert_eq!(started.id, "one");
             assert_eq!(rig.calls(), vec!["open one"], "the press opens nothing");
 
@@ -1439,9 +1413,7 @@ mod tests {
             // serves the next take.
             rig.mic.stop("take-1");
             assert_eq!(rig.calls(), vec!["open one"], "the take's end keeps the device open");
-            rig.mic
-                .start(&rig.bridge, Some("one".to_owned()), "page", "take-2")
-                .expect("the next take is warm");
+            rig.mic.start(Some("one".to_owned()), "page", "take-2").expect("the next take is warm");
             assert_eq!(rig.calls(), vec!["open one"], "the second press opens nothing either");
         }
 
@@ -1465,18 +1437,13 @@ mod tests {
         #[test]
         fn a_capture_that_starts_delivering_again_is_kept() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
             // Stale FIRST, then a block: what keeps the capture is the
             // delivery, not the open - a fresh open stamps itself live and
             // would pass the bound with no block at all.
             staled(&rig);
             deliver(&rig, &[0.0; 8]);
-            rig.mic
-                .start(&rig.bridge, Some("one".to_owned()), "page", "take")
-                .expect("the warm press");
+            rig.mic.start(Some("one".to_owned()), "page", "take").expect("the warm press");
             assert_eq!(
                 rig.calls(),
                 vec!["open one"],
@@ -1487,17 +1454,14 @@ mod tests {
         #[test]
         fn a_press_on_a_capture_that_stopped_delivering_opens_the_device_again() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
             // The device goes quiet while the capture is held: the audio
             // layer under the app changed and the stream disconnected, and a
             // disconnected stream never delivers again (#2359).
             staled(&rig);
             let started = rig
                 .mic
-                .start(&rig.bridge, Some("one".to_owned()), "page", "take")
+                .start(Some("one".to_owned()), "page", "take")
                 .expect("the press opens the device again");
             assert_eq!(started.id, "one", "the same input, freshly opened");
             assert_eq!(
@@ -1514,19 +1478,11 @@ mod tests {
         fn a_press_says_the_hold_it_found_and_the_path_it_took() {
             let _kept = crate::log_capture::capture();
             let rig = Rig::new();
-            // The seat is this test's own - no other test puts one on screen -
-            // so its lines are its own even under an in-process `cargo test`,
-            // where every captured line lands in one shared buffer.
-            rig.bridge.showing(Some(serde_json::json!({
-                "org": "Busytools",
-                "project": "forge",
-                "label": "orchestrator",
-            })));
 
             // Nothing held: the device is opened, and the line has to be there
             // while that open runs - the whole point of it.
             rig.mic
-                .start(&rig.bridge, Some("held-first".to_owned()), "page", "take-1")
+                .start(Some("held-first".to_owned()), "page", "take-1")
                 .expect("a press with no hold opens the device");
             assert_eq!(rig.calls(), vec!["open held-first"], "the cold press opens the device");
 
@@ -1536,7 +1492,7 @@ mod tests {
             staled(&rig);
             deliver(&rig, &[0.0; 8]);
             rig.mic
-                .start(&rig.bridge, Some("held-first".to_owned()), "page", "take-2")
+                .start(Some("held-first".to_owned()), "page", "take-2")
                 .expect("the held capture serves the press");
             assert_eq!(rig.calls().len(), 1, "the warm press opens nothing");
 
@@ -1546,7 +1502,7 @@ mod tests {
             rig.mic.stop("take-2");
             staled(&rig);
             rig.mic
-                .start(&rig.bridge, Some("asked-second".to_owned()), "page", "take-3")
+                .start(Some("asked-second".to_owned()), "page", "take-3")
                 .expect("the press the hold cannot serve opens its own");
             assert_eq!(
                 rig.calls(),
@@ -1555,8 +1511,7 @@ mod tests {
             );
 
             // Another take is recording, so the press is refused by name.
-            let refused =
-                rig.mic.start(&rig.bridge, Some("asked-third".to_owned()), "page", "take-4");
+            let refused = rig.mic.start(Some("asked-third".to_owned()), "page", "take-4");
             assert_eq!(
                 refused.err().as_deref(),
                 Some("the microphone is already recording"),
@@ -1568,7 +1523,7 @@ mod tests {
             // runs: the claim ends it, so the line reads warm, not busy.
             deliver(&rig, &[0.0; 8]);
             rig.mic
-                .start(&rig.bridge, Some("asked-second".to_owned()), "page-2", "take-5")
+                .start(Some("asked-second".to_owned()), "page-2", "take-5")
                 .expect("the press after a reload records");
             assert_eq!(rig.calls().len(), 3, "the reload's press opens nothing");
 
@@ -1577,7 +1532,7 @@ mod tests {
             rig.mic.stop("take-5");
             staled(&rig);
             rig.mic
-                .start(&rig.bridge, Some("asked-second".to_owned()), "page", "take-6")
+                .start(Some("asked-second".to_owned()), "page", "take-6")
                 .expect("a stale capture the press would have been warm on is reopened");
             assert_eq!(
                 rig.calls().len(),
@@ -1588,11 +1543,9 @@ mod tests {
             // The pick moves to the system default, which resolves to a
             // device: `held` is that device while `held_for` is the no-pick.
             rig.mic.stop("take-6");
-            rig.mic.hold(&rig.bridge, None, "page").expect("the default is held").expect("held");
+            rig.mic.hold(None, "page").expect("the default is held").expect("held");
             deliver(&rig, &[0.0; 8]);
-            rig.mic
-                .start(&rig.bridge, None, "page", "take-7")
-                .expect("the default serves the press");
+            rig.mic.start(None, "page", "take-7").expect("the default serves the press");
             assert_eq!(
                 rig.calls(),
                 vec![
@@ -1614,11 +1567,20 @@ mod tests {
                  the hold's own open has no press line at all",
             );
 
+            // The requested devices are this test's own, so its lines are its
+            // own even under an in-process `cargo test`, where every captured
+            // line lands in one shared buffer; the default's last press is
+            // told apart by its warm path and resolved hold.
             let presses: Vec<crate::log_capture::Line> = crate::log_capture::records()
                 .into_iter()
                 .filter(|line| {
                     line.message.contains("client_mic_press")
-                        && line.message.contains("session Busytools/forge/orchestrator")
+                        && (line.message.contains("requested Some(\"held-first\")")
+                            || line.message.contains("requested Some(\"asked-second\")")
+                            || line.message.contains("requested Some(\"asked-third\")")
+                            || (line.message.contains("requested None")
+                                && line.message.contains("held Some(\"default\")")
+                                && line.message.contains("path warm")))
                 })
                 .collect();
             assert_eq!(
@@ -1704,15 +1666,9 @@ mod tests {
         #[test]
         fn a_hold_on_a_capture_that_stopped_delivering_opens_the_device_again() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
             staled(&rig);
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("reopens")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("reopens").expect("held");
             assert_eq!(
                 rig.calls(),
                 vec!["open one", "open one", "release one"],
@@ -1728,10 +1684,7 @@ mod tests {
         #[test]
         fn a_locked_screen_lets_the_hold_go_and_opens_nothing_until_it_is_back() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("screen".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
+            rig.mic.hold(Some("screen".to_owned()), "page").expect("opens").expect("held");
 
             rig.mic.set_screen_away(true);
             assert_eq!(
@@ -1740,10 +1693,7 @@ mod tests {
                 "the lock lets the held device go"
             );
             assert!(
-                rig.mic
-                    .hold(&rig.bridge, Some("screen".to_owned()), "page")
-                    .expect("answers")
-                    .is_none(),
+                rig.mic.hold(Some("screen".to_owned()), "page").expect("answers").is_none(),
                 "a hold behind a locked screen opens nothing"
             );
             assert_eq!(rig.calls().len(), 2, "and the device stays let go");
@@ -1754,11 +1704,8 @@ mod tests {
 
             // Back on screen: the page takes the hold up again from its pick.
             rig.mic.set_screen_away(false);
-            let held = rig
-                .mic
-                .hold(&rig.bridge, Some("screen".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
+            let held =
+                rig.mic.hold(Some("screen".to_owned()), "page").expect("opens").expect("held");
             assert_eq!(held.id, "screen");
             assert_eq!(
                 rig.calls(),
@@ -1772,10 +1719,7 @@ mod tests {
         #[test]
         fn a_hidden_page_lets_the_hold_go_and_opens_nothing_until_it_is_back() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("hidden".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
+            rig.mic.hold(Some("hidden".to_owned()), "page").expect("opens").expect("held");
 
             rig.mic.set_hidden(true);
             assert_eq!(
@@ -1784,20 +1728,14 @@ mod tests {
                 "the hold is let go with the page"
             );
             assert!(
-                rig.mic
-                    .hold(&rig.bridge, Some("hidden".to_owned()), "page")
-                    .expect("answers")
-                    .is_none(),
+                rig.mic.hold(Some("hidden".to_owned()), "page").expect("answers").is_none(),
                 "a hold behind a hidden page opens nothing"
             );
             assert_eq!(rig.calls().len(), 2);
 
             rig.mic.set_hidden(false);
             assert!(
-                rig.mic
-                    .hold(&rig.bridge, Some("hidden".to_owned()), "page")
-                    .expect("opens")
-                    .is_some(),
+                rig.mic.hold(Some("hidden".to_owned()), "page").expect("opens").is_some(),
                 "the hold is taken up once the page is back"
             );
             assert_eq!(rig.calls().len(), 3);
@@ -1813,10 +1751,7 @@ mod tests {
             rig.mic.set_screen_away(true);
 
             assert_eq!(
-                rig.mic
-                    .start(&rig.bridge, Some("edge".to_owned()), "page", "take")
-                    .err()
-                    .as_deref(),
+                rig.mic.start(Some("edge".to_owned()), "page", "take").err().as_deref(),
                 Some(AWAY),
                 "the press is refused by name",
             );
@@ -1824,7 +1759,7 @@ mod tests {
 
             rig.mic.set_screen_away(false);
             assert!(
-                rig.mic.start(&rig.bridge, Some("edge".to_owned()), "page", "take").is_ok(),
+                rig.mic.start(Some("edge".to_owned()), "page", "take").is_ok(),
                 "the press records once the screen is back",
             );
             assert_eq!(rig.calls(), vec!["open edge"]);
@@ -1847,6 +1782,7 @@ mod tests {
             let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let opened = Arc::clone(&log);
             let mic = Arc::new(Mic {
+                sink: silent_sink(),
                 warm: Mutex::new(None),
                 screen_away: AtomicBool::new(false),
                 hidden_away: AtomicBool::new(false),
@@ -1866,14 +1802,9 @@ mod tests {
                     }))
                 }),
             });
-            let bridge = Bridge::new(None, tokio::sync::mpsc::unbounded_channel().0);
-
             let pressing = {
                 let mic = Arc::clone(&mic);
-                let bridge = Arc::clone(&bridge);
-                std::thread::spawn(move || {
-                    mic.start(&bridge, Some("spanning".to_owned()), "page", "take")
-                })
+                std::thread::spawn(move || mic.start(Some("spanning".to_owned()), "page", "take"))
             };
             arrived.recv_timeout(settle).expect("the open is in flight");
 
@@ -1915,6 +1846,7 @@ mod tests {
             let attempts = Arc::new(Mutex::new(0usize));
             let counted = Arc::clone(&attempts);
             let mic = Mic {
+                sink: silent_sink(),
                 warm: Mutex::new(None),
                 screen_away: AtomicBool::new(false),
                 hidden_away: AtomicBool::new(false),
@@ -1927,15 +1859,14 @@ mod tests {
                     Err("the device is gone".to_owned())
                 }),
             };
-            let bridge = Bridge::new(None, tokio::sync::mpsc::unbounded_channel().0);
             for _ in 0..REOPEN_ATTEMPTS {
-                assert!(mic.hold(&bridge, Some("gone".to_owned()), "page").is_err());
+                assert!(mic.hold(Some("gone".to_owned()), "page").is_err());
             }
             assert!(mic.restraint.lock().unwrap().spent, "the budget is spent");
 
             mic.set_screen_away(true);
             assert_eq!(
-                mic.start(&bridge, Some("gone".to_owned()), "page", "take").err().as_deref(),
+                mic.start(Some("gone".to_owned()), "page", "take").err().as_deref(),
                 Some(AWAY),
                 "the press is refused while away",
             );
@@ -1952,11 +1883,8 @@ mod tests {
         #[test]
         fn a_take_in_flight_outlives_the_page_hiding_and_is_let_go_when_it_ends() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
-            rig.mic.start(&rig.bridge, Some("one".to_owned()), "page", "take-1").expect("starts");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
+            rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
 
             rig.mic.set_hidden(true);
             assert_eq!(
@@ -1967,12 +1895,7 @@ mod tests {
 
             // A re-stated hold behind the hidden page is still answered with
             // nothing, and the take keeps its stream.
-            assert!(
-                rig.mic
-                    .hold(&rig.bridge, Some("one".to_owned()), "page")
-                    .expect("answers")
-                    .is_none(),
-            );
+            assert!(rig.mic.hold(Some("one".to_owned()), "page").expect("answers").is_none(),);
             assert_eq!(rig.calls(), vec!["open one"]);
 
             // The page's own stop ends the take, and with it the capture the
@@ -1986,7 +1909,7 @@ mod tests {
 
             rig.mic.set_hidden(false);
             assert!(
-                rig.mic.hold(&rig.bridge, Some("one".to_owned()), "page").expect("opens").is_some(),
+                rig.mic.hold(Some("one".to_owned()), "page").expect("opens").is_some(),
                 "the hold is taken up again on return",
             );
             assert_eq!(rig.calls(), vec!["open one", "release one", "open one"]);
@@ -1997,11 +1920,8 @@ mod tests {
         #[test]
         fn a_drain_ending_a_take_behind_a_hidden_page_lets_the_capture_go() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
-            rig.mic.start(&rig.bridge, Some("one".to_owned()), "page", "take-1").expect("starts");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
+            rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
 
             rig.mic.set_hidden(true);
             drained(&rig, "take-1");
@@ -2020,7 +1940,7 @@ mod tests {
             let rig = Rig::new();
             let asks = |device: &str| {
                 rig.mic
-                    .hold(&rig.bridge, Some(device.to_owned()), "page")
+                    .hold(Some(device.to_owned()), "page")
                     .expect("a hold answers one way or the other")
             };
             let device = "stops-serving";
@@ -2076,7 +1996,7 @@ mod tests {
             // **A press is a real trigger**: the reader asking again is worth
             // a fresh try, spent budget or not.
             rig.mic
-                .start(&rig.bridge, Some(device.to_owned()), "page", "take-1")
+                .start(Some(device.to_owned()), "page", "take-1")
                 .expect("a press opens the device itself");
             assert_eq!(rig.calls().len(), 9, "the press opens a device the budget had given up on");
         }
@@ -2090,6 +2010,7 @@ mod tests {
             let attempts = Arc::new(Mutex::new(0usize));
             let counted = Arc::clone(&attempts);
             let mic = Mic {
+                sink: silent_sink(),
                 warm: Mutex::new(None),
                 screen_away: AtomicBool::new(false),
                 hidden_away: AtomicBool::new(false),
@@ -2102,12 +2023,9 @@ mod tests {
                     Err("the device is gone".to_owned())
                 }),
             };
-            let (events, _frames) = tokio::sync::mpsc::unbounded_channel();
-            let bridge = Bridge::new(None, events);
-
             for _ in 0..REOPEN_ATTEMPTS {
                 assert_eq!(
-                    mic.hold(&bridge, Some("gone".to_owned()), "page").err().as_deref(),
+                    mic.hold(Some("gone".to_owned()), "page").err().as_deref(),
                     Some("the device is gone"),
                     "a failing open answers the device's own words while the budget lasts",
                 );
@@ -2117,14 +2035,14 @@ mod tests {
             // Spent: the hold opens nothing and is no longer an error - the
             // page re-stating its hold must not read as a failure per call.
             assert!(
-                mic.hold(&bridge, Some("gone".to_owned()), "page").expect("answers").is_none(),
+                mic.hold(Some("gone".to_owned()), "page").expect("answers").is_none(),
                 "a spent budget answers no capture",
             );
             assert_eq!(*attempts.lock().unwrap(), REOPEN_ATTEMPTS, "and opens nothing");
 
             // A press is a real trigger, and its failure is the reader's.
             assert_eq!(
-                mic.start(&bridge, Some("gone".to_owned()), "page", "take").err().as_deref(),
+                mic.start(Some("gone".to_owned()), "page", "take").err().as_deref(),
                 Some("the device is gone"),
                 "the press tries again and says why",
             );
@@ -2139,25 +2057,16 @@ mod tests {
             let rig = Rig::new();
             rig.mic.restraint.lock().unwrap().waits =
                 [Duration::ZERO, Duration::from_secs(60), Duration::from_secs(60)];
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
 
             // The first reopen is taken at once; its wait is the second's.
             staled(&rig);
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("reopens")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("reopens").expect("held");
             let opened = rig.calls();
 
             staled(&rig);
             assert!(
-                rig.mic
-                    .hold(&rig.bridge, Some("one".to_owned()), "page")
-                    .expect("answers")
-                    .is_none(),
+                rig.mic.hold(Some("one".to_owned()), "page").expect("answers").is_none(),
                 "a reopen inside its wait is refused rather than opened",
             );
             assert_eq!(rig.calls(), opened, "and nothing is opened or released");
@@ -2213,6 +2122,7 @@ mod tests {
             let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let opened = Arc::clone(&log);
             let mic = Mic {
+                sink: silent_sink(),
                 warm: Mutex::new(None),
                 screen_away: AtomicBool::new(false),
                 hidden_away: AtomicBool::new(false),
@@ -2231,8 +2141,7 @@ mod tests {
                     }))
                 }),
             };
-            let bridge = Bridge::new(None, tokio::sync::mpsc::unbounded_channel().0);
-            mic.hold(&bridge, Some("one".to_owned()), "page").expect("opens").expect("held");
+            mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
 
             // The device drops the capture, so re-stating the same pick opens
             // again - and that open fails. The error is the caller's answer,
@@ -2251,7 +2160,7 @@ mod tests {
                 let warm = mic.warm.lock().unwrap();
                 Arc::clone(warm.as_ref().expect("a held capture").held.carry())
             };
-            let refused = mic.hold(&bridge, Some("one".to_owned()), "page");
+            let refused = mic.hold(Some("one".to_owned()), "page");
             assert_eq!(refused.err().as_deref(), Some("the device is gone"));
             let warm = mic.warm.lock().unwrap();
             let held = warm.as_ref().expect("a capture is still held");
@@ -2264,37 +2173,24 @@ mod tests {
         #[test]
         fn the_pick_changing_reacquires_the_device() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
-            rig.mic
-                .hold(&rig.bridge, Some("two".to_owned()), "page")
-                .expect("reopens")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
+            rig.mic.hold(Some("two".to_owned()), "page").expect("reopens").expect("held");
             assert_eq!(
                 rig.calls(),
                 vec!["open one", "open two", "release one"],
                 "the new pick opens before the old one is let go"
             );
             // And the new pick is the one a take gets.
-            let held = rig
-                .mic
-                .start(&rig.bridge, Some("two".to_owned()), "page", "take")
-                .expect("the take starts");
+            let held =
+                rig.mic.start(Some("two".to_owned()), "page", "take").expect("the take starts");
             assert_eq!(held.id, "two", "the re-acquired device is the one recorded from");
         }
 
         #[test]
         fn a_press_for_another_device_takes_over_the_hold() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
-            rig.mic
-                .start(&rig.bridge, None, "page", "take-1")
-                .expect("a plain take opens the default");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
+            rig.mic.start(None, "page", "take-1").expect("a plain take opens the default");
             assert_eq!(
                 rig.calls(),
                 vec!["open one", "open default", "release one"],
@@ -2303,19 +2199,14 @@ mod tests {
             // The hold now follows the pressed device: the pick moves with
             // the take rather than fighting it.
             rig.mic.stop("take-1");
-            rig.mic
-                .start(&rig.bridge, None, "page", "take-2")
-                .expect("the next plain take is warm");
+            rig.mic.start(None, "page", "take-2").expect("the next plain take is warm");
             assert_eq!(rig.calls().len(), 3, "the second press reuses the take's own capture");
         }
 
         #[test]
         fn release_lets_the_device_go() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
             rig.mic.release();
             assert_eq!(rig.calls(), vec!["open one", "release one"]);
             rig.mic.release();
@@ -2325,15 +2216,13 @@ mod tests {
         #[test]
         fn a_hold_while_recording_waits_for_the_next_take() {
             let rig = Rig::new();
-            rig.mic
-                .start(&rig.bridge, Some("one".to_owned()), "page", "take")
-                .expect("starts cold");
+            rig.mic.start(Some("one".to_owned()), "page", "take").expect("starts cold");
             // The page recording states a new pick as it changes: its own
             // hold is not a claim from another page, so the take keeps the
             // stream it is recording on.
             let answered = rig
                 .mic
-                .hold(&rig.bridge, Some("two".to_owned()), "page")
+                .hold(Some("two".to_owned()), "page")
                 .expect("held for the next take")
                 .expect("held");
             assert_eq!(
@@ -2347,16 +2236,16 @@ mod tests {
         #[test]
         fn a_second_take_on_a_live_capture_is_refused() {
             let rig = Rig::new();
-            rig.mic.start(&rig.bridge, Some("one".to_owned()), "page", "take-1").expect("starts");
-            let refused = rig.mic.start(&rig.bridge, Some("one".to_owned()), "page", "take-2");
+            rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
+            let refused = rig.mic.start(Some("one".to_owned()), "page", "take-2");
             assert_eq!(refused.err().as_deref(), Some("the microphone is already recording"));
         }
 
         /// The state a reload leaves: a take still recording, and the page
         /// that held its stop gone.
         fn reload(rig: &Rig, device: Option<String>) {
-            rig.mic.hold(&rig.bridge, device.clone(), "page-a").expect("opens").expect("held");
-            rig.mic.start(&rig.bridge, device, "page-a", "take-a").expect("starts");
+            rig.mic.hold(device.clone(), "page-a").expect("opens").expect("held");
+            rig.mic.start(device, "page-a", "take-a").expect("starts");
             // Nothing else happens on this side: a reload discards the page
             // without ever ending the take it began.
         }
@@ -2367,11 +2256,8 @@ mod tests {
             reload(&rig, Some("one".to_owned()));
             // The page that comes back mounts and states its hold, as every
             // page does on its way in.
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page-b")
-                .expect("holds")
-                .expect("held");
-            match rig.mic.start(&rig.bridge, Some("one".to_owned()), "page-b", "take-b") {
+            rig.mic.hold(Some("one".to_owned()), "page-b").expect("holds").expect("held");
+            match rig.mic.start(Some("one".to_owned()), "page-b", "take-b") {
                 Ok(started) => assert_eq!(started.id, "one"),
                 Err(why) => panic!("the press after a reload is refused: {why}"),
             }
@@ -2388,7 +2274,7 @@ mod tests {
             reload(&rig, Some("one".to_owned()));
             // The mount's hold is in flight, so the press is the first call
             // the reloaded page makes.
-            match rig.mic.start(&rig.bridge, Some("one".to_owned()), "page-b", "take-b") {
+            match rig.mic.start(Some("one".to_owned()), "page-b", "take-b") {
                 Ok(started) => assert_eq!(started.id, "one"),
                 Err(why) => panic!("the press before the new page's hold is refused: {why}"),
             }
@@ -2419,21 +2305,18 @@ mod tests {
                     let drain = rig.mic.drain("take-a");
                     let begin = async {
                         rig.mic
-                            .hold(&rig.bridge, Some("one".to_owned()), "page-b")
+                            .hold(Some("one".to_owned()), "page-b")
                             .expect("holds")
                             .expect("held");
                         rig.mic
-                            .start(&rig.bridge, Some("one".to_owned()), "page-b", "take-b")
+                            .start(Some("one".to_owned()), "page-b", "take-b")
                             .expect("page-b records");
                     };
                     tokio::join!(drain, begin);
                 });
 
             assert_eq!(
-                rig.mic
-                    .start(&rig.bridge, Some("one".to_owned()), "page-b", "take-b-2")
-                    .err()
-                    .as_deref(),
+                rig.mic.start(Some("one".to_owned()), "page-b", "take-b-2").err().as_deref(),
                 Some("the microphone is already recording"),
                 "the stale drain must not end the take the reloaded page began",
             );
@@ -2444,11 +2327,8 @@ mod tests {
         #[test]
         fn a_drain_waking_after_the_same_pages_re_press_leaves_the_new_take_alone() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
-            rig.mic.start(&rig.bridge, Some("one".to_owned()), "page", "take-1").expect("starts");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
+            rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
 
             // The release begins the drain and the socket drops - or the
             // server says `dictate_ended` - while it sleeps, so the take ends
@@ -2462,17 +2342,14 @@ mod tests {
                     let re_press = async {
                         rig.mic.stop("take-1");
                         rig.mic
-                            .start(&rig.bridge, Some("one".to_owned()), "page", "take-2")
+                            .start(Some("one".to_owned()), "page", "take-2")
                             .expect("the re-press records");
                     };
                     tokio::join!(drain, re_press);
                 });
 
             assert_eq!(
-                rig.mic
-                    .start(&rig.bridge, Some("one".to_owned()), "page", "take-3")
-                    .err()
-                    .as_deref(),
+                rig.mic.start(Some("one".to_owned()), "page", "take-3").err().as_deref(),
                 Some("the microphone is already recording"),
                 "the stale drain must not end the take the same page's re-press began",
             );
@@ -2484,23 +2361,15 @@ mod tests {
         #[test]
         fn a_stop_for_the_take_that_ended_leaves_the_new_take_alone() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
-            rig.mic.start(&rig.bridge, Some("one".to_owned()), "page", "take-1").expect("starts");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
+            rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
             rig.mic.stop("take-1");
-            rig.mic
-                .start(&rig.bridge, Some("one".to_owned()), "page", "take-2")
-                .expect("the re-press records");
+            rig.mic.start(Some("one".to_owned()), "page", "take-2").expect("the re-press records");
 
             rig.mic.stop("take-1");
 
             assert_eq!(
-                rig.mic
-                    .start(&rig.bridge, Some("one".to_owned()), "page", "take-3")
-                    .err()
-                    .as_deref(),
+                rig.mic.start(Some("one".to_owned()), "page", "take-3").err().as_deref(),
                 Some("the microphone is already recording"),
                 "the late stop must not end the take the re-press began",
             );
@@ -2512,23 +2381,15 @@ mod tests {
         #[test]
         fn a_guard_reads_the_take_field_even_when_the_token_equals_the_page() {
             let rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "same")
-                .expect("opens")
-                .expect("held");
-            rig.mic.start(&rig.bridge, Some("one".to_owned()), "same", "same").expect("starts");
+            rig.mic.hold(Some("one".to_owned()), "same").expect("opens").expect("held");
+            rig.mic.start(Some("one".to_owned()), "same", "same").expect("starts");
             rig.mic.stop("same");
-            rig.mic
-                .start(&rig.bridge, Some("one".to_owned()), "same", "next")
-                .expect("the re-press records");
+            rig.mic.start(Some("one".to_owned()), "same", "next").expect("the re-press records");
 
             rig.mic.stop("same");
 
             assert_eq!(
-                rig.mic
-                    .start(&rig.bridge, Some("one".to_owned()), "same", "third")
-                    .err()
-                    .as_deref(),
+                rig.mic.start(Some("one".to_owned()), "same", "third").err().as_deref(),
                 Some("the microphone is already recording"),
                 "a stop naming the page-id take must not end the take that followed it",
             );
@@ -2538,21 +2399,13 @@ mod tests {
         fn a_stop_from_the_reloaded_page_leaves_the_new_take_alone() {
             let rig = Rig::new();
             reload(&rig, Some("one".to_owned()));
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page-b")
-                .expect("holds")
-                .expect("held");
-            rig.mic
-                .start(&rig.bridge, Some("one".to_owned()), "page-b", "take-b")
-                .expect("page-b records");
+            rig.mic.hold(Some("one".to_owned()), "page-b").expect("holds").expect("held");
+            rig.mic.start(Some("one".to_owned()), "page-b", "take-b").expect("page-b records");
 
             rig.mic.stop("take-a");
 
             assert_eq!(
-                rig.mic
-                    .start(&rig.bridge, Some("one".to_owned()), "page-b", "take-b-2")
-                    .err()
-                    .as_deref(),
+                rig.mic.start(Some("one".to_owned()), "page-b", "take-b-2").err().as_deref(),
                 Some("the microphone is already recording"),
                 "the stale stop must not end the take the reloaded page began",
             );
@@ -2560,12 +2413,9 @@ mod tests {
 
         #[test]
         fn a_drain_from_the_recording_take_ends_that_take() {
-            let mut rig = Rig::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("opens")
-                .expect("held");
-            rig.mic.start(&rig.bridge, Some("one".to_owned()), "page", "take-1").expect("starts");
+            let rig = Rig::new();
+            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
+            rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
 
             // A partial frame the device left mid-frame: the drain's hand-over.
             let partial = 8usize;
@@ -2577,14 +2427,15 @@ mod tests {
             drained(&rig, "take-1");
 
             assert!(
-                matches!(
-                    rig.frames.try_recv(),
-                    Ok(crate::bridge::ClientEvent::Mic(bytes)) if bytes.len() == 1 + partial * 2
-                ),
+                rig.frames
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|bytes| bytes.len() == 1 + partial * 2),
                 "the take's own drain carries the partial frame it was holding",
             );
             rig.mic
-                .start(&rig.bridge, Some("one".to_owned()), "page", "take-2")
+                .start(Some("one".to_owned()), "page", "take-2")
                 .expect("the take's own drain ended its take");
         }
 
@@ -2593,6 +2444,7 @@ mod tests {
             let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let opened = Arc::clone(&log);
             let mic = Mic {
+                sink: silent_sink(),
                 warm: Mutex::new(None),
                 screen_away: AtomicBool::new(false),
                 hidden_away: AtomicBool::new(false),
@@ -2610,15 +2462,11 @@ mod tests {
                     }))
                 }),
             };
-            let bridge = Bridge::new(None, tokio::sync::mpsc::unbounded_channel().0);
-            mic.hold(&bridge, Some("one".to_owned()), "page").expect("opens").expect("held");
-            let refused = mic.hold(&bridge, Some("gone".to_owned()), "page");
+            mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
+            let refused = mic.hold(Some("gone".to_owned()), "page");
             assert!(refused.is_err(), "the pick that will not open is reported");
             assert_eq!(
-                mic.hold(&bridge, Some("one".to_owned()), "page")
-                    .expect("still held")
-                    .expect("held")
-                    .id,
+                mic.hold(Some("one".to_owned()), "page").expect("still held").expect("held").id,
                 "one",
                 "the hold that was working is the one still standing"
             );
@@ -2634,6 +2482,7 @@ mod tests {
             let attempts = Arc::new(Mutex::new(0usize));
             let counted = Arc::clone(&attempts);
             let mic = Mic {
+                sink: silent_sink(),
                 warm: Mutex::new(None),
                 screen_away: AtomicBool::new(false),
                 hidden_away: AtomicBool::new(false),
@@ -2655,29 +2504,25 @@ mod tests {
                     }))
                 }),
             };
-            let bridge = Bridge::new(None, tokio::sync::mpsc::unbounded_channel().0);
-            mic.hold(&bridge, Some("one".to_owned()), "page").expect("opens").expect("held");
+            mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
 
             // The budget and one more: the last is answered with nothing once
             // it is spent.
             for _ in 0..REOPEN_ATTEMPTS {
                 assert!(
-                    mic.hold(&bridge, Some("bad".to_owned()), "page").is_err(),
+                    mic.hold(Some("bad".to_owned()), "page").is_err(),
                     "the bad pick answers the device's words while the budget lasts",
                 );
             }
             assert!(
-                mic.hold(&bridge, Some("bad".to_owned()), "page").expect("answers").is_none(),
+                mic.hold(Some("bad".to_owned()), "page").expect("answers").is_none(),
                 "a spent budget answers no capture",
             );
             assert_eq!(*attempts.lock().unwrap(), REOPEN_ATTEMPTS);
 
-            // The healthy hold for the previous pick never left.
+            // The healthy hold for the previous pick is never torn down.
             assert_eq!(
-                mic.hold(&bridge, Some("one".to_owned()), "page")
-                    .expect("answers")
-                    .expect("held")
-                    .id,
+                mic.hold(Some("one".to_owned()), "page").expect("answers").expect("held").id,
                 "one",
                 "the healthy capture is not torn down by another pick's failures",
             );
@@ -2693,42 +2538,38 @@ mod tests {
     #[test]
     #[ignore = "opens the real default input; run with --run-ignored all on a machine with audio hardware"]
     fn a_held_capture_hands_a_take_real_frames() {
-        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let bridge = Bridge::new(None, events);
-        let mic = Mic::default();
-        let Ok(Some(held)) = mic.hold(&bridge, None, "page") else {
+        let (frames, sink) = collecting_sink();
+        let mic = Mic::new(sink);
+        let Ok(Some(held)) = mic.hold(None, "page") else {
             eprintln!("no input on this machine; the wiring is unproven here");
             return;
         };
-        let take = mic
-            .start(&bridge, None, "page", "take-1")
-            .expect("the held capture must serve the take");
+        let take = mic.start(None, "page", "take-1").expect("the held capture must serve the take");
         assert_eq!(take.id, held.id, "the take records from the device the hold opened");
 
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        let mut frames = 0;
-        while frames == 0 && std::time::Instant::now() < deadline {
-            match received.try_recv() {
-                Ok(crate::bridge::ClientEvent::Mic(bytes)) => {
-                    assert_eq!(
-                        bytes.len(),
-                        1 + FRAME_SAMPLES * 2,
-                        "a take's frames are whole 20 ms frames on the wire's own shape"
-                    );
-                    frames += 1;
-                }
-                Ok(_) => {}
-                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        let mut seen = 0;
+        while seen == 0 && std::time::Instant::now() < deadline {
+            let arrived = frames.lock().unwrap().clone();
+            for bytes in arrived {
+                assert_eq!(
+                    bytes.len(),
+                    1 + FRAME_SAMPLES * 2,
+                    "a take's frames are whole 20 ms frames on the wire's own shape"
+                );
+                seen += 1;
+            }
+            if seen == 0 {
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
-        assert!(frames > 0, "a take on a held capture must be fed the device's frames");
+        assert!(seen > 0, "a take on a held capture must be fed the device's frames");
 
         // And ending the take keeps the device: the second take is served by
         // the same capture, which is the whole point of holding it.
         mic.stop("take-1");
-        let again = mic
-            .start(&bridge, None, "page", "take-2")
-            .expect("the next take is served without reopening");
+        let again =
+            mic.start(None, "page", "take-2").expect("the next take is served without reopening");
         assert_eq!(again.id, held.id, "the same device, still open");
         mic.release();
     }
@@ -2737,47 +2578,37 @@ mod tests {
 
         use super::*;
 
-        /// The bridge's own channel, so the frames a take sends are read
-        /// where the page would read them.
-        fn bridge()
-        -> (Arc<Bridge>, tokio::sync::mpsc::UnboundedReceiver<crate::bridge::ClientEvent>) {
-            let (events, received) = tokio::sync::mpsc::unbounded_channel();
-            (Bridge::new(None, events), received)
-        }
-
-        fn frame_bytes(event: &crate::bridge::ClientEvent) -> Vec<u8> {
-            match event {
-                crate::bridge::ClientEvent::Mic(bytes) => bytes.clone(),
-                other => panic!("a take's frames cross as Mic events, got {other:?}"),
-            }
+        /// A sink collecting frames, so a take's frames are read where the
+        /// page would read them.
+        fn carry_frames() -> (Carry, Arc<Mutex<Vec<Vec<u8>>>>) {
+            let (frames, sink) = collecting_sink();
+            (Carry::new(sink, false), frames)
         }
 
         #[test]
         fn a_held_capture_drops_its_frames() {
-            let (bridge, mut received) = bridge();
-            let carry = Carry::new(&bridge, false);
+            let (carry, frames) = carry_frames();
             for _ in 0..10 {
                 carry.push(&[0.5; 160]);
             }
             assert!(
-                received.try_recv().is_err(),
+                frames.lock().unwrap().is_empty(),
                 "audio that belongs to no take must not reach the page"
             );
         }
 
         #[test]
         fn a_take_frames_exactly_what_it_records() {
-            let (bridge, mut received) = bridge();
-            let carry = Carry::new(&bridge, false);
+            let (carry, frames) = carry_frames();
             carry.push(&[0.5; 160]);
             carry.begin();
             // The pre-press half of a frame is not the take's.
             carry.push(&[0.5; 160]);
-            assert!(received.try_recv().is_err(), "a partial frame waits for its other half");
+            assert!(frames.lock().unwrap().is_empty(), "a partial frame waits for its other half");
 
             carry.push(&[0.25; FRAME_SAMPLES]);
-            let event = received.try_recv().expect("one whole frame crosses");
-            let bytes = frame_bytes(&event);
+            let sent = frames.lock().unwrap();
+            let bytes = sent.first().expect("one whole frame crosses");
             assert_eq!(bytes.len(), 1 + FRAME_SAMPLES * 2, "the tag, then one sample per word");
             assert_eq!(
                 bytes[1..5],
@@ -2788,14 +2619,14 @@ mod tests {
 
         #[test]
         fn the_end_hands_over_the_partial_and_stops_the_flow() {
-            let (bridge, mut received) = bridge();
-            let carry = Carry::new(&bridge, true);
+            let (frames, sink) = collecting_sink();
+            let carry = Carry::new(sink, true);
             carry.push(&[0.5; 100]);
             let tail = carry.end();
             assert_eq!(tail.len(), 100, "the last partial frame is the caller's to send");
 
             carry.push(&[0.5; FRAME_SAMPLES]);
-            assert!(received.try_recv().is_err(), "and nothing crosses after the end");
+            assert!(frames.lock().unwrap().is_empty(), "and nothing crosses after the end");
         }
     }
 
@@ -2851,7 +2682,6 @@ mod tests {
             entered: oneshot::Receiver<()>,
             /// Lets the parked open answer, once the test is done with it.
             release: Sender<()>,
-            bridge: Arc<Bridge>,
             log: Arc<Mutex<Vec<String>>>,
         }
 
@@ -2867,6 +2697,7 @@ mod tests {
                 let arrived: Arc<Mutex<Option<oneshot::Sender<()>>>> =
                     Arc::new(Mutex::new(Some(entered)));
                 let mic = Arc::new(Mic {
+                    sink: silent_sink(),
                     warm: Mutex::new(None),
                     screen_away: AtomicBool::new(false),
                     hidden_away: AtomicBool::new(false),
@@ -2889,8 +2720,7 @@ mod tests {
                         }))
                     }),
                 });
-                let (events, _frames) = tokio::sync::mpsc::unbounded_channel();
-                Self { mic, entered: answer, release, bridge: Bridge::new(None, events), log }
+                Self { mic, entered: answer, release, log }
             }
         }
 
@@ -2935,7 +2765,6 @@ mod tests {
         /// window open and hand the give-up in inside it.
         struct Swap {
             mic: Arc<Mic>,
-            bridge: Arc<Bridge>,
             /// Fires as a release is entered.
             letting: Receiver<()>,
             /// Lets that release finish.
@@ -2949,6 +2778,7 @@ mod tests {
                 let entered = Arc::new(Mutex::new(Some(entered)));
                 let parked = Arc::new(Mutex::new(Some(parked)));
                 let mic = Arc::new(Mic {
+                    sink: silent_sink(),
                     warm: Mutex::new(None),
                     screen_away: AtomicBool::new(false),
                     hidden_away: AtomicBool::new(false),
@@ -2963,8 +2793,7 @@ mod tests {
                         }))
                     }),
                 });
-                let (events, _frames) = tokio::sync::mpsc::unbounded_channel();
-                Self { mic, bridge: Bridge::new(None, events), letting, let_go }
+                Self { mic, letting, let_go }
             }
         }
 
@@ -2972,7 +2801,6 @@ mod tests {
         /// inputs do. `refusal` stands one in that will not open at all.
         struct Open {
             mic: Arc<Mic>,
-            bridge: Arc<Bridge>,
         }
 
         impl Open {
@@ -2988,6 +2816,7 @@ mod tests {
                 let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
                 let opened = Arc::clone(&log);
                 let mic = Arc::new(Mic {
+                    sink: silent_sink(),
                     warm: Mutex::new(None),
                     screen_away: AtomicBool::new(false),
                     hidden_away: AtomicBool::new(false),
@@ -3005,8 +2834,7 @@ mod tests {
                         }))
                     }),
                 });
-                let (events, _frames) = tokio::sync::mpsc::unbounded_channel();
-                Self { mic, bridge: Bridge::new(None, events) }
+                Self { mic }
             }
         }
 
@@ -3014,20 +2842,19 @@ mod tests {
         /// take's guard has to answer.
         struct Panicking {
             mic: Arc<Mic>,
-            bridge: Arc<Bridge>,
         }
 
         impl Panicking {
             fn new() -> Self {
                 let mic = Arc::new(Mic {
+                    sink: silent_sink(),
                     warm: Mutex::new(None),
                     screen_away: AtomicBool::new(false),
                     hidden_away: AtomicBool::new(false),
                     restraint: Mutex::new(Restraint::default()),
                     opener: Box::new(|_, _| panic!("a wedged audio layer")),
                 });
-                let (events, _frames) = tokio::sync::mpsc::unbounded_channel();
-                Self { mic, bridge: Bridge::new(None, events) }
+                Self { mic }
             }
         }
 
@@ -3040,7 +2867,7 @@ mod tests {
             let rig = Panicking::new();
             let runtime = runtime();
             let err = runtime
-                .block_on(rig.mic.start_within(&rig.bridge, None, "page", "take-1", SETTLE))
+                .block_on(rig.mic.start_within(None, "page", "take-1", SETTLE))
                 .expect_err("a panicking open is answered");
             assert!(
                 err.starts_with("the microphone device layer panicked during the take's open"),
@@ -3058,7 +2885,7 @@ mod tests {
             // scheduling decides what this test reads.
             let (refused, entered) = runtime.block_on(async {
                 tokio::join!(
-                    rig.mic.start_within(&rig.bridge, None, "page", "take-1", BOUND),
+                    rig.mic.start_within(None, "page", "take-1", BOUND),
                     tokio::time::timeout(SETTLE, rig.entered),
                 )
             });
@@ -3082,7 +2909,7 @@ mod tests {
             // The open answered late, and successfully. The take it began is
             // nobody's - the page gave up on it - so it must not be left
             // holding the microphone.
-            let next = rig.mic.start(&rig.bridge, None, "page", "take-2");
+            let next = rig.mic.start(None, "page", "take-2");
             assert!(
                 next.is_ok(),
                 "the press after a given-up open records rather than being refused: {next:?}"
@@ -3098,7 +2925,6 @@ mod tests {
         fn an_open_that_answers_is_the_take_it_opened() {
             let rig = Open::new();
             let started = runtime().block_on(rig.mic.start_within(
-                &rig.bridge,
                 Some("one".to_owned()),
                 "page",
                 "take-1",
@@ -3115,7 +2941,6 @@ mod tests {
         fn a_device_that_will_not_open_keeps_its_own_words() {
             let rig = Open::refusing("no input device named \"gone\"");
             let refused = runtime().block_on(rig.mic.start_within(
-                &rig.bridge,
                 Some("gone".to_owned()),
                 "page",
                 "take-1",
@@ -3143,13 +2968,12 @@ mod tests {
         #[test]
         fn an_open_that_answers_past_the_deadline_is_given_up_on_without_the_flag() {
             let rig = Open::new();
-            let opened =
-                rig.mic.start_inner(&rig.bridge, None, "page", "take-1", Some(&spent_signal()));
+            let opened = rig.mic.start_inner(None, "page", "take-1", Some(&spent_signal()));
             assert!(
                 opened.is_err(),
                 "an open answering past the deadline is the caller's lost attempt: {opened:?}"
             );
-            let next = rig.mic.start(&rig.bridge, None, "page", "take-2");
+            let next = rig.mic.start(None, "page", "take-2");
             assert!(
                 next.is_ok(),
                 "the take nobody owns is ended rather than left recording: {next:?}"
@@ -3169,15 +2993,12 @@ mod tests {
                 .build()
                 .expect("a runtime");
             let refused = runtime.block_on(async {
-                tokio::join!(
-                    rig.mic.start_within(&rig.bridge, None, "page", "take-1", SETTLE),
-                    async {
-                        rig.entered.await.expect("the opener is entered");
-                        // Advanced by hand: the open holds a blocking task, and
-                        // the clock never auto-advances past one.
-                        tokio::time::advance(SETTLE).await;
-                    },
-                )
+                tokio::join!(rig.mic.start_within(None, "page", "take-1", SETTLE), async {
+                    rig.entered.await.expect("the opener is entered");
+                    // Advanced by hand: the open holds a blocking task, and
+                    // the clock never auto-advances past one.
+                    tokio::time::advance(SETTLE).await;
+                },)
                 .0
             });
             rig.release.send(()).expect("the open is parked");
@@ -3187,7 +3008,7 @@ mod tests {
                 Some("the microphone did not come up"),
                 "a bound the clock spends is a give-up like any other"
             );
-            let next = rig.mic.start(&rig.bridge, None, "page", "take-2");
+            let next = rig.mic.start(None, "page", "take-2");
             assert!(
                 next.is_ok(),
                 "the flag the bound set is what ends the take nobody owns: {next:?}"
@@ -3197,18 +3018,14 @@ mod tests {
         #[test]
         fn a_spent_deadline_does_not_begin_a_warm_take() {
             let rig = Open::new();
-            rig.mic
-                .hold(&rig.bridge, None, "page")
-                .expect("the hold opens the device")
-                .expect("held");
-            let opened =
-                rig.mic.start_inner(&rig.bridge, None, "page", "take-1", Some(&spent_signal()));
+            rig.mic.hold(None, "page").expect("the hold opens the device").expect("held");
+            let opened = rig.mic.start_inner(None, "page", "take-1", Some(&spent_signal()));
             assert!(
                 opened.is_err(),
                 "a warm capture answers at once, so a spent deadline is a take that waited out \
                  a wedged open: {opened:?}"
             );
-            let next = rig.mic.start(&rig.bridge, None, "page", "take-2");
+            let next = rig.mic.start(None, "page", "take-2");
             assert!(
                 next.is_ok(),
                 "the take nobody owns is ended rather than left recording: {next:?}"
@@ -3222,10 +3039,7 @@ mod tests {
         #[test]
         fn a_give_up_landing_while_the_old_capture_is_let_go_still_ends_the_take() {
             let rig = Swap::new();
-            rig.mic
-                .hold(&rig.bridge, Some("one".to_owned()), "page")
-                .expect("the hold opens")
-                .expect("held");
+            rig.mic.hold(Some("one".to_owned()), "page").expect("the hold opens").expect("held");
             let signal = GivenUp {
                 flag: Arc::new(AtomicBool::new(false)),
                 deadline: Instant::now() + SETTLE,
@@ -3236,15 +3050,8 @@ mod tests {
             // which is the window this test holds open.
             let pressing = {
                 let mic = Arc::clone(&rig.mic);
-                let bridge = Arc::clone(&rig.bridge);
                 std::thread::spawn(move || {
-                    mic.start_inner(
-                        &bridge,
-                        Some("two".to_owned()),
-                        "page",
-                        "take-1",
-                        Some(&signal),
-                    )
+                    mic.start_inner(Some("two".to_owned()), "page", "take-1", Some(&signal))
                 })
             };
             rig.letting.recv_timeout(SETTLE).expect("the release is entered");
@@ -3258,7 +3065,7 @@ mod tests {
                 Some("the microphone did not come up"),
                 "a give-up landing in the release's window is still the caller's word"
             );
-            let next = rig.mic.start(&rig.bridge, Some("two".to_owned()), "page", "take-2");
+            let next = rig.mic.start(Some("two".to_owned()), "page", "take-2");
             assert!(
                 next.is_ok(),
                 "the take nobody owns is ended rather than left recording: {next:?}"

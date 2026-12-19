@@ -5,7 +5,7 @@
  * settled into the state the composer's chip draws. **The bounds are the
  * server's own**: `forge_primitives::image` accepts exactly four mime types
  * and `validate_image` refuses everything else, so a paste the server would
- * skip has to be refused here by name - the bridge drops an invalid image
+ * skip has to be refused here by name - the server drops an invalid image
  * with a log line, which is a silent loss for the reader.
  *
  * The size and count bounds are where the wire's own limit lives: one

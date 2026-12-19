@@ -342,8 +342,9 @@ entry matches" and chips pointing at nothing.
 - **A role running an installed model**: its row carries `use the default`
   beside the state chip - the swap back to the compiled pin, which is what
   undoes a runtime pick.
-- **A connection that dropped**: the shell's own line stands above every
-  page, and this one keeps what it last read.
+- **A connection that dropped**: the Svelte app shell
+  (`client/src/shell/Shell.svelte`) draws its connection line above the page
+  from the page socket's status, and this one keeps what it last read.
 - **A search that matches nothing**: the query is named, with the hint that
   a family name is what it matches on.
 

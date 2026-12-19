@@ -6,12 +6,21 @@
    * feedback line, with the same words row, take card and mic as every other
    * box. This component is the picture and the states before a frame lands.
    */
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
 
+  import { platform } from '../platform';
+  import { isSupersededAnswer } from '../platform/picker';
   import { noteBrowserInput, noteBrowserPaint } from '../perf';
-  import type { BrowserInputEvent, InputModifiers } from '../protocol';
+  import type {
+    BrowserDownloadWire,
+    BrowserFileWire,
+    BrowserInputEvent,
+    InputModifiers,
+  } from '../protocol';
+  import { report } from '../report';
   import type { BrowserFrame, Connection } from '../socket';
-  import { drawsCanvas, keptFrame } from './link';
+  import { browserChordOf, editingKeyOf, isPaneChord, type BrowserChord } from './chords';
+  import { drawsCanvas, focusBar, keptFrame, navigateBrowser } from './link';
   import { pagePoint } from './point';
   import {
     claimSurfaceMount,
@@ -27,12 +36,12 @@
 
   let pageEl: HTMLDivElement;
 
-  /** The page's own picture, on a platform with no native overlay. */
+  /** The page's own picture, painted on this canvas on every client. */
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   const painting = drawsCanvas();
 
   /**
-   * **The phone paints the frames itself.** The server relays each one to
+   * **The page paints the frames itself.** The server relays each one to
    * this page (a WebP still); the canvas takes it whole, and a frame that
    * cannot be decoded is dropped rather than tearing the surface down - the
    * next paint is a fresh picture.
@@ -45,11 +54,11 @@
   // **A surface that mounts late asks for the newest frame.** The attach's
   // key frame lands while this component is still `opening` - the canvas
   // exists only in the live branch - and a still page never repaints; the
-  // shell keeps the newest one, so the ask waits for the canvas.
+  // link keeps the newest one, so the ask waits for the canvas.
   $effect(() => {
     if (!painting || surface.phase !== 'live') return;
     // **A tab switch is a new picture**: the previous tab's last frame stays
-    // in the shell until another arrives, so the kept frame is asked again
+    // in the link until another arrives, so the kept frame is asked again
     // for the tab that is now viewed.
     void surface.tab;
     void askKept();
@@ -57,7 +66,7 @@
 
   /**
    * **The kept-frame ask is retried.** It can land before the canvas is
-   * bound, or before the attach's key frame reaches the shell; a single ask
+   * bound, or before the attach's key frame reaches the link; a single ask
    * that missed left a still page blank for good. Ten tries at 100 ms cover
    * the mount and the attach, and stop at the first frame drawn.
    */
@@ -118,8 +127,7 @@
       const part = new Uint8Array(frame.bytes);
       bitmap = await createImageBitmap(new Blob([part], { type: 'image/webp' }));
     } catch (why) {
-      // **A frame this page cannot decode is said**, not dropped quietly:
-      // the desktop's overlay logs the same event.
+      // **A frame this page cannot decode is said**, not dropped quietly.
       console.debug(
         'a relayed frame did not decode (event_name client_browser_frame_undecodable)',
         frame.width,
@@ -243,6 +251,78 @@
   } | null = null;
   /** The field the phone's keyboard types into. */
   let imeEl = $state<HTMLInputElement | null>(null);
+
+  /**
+   * **The shell's macOS key monitor claims the menu's chords only while the
+   * page field holds the keyboard.** That is the state the person sees: the
+   * takeover is live, this viewer drives it, and the hidden field has focus.
+   */
+  function pageHasKeyboard(): boolean {
+    return (
+      surface.phase === 'live' &&
+      holdsControl() &&
+      imeEl !== null &&
+      typeof document !== 'undefined' &&
+      document.hasFocus() &&
+      document.activeElement === imeEl
+    );
+  }
+
+  /** Bumped on every focus change so the effect below re-reads the holder. */
+  let keyboardTick = $state(0);
+  /** The last state sent to the shell, so focus chatter sends no repeats. */
+  let sentKeyboard: boolean | null = null;
+
+  function bumpKeyboard(): void {
+    keyboardTick = untrack(() => keyboardTick) + 1;
+  }
+
+  /**
+   * Send the shell one keyboard claim. **A failed tell clears the latch when
+   * it still names this state**, so the next focus change retries rather
+   * than the shell staying told the wrong thing.
+   */
+  function sendKeyboard(active: boolean): void {
+    sentKeyboard = active;
+    platform()
+      .setBrowserKeyboard(active)
+      .catch((why: unknown) => {
+        if (sentKeyboard === active) sentKeyboard = null;
+        report('the shell was not told whether the page holds the keyboard', why);
+      });
+  }
+
+  function tellKeyboard(): void {
+    const active = pageHasKeyboard();
+    surface.pageKeys = active;
+    if (sentKeyboard === active) return;
+    sendKeyboard(active);
+  }
+
+  /**
+   * Drop the shell's keyboard claim: before a native picker or save dialog
+   * opens, and when the window blurs or the page unloads. **The shell must
+   * never keep claiming the menu's chords while something else holds the
+   * keyboard.**
+   */
+  function clearKeyboardClaim(): void {
+    surface.pageKeys = false;
+    sentKeyboard = false;
+    sendKeyboard(false);
+  }
+
+  $effect(() => {
+    void keyboardTick;
+    tellKeyboard();
+  });
+
+  /** **The pane chord from the bar asks the page field for the keyboard.** */
+  function focusPagePane(): void {
+    if (surface.phase !== 'live' || !holdsControl()) return;
+    imeEl?.focus({ preventScroll: true });
+    bumpKeyboard();
+  }
+
   /**
    * The text the last composition committed. **Some platforms re-fire it as
    * an `input` after `compositionend`**; matching it once keeps the page from
@@ -266,6 +346,7 @@
    */
   function takeKeyboard(): void {
     imeEl?.focus({ preventScroll: true });
+    bumpKeyboard();
     // **The browser clears the focus its own gesture handling did not set**;
     // the next frame puts it back (measured on the dev stack). **On a coarse
     // pointer a drop that lands in between is the page's answer and outranks
@@ -278,6 +359,7 @@
       const follows = fine || surface.editable !== false;
       if (follows && holdsControl() && document.activeElement !== imeEl) {
         imeEl?.focus({ preventScroll: true });
+        bumpKeyboard();
       }
     };
     if (typeof requestAnimationFrame === 'undefined') refocus();
@@ -302,8 +384,7 @@
     }
     canvasEl?.setPointerCapture?.(event.pointerId);
     // **A mouse's press keeps the keyboard on the page**: the click moves
-    // focus to the body, and a page with no shell has no native view holding
-    // the keyboard for it.
+    // focus to the body, so the hidden field takes it again.
     if (holdsControl()) takeKeyboard();
     send('press', event);
   }
@@ -412,17 +493,88 @@
   }
 
   /**
-   * **The phone's keyboard types into the page.** The canvas has no fields of
-   * its own, so a hidden field takes the keyboard and the IME; printable text
-   * crosses as text, which the server sends as a key press for a single
-   * printable ASCII character, and the named keys (Enter, Backspace, Tab, the
-   * arrows) cross as key events. **The page's own focus is what raises it on its
-   * own** - an editable node, reported by the host; a tap raises it while
-   * the page's last answer is editable, and a watcher never gets a keyboard
-   * over a page it cannot drive.
+   * **One handler for the chords the page claims**, whether they arrived as a
+   * DOM keydown or from the shell's macOS key monitor. Cmd+V's text rides the
+   * shell event; a DOM Cmd+V never reaches here, because the hidden field's
+   * own paste carries it.
+   */
+  function runChord(chord: BrowserChord, text: string | null = null): void {
+    if (surface.phase !== 'live') return;
+    switch (chord) {
+      case 'w':
+        void closeSurface();
+        return;
+      case '[':
+        void navigateBrowser('back');
+        return;
+      case ']':
+        void navigateBrowser('forward');
+        return;
+      case 'v':
+        if (text !== null && text !== '') input({ kind: 'text', text });
+        return;
+      case 'a':
+      case 'c':
+      case 'x':
+      case 'z': {
+        const edit = editingKeyOf(chord);
+        const gesture: BrowserInputEvent = {
+          kind: 'key',
+          down: true,
+          key: edit.key,
+          code: edit.code,
+          windows_vk: edit.windows_vk,
+          modifiers: { alt: false, control: false, meta: true, shift: false },
+        };
+        input(gesture);
+        input({ ...gesture, down: false });
+        return;
+      }
+    }
+  }
+
+  /**
+   * **The hidden field's keyboard types into the page.** The canvas has no
+   * fields of its own, so a hidden field takes the keyboard and the IME;
+   * printable text crosses as text, which the server sends as a key press for
+   * a single printable ASCII character, and the named keys (Enter, Backspace,
+   * Tab, the arrows) cross as key events. **The page's own focus is what
+   * raises it on its own** - an editable node, reported by the host; a tap
+   * raises it while the page's last answer is editable, and a watcher never
+   * gets a keyboard over a page it cannot drive.
    */
   function keydown(event: KeyboardEvent): void {
-    if (!holdsControl() || event.isComposing) return;
+    if (event.isComposing) return;
+    // **The pane chords move the keyboard between the two panes and never
+    // reach the remote page**, whichever pane holds it.
+    if (isPaneChord(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (holdsControl()) {
+        const ask = focusBar();
+        if (ask !== null) {
+          void ask.catch((why: unknown) => console.warn('the keyboard did not go to the bar', why));
+        }
+      }
+      return;
+    }
+    if (!holdsControl()) return;
+    const chord = browserChordOf(event);
+    if (chord !== null) {
+      // **Cmd+V stays the hidden field's own paste**: the input event it
+      // raises carries the text on to the remote page, so the keydown must
+      // reach the field rather than being forwarded as a key.
+      if (chord === 'v') return;
+      // **Cmd+W, Cmd+[ and Cmd+] are the host's on the DOM**: a browser tab
+      // reserves them for closing the tab and walking history, so the page
+      // leaves them alone. The macOS shell's key monitor forwards them while
+      // the page field holds the keyboard.
+      if (chord === 'w' || chord === '[' || chord === ']') return;
+      event.preventDefault();
+      event.stopPropagation();
+      runChord(chord);
+      return;
+    }
     const named = event.key.length > 1 || event.ctrlKey || event.metaKey || event.altKey;
     if (!named) return;
     if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)) return;
@@ -515,15 +667,74 @@
     if (!painting) return;
     if (!holdsControl()) {
       imeEl?.blur();
+      surface.pageKeys = false;
       return;
     }
     if (typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches) {
       imeEl?.focus({ preventScroll: true });
+      bumpKeyboard();
       return;
     }
     if (surface.editable === true) takeKeyboard();
-    else if (surface.editable === false) imeEl?.blur();
+    else if (surface.editable === false) {
+      imeEl?.blur();
+      bumpKeyboard();
+    }
   });
+
+  /**
+   * The newest file dialog this surface was asked to answer, with the tab it
+   * belongs to: a native chooser can resolve after a newer dialog or another
+   * tab has replaced it, and an answer for that stale id would be refused.
+   */
+  let latestDialog: { id: number; tab: number } | null = null;
+
+  /** Answer a page's file chooser with the picked files, or none on cancel or error. */
+  async function answerFileDialog(id: number, multiple: boolean): Promise<void> {
+    let files: BrowserFileWire[] = [];
+    // **A native chooser takes the keyboard away from the page**: the shell
+    // stops claiming the menu's chords while the panel is up and is told the
+    // page's state again once it closes.
+    clearKeyboardClaim();
+    try {
+      files = await platform().chooseFiles({ id, multiple });
+    } catch (why) {
+      report('a browser file chooser could not be read', why);
+    } finally {
+      bumpKeyboard();
+    }
+    // **A superseded chooser answers no dialog**: the server's outstanding
+    // ask has moved to the newer dialog (or another tab), so an answer for
+    // this stale id would be refused. A cancel is still a real empty answer
+    // for the current id.
+    if (latestDialog === null || latestDialog.id !== id || latestDialog.tab !== surface.tab) return;
+    if (isSupersededAnswer(files)) return;
+    connection.browserFileAnswer(id, files);
+  }
+
+  /** Save one finished download, drawing the refusal words the platform returns. */
+  async function saveBrowserDownload(message: BrowserDownloadWire): Promise<void> {
+    surface.downloadRefusal = null;
+    // **A native save panel takes the keyboard away from the page**: clear
+    // the shell's claim before it opens and tell it again after.
+    clearKeyboardClaim();
+    try {
+      const refusal = await platform().saveDownload({
+        tab: message.tab ?? null,
+        name: message.name,
+        data: message.data ?? null,
+        error: message.error ?? null,
+        dropped: message.dropped ?? false,
+        lost: message.lost ?? null,
+      });
+      if (refusal !== null) surface.downloadRefusal = refusal;
+    } catch (why) {
+      report('a browser download could not be saved', why);
+      surface.downloadRefusal = 'the download was not saved';
+    } finally {
+      bumpKeyboard();
+    }
+  }
 
   function wheel(event: WheelEvent): void {
     event.preventDefault();
@@ -533,8 +744,7 @@
     // displacement on the picture**, so only the point is fitted: a wheel
     // tick scrolls the page as far whatever size the picture is drawn at.
     // **The wheel's own sign is the wire's**: a browser tab's WheelEvent
-    // already carries the page's sign, unlike AppKit's native delta, which
-    // the desktop's own path inverts.
+    // already carries the page's sign, so it crosses as it arrives.
     const gesture: BrowserInputEvent = {
       kind: 'wheel',
       x,
@@ -564,17 +774,17 @@
    */
   $effect(() => {
     // **The bar's height moves the page area**: a row that grows over the
-    // picture (the control changing hands) must be re-measured, or the
-    // overlay keeps the old top and draws over the bar.
+    // picture (the control changing hands) must be re-measured, or the page
+    // area keeps the old top and the bar draws over the picture.
     void surface.barHeight;
     measure();
   });
 
   /**
-   * **The measurement is taken again once the window has settled.** A native
-   * resize moves the webview's frame, and the page's own re-measure can land
-   * before AppKit has; the shell asks again after it settles, because a
-   * transient that moved the box without resizing it fires no ResizeObserver.
+   * **The measurement is taken again on the surface's own ask.** A transient
+   * layout can move the box without resizing it and fire no ResizeObserver;
+   * a link whose shell asks for a re-measure lands here and waits a frame so
+   * the settled box is read.
    */
   function remeasure(): void {
     if (typeof requestAnimationFrame === 'undefined') {
@@ -597,13 +807,67 @@
   });
 
   onMount(() => {
+    document.addEventListener('focusin', bumpKeyboard);
+    document.addEventListener('focusout', bumpKeyboard);
+    window.addEventListener('forge-page-focus', focusPagePane);
+    // **The shell must not keep claiming chords while the page is not the
+    // one with the keyboard**: a window blur, a pagehide or an unload drops
+    // the claim, and a window focus asks again once the page is back.
+    const lost = (): void => {
+      clearKeyboardClaim();
+    };
+    window.addEventListener('blur', lost);
+    window.addEventListener('pagehide', lost);
+    window.addEventListener('beforeunload', lost);
+    window.addEventListener('focus', bumpKeyboard);
+    bumpKeyboard();
+    return () => {
+      document.removeEventListener('focusin', bumpKeyboard);
+      document.removeEventListener('focusout', bumpKeyboard);
+      window.removeEventListener('forge-page-focus', focusPagePane);
+      window.removeEventListener('blur', lost);
+      window.removeEventListener('pagehide', lost);
+      window.removeEventListener('beforeunload', lost);
+      window.removeEventListener('focus', bumpKeyboard);
+      surface.pageKeys = false;
+      if (sentKeyboard === true) sendKeyboard(false);
+      sentKeyboard = null;
+    };
+  });
+
+  onMount(() => {
+    return platform().onBrowserChord((event) => {
+      if (surface.phase !== 'live') return;
+      runChord(event.chord, event.text);
+    });
+  });
+
+  onMount(() => {
+    const stop = connection.onMessage((message) => {
+      if (message.kind === 'browser_file_dialog') {
+        // **Only the controller viewing that tab answers**: the server sends
+        // a chooser to the controller alone, and a stale frame for another
+        // tab is not this surface's to cancel or pick for.
+        if (!holdsControl() || message.tab !== surface.tab) return;
+        latestDialog = { id: message.id, tab: message.tab };
+        void answerFileDialog(message.id, message.multiple);
+      } else if (message.kind === 'browser_download') {
+        void saveBrowserDownload(message);
+      }
+    });
+    return () => {
+      stop();
+    };
+  });
+
+  onMount(() => {
     // **The takeover takes the keyboard with it.** A composer focused on the
     // page behind keeps the software keyboard up in the WebView, and it
     // would sit over the page the person just opened.
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    // **The shell's takeover is the store's**: the open and the lower both go
+    // **The takeover is the store's**: the open and the lower both go
     // through it, so full screen and the viewer follow one door each. Leaving
     // the page is the only case the store does not see, and this closes it -
     // **unless a newer MOUNT has taken the surface since**, which this
@@ -611,6 +875,9 @@
     // a new mount and leaves this token current.
     const mine = claimSurfaceMount();
     return () => {
+      // **An open file prompt goes with the surface**, whichever door closes
+      // it: the prompt listens for this cancel and answers the server empty.
+      window.dispatchEvent(new Event('forge-file-prompt-cancel'));
       if (surfaceMountIsCurrent(mine) && surface.phase !== 'closed') void closeSurface();
     };
   });
@@ -633,10 +900,10 @@
         onpointercancel={cancel}
         onwheel={wheel}
       ></canvas>
-      <!-- The phone's keyboard and IME: invisible, and focused while the
-           page's own focused node is editable, so its keys and composed text
-           reach the page through the same input vocabulary the desktop
-           overlay uses. -->
+      <!-- The keyboard and IME: invisible, focused while the page's own
+           focused node is editable (or on a fine pointer), so its keys and
+           composed text reach the page through this surface's input
+           vocabulary. -->
       <input
         class="surface-ime"
         bind:this={imeEl}
@@ -652,6 +919,9 @@
         oncompositionend={composed}
         onkeydown={keydown}
       />
+    {/if}
+    {#if surface.downloadRefusal !== null}
+      <p class="surface-tx bad surface-refusal" role="status">{surface.downloadRefusal}</p>
     {/if}
   </div>
 </div>

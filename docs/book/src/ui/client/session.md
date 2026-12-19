@@ -94,7 +94,7 @@ of its own.
   terminal 2 to go quiet`, ``typed `make test` into terminal 1``, `pressed
   ctrl_c in terminal 1` - and a run titles by the description the call gave,
   or by its command when it has none, with that command leading its body
-  above the output. It chips the shell's state in words (`running`,
+  above the output. It chips the terminal shell's state in words (`running`,
   `exit 2`), keeps `truncated` when a bound cut the text, and
   quotes the screen or the command's own text; a run carries no exit chip: a
   non-zero exit, or a signal kill's 128 + the signal (`Exit code 137` for a
@@ -294,14 +294,14 @@ of its own.
 - **A backgrounded call** is held open by its task fact, its result
   saying the command started, and the ending landing later as a frame of
   its own. **Its output box follows a call that is still out**: while the
-  row stays open and the call runs, the row re-reads the command's own
-  output file on a one-second tick, and the tail it draws carries a `live`
-  mark saying the box is still being written. A read that found nothing
-  while the call runs says the output has not appeared yet: the file is
-  there from launch and reads as empty until the command's first line
-  lands, so the settled wording about a call that never recorded one would
-  be a claim the row cannot make yet. Once the call settles the mark goes
-  and the tail is the finished output.
+  row stays open and the call runs, the client watches its output tail on
+  the connection, and the server pushes the tail as it grows; the tail the
+  row draws carries a `live` mark saying the box is still being written. A
+  tail that found nothing while the call runs says the output has not
+  appeared yet: the file is there from launch and reads as empty until the
+  command's first line lands, so the settled wording about a call that never
+  recorded one would be a claim the row cannot make yet. Once the call
+  settles the mark goes and the tail is the finished output.
   **A call the `TaskStop` tool stopped has no ending frame of its own**:
   the tool path sends no task frame and no registry change, so its own
   success answer settles the call - in whichever held turn the call sits,
@@ -589,8 +589,14 @@ page whose turns all fold to no rows draws `Nothing to show here` instead, and
 a floor-waiting window draws the loading column rather than either. A
 return to such a seat may show rows a moment later than a held seat, and
 scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
-flight, owed, or refused and retried, or while older pages remain loadable,
-and restored once the pages carrying its row land; a later entry whose
+flight or owed, while a refused read still stands (reopening the seat re-asks
+it when nothing is in flight, a zero-turn refused conversation draws a retry
+control that re-asks it - the floor cursor for a zero-turn window above a
+floor, the newest page otherwise - the reader's next scroll or pull asks again
+only while it holds an older cursor or a newest-page trim cut stands (whose
+re-fetch asks the newest page with no cursor), and a reconnect asks again -
+never a timed retry), or while older pages remain loadable, and restored once
+the pages carrying its row land; a later entry whose
 window carries the row restores the place and clears any give-up mark. It is
 forgotten once a complete landed window
 with nothing older to load and no read owed still lacks the row. A new
@@ -887,6 +893,25 @@ seat's first answer is in flight is not that line**: the answer on its way
 carries it, and the column withholds the unread-update line while the store is
 loading; a later version gap draws it beside the catching-up line.
 
+**A pushed full record is adopted without asking the newest page.** A
+`snapshot` carrying `push: "session"` or `push: "replacement"` answers no ask
+and consumes no ask mark: the page adopts it as the server's current record,
+seeds its patch base at the pushed version, resets its seat run to the pushed
+epoch and count, and clears any refusal the seat held. A sessionless seat's
+refused read stays subscribed, so when its session appears that push replaces
+the refusal and draws the seat with no newest-page `more` or second
+`subscribe`; a drawn seat whose occupant is swapped receives
+`push: "replacement"` after the seal frame and before later numbered frames,
+and the conversation swaps with it without asking the newest page. An empty
+tail window a pushed record lands is still floor-waiting: it walks its floor
+cursor with a below-floor `more before=<floor cursor>`, and the read wait
+applies while that read is out. A push never triggers the missed-range
+replay; a reconnect's fresh answer in the same epoch does, once. **A push that faults** sends an `error`
+with `what: "snapshot_push"`, `seat` naming the seat and no `ask`: the seat's
+column draws its refusal line, `This forge would not answer for the seat:
+<why>`, and the refusal clears on the next push or fresh answer - no timer
+re-asks it.
+
 - **A seat with a conversation**, which is the ordinary case.
 - **Waking**: a seat nothing has started. Opening an orchestrator's page starts it,
   and a thread's seat with nothing behind it draws `not running` and the
@@ -906,15 +931,40 @@ loading; a later version gap draws it beside the catching-up line.
   recovery that brings a died seat back says so in the chat - the session
   resumed, or a new one under a new id.
 - **A refused read**: the server turned the subscription down, and its own
-  words are drawn.
-- **A connection that dropped, or one that stopped answering**: the page
-  keeps what it last read, and the rail's footer says so where the build
-  facts live. A link whose status still says `open` while nothing at all has
-  arrived past its own probe window is drawn as quiet:
-  `No word from <address> for 2h - showing the last read`; the line clears as
-  soon as frames are heard again.
-- **A forge on another protocol**: the same footer line names the skew; the
-  page behind it is live, and nothing is refused over a version.
+  words are drawn. A seat read gets its one answer or its refusal; no client
+  re-ask follows a slow answer or a quiet link. A refused conversation is
+  re-asked by reopening the seat when nothing is in flight, by a retry control
+  drawn when it has no turns (asking the floor cursor - a below-floor read via
+  the same cursor - for a zero-turn window above a floor, and the newest page
+  otherwise), by the reader's next scroll or pull only while it holds an older
+  cursor or a newest-page trim cut stands (whose re-fetch asks the newest page
+  with no cursor), or by a reconnect - never by a timer. A dropped connection
+  reconnects and re-subscribes the shown seat itself.
+- **A zero-turn refused conversation**: a conversation with no turns yet and a
+  standing refusal draws the refusal line `This forge would not answer for
+  this conversation: <why>` at the column's foot with a **Retry** control
+  beside it, rather than an empty list. The control asks the page again: for a
+  zero-turn window carrying a cursor above a floor, the floor cursor - a
+  below-floor read via the same cursor (`more` with `before=<floor cursor>`),
+  rather than the newest page that would answer the same empty tail window
+  again - and for a zero-turn conversation with no cursor, the newest page.
+  While that ask is in flight the button is disabled and the line gives way to
+  a working status line (`Retrying…`, `role="status"`), so the standing
+  refusal clears as the ask goes out and a repeated refusal lands as a new
+  answer rather than reading as unchanged. Reopening the seat when nothing is
+  in flight asks again too, and a reconnect re-subscribes the shown seat
+  itself. The control keeps the 44px touch target on a coarse pointer like
+  every other control.
+- **A connection that dropped, or one that stopped answering**: the Svelte
+  app shell (`client/src/shell/Shell.svelte`) computes the line from the page
+  socket's status and hands it to this page's rail footer, where the build
+  facts live, while the page keeps what it last read. A link whose status
+  still says `open` while nothing at all has arrived past its own probe window
+  is drawn as quiet: `No word from <address> for 2h - showing the last read`;
+  the line clears as soon as frames are heard again.
+- **A forge on another protocol**: `client/src/shell/Shell.svelte` reads the
+  greeting over the page socket and hands the line to the same rail footer;
+  the page behind it is live, and nothing is refused over a version.
 - **An account the poller has not reported**: a window-billed account keeps
   its 5h and 7d rows with `-` for a window it has no reading for, and a
   project whose account chip has not resolved draws the account it declares -
@@ -964,8 +1014,9 @@ affordance hover uncovers - a touch screen keeps it shown and a keyboard
 focus reveals it, so it is reachable either way.
 
 **The system bars are the page's own edges.** The Android window draws
-edge-to-edge, so the shell measures the status bar and the gesture bar and
-writes the four lengths as `--safe-*`; the header row, the chat's foot and
-the summoned rail are each padded by them. A tap in the status bar's band
-goes to the system before the page sees it, so the chip and the palette's
-magnifier - the touch door to the rail - have to sit clear of it.
+edge-to-edge, so the Android native host (`MainActivity.kt`) measures the
+status bar and the gesture bar and writes the four lengths as `--safe-*` into
+the page; the header row, the chat's foot and the summoned rail are each
+padded by them. A tap in the status bar's band goes to the system before the
+page sees it, so the chip and the palette's magnifier - the touch door to the
+rail - have to sit clear of it.

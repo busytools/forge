@@ -35,15 +35,15 @@ logs `socket_origin_refused` with the origin and the peer.
 
 **Every connection records the client that made it.** The server logs
 `connection_attached` with the peer, the origin, and the kind that origin
-names: `shell` for the Tauri webview's own origins (the desktop app dials
-from `tauri://localhost`, the Android app from `http://tauri.localhost`),
-`web` for any other allowed page origin, and `native` for a client that sent
-no origin. The connection id on that record follows the connection through
+names: `shell` for the Tauri webview's own origins (the page dials from
+`tauri://localhost` in the desktop app and `http://tauri.localhost` in the
+Android app), `web` for any other allowed page origin, and `native` for a
+client that sent no origin. The connection id on that record follows the connection through
 `connection_wedged`, `connection_write_stalled`, `connection_writer_lost` and
 `connection_ended`, which carry the peer and the seat on screen (`<none>`
 when the client had shown nothing). The kind is what says which client-side perf log to ask
-for: a shell's `forge-perf.log` is in its app log directory on the host
-that dialed, a web page's is forge's own `forge-perf-web.log` beside
+for: a shell's `forge-perf.log` is in the Tauri host's app log directory, a
+web page's is forge's own `forge-perf-web.log` beside
 `forge.log`, and a native client has no page log.
 
 **The connection is kept alive by a ping.** The server pings every 15
@@ -63,28 +63,56 @@ before its transport has a socket, and that ask went out on no wire, so the
 transport carries it to the first socket it has rather than leaving the seat
 subscribed nowhere.
 
+**A seat's stream is numbered on its own counter and belongs to its
+occupant's epoch.** Every numbered frame the workspace emits for a seat
+carries a `seq` on that seat's counter; a snapshot's `header.seq` says where
+the stream stands and the occupant's session id beside it is the epoch those
+numbers belong to (the session snapshot table below names the `header`
+fields). The client's `RECORD_BACKED` set is the update variants whose effect
+a fresh whole-record rebuild carries, which is why a missed-range replay skips
+them and a frame naming one needs no replay while the record is stale. Outside
+that set sit the record-ignored variants (`RECORD_IGNORED`), no-ops on the
+record whose effect other listeners hear from the connection fanout or read
+from a patch, and `voice_audio`, drained by its own reader; the record fold
+skips both unconditionally. An update outside `RECORD_BACKED` that is neither
+record-ignored nor `voice_audio` is momentary - its effect lives only in that
+frame, so one that is not delivered or replayed is lost.
+
+**A seat's reconnect fresh answer fills the stretch it skipped once.** When
+an ask-bearing `snapshot` answer lands for a seat the client already holds,
+in the same epoch, and its `header.seq` is N while the seat's highest drawn
+number was `prevLastSeq` with `prevLastSeq + 1 <= N - 1`, the page sends one
+`seat_range` for `prevLastSeq + 1 .. N - 1` (an identical range already in
+flight shares that frame). A `seat_frames` answer's frames whose number is
+at or below the highest drawn number are the missed-range replay: only
+variants outside the client's `RECORD_BACKED` set apply through the update
+fold - `vault_batch_ask_pending` is inside that set, so the replay skips it
+as it skips every record-backed frame. Record-backed frames are skipped
+because the fresh snapshot already carries their effect, and record-ignored
+or unknown variants are no-ops. The replay is one-shot with no timer and no
+retry: a range the server's ring has shed is answered from the transcript's
+own rows (chat frames, all record-backed) or comes back with no applicable
+frame, and those momentary updates are lost rather than re-asked. Neither a
+push nor an epoch change triggers it - a sessionless push has no prior record
+and a replacement push opens a new epoch, and an epoch change resets the run
+without asking a range.
+
 **A client probes too, with `ping`.** The server's ping proves the peer is
 reading; it does not prove the peer will ever hear a close. A half-open
 socket - a locked phone, a network that went away - never delivers one, so a
 client that only answers would sit `open` for ever and draw pre-drop data as
 though it were live. Every client sends `ping` after 15 seconds of quiet, and
-the expiry closes the socket so the ordinary reconnect runs. **The detection
-bound differs by transport, because what each can see differs.** The shell's
-transport (desktop and phone) counts bytes under the socket, so a slow frame
-is progress; it measures the quiet at beats, and a beat that only just saw
-traffic restarts it from itself - the worst case from the last byte is about
-40 seconds. A browser is handed whole messages only, so its quiet restarts on
-every frame and its worst case from the last one is 15 seconds plus its
-deadline: about 80 seconds.
-**The answer is a byte, and the deadlines differ by what each side can see.**
-The shell's transport counts bytes under the socket and calls the link dead 10
-seconds after a probe that drew none. A
-browser is handed whole messages only, so its deadline is the 60 s write
-bound plus a margin (65 seconds). **The connection is one task reading and
-one writing**: a read half that serves what the client asks, and a write half
-that owns the socket. So a probe is read and answered while a frame is being
-written - but **the pong is a frame like any other**, and it queues behind
-the frame in flight. The browser's margin still covers the write bound.
+the expiry closes the socket so the ordinary reconnect runs. **The page is
+handed whole messages only**, so its quiet restarts on every frame and its
+worst case from the last one is 15 seconds plus its deadline: about 80
+seconds. **The deadline is the server's write bound plus a margin**: a page has
+no byte-level event to count, so it waits out a whole frame rather than probing
+mid-write, and its 65-second deadline sits above the 60 s write bound below.
+**The connection is one task reading and one writing**: a read half that
+serves what the client asks, and a write half that owns the socket. So a probe
+is read and answered while a frame is being written - but **the pong is a frame
+like any other**, and it queues behind the frame in flight. The margin still
+covers the write bound.
 
 **The frame is application-level rather than a WebSocket control frame**,
 because a browser page cannot send a Ping through its WebSocket API - one
@@ -126,7 +154,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 58,
+  "version": 59,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -142,16 +170,20 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v58, which makes
-a dependency wait's blockers a set and derives blocks: `waiting.on` is a JSON
-array of task ids on board snapshots, archived snapshots, `tasks_changed`
-frames and tool JSON (one id per blocker, one-element for a single blocker;
-empty for every wait kind written since the blocker-set shape and for a
-legacy dependency wait stored with no blocker; a pre-cut non-dependency
-record may still carry an id in `on`, which `blocks` and the board ignore;
-sorted and deduplicated at write), and a board row gains `blocks`, the ids
-of the live rows waiting on it directly, sorted and empty when none.
-The shape change moves the number. It is fixed rather than
+`version` is the protocol the server speaks; this revision is v59, which
+combines v57 and v58 on one wire. From v57: a `snapshot` carries exactly one
+identity - `ask` answering a `subscribe`, or `push` (`session` or
+`replacement`) for a whole record the server pushed on a live subscription -
+and the `call_output_watch` frame tails a running call's output. From v58: a
+dependency wait's blockers are a set and blocks are derived: `waiting.on` is
+a JSON array of task ids on board snapshots, archived snapshots,
+`tasks_changed` frames and tool JSON (one id per blocker, one-element for a
+single blocker; empty for every wait kind written since the blocker-set shape
+and for a legacy dependency wait stored with no blocker; a pre-cut
+non-dependency record may still carry an id in `on`, which `blocks` and the
+board ignore; sorted and deduplicated at write), and a board row gains
+`blocks`, the ids of the live rows waiting on it directly, sorted and empty
+when none. The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
 number beside its own, and a difference is a fact the surface draws - the
@@ -546,12 +578,16 @@ is approved, and when no destination changed there is no second card. A
 decline or send-back at the confirmation card runs nothing (the whole batch
 is audited `not run`). A retry card from it re-parks from the as-parked rows
 with the confirmed destinations, never the names or summaries the unlock
-refilled. A lock during the confirmation card's wait that clears the root
-fails the batch with the `Locked` error (`the vault session is locked; the
-next call asks for the master password`) before any action runs and never
-parks another confirmation card; when the card's own unlock opens the session
-but the refreshed destination moved again, the batch fails with `the reveal
-destination moved again; nothing ran` and the audit records the same. The locked
+refilled. A lock that leaves the session locked before the confirmation card
+can park fails the batch with the `Locked` error (`the vault session is
+locked; the next call asks for the master password`) before any action runs
+and parks no confirmation card. A lock during the confirmation card's wait
+that clears the root re-parks a failure card naming the lock (`the vault
+locked while the card waited; unlock it again to retry`) when the
+confirmation's approval carries no unlock material, and fails the batch with
+`the reveal destination moved again; nothing ran` when the card's own unlock
+opens the session but the refreshed destination moved again, the audit
+recording the same. The locked
 card's rows carry only what needs no keys: a row naming an existing item or
 folder draws the id in place of the decrypted name (its summary names the
 id), a create or folder-create row draws the caller-supplied name, a
@@ -670,9 +706,12 @@ Everything a client reads is addressed by a subject, and there are eight:
 `archived`, `session <org>/<project>/<label>`, `usage`, `dictate_models`,
 `extensions` and `dictate`.
 
-A seat nobody has started is an answer rather than a silence. Subscribing
+A seat nobody has started is answered at once, not left silent. Subscribing
 to one that is not there comes back as an `error` saying so, so a client
-never draws an empty snapshot as a broken page.
+never draws an empty snapshot as a broken page. **The subscription stays
+live**: the refusal is drawn, and when the seat's session appears the server
+pushes its whole record on the same subscription (`push: "session"`), with no
+second `subscribe` sent.
 
 ## How a message is tagged
 
@@ -709,17 +748,16 @@ cross as the name alone - `"catalog_loaded"`, `"cli_version_changed"` and
 
 ## What a client sends
 
-**`ping`** - a liveness probe with no fields. A client sends it after 15
-seconds of quiet, and a page sends one on a return from the background so a
-dead socket is caught by the deadline rather than up to a quiet spell later.
-**A probe already out is neither asked again nor re-armed**: a return while
-one is unanswered leaves its deadline standing, or a person returning every
-few seconds would keep a dead link open for ever. **Any inbound traffic
-answers it** - a byte to the shell's transport, a whole frame to a page - and
-the `pong` exists so a quiet peer is always asked something. The answer's
-value is the transport's: it closes the socket on its own deadline (10
-seconds on the shell's transport, 65 in a browser; worst-case detection is
-about 40 seconds and about 80 respectively) and lets the ordinary reconnect
+**`ping`** - a liveness probe with no fields. Every client is a page that
+sends it after 15 seconds of quiet, and sends one on a return from the
+background so a dead socket is caught by the deadline rather than up to a
+quiet spell later. **A probe already out is neither asked again nor
+re-armed**: a return while one is unanswered leaves its deadline standing, or
+a person returning every few seconds would keep a dead link open for ever.
+**Any inbound traffic answers it** - a single frame, whole as the page
+receives it - and the `pong` exists so a quiet peer is always asked something.
+The page closes the socket on its own deadline (65 seconds; worst-case
+detection is about 80) and lets the ordinary reconnect
 run. The server clears its own keepalive on it like any other frame and
 answers with `pong`. **A server older than the protocol that added the pair
 is never asked**: its answer is a `client_message` error, which a client
@@ -729,9 +767,8 @@ is.
 **`subscribe {what, answering, review, ask}`** - answered with a `snapshot` of the
 whole subject and the `version` it is at. `ask` is the client's own id for
 this read: unique among the asks the client mints and strictly increasing. A
-fresh client and a fresh web connection object start at 1; the web connection
-keeps one counter across its automatic redials, and the desktop shell keeps one
-bridge-wide counter across its reconnects. The server treats the id opaquely
+fresh connection starts at 1 and keeps one counter across its automatic
+redials. The server treats the id opaquely
 and echoes it. The `snapshot` answering it carries the same `ask`, and every
 error answering it (a refusal, a bound refusal and a `RELEASED_BEFORE_ANSWER`
 alike) echoes it in the error's `ask`, so a client matches each answer to the
@@ -741,9 +778,22 @@ when that frame named one and otherwise carries no `ask`, and a client
 attributes an ask-less `client_message` refusal to its oldest outstanding
 subscribe. A `client_message` error can also be a decode-failure refusal
 naming the protocol skew or a restart, and the server's `why` says so.
-**That is the subscription's only
-whole read**: from there it hears `patch` frames carrying only the fields
-that moved, each the next version. **A patch that lands before the
+**A subscribe is answered exactly once on a live connection**, by a
+`snapshot` carrying its `ask` or by an `error` carrying its `ask`. A transient
+state is never answered "ask again later": a sessionless seat gets the
+refusal now and its record pushed later, and a seat whose conversation copy is
+still settling stays pending - without blocking any other read on the
+connection - until the copy is current. The server's 240-second fault bound
+answers a wedged read with an `error` carrying the `ask` and the words "the
+record read did not finish inside its bound"; a reconnect or an explicit user
+action is the only re-ask.
+**A subscription's client-requested read gets one answer**: from there it
+hears `patch` frames carrying only the fields that moved, each the next
+version. The server also pushes whole records on a live subscription of its
+own accord - a `snapshot` carrying `push` and no `ask` (protocol 57) - and
+those answer no ask and consume no ask mark; a push replaces the record and
+patches continue from the version it seeded. Neither a push nor a patch asks
+the client for a re-read. **A patch that lands before the
 subscription's first answer is not a gap**: it is held with the store and
 the answer already in flight seeds it, because that read is at least as new
 as the patch. Any other number out of sequence is a gap - the client
@@ -853,8 +903,8 @@ to one viewer's surface: device pixels and the ratio they draw at. **A held
 role owns the layout**: while a controller holds the tab only its size
 applies, so a watcher's window never moves the page under the person driving
 it. With nobody holding the role the layout belongs to the tab's
-longest-watching viewer, never to whoever asks - which is what lets a client
-with no shell lay out its view without taking control, while a second
+longest-watching viewer, never to whoever asks - which is what lets a page
+lay out its view without taking control, while a second
 watcher cannot move the page under the first. A size the page already has
 asks nothing, so a re-attach or a re-measure does not move it. The host
 adopts the size on its next pump and the next frame is a key frame at it.
@@ -910,12 +960,12 @@ dismiss. The size is a chosen bound, not the wire's: 8 MiB of bytes encodes
 to about 10.7 MiB of base64, comfortably inside the 16 MiB inbound bound, so
 the cap is there to keep one answer from spending the socket.
 
-**`client_perf {records}`** - one page's own perf records, for a client with
-no shell to write them. The records cross as the page serialised them and
+**`client_perf {records}`** - one page's own perf records on the web platform.
+The records cross as the page serialised them and
 are written to `forge-perf-web.log` beside the server's own `forge.log`,
-with one rolled copy; nothing answers the batch. A page with a shell writes
-the same records through its own invoke instead, so this is the web build's
-path only.
+with one rolled copy; nothing answers the batch. The Tauri platform writes
+the same records through its own `client_perf` command instead, so this is the
+web platform's path only.
 
 **`browser_tabs {seat, reply_to}`** - the strip's rows for one seat: the tabs
 of the profile its org and project resolve to. **The answer rides the
@@ -1040,11 +1090,10 @@ schedule registered without one. The same field rides the session snapshot's
 **`seat_range {slot, epoch, from, to, ask}`** - the frames a seat's stream emitted
 between two numbers, for a client that read a gap in them. `ask` is the
 client's id for this read, from the same counter as `subscribe`'s - unique
-among the asks the client mints and strictly increasing. A fresh client and a
-fresh web connection object start at 1; the web connection keeps one counter
-across its automatic redials, and the desktop shell keeps one bridge-wide
-counter across its reconnects. The server treats the id opaquely and echoes
-it: the `seat_frames` answer echoes it, and so does a `seat_range` error.
+among the asks the client mints and strictly increasing. A fresh connection
+starts at 1 and keeps one counter across its automatic redials. The server
+treats the id opaquely and echoes it: the `seat_frames` answer echoes it, and
+so does a `seat_range` error.
 Every numbered frame the workspace emits for a seat is numbered on that
 seat's own counter (the unsequenced seat-bearing frames the workspace fanout
 emits are the `voice_audio` clip and the five take frames - `dictate_started`,
@@ -1069,11 +1118,21 @@ id is still in that record at the current generation; a refusal answering an
 ask sent before a reset is spent and ignored. The client does not consult the
 echoed `epoch`; the wire type carries it for the record and diagnostics.
 
-**A page that cannot be answered is REFUSED rather than answered empty.** An
-empty page carries `cursor: null`, which a client reads as "nothing above" and
+**A page read waits for the copy rather than refusing it as not held yet.**
+A held copy that is not current yet, or a seat whose first copy has not
+arrived, waits on the server's own conversation notifications; the 240-second
+fault bound answers `the page read did not finish`, and a busy connection
+answers `too many reads are in flight on this connection`. Neither carries a
+retry instruction. A seat forge holds no session for is still refused at once
+with `forge holds no session for <slot>`, and the session push carries its
+conversation.
+
+**A page that cannot be answered is still REFUSED rather than answered empty.**
+An empty page carries `cursor: null`, which a client reads as "nothing above" and
 stops asking on - so an answer the server could not give would make the seat's
-history unreachable rather than merely late. An `error` naming `more` means
-ask again, not that the conversation is over.
+history unreachable rather than merely late. A refusal names its own cause and
+carries no retry instruction; a reconnect or an explicit user action is the only
+re-ask.
 
 **A cursor below the held window is the exception, and it is answered either
 way.** Past its oldest frame the window stops, and the page is read from the
@@ -1081,10 +1140,16 @@ session's own transcript on disk by the ROW the page above stopped at: the
 transcript's own bytes, because the frames the CLI streams and never writes
 sit between the window's rows and no arithmetic lines the two numberings up,
 so a walk from any cursor converges on the same descending chain of rows.
-Where that read cannot answer - no file, a row the file does not carry, one
-further from the file's end than the read's cap reaches - the answer IS the
-empty page, and what it ends is the history, not the seat. An `error` still
-means ask again.
+The transcript read's cap is `turns * SPAN_ROWS_PER_TURN` rows (150 rows per
+turn, the row budget a page's own turn count asks for). Where that read cannot
+answer as asked - a row the file does not carry, one further from the file's
+end than the cap reaches - the walk falls back to the transcript's own newest
+rows, an overlap page the client already holds part of, rather than leaving
+the history unreachable; a missing file reaches the empty page directly, the
+fallback read having nothing to carry, and the answer IS the empty page only
+when nothing the file carries answers (no file, an empty file, or a read that
+failed), and what it ends is the history, not the seat. A refusal names its
+own cause and carries no retry instruction.
 
 **A turn can carry a frame the CLI did not send.** A backgrounded task's
 ending reaches a transcript as a row of its own, and a row that opens no turn
@@ -1329,9 +1394,9 @@ never asked never meets a frame it cannot read.
 | 1     | kind  | `3` = one gzipped `ServerMessage`                     |
 | rest  | body  | gzip of the frame's JSON text                         |
 
-**Order is the socket's.** Each transport inflates the frame in its own read
-path before the frames behind it are delivered, so a compressed snapshot and
-the updates that follow it keep the sequence the server wrote.
+**Order is the socket's.** The page inflates the frame in its own read path
+before the frames behind it are delivered, so a compressed snapshot and the
+updates that follow it keep the sequence the server wrote.
 
 **A binary frame from a client is audio, a terminal's keystrokes or a file
 chunk, or it is not a frame this server takes.** The browser frames and the
@@ -1486,17 +1551,86 @@ first line comes back as an empty tail rather than as a path the read
 could not find. A composed path with no file there answers no-path; once
 the task ends, the path its `task_notification` ending frame carries in
 `output_file` is the one the read uses, and a file that has gone since
-answers file-gone. Nothing is parsed out of prose on either side.
+answers file-gone. **A running row watches instead of polling.**
+`call_output_watch {session, call_id, watch}` starts or stops a tail watch on
+the connection, with no reply; `call_id` is the call's `tool_use_id` - the id
+`read_call_output` takes and the task's `task_started` and
+`task_notification` frames carry. `watch: true` is accepted only for a seat
+subject this connection holds an admitted subscription for - admitted means
+accepted into the connection's watch set, not still pending in the settling
+wait or queued behind another read; a watch naming a seat it does not watch
+is silently ignored - the server logs `call_output_watch_unwatched` and sends
+nothing. An accepted `watch: true`
+pushes the current tail promptly (or no-path while the file has not appeared),
+then each change, then one final tail when the call's ending frame is folded,
+and stops; a repeated `watch: true` for a live watch adds nothing. A
+connection holds at most 32 watches: a watch past the cap is silently ignored
+with `call_output_watch_capped`, and `watch: false` stops a watch while an
+unknown key is a no-op. The pushes are `update` frames carrying `call_output`
+with `seq: null` and `span: 1`. The watch is connection-scoped - a new
+connection starts with none - and `read_call_output` stays for a row opened
+on an already-settled call. Nothing is parsed out of prose on either side.
 
 ## What a client receives
 
 - **`pong`** - the answer to a `ping`, with no fields. It is the client's
   proof that the link carries frames in both directions, and a client draws
   nothing of it.
-- **`snapshot {subject, version, data, ask}`** - a subject in full, in answer to a
-  `subscribe`, with the number the record is at and the `ask` id the
-  subscribe carried. It is the only whole record
-  a subscription is sent.
+- **`snapshot {subject, version, data, ask}` or `{subject, version, data, push}`** - a subject in
+  full, with the number the record is at. **Exactly one of `ask` and `push`
+  is present**: `ask` answers a `subscribe` and is the id the subscribe
+  carried; `push` is `"session"` (a sessionless subscription's session came
+  up) or `"replacement"` (a numbered `connected` or `session_replaced` frame
+  crossed a watched seat). A pushed record answers no ask and consumes no ask
+  mark, seeds the subject's patch base at its `version`, and is adopted as
+  the server's current full record for the live subscription; an `ask`-bearing
+  answer still matches its ask by id. **A replacement push is ordered after
+  the seal it answers and before later non-seal numbered frames for that
+  seat**: the numbered `connected` or `session_replaced` frame crosses first,
+  the pushed record follows once it encodes, and later non-seal numbered
+  frames for the seat wait behind it. A later `connected` or
+  `session_replaced` seal aborts the encode, and the one restarted push
+  follows it. **Every numbered `connected` or `session_replaced` seal delivered
+  to a page on a watched seat is followed by a pushed record**: the connection
+  tracks, per seat it owes pushes for, the latest seal epoch it has handled,
+  pruning that epoch when the seat's last watch is released, and a seal at that
+  epoch delivers and owes a push
+  of its own even when it repeats an earlier one, while a seal naming a
+  strictly older epoch - heard or replayed - is dropped, frame and push alike,
+  because a newer seal already superseded it. **A replayed numbered seal naming
+  a seat no longer owed a push is also dropped, frame and push alike: no seal
+  crosses without its push behind it.** A subscribe read in flight replays its
+  captured frames and answers, then the push follows; `spawning` never pushes, and only
+  a seat the connection watches (an answered subscription, a read in flight or
+  a sessionless watch) is pushed to. **Triggers coalesce only while a push is
+  owed, and a seal during an encode restarts it**: a repeated trigger while a
+  push is owed and not yet encoding adds nothing, while a numbered seal
+  arriving while a push is encoding - the same occupant or a different one -
+  aborts that encode, replays what it held (the seal among them), and encodes
+  the latest occupant once, so the pushed record follows the latest seal. **A
+  push's record `header.seq` is taken from the seat's next-seq counter on the
+  connection loop when the push starts**, in the epoch of the seal it follows:
+  numbered frames the seat emits while the push encodes are held behind the
+  push and delivered after the pushed record - a server-side ordering, not a
+  client replay - each carrying a `seq` at or above the pushed record's
+  `header.seq`. **A momentary update in the push window is preserved
+  client-side and drawn on the pushed record**: an update outside
+  `RECORD_BACKED` that arrives while the push is in flight is held and
+  applied over the pushed record rather than dropped when the push lands. **A
+  push that cannot finish inside its 240-second bound is an `error`**, not a
+  snapshot: `what: "snapshot_push"`, `seat` naming the seat, `why`, and no
+  `ask`, and the subscription keeps watching. **A push whose session vanished
+  before its record encoded answers the same `snapshot_push` error** - naming
+  the seat rather than a pushed record, so the page clears its wait and
+  re-asks - whenever an answered subscription or a read in flight awaits that
+  record, whatever the push's `push` marker (`replacement` or `session`). Only
+  a purely sessionless watch, with no answered subscription or read in flight,
+  stays silent while it waits for the next appearance. **A push abandoned at
+  its bound, failed to encode or cancelled commits no stream base and clears
+  no sessionless watch**: the base stays where the client last saw it, and a
+  `session` watch keeps waiting for the next appearance. **A push clears a
+  prior refusal on the seat** (the page replaces the record and its refused
+  state), and a push never triggers the missed-range replay.
 - **`patch {subject, version, data}`** - one subject's change, as the
   record type's own patch: **an absent field means unchanged**, a present
   `null` clears an optional value, and a list field crosses as `set` or
@@ -1626,28 +1760,50 @@ answers file-gone. Nothing is parsed out of prose on either side.
   The server's own fold of those turns, built as a page's are (same fold,
   pruning, caps and byte budget) and with no cursor: it replaces the
   newest-page `more` a turn end used to ask for. `more` remains for history
-  paging and the newest-page reads that recover or repair the column: the
-  reconnect's missed read, a deferred ask for a hidden seat, a snapshot that
-  carried no page or a refused subscribe or a seatless refusal's ask, a trim
-  or cut re-fetch, a refused page's retry, and a drawn-seat occupant swap's
-  page ask.
+  paging - the below-floor walk of a tail window and the floor cursor a
+  zero-turn refused conversation's retry asks - and the newest-page reads that
+  recover or repair the column: the reconnect's missed read (a newest-page read
+  except on a floor-waiting seat or one whose adopted floor cursor still owes
+  its below-floor read, where it is a below-floor read with the floor cursor),
+  a deferred ask for a hidden seat, a trim or cut re-fetch, the reader's retry
+  control on a zero-turn refused conversation with no cursor, and a settled-turn
+  reread cue. **A refused subscribe is not
+  answered by a page read.** A sessionless seat's refusal is non-terminal and
+  stays live: when its session appears the server pushes its full record on
+  the same subscription (`push: "session"`), with no newest-page `more` and no
+  second `subscribe`. A drawn seat whose occupant is swapped receives
+  `push: "replacement"` after the seal frame, with no newest-page `more`. A
+  pushed record is adopted without asking the newest page; an empty tail
+  window it lands still walks its floor cursor with a below-floor
+  `more before=<floor cursor>`, and a floor-waiting window's read wait applies.
+  Any terminal
+  subscribe refusal - a record read that did not finish inside its
+  240-second bound, or any other refusal that ends the subscription - is
+  answered once by its `error` carrying the ask, releases the subscription
+  and prunes any owed or in-flight push, so no pushed record follows it. A
+  non-seat subject's refusal has no pushed record to expect: pushes exist
+  only for a session subject. A refused page is drawn without a timed re-ask.
 - **`seat_frames {slot, epoch, frames, ask}`** - in answer to `seat_range`: the
   frames numbered in `from..=to`, oldest first, each `{seq, update}` with the
   update in the same shape a live `update` carries - so a repaired frame folds
   through the same pipeline a live one does - and the `ask` id the range ask
   carried. **The range is answered from the
   seat's own window while it holds the frames, and from the session's
-  transcript below that**: the transcript's own newest rows cross, numbered to
-  END at the range's end, because what a frame was numbered is minted in
-  memory and written down nowhere. The client resumes exactly where it was
-  reading rather than asking again for a stretch that can never arrive.
+  transcript below that**: the transcript's own newest rows cross, at most
+  256 frames and 4 MiB (the answer's byte budget, well under the client
+  socket's 256 MiB inflate limit), numbered to end at `to` (the range's
+  end), because what a frame was numbered is minted in memory and written
+  down nowhere. The client resumes exactly where it was reading rather than
+  asking again for a stretch that can never arrive.
 - **`document_read {session, path, document_kind, bytes, reviewable,
 content_hash, threads, reviews}`** - in answer to `document_read`: the
   seat it was read for, the resolved absolute path the viewer addresses by,
   the kind the read detected (`markdown`, `pdf`, `text`, or `{"other":
 "<extension>"}` kept as itself), the bytes base64 - the ceiling keeps a
-  document well inside the socket's frame bound - whether the DOCUMENT is
-  reviewable, which is its own fact: markdown and text are, a PDF and an
+  document inside the client socket's 256 MiB inflate limit (at the 190 MiB
+  ceiling the base64 text is about 253.3 MiB; the 10 MiB default is well
+  inside) - whether the DOCUMENT is reviewable, which is its own fact:
+  markdown and text are, a PDF and an
   unrecognised kind are not, so the viewer's door does not depend on how the
   page was reached - the document's own hash as DECIMAL DIGITS (the same convention an
   anchor's `content_hash` crosses under), and the document's scope read:
@@ -1716,37 +1872,37 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   until a park or resolve announce, the shell's exit, or a whole-record
   read.
 - **`browser_file_dialog {id, tab, multiple}`** - a page asked for a file.
-  The shell opens this machine's picker and answers `browser_file_answer`
-  under the same id; `multiple` is whether the page accepts more than one
-  file and `tab` is the tab that asked. **Only the controller of that tab
-  is asked** - a watcher, or a viewer on another tab, is sent nothing and
-  does not cancel it. With no controller the chooser waits for the agent's
-  own `browser_file_upload`; CEF's own dialog is the fallback when no
-  driver is attached.
+  The client platform opens this machine's picker and answers
+  `browser_file_answer` under the same id; `multiple` is whether the page
+  accepts more than one file and `tab` is the tab that asked. **Only the
+  controller of that tab is asked** - a watcher, or a viewer on another tab,
+  is sent nothing and does not cancel it. With no controller the chooser waits
+  for the agent's own `browser_file_upload`; CEF's own dialog is the fallback
+  when no driver is attached.
 - **`browser_download {tab, name, data, error, dropped, lost}`** - a page's
-  download finished on the server. The shell opens this machine's save door
-  and writes `data` (base64), or says `error` and writes nothing; a file past
-  32 MiB is refused in words rather than handed over. `dropped` is true when
-  the offer was lost before this viewer read it (the backlog's ceiling), so
-  the shell titles the notice as a loss rather than a save that failed; it is
-  false, and absent from an older server, for every download the host
-  actually finished. **A lost offer is the profile's, not a tab's**: that
-  notice carries no `tab`, and `lost` says how many were dropped, so the
-  shell reads one loss or many from it. **Only a controller is sent one** -
+  download finished on the server. The client platform opens this machine's
+  save door and writes `data` (base64), or says `error` and writes nothing; a
+  file past 32 MiB is refused in words rather than handed over. `dropped` is
+  true when the offer was lost before this viewer read it (the backlog's
+  ceiling), so the platform titles the notice as a loss rather than a save
+  that failed; it is false, and absent from an older server, for every
+  download the host actually finished. **A lost offer is the profile's, not a
+  tab's**: that notice carries no `tab`, and `lost` says how many were
+  dropped, so the platform reads one loss or many from it. **Only a controller is sent one** -
   the controller of `tab` for a save, and of its own tab for a profile-level
   notice - and the server's own copy is removed once it has crossed, whether
   or not a viewer took it.
 - **`error {what, why, seat, dispatch_id, ask, epoch}`** - `what` failed and `why`, in
   the core's own words. `seat` names the conversation a refusal belongs to
-  where it belongs to one - a refused `subscribe` names the seat it refused
-  as well as a refused `more` - and `dispatch_id` the dispatch the refused
+  where it belongs to one - a refused `subscribe`, `more` or `snapshot_push`
+  fault names the seat it refused - and `dispatch_id` the dispatch the refused
   press made, so only that press hears its own refusal; both are `null` where
   they do not apply. `ask` rides a subscribe or `seat_range` error and echoes
   the ask id that failed, or a `client_message` decode-failure error echoing
   the raw frame's `ask`; it is absent when the frame named none and on every
-  other error. `epoch` rides only a `seat_range` error and echoes the epoch
-  that ask named; the key is omitted when the ask named none and on every
-  other error, never `null`.
+  other error, a `snapshot_push` fault included. `epoch` rides only a
+  `seat_range` error and echoes the epoch that ask named; the key is omitted
+  when the ask named none and on every other error, never `null`.
 
 ## What a subject carries
 
@@ -1815,7 +1971,7 @@ conversation, and what the composer is doing.
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `slot`                        | The seat itself.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `header`                      | The occupant's session id - the one a copy control hands out, and `null` when there is no occupant to name (nothing started, nothing connected yet, or one dropped after a sign-in or a failed connection) - the resolved model and the catalogue a picker draws from, the non-default engine the seat's last launch resolved - `cli` when the seat runs the CLI - and `null` for the built-in engine or when the seat holds no launch record (the seat's own last launch, never the project's configured engine, written when a launch stamps it), the effort level, the permission mode, context usage, asked for on the reads that encode a subject when the seat has none, again when a turn finishes on a seat a page shows, and again when a compaction settles, a page or not (the socket issues the ask whether or not an agent is behind the seat, so where there is none it is refused and nothing reaches the CLI; the answer lands as a `context_usage_snapshot` update only where there is one) and whether a turn is in flight. `seq` is the number the seat's next numbered frame will carry (the `voice_audio` clip, the five take frames `dictate_started`, `dictate_level`, `dictate_transcribing`, `dictate_progress` and `dictate_ended`, and the connection-built forged delivery turn and `read_call_output` answer are unsequenced and do not advance it; `dictate_overrides` is a numbered seat frame and does), and the occupant's session id beside it is the epoch that number belongs to: a client that attaches mid-stream reads where the stream stands, so the numbered frames it hears from here continue the count it holds rather than looking like a gap.                                                   |
-| `conversation`                | The NEWEST turns, in order, with the compaction count and the cursor above them (`cursor`, the same handle a `more` answers with) - up to twenty of them, the same page a `more` answers with, so a client seeds its conversation from this answer and asks for what is above it rather than for the page again. A fired prompt's frame in a turn's `messages` carries its own `cron` block, the schedule the dispatch recorded. **An older server's record omits `cursor`**: the page still seeds, and the client asks for the newest page rather than reading the history above as the end - a `more` answer names the window's floor, and the field is additive, so a client never refuses a snapshot that lacks it. (Fewer than twenty when the held window's 64 MiB byte ceiling has dropped messages off its front, or when `[server] first_frame_cap_kb` holds the page below that many turns: the newest are kept, a turn over the budget is served in pieces of its own, and the front of what it keeps is where the walk below the floor begins.) Each turn carries `key` and `messages`, the frames the turn ran as. The live `update` stream carries those too, and every served path folds thinking-token appends into ONE frame per dispatch carrying the summed `estimated_tokens_delta` - the stream by its flush, a page or a `settled_turns` delta by the frames it serves (a piece of an over-budget turn folds its own counters and no others) - except the whole leading run of counters when the piece opens on one (the window's front cut can land inside a running turn, and a budget cut can too; a client pairs such a page or delta piece with the copy it holds by the run's own stamps, so the run is served as itself). A page's or a `settled_turns` delta's frame adds `folded_from` and `folded_frames`: the range's first stamp and how many frames the one stands for, so a client landing it knows which counters the frame already covers. **A page, and a `settled_turns` delta built as one, also serves only the latest copy of each frame a turn repeats** - a call's `tool_progress` heartbeats, a hook run's progress, a sub-agent task's progress - and one handshake, status line, background-task list, command list and VCS state per page or delta. Each of those draws no row of its own on either path, and its latest copy says everything the earlier ones did, so the page's or delta's fold pays for them once: the Playground orchestrator seat's open turn measured 1,669 counter frames and 65 progress ticks among 1,934 frames of one turn. **A workflow's `task_progress` tick is exempt and served every time**, because the chat fold draws each tick's phase tree as its own row and the read and the live path must show the same rows; every lifecycle frame (`task_started`, `task_updated`, `task_notification`, the hook pair) is served every time for the same reason. The `tool_progress` heartbeat is the one stated asymmetry: its live row is the fold's provisional fallback rather than a face, and a beat is an elapsed-time snapshot, so a page or delta shows the last beat where a live reader sees each - the live stream still crosses every one. The two differ elsewhere: a forged frame carries the id its prompt or delivery was minted under, which is the id the read's copy of the same row carries - the two pair on it - while a frame the CLI sent carries the CLI's own. A page or a `settled_turns` delta differs the other way as well - it carries an ending for a backgrounded task's call as a frame of its own, which the stream never sends - so read these as the ones this row states rather than as the whole list. **Every path to a client carries the same bound on a frame's structured record**: a `tool_use_result` over `[server] tool_record_cap_kb` is reduced to the keys a client draws (a mutation's patch and outside-edit mark, a question's answers and notes), and arrives as a `{omitted, bytes}` marker only when that reduction is still over the cap. The transcript keeps the record whole. |
+| `conversation`                | The NEWEST turns, in order, with the compaction count and the cursor above them (`cursor`, the same handle a `more` answers with) - up to twenty of them, the same page a `more` answers with, so a client seeds its conversation from this answer and asks for what is above it rather than for the page again. A fired prompt's frame in a turn's `messages` carries its own `cron` block, the schedule the dispatch recorded. **A record whose `conversation` carries no `cursor` is malformed**: the client reports it to the console and does not take the page, keeping the conversation it holds; a swap to another occupant with such a record leaves the held conversation in place. (Fewer than twenty when the held window's 64 MiB byte ceiling has dropped messages off its front, or when `[server] first_frame_cap_kb` holds the page below that many turns: the newest are kept, a turn over the budget is served in pieces of its own, and the front of what it keeps is where the walk below the floor begins.) Each turn carries `key` and `messages`, the frames the turn ran as. The live `update` stream carries those too, and every served path folds thinking-token appends into ONE frame per dispatch carrying the summed `estimated_tokens_delta` - the stream by its flush, a page or a `settled_turns` delta by the frames it serves (a piece of an over-budget turn folds its own counters and no others) - except the whole leading run of counters when the piece opens on one (the window's front cut can land inside a running turn, and a budget cut can too; a client pairs such a page or delta piece with the copy it holds by the run's own stamps, so the run is served as itself). A page's or a `settled_turns` delta's frame adds `folded_from` and `folded_frames`: the range's first stamp and how many frames the one stands for, so a client landing it knows which counters the frame already covers. **A page, and a `settled_turns` delta built as one, also serves only the latest copy of each frame a turn repeats** - a call's `tool_progress` heartbeats, a hook run's progress, a sub-agent task's progress - and one handshake, status line, background-task list, command list and VCS state per page or delta. Each of those draws no row of its own on either path, and its latest copy says everything the earlier ones did, so the page's or delta's fold pays for them once: the Playground orchestrator seat's open turn measured 1,669 counter frames and 65 progress ticks among 1,934 frames of one turn. **A workflow's `task_progress` tick is exempt and served every time**, because the chat fold draws each tick's phase tree as its own row and the read and the live path must show the same rows; every lifecycle frame (`task_started`, `task_updated`, `task_notification`, the hook pair) is served every time for the same reason. The `tool_progress` heartbeat is the one stated asymmetry: its live row is the fold's provisional fallback rather than a face, and a beat is an elapsed-time snapshot, so a page or delta shows the last beat where a live reader sees each - the live stream still crosses every one. The two differ elsewhere: a forged frame carries the id its prompt or delivery was minted under, which is the id the read's copy of the same row carries - the two pair on it - while a frame the CLI sent carries the CLI's own. A page or a `settled_turns` delta differs the other way as well - it carries an ending for a backgrounded task's call as a frame of its own, which the stream never sends - so read these as the ones this row states rather than as the whole list. **Every path to a client carries the same bound on a frame's structured record**: a `tool_use_result` over `[server] tool_record_cap_kb` is reduced to the keys a client draws (a mutation's patch and outside-edit mark, a question's answers and notes), and arrives as a `{omitted, bytes}` marker only when that reduction is still over the cap. The transcript keeps the record whole. |
 | `work`                        | The working tree as state: branch, how much changed, and whether git runs here.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `git`                         | The tree behind the row's depth: `default_branch` (which branch the tree is measured against), `worktree` (the uncommitted files, each with its path, added and removed counts and its `status` - `modified` / `added` / `deleted` / `renamed` / `copied` / `typechange` / `unmerged` / `untracked`) and `ahead` (the branch's `commit_count`, the chain itself - each commit a short `sha`, `subject`, its own `stats` and the instant it was committed in unix seconds - and the range's own `stats`) all come from one scan, and `base` is what the work store holds for the base `ahead` is read against - `local`, `current` or `unverified` from this server, `behind` as a value a client still draws, `null` only before any read has written one. A scan only kicks a refresh for a remote-tracking default and never waits for it, so the stored state is the last completed refresh's measurement - a watch pass's kick, or a review page's own read (the one that waits when the seat has no session) - or the state a review-scoped read wrote: `unverified` when it found no stored measurement inside the store's window, or `local` from its probe of a base with no remote-tracking ref. An ordinary read can therefore cross `unverified` or `local` with no check ever completed; `base` may be older than the scan beside it, because it is carried across scans that do not refresh. Beside it sits `base_error` - what the work store carries beside the state: git's own first line for a refresh that could not run, `null` when it ran or no measurement has landed - carried with the state so a page that hears the row names the reason rather than only that the base could not be checked. Every `stats` block carries the full totals and the busiest files up to the scan's cap of seven, each classified with the same statuses the uncommitted layer speaks; the chain is capped at the scan's walk. `null` layers are nothing to state - a clean tree, an unscanned one - and it moves with `work_changed` frames like the row above it. **`base` is what makes a base-only move news**: an upstream advance the branch does not contain moves `origin/main` while the branch's own count and chain stay exactly as they were, so that field is the one that changes. **A completed check is itself news**: a refresh that landed after the row was taken is pushed on the seat's next watch pass whenever its state or its `base_error` differs from what the row already states, because a page that drew the base unchecked is waiting for that check; a check that found exactly the same thing again is not news. |
 | `pr`, `closes`                | The open pull request this seat's branch is on - its number and URL, and whether it is a `draft` - and the issues it closes, which is the `PR #N -> closes #M` line a view draws under its PR row. `null` and an empty list when there is none, or when the branch is not pushed. **The record carries the PR the seat's last scan knows**: the lookup is one network call, two when it finds a PR (the second fetches its closing issues), and a record read never waits on it - a cache past its refetch window is served as it stands and the seat's own watch looks it up on its next pass, pushing the corrected row as `work_changed`. So a first open after that window can draw the previous value, or nothing when the seat has no scan yet, for about two seconds when the lookup finds a PR and about one when it finds none. A seat with no session has no store to serve and no watch to correct it, so its record still looks the PR up on the read.                                                                                                                                                                                                                                                                                                   |

@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { invoke, isTauri } from '@tauri-apps/api/core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setPlatform } from '../platform';
+import { tauriPlatform } from '../platform/tauri';
+import { webPlatform } from '../platform/web';
 import { checkForUpdate, installUpdate, restartApp } from './check';
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -10,16 +13,19 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 const mockInvoke = vi.mocked(invoke);
-const mockIsTauri = vi.mocked(isTauri);
 
 beforeEach(() => {
   mockInvoke.mockReset();
-  mockIsTauri.mockReset();
+  setPlatform(tauriPlatform);
+});
+
+afterEach(() => {
+  setPlatform(null);
+  vi.unstubAllGlobals();
 });
 
 describe('checkForUpdate', () => {
   it('asks the shell for the version an update would install', async () => {
-    mockIsTauri.mockReturnValue(true);
     mockInvoke.mockResolvedValue('1.0.116');
 
     await expect(checkForUpdate()).resolves.toBe('1.0.116');
@@ -27,14 +33,17 @@ describe('checkForUpdate', () => {
   });
 
   it('answers null when the build is current', async () => {
-    mockIsTauri.mockReturnValue(true);
     mockInvoke.mockResolvedValue(null);
 
     await expect(checkForUpdate()).resolves.toBeNull();
   });
 
   it('answers null outside the shell without asking anything', async () => {
-    mockIsTauri.mockReturnValue(false);
+    setPlatform(webPlatform);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('no manifest'))),
+    );
 
     await expect(checkForUpdate()).resolves.toBeNull();
     expect(mockInvoke).not.toHaveBeenCalled();
@@ -46,7 +55,6 @@ describe('checkForUpdate', () => {
    * same, so the reason is raised rather than turned into `null`.
    */
   it("raises the shell's words when the check itself fails", async () => {
-    mockIsTauri.mockReturnValue(true);
     mockInvoke.mockRejectedValue('No command check found for plugin FileNamePlugin');
 
     await expect(checkForUpdate()).rejects.toBe('No command check found for plugin FileNamePlugin');

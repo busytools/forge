@@ -17,7 +17,7 @@ sheet draws "this share carried no files" and cannot upload.
 | File list | each shared file's display name and size, and the share's total against the 200 MB cap; absent for a words-only share | the shell's share intake |
 | Seat | one seat from the roster, the reader's last seat preselected, the roster's first when there is no last one, and no seat at all when the last one has since gone - the sheet was opened for that session, so nothing is bound until the reader picks - chosen from a sheet the page draws | the home's `agents` |
 | Box | the words that ride with the files - or the words the share carried, when it carried none - with the composer's own dictation control | the reader, the share's own text, and the seat's `composer` notice |
-| Progress | one line naming the file and its percentage from the begin onwards, a bar labelled by that line, and - only when the send had a previous upload - whether it is resuming or starting over | the upload's own channel, one report per 64 KiB chunk |
+| Progress | one line naming the file and its percentage from the begin onwards, a bar labelled by that line, and - only when the send had a previous upload - whether it is resuming or starting over | the page's upload driver, one report per 64 KiB chunk |
 | Ending | the reason and a retry, or the seat it was sent to and the paths the prompt names | the upload's answer, and the prompt's dispatch |
 
 ## The seat picker
@@ -71,7 +71,9 @@ it still holds.
 The Kotlin half reads the shared `content://` URIs through the ContentResolver and copies each
 into the app's cache under its display name, because a provider's grant is scoped to the
 activity and would not survive a later upload. The page never sees a URI: it is handed absolute
-cache paths, and the shell reads those bytes.
+cache paths, and the shell serves each cached file's bytes in blocks of up to 1 MiB
+(`READ_BLOCK`, `client_share_read`); the page slices each block into 64 KiB (kind 6) frames over
+its own socket.
 
 **The words ride `EXTRA_TEXT` on `ACTION_SEND` and `ACTION_SEND_MULTIPLE` alike**, trimmed and
 carried beside the files when the share sent any - a photo's caption and a multiple share's title

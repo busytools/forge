@@ -5,7 +5,7 @@
    *
    * **Drawn by the composer, outside its own container** (`.surf` is a
    * `container-type`, which makes it the containing block for fixed children),
-   * so the bar sits at the window's top above the native page layer. **The ask
+   * so the bar sits at the window's top above the page surface. **The ask
    * rides the bar** because its card is drawn in the chat behind the page: the
    * words are here whenever the answers are. The note line is the dock's own
    * words row - the same Field, TakeCard and mic - so dictation here is the
@@ -20,10 +20,12 @@
   import DictateControl from './DictateControl.svelte';
   import Field from './Field.svelte';
   import TakeCard from './TakeCard.svelte';
+  import { isPaneChord } from '../browser/chords';
   import { tabRows } from '../browser/host';
   import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
   import { holdsControl, surface, takeControl } from '../browser/surface.svelte';
   import type { NavState } from '../browser/surface.svelte';
+  import { platform } from '../platform';
   import type { Dictation, RowPhase } from './dictate.svelte';
   import type { Take } from './wire';
 
@@ -81,7 +83,7 @@
       elapsedMs: number;
     } | null;
     silent?: string | null;
-    /** What the page's own history allows; the shell pushes it as it moves. */
+    /** What the page's own history allows; the server pushes it as it moves. */
     nav?: NavState;
     onabandon?: () => void;
     /** The bar's mic was pressed, which the composer reads to clear the box a
@@ -138,10 +140,10 @@
   /** The element that had the keyboard before the bar took it. */
   let restoreTo: HTMLElement | null = null;
 
-  /** Whether the keyboard is in the bar right now. **The pane chord's hint
-   *  belongs to the pane that does not have it**: showing it over a bar that
-   *  already owns the keys would name a move the person has made. */
-  let barFocused = $state(false);
+  /** Whether the shell's key monitor is installed and claims the
+   *  browser-reserved Command chords, so the history arrows may name them:
+   *  false until the shell answers, and false when the ask is refused. */
+  let shellChords = $state(false);
 
   /** Every stop Tab may take inside the bar; a disabled control is not one. */
   function stops(): HTMLElement[] {
@@ -156,7 +158,7 @@
 
   /**
    * **The bar owns the keyboard while it has it**, so Tab wraps at both ends
-   * rather than walking into the chat the native layer is covering.
+   * rather than walking into the chat the takeover is covering.
    */
   function trap(event: KeyboardEvent): void {
     if (event.key !== 'Tab') return;
@@ -174,28 +176,15 @@
     }
   }
 
-  /** The pane chords: Cmd+Option+Down and Cmd+Option+Up move the keyboard to
-   *  the other pane, the two macOS Chrome cycles between its toolbar and its
-   *  page. **With two panes either direction lands on the other one**, so
-   *  each chord is a move rather than a fixed target. */
-  function paneChord(event: KeyboardEvent): boolean {
-    return (
-      event.metaKey &&
-      event.altKey &&
-      !event.shiftKey &&
-      !event.ctrlKey &&
-      (event.key === 'ArrowUp' || event.key === 'ArrowDown')
-    );
-  }
-
   /**
-   * **The bar and the native page are two panes with one keyboard between
-   * them.** Handing it back needs a page to take it: a failed surface has no
-   * picture and a page with no shell has nowhere to put it, so both keep the
-   * keyboard here rather than dropping the focus on the body.
+   * **The bar and the page canvas are two panes with one keyboard between
+   * them.** Handing it back needs a live page field to take it and a viewer
+   * that holds control: a failed surface has no picture and a watcher drives
+   * nothing, so both keep the keyboard in the bar rather than dropping the
+   * focus on the body.
    */
   function handToPage(): void {
-    if (!pagePaneUp()) return;
+    if (!pagePaneUp() || !holdsControl()) return;
     const ask = focusPage();
     if (ask === null) return;
     void ask.catch((why: unknown) => console.warn('the keyboard did not go back', why));
@@ -204,24 +193,27 @@
   }
 
   function keys(event: KeyboardEvent): void {
-    // **The chords exist only where a second pane does.** A page that keeps
-    // its keys in this document has no other pane to move to, so the keys
-    // stay the page's own rather than being claimed to do nothing.
-    if (pagePaneUp() && paneChord(event)) {
+    // **The chords exist only where the page pane does.** A failed surface has
+    // no field to move the keyboard to, so the keys stay the app's there.
+    if (pagePaneUp() && isPaneChord(event)) {
       event.preventDefault();
+      event.stopPropagation();
       handToPage();
       return;
     }
     trap(event);
   }
 
-  /** Whether the native page is a pane right now. **While it opens or is
-   *  live it holds the keys**, so the DOM bar takes nothing and its focus
-   *  would only be a ring the keyboard cannot reach; a failed page has no
-   *  picture and no other pane to move to, so neither the chords nor their
-   *  hint exist there. */
+  /** Whether the page canvas is a pane right now. **The live surface's hidden
+   *  field is the page pane**; opening and failed surfaces have no field, so
+   *  their bar is the only pane and neither the chords nor their hint exist. */
   function pagePaneUp(): boolean {
-    return pageHoldsKeyboard() && (surface.phase === 'opening' || surface.phase === 'live');
+    return surface.phase === 'live';
+  }
+
+  /** Whether a modal dialog owns the keyboard right now. */
+  function modalOpen(): boolean {
+    return document.querySelector('[aria-modal="true"]') !== null;
   }
 
   onMount(() => {
@@ -232,25 +224,19 @@
     // handler ends the event before it bubbles to this bar, so a Tab pressed
     // in the last stop would leave the surface.
     bar?.addEventListener('keydown', keys, true);
-    // **A focus inside the bar is the keyboard's too.** A take's landing and
-    // the push-to-talk key both put the caret in the note field while the
-    // picture still holds AppKit's first responder, so the shell is asked to
-    // hand it over rather than leaving a caret no key can reach.
+    // **A focus inside the bar takes the keyboard from the page.** The page
+    // canvas and the bar share this document on every client, so the focus
+    // event is the whole move; the link's `pageHoldsKeyboard` door stays for
+    // a host whose native layer holds the keys instead.
     const keepKeyboard = (): void => {
-      barFocused = true;
+      surface.pageKeys = false;
       if (!pageHoldsKeyboard()) return;
       const ask = focusBar();
       if (ask !== null) {
         void ask.catch((why: unknown) => console.warn('the keyboard did not come in', why));
       }
     };
-    // The hint is for the pane that does NOT have the keyboard, so it goes as
-    // soon as the focus is in the bar and comes back when it leaves.
-    const leftBar = (event: FocusEvent): void => {
-      if (!bar?.contains(event.relatedTarget as Node | null)) barFocused = false;
-    };
     bar?.addEventListener('focusin', keepKeyboard);
-    bar?.addEventListener('focusout', leftBar);
     const toBar = (): void => {
       bar?.focus({ preventScroll: true });
     };
@@ -260,7 +246,42 @@
     };
     window.addEventListener('forge-bar-focus', toBar);
     window.addEventListener('forge-page-focus', toPage);
-    if (!pagePaneUp()) bar?.focus({ preventScroll: true });
+    // **The pane chord works from body focus too.** A controller whose focus
+    // fell to the body has no bar keydown to hear; the window-level handler
+    // claims the chord for the two panes, sending focus to the bar when it
+    // is not already there. Watchers get no hint and no focus move.
+    const onWindowKey = (event: KeyboardEvent): void => {
+      if (surface.phase !== 'live' || !holdsControl() || !isPaneChord(event)) return;
+      // **An open modal owns the keyboard**: a pane chord while the file
+      // prompt is up must not move focus to the bar behind the dialog.
+      if (modalOpen()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && bar?.contains(active) === true) {
+        handToPage();
+        return;
+      }
+      const ask = focusBar();
+      if (ask !== null) {
+        void ask.catch((why: unknown) => console.warn('the keyboard did not come in', why));
+      }
+    };
+    window.addEventListener('keydown', onWindowKey);
+    // **The takeover opens with the keyboard in the bar**, so a key cannot
+    // land in the chat behind the page; a fine pointer's surface takes it to
+    // the page field once it holds control.
+    bar?.focus({ preventScroll: true });
+    // **The shell's answer names the chords the arrows may advertise**: the
+    // command is asked once and a refusal leaves them unnamed.
+    void platform()
+      .shellBrowserChords()
+      .then((claimed) => {
+        shellChords = claimed;
+      })
+      .catch(() => {
+        shellChords = false;
+      });
     // **Everything behind the bar is inert, and the bar is inside that page**:
     // the walk marks each sibling on the bar's own path, so the chat, rail
     // and composer stop being tabbable while the picture covers them. **The
@@ -283,9 +304,9 @@
     return () => {
       bar?.removeEventListener('keydown', keys, true);
       bar?.removeEventListener('focusin', keepKeyboard);
-      bar?.removeEventListener('focusout', leftBar);
       window.removeEventListener('forge-bar-focus', toBar);
       window.removeEventListener('forge-page-focus', toPage);
+      window.removeEventListener('keydown', onWindowKey);
       for (const behind of gated) behind.removeAttribute('inert');
       // **Only focus this bar still holds goes back**: a person who clicked
       // elsewhere has chosen their own place. A detached bar leaves focus on
@@ -299,22 +320,36 @@
   });
 
   /**
-   * **A failed page holds no keyboard, so the bar takes it.** The native
-   * picture is taken down with the failure and the failure sentence has no
-   * control of its own, so the bar's answers are what the keyboard has left
-   * to act on.
+   * **A failed page holds no keyboard, so the bar takes it.** The picture is
+   * taken down with the failure and the failure sentence has no control of
+   * its own, so the bar's answers are what the keyboard has left to act on.
    */
-  $effect(() => {
+  function takeKeyboardOnFailure(): void {
     if (surface.phase !== 'failed') return;
     const bar = barEl;
     if (bar === null) return;
+    // **An open modal owns the keyboard**: a failure under the file prompt
+    // must not pull focus out of the dialog to the bar behind it.
+    if (modalOpen()) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && bar.contains(active)) return;
     bar.focus({ preventScroll: true });
+  }
+
+  $effect(() => {
+    takeKeyboardOnFailure();
+  });
+
+  // **A modal that closes frees the keyboard**: a failure that landed while
+  // the file prompt was open settles on the bar the moment the dialog leaves,
+  // rather than leaving focus on the body.
+  onMount(() => {
+    window.addEventListener('forge-file-prompt-closed', takeKeyboardOnFailure);
+    return () => window.removeEventListener('forge-file-prompt-closed', takeKeyboardOnFailure);
   });
 
   // The page area starts under the bar; a row the bar grows by (a take's card)
-  // would otherwise be drawn underneath the native picture.
+  // would otherwise be drawn underneath the picture.
   $effect(() => {
     const bar = barEl;
     if (bar === null) return;
@@ -390,7 +425,7 @@
   class="takeover-bar"
   role="region"
   aria-label="the browser takeover"
-  aria-keyshortcuts={pagePaneUp() ? 'Meta+Alt+ArrowDown Meta+Alt+ArrowUp' : undefined}
+  aria-keyshortcuts={surface.pageKeys ? 'Meta+Alt+ArrowDown Meta+Alt+ArrowUp' : undefined}
   tabindex="-1"
   bind:this={barEl}
 >
@@ -401,7 +436,7 @@
         class="tb-btn nav"
         type="button"
         aria-label="back"
-        title="back (Cmd+[)"
+        title={shellChords ? 'back (Cmd+[)' : 'back'}
         disabled={!holding || !nav.can_back}
         onclick={() => onnav?.('back')}
       >
@@ -411,7 +446,7 @@
         class="tb-btn nav"
         type="button"
         aria-label="forward"
-        title="forward (Cmd+])"
+        title={shellChords ? 'forward (Cmd+])' : 'forward'}
         disabled={!holding || !nav.can_forward}
         onclick={() => onnav?.('forward')}
       >
@@ -419,15 +454,15 @@
       </button>
     </span>
     <span class="tb-title">{title}</span>
-    {#if pagePaneUp() && !barFocused}
+    {#if surface.pageKeys}
       <!-- **The keyboard is in the page and this bar is one chord away.** A
            keyboard-only reader who cannot see this has to conclude the bar is
            mouse-only, which is the defect the pane routing fixed. -->
       <span class="tb-hint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
     {/if}
     {#if pageLabel !== null}
-      <!-- **The one page this bar shows, named where the picker stood**: one
-           browser instance per slot, so there is no list to switch and a
+      <!-- **The one page this bar shows, named from the pushed tab list**:
+           one browser instance per slot, so there is no list to switch and a
            window the person opened follows the surface in. The visible text
            is the name, so the span carries none of its own. -->
       <span
@@ -464,8 +499,9 @@
   </div>
   {#if askWords !== null}
     <!-- **The ask, on the bar that answers it.** The card carrying these
-         words is drawn in the chat behind the native page, so with the page up
-         this is the only place the person can read what is asked. -->
+         words is drawn in the chat behind the browser surface, so with the
+         takeover up this is the only place the person can read what is
+         asked. -->
     <div class="tb-ask">{askWords}</div>
   {/if}
   {#if onfeedback !== null}

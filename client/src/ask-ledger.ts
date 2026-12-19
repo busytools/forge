@@ -82,14 +82,14 @@ export function dropAsks(connection: object): void {
 /**
  * Stop waiting for every live ask a seat has outstanding.
  *
- * Runs for a handled refusal and for the catch-up snapshot after that
- * snapshot supersedes this conversation's in-flight ask, forgetting the
- * seat's other live asks while the tombstoned supersede keeps its metadata.
- * Seat release and occupant swap call `abandonAsks` instead, which also
- * clears metadata from asks already tombstoned. Each live ask here keeps its
- * queue position as a forgotten tombstone, so a later ask queues behind it
- * and the old answers retire their own tokens instead of pairing with the
- * later ask's. An entry already tombstoned keeps the disposition it had.
+ * Runs for a handled refusal and for the snapshot that supersedes this
+ * conversation's in-flight ask, forgetting the seat's other live asks while
+ * the tombstoned supersede keeps its metadata. Seat release and occupant swap
+ * call `abandonAsks` instead, which also clears metadata from asks already
+ * tombstoned. Each live ask here keeps its queue position as a forgotten
+ * tombstone, so a later ask queues behind it and the old answers retire their
+ * own tokens instead of pairing with the later ask's. An entry already
+ * tombstoned keeps the disposition it had.
  */
 export function forgetAsks(connection: object, seatKey: string): void {
   const entries = PENDING.get(connection)?.get(seatKey);

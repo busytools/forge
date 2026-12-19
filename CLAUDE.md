@@ -231,13 +231,27 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   results files live under the bench cache; it owns no forge store.
 
 **The client** lives in `client/` - a Svelte page (`client/src/`) inside
-a Rust shell (`client/src-tauri/`) - and is its own workspace root, drawn
-entirely off the socket. **The client reaches the socket over two
-transports**: the page dials it itself (`client/src/socket.ts`) in a
-browser, and on the desktop the shell holds the connection in Rust
-(`client/src-tauri/src/socket.rs`); the page calls the shell through the
-`#[tauri::command]`s in `lib.rs` and receives inbound frames as Tauri
-events.
+a thin Tauri shell (`client/src-tauri/`) - and is its own workspace root,
+drawn entirely off the socket. **The page holds the socket on every
+client** (`client/src/socket.ts`): desktop, Android and the web all dial
+the same transport, and the Tauri shell owns no connection of its own. The
+shared core is TypeScript; the only client-specific capabilities cross a
+no-defaults `Platform` seam (`client/src/platform/index.ts`:
+`client/src/platform/web.ts` for a browser, `client/src/platform/tauri.ts`
+for the Tauri shell). **The seam's 32 members - including `shellBrowserChords()`
+and a `setBrowserKeyboard()` returning a Promise - are all required and both
+clients implement each explicitly; there is no base implementation and no
+default method**, and a source sweep (`client/src/platform-boundary.test.ts`)
+forbids `@tauri-apps`, `__TAURI_INTERNALS__`, `isTauri` and `canHost(` in
+non-test `.ts` and `.svelte` sources under `client/src/` outside
+`client/src/platform/` (test files are skipped). The thin Tauri shell carries
+the OS capabilities - the native picker and save dialog, notifications, share
+intake, microphone capture, clipboard, biometrics, updates and the perf sink -
+and, on macOS, the local key monitor for the browser takeover's chords; most
+`Platform` members are implemented over its OS-native commands and events,
+while `looking`, `hasNativeUpdater`, `needsPdfJs` and `dictationDeviceKey`
+are plain TypeScript answers. It holds none of the socket, the records or the
+browser viewer and canvas.
 
 **Single-instance per config dir.** One `forge` owns a config dir
 (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) and manages many sessions in
@@ -364,11 +378,13 @@ Work top-down; first match wins.
     between workspace and the views; the test is "does this render?" -
     if it does, it is the view's.
 13. **A widget, screen, layout, or per-view presentation state?** -> the
-    client: draw it in `client/src/`, and take anything that needs the
-    OS, a process or the socket to the shell behind the typed invoke
-    surface. A further Rust view is a crate of its own, built against
-    the socket in `forge-server` rather than against the core: it reads
-    through the view surface in `forge-server` and never
+    client: draw it in `client/src/`. The page holds the single socket on
+    every client (`client/src/socket.ts`), so anything that reads or writes
+    the core stays in the page; anything that needs the OS crosses the
+    no-defaults `Platform` seam (`client/src/platform/`) to the thin Tauri
+    host's commands and events. A further Rust view is a crate of its own,
+    built against the socket in `forge-server` rather than against the
+    core: it reads through the view surface in `forge-server` and never
     `forge-workspace`, and starts no subsystem of its own.
 14. **A wire-conformance scenario?** -> `forge-test-harness`.
 15. **Supervision of a long-lived background task?** (its restart policy,
@@ -437,12 +453,17 @@ and a deeper one, bias toward the deeper crate.
 ### Anti-patterns (caught in review repeatedly)
 
 - **Work in a view that belongs behind the port.** A page draws; anything
-  that needs the OS, a process, the socket or the browser host goes to
-  the shell's typed invoke surface. In Rust, a probe or scan a view asks
-  for runs its `tokio::process::Command` in `forge-env` (the subprocess
-  that IS the agent belongs to `forge-sdk`) and reaches the view through
-  workspace's re-export - a scan awaited off the render path, its result
-  returned over a channel of its own.
+  that needs the OS goes behind the no-defaults `Platform` seam
+  (`client/src/platform/`) and the thin Tauri host's native picker and save
+  dialog, notifications, share intake, microphone capture, clipboard,
+  biometrics, updates and perf sink, and on macOS the local key monitor for
+  the browser takeover's chords. The socket is the page's own
+  (`client/src/socket.ts`) on every client and is not routed through the
+  host or the browser host. In Rust, a probe or scan a view asks for runs
+  its `tokio::process::Command` in `forge-env` (the subprocess that IS the
+  agent belongs to `forge-sdk`) and reaches the view through workspace's
+  re-export - a scan awaited off the render path, its result returned over a
+  channel of its own.
 - **A `SessionUpdate` variant for purely view-internal data.** If the
   producer and the only consumer are the same view, use a channel
   between its own halves rather than the shared vocabulary every view
@@ -1235,15 +1256,17 @@ inspected.
     whichever half is older. Passive tolerance in decoding is the design, not
     compatibility code. An explicit version-gated behaviour found in the tree
     is reported to the maintainer for approval, never removed unilaterally.
-32. **A subscription is a stream: one whole read, then updates only.** A
-    subscription's first answer is its only whole read. After that a view
-    applies the frames it receives and never answers an update by
-    re-subscribing to the whole subject. A whole re-read is allowed only on
-    an explicit user refresh, a reconnect, a frame that says the client
-    lost data, or the desktop shell's catch-up for a seat whose held
-    conversation is over 1 MiB (it reads the server's bounded page instead
-    of handing the stored fold over) - and even then it is bounded, so a
-    stream of frames cannot become a poll. A frame that already carries data
+32. **A subscription is a stream: one answer per ask, then updates only.** A
+    client-requested read gets one answer, and a subscription never re-reads
+    itself. Server-initiated pushes are whole records answering no ask and
+    consuming no ask mark (protocol 57's `push: "session"` and
+    `push: "replacement"` snapshots), and they change nothing in this rule:
+    after that a view applies the frames it receives, pushed record or patch
+    or update, and never answers one by re-subscribing to the whole subject.
+    A whole re-read is allowed only on an explicit user refresh, a reconnect,
+    a frame that says the client lost data, or a bounded loss repair - and
+    even then it is bounded, so a stream of frames cannot become a poll. A
+    frame that already carries data
     (a task set, a settings row, a status line) is applied from the frame;
     re-reading to learn what the frame already said is the defect this rule
     names. Measured

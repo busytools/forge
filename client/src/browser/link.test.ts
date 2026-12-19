@@ -101,6 +101,19 @@ describe('the wire link', () => {
     expect(drawsCanvas()).toBe(true);
   });
 
+  /// **One link on every client, marker or no marker**: the page canvas is
+  /// the takeover inside the shell too.
+  it('draws the wire link even when the shell marker is present', () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    try {
+      install();
+      expect(canAttach()).toBe(true);
+      expect(drawsCanvas(), 'the page canvas is the one link').toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   /// **The attach names the seat and the tab the hand-off asked for**, and
   /// answers the pair the server resolved.
   it('attaches through the seat and tab, and answers the resolved pair', async () => {
@@ -155,24 +168,34 @@ describe('the wire link', () => {
     expect(fake.wire.browserResize).toHaveBeenCalledWith(1600, 1200, 2);
   });
 
-  /// **A page with no shell is the client that sizes its own view**, without
-  /// taking the controller role, and re-attaches its own surface when the
-  /// socket comes back - a shell's bridge does both for it.
-  it('sizes and re-attaches as a page, unlike the shell', () => {
+  /// **The page is the client that sizes its own view**, without taking the
+  /// controller role, and re-attaches its own surface when the socket comes
+  /// back: the single page socket carries the whole browser on every client.
+  it('sizes and re-attaches on the page socket', () => {
     install();
     expect(sizesAsWatcher(), 'the page lays itself out').toBe(true);
     expect(reattachesOnReconnect(), 'and asks for its attach again').toBe(true);
     expect(usesPageHistory(), 'and its Back lowers the takeover').toBe(true);
   });
 
-  /// **A page's picture is in this DOM, so its keyboard is this DOM's**: there
-  /// is no native layer to take the keys from the bar, and no page to hand
-  /// them back to.
-  it('holds no keyboard of its own, so there is no page to hand it to', () => {
+  /// **The canvas field and the bar are two panes in this one document**:
+  /// moving the keyboard between them is a document event, with no native
+  /// layer to take first responder from.
+  it('moves the keyboard between the page field and the bar through the document', async () => {
     install();
     expect(pageHoldsKeyboard(), 'the canvas and its field are this document').toBe(false);
-    expect(focusPage(), 'and nothing native takes a keyboard back').toBeNull();
-    expect(focusBar(), 'nor takes one away from it').toBeNull();
+    const events = new EventTarget();
+    vi.stubGlobal('window', events);
+    const seen: string[] = [];
+    events.addEventListener('forge-page-focus', () => seen.push('page'));
+    events.addEventListener('forge-bar-focus', () => seen.push('bar'));
+    try {
+      await focusPage();
+      await focusBar();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(seen).toEqual(['page', 'bar']);
   });
 
   /// **A size the page already has is not a request**: a re-measure that lands

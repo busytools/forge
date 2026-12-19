@@ -39,8 +39,8 @@
     type Place,
   } from './conversations';
   import { pileExtent } from './pile-extent.svelte';
+  import { callOutputWatches, readCallOutput } from './call-read';
   import { followBottom } from './follow-lift';
-  import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
   import { pinnedRow } from './pinnedRow.svelte';
@@ -329,7 +329,7 @@
    * has gone out.
    *
    * Compared only against the outcome the Chat records for that ask's own
-   * older-page landing, so a reconnect or catch-up page that leaves the cursor
+   * older-page landing, so a reconnect or snapshot page that leaves the cursor
    * unchanged is not mistaken for a repeated history.
    */
   let restoreCursor: string | null = null;
@@ -381,6 +381,22 @@
    * effect has handed any conversation over).
    */
   const shownSeat = $derived(heldSeat ?? seat);
+
+  /**
+   * Watches the column's open running call rows hold on its connection.
+   *
+   * Built in an effect rather than a derived: registering the seat listener
+   * touches the connection, and a derived may not mutate state (the dev
+   * fixture's listener set is reactive). The effect disposes the old watcher
+   * when the seat or the connection changes, or the column unmounts.
+   */
+  let watchOutput: ((callId: string, watch: boolean) => void) | null = $state(null);
+
+  $effect(() => {
+    const watches = callOutputWatches(connection, slot);
+    watchOutput = watches.set;
+    return () => watches.dispose();
+  });
 
   /** The seat and remeasure epoch the mounted list is keyed by. */
   const listKey = $derived(`${shownSeat}:${listEpoch}`);
@@ -988,20 +1004,32 @@
    * -1, not a Tab stop): where focus returns when the list and its scroller
    * have unmounted. */
   let holdBox = $state<HTMLElement | null>(null);
-  /** Whether the non-list hold box holds keyboard focus, so its own
-   * replacement (a list returning, or another hold branch) takes the same
-   * handback the follow circle's unmount does. */
+  /** Whether the non-list hold box, or a control inside it, holds keyboard
+   * focus, so its own replacement (a list returning, or another hold branch)
+   * takes the same handback the follow circle's unmount does. */
   let holdFocused = $state(false);
+  /**
+   * Whether focus was handed to the hold box for a zero-turn retry whose
+   * control goes disabled while its ask is in flight, and should return to the
+   * Retry control when the refusal lands back on screen.
+   */
+  let retryFocusOwed = $state(false);
   function holdBoxAttach(node: HTMLElement): () => void {
     node.tabIndex = -1;
     holdBox = node;
-    const onFocus = () => (holdFocused = true);
-    const onBlur = () => (holdFocused = false);
-    node.addEventListener('focus', onFocus);
-    node.addEventListener('blur', onBlur);
+    const onFocusIn = () => {
+      holdFocused = true;
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && node.contains(next)) return;
+      holdFocused = false;
+    };
+    node.addEventListener('focusin', onFocusIn);
+    node.addEventListener('focusout', onFocusOut);
     return () => {
-      node.removeEventListener('focus', onFocus);
-      node.removeEventListener('blur', onBlur);
+      node.removeEventListener('focusin', onFocusIn);
+      node.removeEventListener('focusout', onFocusOut);
       if (holdBox === node) holdBox = null;
       if (holdFocused) {
         holdFocused = false;
@@ -1033,6 +1061,18 @@
     if (target === null) return;
     handback = false;
     target.focus();
+  });
+  $effect(() => {
+    if (retrying || !retryFocusOwed) return;
+    retryFocusOwed = false;
+    const node = holdBox;
+    if (node === null) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && !node.contains(active)) return;
+    const retry = [...node.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Retry' && !button.disabled,
+    );
+    retry?.focus();
   });
 
   /** Stop the glide in flight, if any, without touching where it reached. */
@@ -1155,6 +1195,14 @@
    * which is what the column's passes stand aside for.
    */
   const compensating = $derived(outstanding > 0 || settling);
+  /**
+   * Whether a newest-page ask for a refused conversation is in flight: the
+   * column's own count of its retry presses, or a newest-page ask the
+   * conversation issued on its own (a reopen's return read, a
+   * `snapshot_push` fault's read). The Retry control is disabled and draws
+   * its working line while one is out.
+   */
+  const retrying = $derived(outstanding > 0 || held.newestAskInFlight);
 
   /**
    * Whether the change that built this list moved its head, which is the only
@@ -3491,9 +3539,12 @@
     // **A seat being entered pays no page fetch** (`entering`): the fit is
     // read again once the entry's own draw has painted.
     if (entering) return;
-    // **A refused conversation is its own retry's to recover.** A refusal
+    // **A refused conversation is recovered by the reader's retry control in
+    // the zero-turn state, their next pull, or a reopen**, which retries the
+    // floor cursor for a zero-turn floor window or adopted-floor walk and asks
+    // the newest page otherwise when nothing is in flight. A refusal
     // publishes; without this the fill re-asks on every refusal at the frame
-    // cadence, where `retryAsk` already owns the recovery (#2411).
+    // cadence (#2411).
     if (!held.loaded || held.refused !== null) return;
     // A page that repeats the cursor it was asked with is the walk's own
     // stop; the fill stops on it too. **The mark is the conversation's**,
@@ -4040,6 +4091,28 @@
   }
 
   /**
+   * Ask the page again from a refused conversation's retry control.
+   *
+   * The refusal belongs to the ask, not to the conversation; the zero-turn
+   * state has no list to scroll, so this is the reader's door back to the
+   * page. A refused below-floor read retries its floor cursor and any other
+   * refused conversation asks the newest page (`Chat#retryRefused`). The ask
+   * is a column ask, so `outstanding` draws its working state and the landing
+   * or refusal settles it.
+   */
+  function retryRefused(): void {
+    const chat = working;
+    if (chat === null || !chat.retryRefused()) return;
+    const node = holdBox;
+    if (node !== null && node.contains(document.activeElement)) {
+      retryFocusOwed = true;
+      node.focus();
+    }
+    chat.markColumnAsk();
+    outstanding += 1;
+  }
+
+  /**
    * Ask for the turns above, holding the reader's place while they arrive.
    *
    * **The count is the caller's**: the reader's own pull is sized by what the
@@ -4087,9 +4160,20 @@
        turns held it is a line above them instead, because the refusal belongs
        to the ask rather than to the conversation - replacing the list would
        take the reader's own history away and unmount the thing whose scroll
-       asks again. -->
+       asks again. The zero-turn state draws no list, so its retry control is
+       the reader's own door to ask the page again; a reopen re-asks too.
+       While that ask is in flight the prior refusal gives way to a working
+       line and the control is disabled, so an identical refusal landing after
+       it reads as a fresh answer rather than no response at all. -->
   <div class="conv" {@attach holdBoxAttach}>
-    <p class="hold off">This forge would not answer for this conversation: {held.refused}</p>
+    <p class="hold off">
+      {#if retrying}
+        <span role="status">Retrying…</span>
+      {:else}
+        This forge would not answer for this conversation: {held.refused}
+      {/if}
+      <button class="chip" type="button" onclick={retryRefused} disabled={retrying}>Retry</button>
+    </p>
   </div>
 {:else if !held.loaded}
   <!-- Connected, and the first page has not come back. **The band says the
@@ -4198,6 +4282,7 @@
             {facts}
             carried={row.turn.key === newest ? carriedKey : null}
             onreadoutput={readOutput}
+            onwatchoutput={watchOutput}
           />
         </div>
       {/snippet}
