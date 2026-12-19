@@ -3,9 +3,10 @@
 //! An entry records an approval key, the live validation fact the approval
 //! was granted against, and the session's `lock_generation`. It never stores
 //! a value, item name, generated reveal temp path or result row; an
-//! `attachment_get` key holds the destination string the call was given,
-//! which is not a secret. Every cached read runs live against Vaultwarden;
-//! the entry only decides whether a fresh approval card is needed.
+//! `attachment_get` key holds the drawn destination string (the call's
+//! spelling), which is not a secret. Every cached read runs live against
+//! Vaultwarden; the entry only decides whether a fresh approval card is
+//! needed.
 
 use std::collections::HashMap;
 

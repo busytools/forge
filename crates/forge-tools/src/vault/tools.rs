@@ -177,9 +177,9 @@ impl VaultTools {
                  download of the same item, attachment and destination by the same seat while \
                  the vault stays unlocked needs no card (audited `cached`); a write to the \
                  item, a changed item revision or deleted state, a different destination, or \
-                 a vault lock re-approves it. The destination key is the destination string \
-                 the call was given (the card draws its resolved path), so two spellings of \
-                 the same path are distinct keys. The call is held \
+                 a vault lock re-approves it. The destination key is the drawn destination \
+                 string (the spelling the call gave, drawn beside the resolved path), so two \
+                 spellings of the same path are distinct keys. The call is held \
                  unless this seat's identical read is already approved while the vault stays \
                  unlocked. The card names the item, the attachment and its size when the call \
                  parks on an open session. On a locked card it draws only the item id, the \
@@ -2180,9 +2180,9 @@ mod tests {
         let attachment = VaultTools::describe(VaultTool::AttachmentGet);
         assert!(
             attachment.contains(
-                "The destination key is the destination string the call was given (the card \
-                 draws its resolved path), so two spellings of the same path are distinct \
-                 keys."
+                "The destination key is the drawn destination string (the spelling the call \
+                 gave, drawn beside the resolved path), so two spellings of the same path are \
+                 distinct keys."
             ),
             "{attachment}",
         );

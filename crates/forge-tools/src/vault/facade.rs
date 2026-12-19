@@ -1473,21 +1473,31 @@ impl ProdVaultFacade {
                     origins.as_slice(),
                 );
             }
-            PreparedState::AttachmentGet { item_id, attachment_id, destination_shown, .. } => {
+            PreparedState::AttachmentGet {
+                item_id,
+                attachment_id,
+                destination_shown,
+                path,
+                ..
+            } => {
                 if let Ok(cipher) = session.get_cipher(item_id).await
                     && let Ok(keys) = session.keys()
                     && let Ok(name) = decrypt_name(&keys, &cipher)
                 {
                     prepared.draft.item_name = Some(name);
                 }
+                let label =
+                    attachment_destination_label(destination_shown.as_str(), path.as_path());
                 let name = prepared.draft.item_name.clone();
                 prepared.draft.summary = match name.as_deref() {
-                    Some(name) => format!(
-                        "download attachment {attachment_id} from '{name}' to {destination_shown}"
-                    ),
-                    None => format!(
-                        "download attachment {attachment_id} from item {item_id} to {destination_shown}"
-                    ),
+                    Some(name) => {
+                        format!("download attachment {attachment_id} from '{name}' to {label}")
+                    }
+                    None => {
+                        format!(
+                            "download attachment {attachment_id} from item {item_id} to {label}"
+                        )
+                    }
                 };
             }
             PreparedState::AttachmentPut {
@@ -2335,12 +2345,12 @@ impl ProdVaultFacade {
                 field: field.clone(),
                 origin: tab.clone(),
             }]),
-            PreparedState::AttachmentGet { item_id, attachment_id, destination, .. } => {
+            PreparedState::AttachmentGet { item_id, attachment_id, destination_shown, .. } => {
                 Some(vec![CacheKey::Attachment {
                     seat: caller.clone(),
                     item_id: item_id.clone(),
                     attachment_id: attachment_id.clone(),
-                    destination: destination.clone(),
+                    destination: destination_shown.clone(),
                 }])
             }
             _ => None,
@@ -2894,16 +2904,21 @@ impl ProdVaultFacade {
                     let revision = ItemRevision::of(&cipher);
                     (Some(name), Some(file_name), Some(size), Some(cipher), Some(revision))
                 };
-                let destination_shown = path.display().to_string();
+                // The drawn destination string is the caller's spelling, shown
+                // beside the resolved path it still writes to; the cache key
+                // uses that drawn spelling, so two spellings of the same path
+                // are distinct keys.
+                let destination_shown = destination.clone();
+                let destination_label = attachment_destination_label(&destination_shown, &path);
                 let mut draft = VaultDraft::new(
                     VaultTool::AttachmentGet,
                     match (&name, &file_name) {
                         (Some(name), Some(file_name)) => {
-                            format!("download '{file_name}' from '{name}' to {destination_shown}")
+                            format!("download '{file_name}' from '{name}' to {destination_label}")
                         }
                         _ => format!(
                             "download attachment {attachment_id} from item {item_id} to \
-                             {destination_shown}"
+                             {destination_label}"
                         ),
                     },
                 );
@@ -5892,6 +5907,11 @@ fn merge_custom_fields(
     }
     cipher["fields"] = Value::Array(rows);
     Ok(())
+}
+
+fn attachment_destination_label(given: &str, resolved: &Path) -> String {
+    let resolved = resolved.display().to_string();
+    if given == resolved { resolved } else { format!("{resolved} (given as {given})") }
 }
 
 fn resolve_destination(
@@ -27067,6 +27087,7 @@ mod tests {
             tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "./out.bin").await });
         let draft = parked_draft(&mut rx).await;
         assert_eq!(draft.tool, VaultTool::AttachmentGet);
+        assert!(draft.summary.contains("./out.bin"), "{}", draft.summary);
         decline(&workspace, &caller, draft.id);
         assert!(matches!(call.await.expect("finishes"), Err(VaultToolError::Rejected)));
         assert!(has_cache_key(&session, &drawn_key), "the first spelling stays cached");
