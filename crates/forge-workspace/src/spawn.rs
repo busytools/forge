@@ -11748,7 +11748,7 @@ mod orchestrator_charter_tests {
             ("they are proposals, not dispatches", "a pick is not a dispatch"),
             (
                 "advance every unparked dependency or resource wait - move its blocker or \
-                 resource, or say why it stays",
+                 blockers or its resource, or say why it stays",
                 "every wait kind has a door",
             ),
             ("attest a look the user already gave", "the look door"),
