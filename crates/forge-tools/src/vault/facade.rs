@@ -23126,6 +23126,100 @@ mod tests {
         (address, recorded)
     }
 
+    /// Serve recorded steps in order, then one `/dl` download whose response
+    /// head and first `half` bytes go out before `seen` fires, with the rest
+    /// held until `release` arrives. Lets a test lock the session mid-body,
+    /// after the pre-body guards and the temp's first plaintext.
+    async fn serve_recorded_steps_with_held_download(
+        steps: Vec<Step>,
+        body: Vec<u8>,
+        half: usize,
+        seen: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) -> std::net::SocketAddr {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for step in steps {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                assert_eq!(
+                    request.split_whitespace().nth(1),
+                    Some(step.path),
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                let (status, kind, body) = match step.reply {
+                    Reply::Json(body) => {
+                        ("200 OK".to_owned(), "application/json", body.into_bytes())
+                    }
+                    Reply::Bytes(body) => ("200 OK".to_owned(), "application/octet-stream", body),
+                    Reply::Status { code, body } => {
+                        (format!("{code} Error"), "application/json", body.into_bytes())
+                    }
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            }
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let request = read_test_request(&mut socket).await;
+            assert_eq!(
+                request.split_whitespace().nth(1),
+                Some("/dl"),
+                "unexpected request: {}",
+                request.lines().next().unwrap_or_default(),
+            );
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&body[..half]).await;
+            let _ = seen.send(());
+            let _ = release.await;
+            let _ = socket.write_all(&body[half..]).await;
+        });
+        address
+    }
+
+    /// The `.forge-*.tmp` files a streamed attachment download leaves in `dir`.
+    fn forge_temp_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .expect("the directory")
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+                    name.starts_with('.')
+                        && name.contains(".forge-")
+                        && path.extension().is_some_and(|ext| ext == "tmp")
+                })
+            })
+            .collect()
+    }
+
+    /// Wait until the download's temp has received plaintext, proving the
+    /// stream is mid-body and past the pre-body guards.
+    async fn wait_for_temp_bytes(dir: &std::path::Path) {
+        let written = || -> u64 {
+            forge_temp_files(dir)
+                .iter()
+                .filter_map(|path| std::fs::metadata(path).ok())
+                .map(|meta| meta.len())
+                .sum()
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while written() == 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(written() > 0, "the download wrote plaintext into its temp before the lock");
+    }
+
     /// Assert no card frame is sitting in the stream.
     fn assert_no_card_frames(rx: &mut tokio::sync::mpsc::UnboundedReceiver<VaultUpdate>) {
         while let Ok(frame) = rx.try_recv() {
@@ -28074,7 +28168,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cached_attachment_get_that_locks_during_the_download_writes_nothing() {
+    async fn a_cached_attachment_get_that_locks_mid_body_writes_nothing() {
         let keys = fixture_unlocked();
         let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
         let plain = b"streamed attachment contents, longer than one chunk".to_vec();
@@ -28101,19 +28195,27 @@ mod tests {
         let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
         let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let address = serve_recorded_steps(vec![
-            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
-            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
-            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta.clone())),
-            step("/dl", Reply::Bytes(blob.clone())),
-            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
-            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
-            Step { path: "/dl", reply: Reply::Bytes(blob), pause: Some((seen_tx, release_rx)) },
-        ])
-        .await
-        .0;
+        // The last ciphertext block stays with the server so the lock lands
+        // after the temp has plaintext and before the stream ends.
+        let half = blob.len() - 16;
+        let address = serve_recorded_steps_with_held_download(
+            vec![
+                step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+                step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+                step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta.clone())),
+                step("/dl", Reply::Bytes(blob.clone())),
+                step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+                step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
+            ],
+            blob,
+            half,
+            seen_tx,
+            release_rx,
+        )
+        .await;
         let (workspace, facade, caller, dir, mut rx, session) =
             unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let canonical = std::fs::canonicalize(dir.path()).expect("the canonical cwd");
         let f = Arc::clone(&facade);
         let c = caller.clone();
         let call =
@@ -28130,14 +28232,19 @@ mod tests {
         let c = caller.clone();
         let call =
             tokio::spawn(async move { f.attachment_get(&c, "item-1", "att-1", "out.bin").await });
-        seen_rx.await.expect("the cached download paused");
+        seen_rx.await.expect("the cached download reached mid-body");
+        wait_for_temp_bytes(&canonical).await;
         session.lock();
-        release_tx.send(()).expect("the download is released");
+        release_tx.send(()).expect("the rest of the body is released");
         let error = call.await.expect("finishes").expect_err("the locked download fails");
         assert!(matches!(error, VaultToolError::Locked), "{error:?}");
         assert!(
             !std::path::Path::new(&path).exists(),
             "the destination is not written after the lock",
+        );
+        assert!(
+            forge_temp_files(&canonical).is_empty(),
+            "the post-body guard's refusal unlinks the temp",
         );
         let lines = tool_audit_lines(&dir);
         assert_eq!(lines.len(), 2, "{lines:?}");
@@ -28147,7 +28254,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_carded_attachment_get_that_locks_during_the_download_writes_nothing() {
+    async fn a_carded_attachment_get_that_locks_mid_body_writes_nothing() {
         let keys = fixture_unlocked();
         let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
         let plain = b"streamed attachment contents, longer than one chunk".to_vec();
@@ -28174,18 +28281,25 @@ mod tests {
         let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
         let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let address = serve_recorded_steps(vec![
-            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
-            step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
-            step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
-            Step { path: "/dl", reply: Reply::Bytes(blob), pause: Some((seen_tx, release_rx)) },
-        ])
-        .await
-        .0;
+        // The last ciphertext block stays with the server so the lock lands
+        // after the temp has plaintext and before the stream ends.
+        let half = blob.len() - 16;
+        let address = serve_recorded_steps_with_held_download(
+            vec![
+                step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+                step("/api/ciphers/item-1", Reply::Json(cipher.to_string())),
+                step("/api/ciphers/item-1/attachment/att-1", Reply::Json(meta)),
+            ],
+            blob,
+            half,
+            seen_tx,
+            release_rx,
+        )
+        .await;
         let (workspace, facade, caller, dir, mut rx, session) =
             unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
-        let destination =
-            std::fs::canonicalize(dir.path()).expect("the canonical cwd").join("out.bin");
+        let canonical = std::fs::canonicalize(dir.path()).expect("the canonical cwd");
+        let destination = canonical.join("out.bin");
         let f = Arc::clone(&facade);
         let c = caller.clone();
         let call =
@@ -28193,12 +28307,17 @@ mod tests {
         let draft = parked_draft(&mut rx).await;
         assert_eq!(draft.tool, VaultTool::AttachmentGet);
         approve(&workspace, &caller, draft.id);
-        seen_rx.await.expect("the carded download paused");
+        seen_rx.await.expect("the carded download reached mid-body");
+        wait_for_temp_bytes(&canonical).await;
         session.lock();
-        release_tx.send(()).expect("the download is released");
+        release_tx.send(()).expect("the rest of the body is released");
         let error = call.await.expect("finishes").expect_err("the locked carded download fails");
         assert!(matches!(error, VaultToolError::Locked), "{error:?}");
         assert!(!destination.exists(), "the destination is not written after the lock");
+        assert!(
+            forge_temp_files(&canonical).is_empty(),
+            "the post-body guard's refusal unlinks the temp",
+        );
         let lines = tool_audit_lines(&dir);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["decision"], "approve");
@@ -29225,6 +29344,60 @@ mod tests {
             .get(&caller, "item-1", &["password".to_owned()])
             .await
             .expect_err("the fetch fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        assert!(
+            tool_audit_lines(&dir).is_empty(),
+            "a non-candidate prepare failure writes no cached line",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_metadata_get_candidate_prepare_fetch_failure_is_audited_cached() {
+        let keys = fixture_unlocked();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+
+        // A metadata-only cached key is a candidate: the prepare-time cipher
+        // fetch fails and leaves one cached failure line.
+        let address = serve_recorded_steps(vec![step(
+            "/api/ciphers/item-1",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let generation = session.approval_generation();
+        session.approvals().remember(
+            CacheKey::Metadata { seat: caller.clone(), item_id: "item-1".to_owned() },
+            ValidationFact::Item(ItemRevision {
+                revision_date: Some("rev-1".to_owned()),
+                deleted: false,
+            }),
+            generation,
+        );
+        let error =
+            facade.get(&caller, "item-1", &[]).await.expect_err("the candidate fetch fails");
+        assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
+        assert_no_card_frames(&mut rx);
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["tool"], "vault__get");
+        assert_eq!(lines[0]["decision"], "cached");
+        assert_eq!(lines[0]["item_id"], "item-1");
+        assert!(lines[0]["field"].is_null(), "{:?}", lines[0]);
+        assert_eq!(lines[0]["result"], "failed: api");
+
+        // Without a candidate the first-time prepare failure stays unaudited.
+        let address = serve_recorded_steps(vec![step(
+            "/api/ciphers/item-1",
+            Reply::Status { code: 500, body: "{}".to_owned() },
+        )])
+        .await
+        .0;
+        let (_workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let error = facade.get(&caller, "item-1", &[]).await.expect_err("the fetch fails");
         assert!(matches!(error, VaultToolError::Vault(_)), "{error:?}");
         assert_no_card_frames(&mut rx);
         assert!(
