@@ -370,11 +370,18 @@
       overlayRects = {};
       return;
     }
+    htmlAdopted = true;
+    if (held.reviewable !== true) {
+      htmlTargets = [];
+      renderedOrdinals = new Set();
+      wideBlocks = [];
+      overlayRects = {};
+      return;
+    }
     const targets = collectTargets(root);
     htmlTargets = targets;
     readLayoutWide();
     measureAll(targets);
-    htmlAdopted = true;
     const onToggle = (): void => {
       queueMeasure();
     };
@@ -384,6 +391,7 @@
 
   /** The hover or focus band inside the shadow root: one attribute per target. */
   $effect(() => {
+    if (held.reviewable !== true) return;
     const targets = htmlTargets;
     const active = activeOrdinal;
     const hovered = hoveredOrdinal;
@@ -399,7 +407,7 @@
   /** Hover, focus and presses inside the shadow root, resolved by identity. */
   $effect(() => {
     const host = htmlHost;
-    if (host === null) return;
+    if (host === null || held.reviewable !== true) return;
     const over = (event: Event): void => {
       const target = targetOfEvent(event);
       if (target !== null) hoveredOrdinal = target.ordinal;
@@ -409,7 +417,6 @@
       if (target !== null && hoveredOrdinal === target.ordinal) hoveredOrdinal = null;
     };
     const click = (event: MouseEvent): void => {
-      if (held.reviewable !== true) return;
       if (event.defaultPrevented) return;
       for (const node of event.composedPath()) {
         if (node instanceof Element && node.localName === 'a' && node.hasAttribute('href')) return;

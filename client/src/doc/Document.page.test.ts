@@ -2463,6 +2463,24 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelector('.doc-html-add')).toBeNull();
   });
 
+  it('attaches no highlight or press handling to a read-only HTML document', () => {
+    mountHtml(SAMPLE_HTML, { reviewable: false });
+    const para = shadowRoot().querySelector('p');
+    expect(para, 'the document draws').not.toBeNull();
+
+    para?.dispatchEvent(new Event('pointerover', { bubbles: true, composed: true }));
+    para?.dispatchEvent(new Event('focusin', { bubbles: true, composed: true }));
+    para?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+
+    expect(para?.hasAttribute('data-forge-active'), 'no hover mark on a read-only document').toBe(
+      false,
+    );
+    expect(document.querySelector('.doc-compose'), 'no composer opens').toBeNull();
+    expect(document.querySelector('.doc-html-add')).toBeNull();
+    expect(document.querySelector('.doc-html-rail')).toBeNull();
+  });
+
   it('draws a reviewable HTML document with its targets and comment doors', () => {
     mountHtml(SAMPLE_HTML);
 
