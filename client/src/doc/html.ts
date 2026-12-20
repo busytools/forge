@@ -433,8 +433,8 @@ function consumeScanUrlToken(
 }
 
 /**
- * Builds the decoded scan view used by the at-rule and host-selector checks:
- * comments are deleted (the CSS tokenizer emits nothing for a comment),
+ * Builds the decoded scan view used by the host-selector check: comments and
+ * CDO/CDC tokens are deleted (the CSS tokenizer emits nothing for them),
  * quoted strings are blanked to spaces under CSS string rules (a raw LF, CR
  * or FF ends the string as a bad-string before the newline; a backslash
  * consumes one full CSS escape), an unquoted `url(...)` token is consumed
@@ -443,9 +443,9 @@ function consumeScanUrlToken(
  * string/escape reasons: an escape in a quoted string that decodes to LF, CR
  * or FF, a decoded literal backslash, and a comment delimiter left in the
  * scan text (decoded from an escape, since raw comments are deleted, or
- * carried inside an unquoted url token). It is a policy view only: the URL
- * check tokenizes the raw CSS itself (`scanUrlFunctions`), and clean author
- * CSS is returned to the browser as the authored text, not as this view.
+ * carried inside an unquoted url token). It is a policy view only: the
+ * at-rule and URL checks tokenize the raw CSS itself, and clean author CSS
+ * is returned to the browser as the authored text, not as this view.
  */
 function decodedCssScan(css: string): CssScanView {
   let out = '';
@@ -757,6 +757,53 @@ function scanUrlFunctions(
   }
 }
 
+/**
+ * Finds CSS at-keywords in raw CSS with CSS token rules: comments are
+ * skipped and quoted strings are consumed whole, and an at-keyword is a
+ * literal `@` followed immediately by an identifier token (escapes decoded;
+ * a comment ends the identifier). A `url(...)` token's argument is skipped
+ * too, because `@` inside it is URL text rather than an at-keyword. The
+ * callback sees the decoded, lowercased name.
+ */
+function scanCssAtKeywords(css: string, onMatch: (name: string) => void): void {
+  let i = 0;
+  while (i < css.length) {
+    const ch = css[i] ?? '';
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      i = end === -1 ? css.length : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      i = skipQuotedString(css, i);
+      continue;
+    }
+    if (ch === '@') {
+      const ident = readCssIdent(css, i + 1);
+      if (ident === null) {
+        i += 1;
+        continue;
+      }
+      onMatch(ident.name.toLowerCase());
+      i = ident.next;
+      continue;
+    }
+    const ident = readCssIdent(css, i);
+    if (ident === null) {
+      i += 1;
+      continue;
+    }
+    if (ident.name.toLowerCase() === 'url' && css[ident.next] === '(') {
+      const parsed = readUrlTarget(css, ident.next);
+      if (parsed !== null) {
+        i = parsed.end;
+        continue;
+      }
+    }
+    i = ident.next;
+  }
+}
+
 function isAllowedCssUrlTarget(target: string): boolean {
   return /^data:/i.test(target) || target.startsWith('#');
 }
@@ -765,11 +812,11 @@ function isAllowedAttrUrlTarget(target: string): boolean {
   return /^data:image\//i.test(target) || target.startsWith('#');
 }
 
-const CSS_AT_RULES: Array<{ pattern: RegExp; reason: string }> = [
-  { pattern: /@import(?![\w-])/i, reason: 'active content removed' },
-  { pattern: /@font-face(?![\w-])/i, reason: 'remote fetch blocked' },
-  { pattern: /@namespace(?![\w-])/i, reason: 'active content removed' },
-];
+function atRuleReason(name: string): string | null {
+  if (name === 'import' || name === 'namespace') return 'active content removed';
+  if (name === 'font-face') return 'remote fetch blocked';
+  return null;
+}
 
 const HOST_SELECTOR_PATTERN = /(?:^|[^\w-])::?(?:host-context|host|part|slotted)(?![\w-])/i;
 
@@ -779,11 +826,12 @@ const HOST_SELECTOR_PATTERN = /(?:^|[^\w-])::?(?:host-context|host|part|slotted)
  * authored text unchanged and '' whenever any reason fires. Two scans feed
  * the decision:
  *
- * - The decoded scan view (`decodedCssScan`) feeds the at-rule checks
- *   (`@import` and `@namespace` are `active content removed`; `@font-face`
- *   is dropped unconditionally as `remote fetch blocked`), the host/overlay
- *   selector check (`:host`, `:host-context`, `::part`, `::slotted` -
- *   `active content removed`), and the string/escape triggers: a quoted
+ * - The raw-CSS at-keyword scan (`scanCssAtKeywords`) tokenizes the authored
+ *   text itself: `@import` and `@namespace` are `active content removed`;
+ *   `@font-face` is dropped unconditionally as `remote fetch blocked`.
+ * - The decoded scan view (`decodedCssScan`) feeds the host/overlay selector
+ *   check (`:host`, `:host-context`, `::part`, `::slotted` -
+ *   `active content removed`) and the string/escape triggers: a quoted
  *   string whose escape decodes to LF, CR or FF, a decoded literal
  *   backslash, and a comment delimiter remaining in the scan text are each
  *   `active content removed`.
@@ -797,9 +845,10 @@ function styleSafe(css: string): CssOutcome {
   const scan = decodedCssScan(css);
   const reasons: string[] = [];
   for (const reason of scan.reasons) addReason(reasons, reason);
-  for (const rule of CSS_AT_RULES) {
-    if (rule.pattern.test(scan.text)) addReason(reasons, rule.reason);
-  }
+  scanCssAtKeywords(css, (name) => {
+    const reason = atRuleReason(name);
+    if (reason !== null) addReason(reasons, reason);
+  });
   if (HOST_SELECTOR_PATTERN.test(scan.text)) addReason(reasons, 'active content removed');
   scanUrlFunctions(css, (kind, target) => {
     if (kind === 'url') {

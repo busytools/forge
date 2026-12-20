@@ -286,6 +286,15 @@ const ATTACKS: AttackCase[] = [
   },
 ];
 
+const COMMENT_MERGED_AT_RULES: Array<{ css: string; reason: string }> = [
+  { css: '@import/**/url("data:text/css;base64,AAAA");', reason: 'active content removed' },
+  { css: '@import/**/url(data:text/css;base64,AAAA);', reason: 'active content removed' },
+  { css: '@font-face/**/x{font-family:x}', reason: 'remote fetch blocked' },
+  { css: '@namespace/**/url(data:text/css;base64,AAAA);', reason: 'active content removed' },
+  { css: '@IMPORT/**/url(data:text/css;base64,AAAA);', reason: 'active content removed' },
+  { css: '@\\69mport/**/url(data:text/css;base64,AAAA);', reason: 'active content removed' },
+];
+
 function rawHasBanned(source: string, c: AttackCase): boolean {
   const raw = new DOMParser().parseFromString(source, 'text/html');
   const el = raw.querySelector(c.selector);
@@ -737,6 +746,23 @@ describe('the HTML sanitizer', () => {
     expect(svg.stripped).toBe(true);
     expect(svg.reasons).toContain('remote fetch blocked');
     expect(svg.css).toBe('');
+  });
+
+  it('drops at-rules whose keyword a comment hides from the boundary check', () => {
+    for (const { css, reason } of COMMENT_MERGED_AT_RULES) {
+      const source = `<style>${css}</style><p>x</p>`;
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, css).toBe(true);
+      expect(result.reasons, css).toContain(reason);
+      expect(result.css, css).toBe('');
+    }
+
+    const benign = sanitizeDocument(
+      '<style>/* @import url(data:text/css;base64,AAAA) */ .a { content: "@import url(x)"; }</style><p>ok</p>',
+      'html',
+    );
+    expectClean(benign);
+    expect(benign.css).toContain('/* @import url(data:text/css;base64,AAAA) */');
   });
 
   it('drops CSS strings terminated by raw newlines or carrying escaped newlines', () => {
@@ -1218,6 +1244,17 @@ describe('the SVG sanitizer corpus', () => {
     expect(hostSelector.stripped).toBe(true);
     expect(hostSelector.reasons).toContain('active content removed');
     expect(hostSelector.css).toBe('');
+  });
+
+  it('drops SVG at-rules whose keyword a comment hides from the boundary check', () => {
+    const wrap = (css: string): string =>
+      `<svg xmlns="http://www.w3.org/2000/svg"><style>${css}</style><rect class="a"/></svg>`;
+    for (const { css, reason } of COMMENT_MERGED_AT_RULES) {
+      const result = sanitizeDocument(wrap(css), 'svg');
+      expect(result.stripped, css).toBe(true);
+      expect(result.reasons, css).toContain(reason);
+      expect(result.css, css).toBe('');
+    }
   });
 
   it('drops SVG style blocks with escaped comment delimiters', () => {
