@@ -1809,6 +1809,14 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         ),
         "forge-handoff distinguishes the round hand-off report from the handoff note",
     );
+    let conversion =
+        body("forge-document-conversion").expect("forge-document-conversion ships SKILL.md");
+    for clause in [
+        "clean the markdown first: one title, ATX headings, repaired tables, stripped page furniture, and a review marker on every garbled section",
+        "A project document follows forge-document as self-contained HTML, with the cleaned markdown as its input; the result stays Markdown only when plain text is the point",
+    ] {
+        assert!(conversion.contains(clause), "forge-document-conversion drops '{clause}'");
+    }
 }
 
 /// **The document template ships beside its skill and the skill names it.**
