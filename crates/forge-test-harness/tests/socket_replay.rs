@@ -2049,6 +2049,7 @@ fn frames_record() -> Value {
                     parked: false,
                     replan: false,
                     since: None,
+                    raised_at: None,
                     due: None,
                     acknowledged_at: None,
                     snoozed: None,

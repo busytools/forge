@@ -866,6 +866,7 @@ impl Workspace {
             snoozed: None,
             expired_at: None,
             since: Some(at),
+            raised_at: None,
         });
         parked.status = TaskStatus::Waiting;
         parked.version = parked.version.saturating_add(1);
@@ -1990,6 +1991,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(0)),
+            raised_at: None,
         });
         row.updated_at = epoch(30);
         ws.seed_test_task(row);
@@ -2096,6 +2098,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: Some(epoch(200)),
+                raised_at: None,
             });
         })
         .expect("no refusal")
@@ -2156,6 +2159,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: Some(epoch(200)),
+                raised_at: None,
             });
         })
         .expect("no refusal")
@@ -2213,6 +2217,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(0)),
+            raised_at: None,
         });
         row.updated_at = epoch(30);
         ws.seed_test_task(row);
@@ -2270,6 +2275,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(0)),
+            raised_at: None,
         });
         row.updated_at = epoch(30);
         ws.seed_test_task(row);
@@ -2341,6 +2347,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(WINDOW)),
+            raised_at: None,
         });
         row.updated_at = epoch(WINDOW);
         ws.seed_test_task(row);
@@ -2377,6 +2384,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(0)),
+            raised_at: None,
         });
         // Worked past the estimate on purpose: the worked-time half of
         // `overdue` does not exempt a parked wait, so `!parked` is the only
@@ -2541,6 +2549,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(30)),
+            raised_at: None,
         });
         row.updated_at = epoch(30);
         ws.seed_test_task(row);
@@ -2671,6 +2680,7 @@ mod tests {
                         snoozed: None,
                         expired_at: None,
                         since: Some(epoch(200)),
+                        raised_at: None,
                     });
                 }
             })
@@ -3274,6 +3284,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(30)),
+            raised_at: None,
         });
         row.updated_at = epoch(30);
         ws.seed_test_task(row);
@@ -3486,6 +3497,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(10)),
+            raised_at: None,
         });
         row.updated_at = epoch(10);
         ws.seed_test_task(row);
@@ -3558,6 +3570,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         row.updated_at = epoch(updated);
         ws.seed_test_task(row);
@@ -3584,6 +3597,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         row.updated_at = epoch(0);
         ws.seed_test_task(row);
@@ -3622,6 +3636,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(SystemTime::now()),
+            raised_at: None,
         });
         row.updated_at = epoch(0);
         ws.seed_test_task(row);
@@ -3719,6 +3734,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         row.updated_at = epoch(0);
         ws.seed_test_task(row);
@@ -3741,6 +3757,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         row.updated_at = epoch(0);
         ws.seed_test_task(row);
@@ -3821,6 +3838,7 @@ mod tests {
             // Fresh enough that only the dependency link could draw a
             // chase; the guard is the thing under test.
             since: Some(epoch(WINDOW)),
+            raised_at: None,
         });
         blocker.updated_at = epoch(WINDOW);
         ws.seed_test_task(blocker);
@@ -4084,6 +4102,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(0)),
+            raised_at: None,
         });
         waiter.updated_at = epoch(0);
         ws.seed_test_task(waiter);
@@ -4128,6 +4147,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(30)),
+            raised_at: None,
         });
         row.updated_at = epoch(30);
         ws.seed_test_task(row);
@@ -4212,6 +4232,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(30)),
+            raised_at: None,
         });
         row.updated_at = epoch(30);
         ws.seed_test_task(row);
@@ -4533,6 +4554,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(30)),
+            raised_at: None,
         });
         plain.updated_at = epoch(30);
         ws.seed_test_task(plain);
@@ -4839,6 +4861,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(0)),
+            raised_at: None,
         });
         row.updated_at = epoch(0);
         ws.seed_test_task(row);
@@ -4948,6 +4971,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(now),
+            raised_at: None,
         });
         waiter.created_at = now;
         waiter.updated_at = now;
@@ -5093,6 +5117,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: Some(epoch(since)),
+                raised_at: None,
             });
             row.updated_at = epoch(since);
             ws.seed_test_task(row);
@@ -5160,6 +5185,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(t0)),
+            raised_at: None,
         });
         waiter.updated_at = epoch(t0);
         ws.seed_test_task(waiter);
@@ -5277,6 +5303,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(restated_at)),
+            raised_at: None,
         });
         waiter.created_at = epoch(0);
         waiter.updated_at = epoch(restated_at);
@@ -5342,6 +5369,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(restated_at)),
+            raised_at: None,
         });
         waiter.updated_at = epoch(0);
         ws.seed_test_task(waiter);
@@ -5425,6 +5453,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: Some(epoch(since)),
+                raised_at: None,
             });
             waiter.updated_at = epoch(since);
             ws.seed_test_task(waiter);
@@ -5497,6 +5526,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(user_chain);
         dependency_wait_on_set(&ws, "t-w", None, &["t-user", "t-open"], false);
@@ -5559,6 +5589,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             })
         };
         let seed = |id: &str, status: TaskStatus, waiting_on: Option<Waiting>| {
@@ -5586,6 +5617,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             }),
         );
         seed("t-open", TaskStatus::Waiting, dependency("b-open"));
@@ -5691,6 +5723,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(epoch(900)),
+            raised_at: None,
         });
         waiter.updated_at = epoch(900);
         ws.seed_test_task(waiter);

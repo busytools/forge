@@ -260,7 +260,54 @@ describe('the window', () => {
     const asked = viewOf([row(look), row(older), row(newer)]);
     expect(asked.needs.map((card) => card.id)).toEqual(['t1', 't2', 't3']);
     expect(asked.needs[0]?.kind).toBe('look');
-    expect(asked.needs[0]?.question).toContain('Approve');
+    expect(asked.needs[0]?.question).toBe('Approve subject t1 or say what to change');
+  });
+
+  it('pins the look sentence to the artifact, the trimmed subject or this row', () => {
+    const look = (id: string, subject: string, over: Partial<Task> = {}): Task =>
+      task(id, 'waiting', {
+        subject,
+        verify: 'user',
+        waiting_on: {
+          kind: 'user',
+          detail: null,
+          on: [],
+          verification: true,
+          since: { secs_since_epoch: NOW - 10, nanos_since_epoch: 0 },
+        },
+        ...over,
+      });
+    const withPr = look('t1', 'task board waits', {
+      links: [
+        {
+          kind: 'pr',
+          label: 'PR #3475',
+          target: 'https://github.com/busytools/forge/pull/3475',
+        },
+      ],
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: [],
+        verification: true,
+        since: { secs_since_epoch: NOW - 30, nanos_since_epoch: 0 },
+      },
+    });
+    const padded = look('t2', '  board mock  ', {
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: [],
+        verification: true,
+        since: { secs_since_epoch: NOW - 20, nanos_since_epoch: 0 },
+      },
+    });
+    const asked = viewOf([row(withPr), row(padded), row(look('t3', ''))]);
+    expect(asked.needs.map((card) => [card.id, card.question])).toEqual([
+      ['t1', 'Approve PR #3475 or say what to change'],
+      ['t2', 'Approve board mock or say what to change'],
+      ['t3', 'Approve this row or say what to change'],
+    ]);
   });
 
   it('never draws a wait on the user as blocked', () => {
@@ -818,6 +865,30 @@ describe('the window', () => {
     expect(card?.acknowledged, 'an addressed ask says so').toBe(true);
     expect(card?.dueAt).toBe(NOW + 3_600);
     expect(card?.dueDefault).toBe('escalate');
+  });
+
+  it('trims a blank request question and falls through to the wait detail and default', () => {
+    const ask = (id: string, question: string, waitDetail: string | null) =>
+      row(
+        task(id, 'waiting', {
+          waiting_on: {
+            kind: 'user',
+            detail: waitDetail,
+            on: [],
+            verification: false,
+            since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
+          },
+          request: { kind: 'decision', question, options: ['ship it'] },
+        }),
+      );
+    const trimmed = viewOf([ask('t1', '  Ship it?  ', 'the wait detail')]).needs[0];
+    expect(trimmed?.question, 'the request question is trimmed').toBe('Ship it?');
+    const blank = viewOf([ask('t2', '   ', '  the wait detail  ')]).needs[0];
+    expect(blank?.question, 'a blank question falls to the wait detail').toBe('the wait detail');
+    const bare = viewOf([ask('t3', '   ', '   ')]).needs[0];
+    expect(bare?.question, 'a blank detail falls to the default').toBe(
+      'A decision is waiting on subject t3',
+    );
   });
 
   it('reads when the board was checked, for the all-clear claim', () => {

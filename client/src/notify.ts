@@ -8,9 +8,10 @@
  * announces nothing.
  *
  * A decision wait on the task board is the second kind: its identity is the
- * task and the moment it was raised, and it notifies once per raise with no
- * focus exemption, because the app being frontmost does not mean the project
- * holding the wait is being looked at.
+ * task and the moment it was last raised (`raised_at` when the orchestrator
+ * re-raised it, else the wait's start), and it notifies once per raise with
+ * no focus exemption, because the app being frontmost does not mean the
+ * project holding the wait is being looked at.
  */
 
 import { orgOf } from './home/view';
@@ -29,12 +30,14 @@ export interface AskNotice {
 export interface WaitRow {
   /** The seat that raised it. */
   slot: SessionSlot;
-  /** The task's id, the wait's identity with `at`. */
+  /** The task's id: the wait's identity is the task plus `raised_at` when present, else `at`. */
   task: string;
   /** The ask's own words, verbatim. */
   words: string;
-  /** When the wait began; a re-raise carries a later one. */
+  /** When the wait began. */
   at?: WireTime;
+  /** When the orchestrator last re-raised the wait; absent on an older server. */
+  raised_at?: WireTime | null;
 }
 
 /** One decision wait that is news. */
@@ -111,10 +114,11 @@ export function rising(
  *
  * **A wait is news once, and a launch is the launch's own history**: the
  * first read seeds and announces nothing, so a reload with three open waits
- * fires none. Its identity is the task and the moment the wait began - task
- * data, not a counter, so the server run is not part of it: a restart leaves
- * the same open waits the same, and only one that begins or is raised again
- * is news.
+ * fires none. Its identity is the task and the moment it was last raised -
+ * `raised_at` when the orchestrator re-raised the wait, else its start (`at`)
+ * - task data, not a counter, so the server run is not part of it: a restart
+ * leaves the same open waits the same, a re-raise is news, and an older
+ * server without `raised_at` keeps the `at` identity.
  *
  * **A raise notifies whatever is on screen.** There is no shown-seat
  * exemption here, because the app being frontmost does not mean the project
@@ -140,8 +144,11 @@ export function waitsRising(state: AskState, rows: WaitRow[]): WaitNotice[] {
     const fresh: WaitRow[] = [];
     for (const wait of waits) {
       const key = `${subjectKey({ session: slot })}:${wait.task}`;
-      const at = wait.at;
-      const mark = at === undefined ? '' : `${at.secs_since_epoch}.${at.nanos_since_epoch}`;
+      const shown = wait.raised_at ?? wait.at;
+      const mark =
+        shown === undefined || shown === null
+          ? ''
+          : `${shown.secs_since_epoch}.${shown.nanos_since_epoch}`;
       if (state.waitSeen.get(key) === mark) continue;
       state.waitSeen.set(key, mark);
       if (!first) fresh.push(wait);
@@ -167,6 +174,7 @@ export function waitRows(wire: HomeWire): WaitRow[] {
       task: wait.task,
       words: wait.words,
       at: wait.at,
+      raised_at: wait.raised_at ?? null,
     }));
   });
 }

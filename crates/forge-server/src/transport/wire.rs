@@ -6439,6 +6439,7 @@ mod patches {
                     parked: false,
                     replan: false,
                     since: None,
+                    raised_at: None,
                     due: None,
                     acknowledged_at: None,
                     snoozed: None,
@@ -6516,6 +6517,7 @@ mod patches {
                     parked: false,
                     replan: false,
                     since: None,
+                    raised_at: None,
                     due: None,
                     acknowledged_at: None,
                     snoozed: None,
@@ -9045,54 +9047,63 @@ provider = "anthropic"
 
     /// **The home's attention item is the whole ask.** The default fixture
     /// pins an empty list, so a shape no test ever draws could be renamed
-    /// unseen; this seeds one waiting row and reads the item the fleet row
-    /// encodes - the task, the seat, the subject, the ask's words and the
-    /// moment the wait began.
+    /// unseen; this seeds waiting rows and reads the items the fleet row
+    /// encodes - the task, the seat, the subject, the ask's words, the
+    /// moment the wait began, and the raise stamp when one is set.
     #[tokio::test]
     async fn a_decision_wait_crosses_with_its_ask() {
         let dir = fixture_dir();
         let state = fixture_state_seeded(dir.path(), |fleet| {
-            fleet.seed_task(forge_primitives::tasks::Task {
-                id: forge_primitives::tasks::TaskId::from("t-wait"),
-                project_name: "proj".to_owned(),
-                subject: "ship the parser".to_owned(),
-                active_form: None,
-                detail: None,
-                status: forge_primitives::tasks::TaskStatus::Waiting,
-                kind: forge_primitives::tasks::TaskKind::Finite,
-                owner: Some(forge_primitives::SessionSlot::thread("TestOrg", "proj", "w1")),
-                parent: None,
-                waiting_on: Some(forge_primitives::tasks::Waiting {
-                    kind: Some(forge_primitives::tasks::WaitingKind::User),
-                    detail: Some("sign this off".to_owned()),
-                    on: Vec::new(),
-                    verification: false,
-                    parked: false,
-                    replan: false,
-                    question: None,
-                    since: Some(
-                        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5),
-                    ),
-                    due: None,
-                    acknowledged_at: None,
-                    snoozed: None,
-                    expired_at: None,
-                }),
-                request: None,
-                estimate: None,
-                cadence: None,
-                rank: None,
-                verify: None,
-                attested: None,
-                reserved: None,
-                links: Vec::new(),
-                evidence: None,
-                version: 0,
-                archived_at: None,
-                created_at: std::time::SystemTime::UNIX_EPOCH,
-                // An edit after the wait began must not move the item's date.
-                updated_at: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9),
-            });
+            let wait_row = |id: &str, raised_at: Option<std::time::SystemTime>| {
+                forge_primitives::tasks::Task {
+                    id: forge_primitives::tasks::TaskId::from(id),
+                    project_name: "proj".to_owned(),
+                    subject: "ship the parser".to_owned(),
+                    active_form: None,
+                    detail: None,
+                    status: forge_primitives::tasks::TaskStatus::Waiting,
+                    kind: forge_primitives::tasks::TaskKind::Finite,
+                    owner: Some(forge_primitives::SessionSlot::thread("TestOrg", "proj", "w1")),
+                    parent: None,
+                    waiting_on: Some(forge_primitives::tasks::Waiting {
+                        kind: Some(forge_primitives::tasks::WaitingKind::User),
+                        detail: Some("sign this off".to_owned()),
+                        on: Vec::new(),
+                        verification: false,
+                        parked: false,
+                        replan: false,
+                        question: None,
+                        since: Some(
+                            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5),
+                        ),
+                        raised_at,
+                        due: None,
+                        acknowledged_at: None,
+                        snoozed: None,
+                        expired_at: None,
+                    }),
+                    request: None,
+                    estimate: None,
+                    cadence: None,
+                    rank: None,
+                    verify: None,
+                    attested: None,
+                    reserved: None,
+                    links: Vec::new(),
+                    evidence: None,
+                    version: 0,
+                    archived_at: None,
+                    created_at: std::time::SystemTime::UNIX_EPOCH,
+                    // An edit after the wait began must not move the item's date.
+                    updated_at: std::time::SystemTime::UNIX_EPOCH
+                        + std::time::Duration::from_secs(9),
+                }
+            };
+            fleet.seed_task(wait_row("t-wait", None));
+            fleet.seed_task(wait_row(
+                "t-raised",
+                Some(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(12)),
+            ));
         })
         .await;
 
@@ -9104,16 +9115,31 @@ provider = "anthropic"
             .iter()
             .find(|row| row["project"] == "proj")
             .expect("the project's row");
-        assert_eq!(row["waiting_on_user"], 1, "the wait counts");
-        let item = &row["attention"][0];
-        assert_eq!(item["task"], "t-wait", "the row's id");
-        assert_eq!(item["owner"], "w1", "the seat that raised it");
-        assert_eq!(item["subject"], "ship the parser", "the row's subject");
-        assert_eq!(item["words"], "sign this off", "the ask's own words");
+        assert_eq!(row["waiting_on_user"], 2, "both waits count");
+        let attention = row["attention"].as_array().expect("the attention list");
+        let item = |id: &str| {
+            attention.iter().find(|item| item["task"] == id).expect("the attention item")
+        };
+        let wait = item("t-wait");
+        assert_eq!(wait["task"], "t-wait", "the row's id");
+        assert_eq!(wait["owner"], "w1", "the seat that raised it");
+        assert_eq!(wait["subject"], "ship the parser", "the row's subject");
+        assert_eq!(wait["words"], "sign this off", "the ask's own words");
         assert_eq!(
-            item["at"],
+            wait["at"],
             serde_json::json!({ "secs_since_epoch": 5, "nanos_since_epoch": 0 }),
             "the moment the wait began",
+        );
+        assert_eq!(
+            wait["raised_at"],
+            serde_json::Value::Null,
+            "a wait never raised carries a null raise stamp",
+        );
+        let raised = item("t-raised");
+        assert_eq!(
+            raised["raised_at"],
+            serde_json::json!({ "secs_since_epoch": 12, "nanos_since_epoch": 0 }),
+            "a raised wait carries its stamp as a seconds-and-nanos object",
         );
     }
 

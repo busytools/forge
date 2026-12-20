@@ -10,8 +10,10 @@ import {
   blockerNote,
   fmtSecs,
   landed,
+  lookAsk,
   rowDoors,
   waitAsk,
+  waitAskWords,
   waitSentence,
 } from './view';
 import { windowView } from './window';
@@ -623,6 +625,471 @@ describe("one project's board", () => {
       waitSentence(detailOnly),
       'a questionless orchestrator wait is a hand-over, not an answer owed',
     ).toBe('Handed over to the orchestrator, waiting on the cut to land.');
+  });
+
+  /**
+   * **A look leads with its approve sentence**, naming the artifact it points
+   * at - never the row's detail, which on a finished cut can be a ledger.
+   */
+  it('leads a look with the approve sentence and its artifact', () => {
+    const look = task('look', 'the row subject', 'waiting', {
+      detail: 'the whole ledger',
+      verify: 'user',
+      links: [
+        {
+          kind: 'pr',
+          label: 'PR #3475',
+          target: 'https://github.com/busytools/forge/pull/3475',
+        },
+      ],
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: [],
+        verification: true,
+      },
+    });
+    expect(lookAsk(look)).toBe('Approve PR #3475 or say what to change');
+    expect(waitAskWords(look), 'the look never words with the row detail').toBe(
+      'Approve PR #3475 or say what to change',
+    );
+    expect(waitAsk(look)).toBe('Approve PR #3475 or say what to change');
+  });
+
+  /**
+   * **A user ask leads with its request question**, trimmed, before the
+   * wait's detail and the row's detail.
+   */
+  it('leads a user ask with the request question', () => {
+    const ask = task('ask', 'the row subject', 'waiting', {
+      detail: 'row detail',
+      waiting_on: {
+        kind: 'user',
+        detail: 'why it needs you',
+        on: [],
+        verification: false,
+      },
+      request: {
+        kind: 'decision',
+        question: '  Open them?  ',
+        options: ['Open them', 'Not now'],
+      },
+    });
+    expect(waitAsk(ask)).toBe('Open them?');
+  });
+
+  /**
+   * **An answered question is not the ask of a newer wait.** A decision ask
+   * whose row was answered still carries its old `request`; once the row
+   * waits on a dependency or a questionless orchestrator hand-over, the
+   * stale question must not lead its words.
+   */
+  it('never shows a stale answered question on a non-user wait', () => {
+    const answered: NonNullable<Task['request']> = {
+      kind: 'decision',
+      question: 'Ship the mock?',
+      options: [],
+    };
+    const dependency = task('dep', 'the row subject', 'waiting', {
+      detail: null,
+      request: answered,
+      waiting_on: {
+        kind: 'dependency',
+        detail: '  blocked on the parser  ',
+        on: ['parser'],
+        verification: false,
+      },
+    });
+    expect(waitAsk(dependency), 'a dependency wait led with the answered question').toBe(
+      'blocked on the parser',
+    );
+
+    const handover = task('handover', 'the row subject', 'waiting', {
+      detail: '  the row brief  ',
+      request: answered,
+      waiting_on: {
+        kind: 'orchestrator',
+        detail: null,
+        question: null,
+        on: [],
+        verification: false,
+      },
+    });
+    expect(waitAsk(handover), 'a hand-over wait led with the answered question').toBe(
+      'the row brief',
+    );
+
+    const bare = task('bare', 'the row subject', 'waiting', {
+      detail: null,
+      request: answered,
+      waiting_on: {
+        kind: 'dependency',
+        detail: null,
+        on: ['parser'],
+        verification: false,
+      },
+    });
+    expect(
+      waitAsk(bare),
+      'a wait with no detail led with the answered question instead of the state sentence',
+    ).toBe('Waiting on parser.');
+    const bareHandover = task('bare-handover', 'the row subject', 'waiting', {
+      detail: null,
+      request: answered,
+      waiting_on: {
+        kind: 'orchestrator',
+        detail: null,
+        question: null,
+        on: [],
+        verification: false,
+      },
+    });
+    expect(waitAsk(bareHandover), 'a bare hand-over led with the answered question').toBe(
+      'Handed over to the orchestrator, waiting on the cut to land.',
+    );
+
+    const orchestratorQuestion = task('orchestrator-question', 'the row subject', 'waiting', {
+      detail: null,
+      request: answered,
+      waiting_on: {
+        kind: 'orchestrator',
+        detail: null,
+        question: 'ship the additive shape?',
+        on: [],
+        verification: false,
+      },
+    });
+    expect(
+      waitAsk(orchestratorQuestion),
+      'a question-bearing orchestrator wait led with the retained request instead of its own question',
+    ).toBe('ship the additive shape?');
+
+    for (const stale of [dependency, handover, bare, bareHandover, orchestratorQuestion]) {
+      expect(waitAskWords(stale), 'the old question survived the wait change').not.toContain(
+        'Ship the mock?',
+      );
+    }
+  });
+
+  /**
+   * **The ask words fall through in order**: a blank request question to the
+   * wait's detail, a blank wait detail to the row's detail, then the trimmed
+   * subject for a wait on the user, and nothing at all to the state's
+   * sentence.
+   */
+  it('falls through request question, wait detail, task detail, subject, then the state sentence', () => {
+    const wait = (detail: string | null) => ({
+      kind: 'user' as const,
+      detail,
+      on: [],
+      verification: false,
+    });
+    const blankQuestion = task('q1', 'subject', 'waiting', {
+      detail: 'row detail',
+      waiting_on: wait('  wait detail  '),
+      request: { kind: 'decision', question: '   ', options: [] },
+    });
+    expect(waitAsk(blankQuestion), 'a blank request question falls to the wait detail').toBe(
+      'wait detail',
+    );
+    const blankWaitDetail = task('q2', 'subject', 'waiting', {
+      detail: '  row detail  ',
+      waiting_on: wait('   '),
+    });
+    expect(waitAsk(blankWaitDetail)).toBe('row detail');
+    const subjectOnly = task('q3', '  the parser  ', 'waiting', {
+      detail: '   ',
+      waiting_on: wait('   '),
+    });
+    expect(waitAsk(subjectOnly), 'a subject-only user wait falls to the subject').toBe(
+      'the parser',
+    );
+    const blankAll = task('q4', '   ', 'waiting', {
+      detail: '   ',
+      waiting_on: wait(null),
+    });
+    expect(waitAsk(blankAll), 'nothing stated falls to the state sentence').toBe(
+      'A decision is waiting on you.',
+    );
+  });
+
+  /**
+   * **The shared fixture table**: the client's ask words match the server's
+   * `attention_words` example rows verbatim, so the ask mark and the board
+   * strip cannot drift.
+   */
+  it("the ask words follow the server's example table", () => {
+    const look = (
+      id: string,
+      subject: string,
+      detail: string | null,
+      links: TaskLinkWire[],
+      request: NonNullable<Task['request']> | null = null,
+    ): Task =>
+      task(id, subject, 'waiting', {
+        detail,
+        verify: 'user',
+        links,
+        waiting_on: {
+          kind: 'user',
+          detail: null,
+          on: [],
+          verification: true,
+        },
+        request,
+      });
+    const ask = (
+      id: string,
+      subject: string,
+      detail: string | null,
+      waitingDetail: string | null,
+      request: NonNullable<Task['request']> | null,
+    ): Task =>
+      task(id, subject, 'waiting', {
+        detail,
+        waiting_on: {
+          kind: 'user',
+          detail: waitingDetail,
+          on: [],
+          verification: false,
+        },
+        request,
+      });
+    const cases: [string, Task, string][] = [
+      [
+        'look-pr',
+        look('look-pr', 'task board waits', 'the whole ledger', [
+          {
+            kind: 'pr',
+            label: 'PR #3475',
+            target: 'https://github.com/busytools/forge/pull/3475',
+          },
+        ]),
+        'Approve PR #3475 or say what to change',
+      ],
+      [
+        'look-url',
+        look('look-url', 'board mock', null, [
+          {
+            kind: 'path',
+            label: null,
+            target: 'https://example.test/mocks/board.html',
+          },
+        ]),
+        'Approve board.html or say what to change',
+      ],
+      [
+        'look-unfollowable',
+        look('look-unfollowable', 'board mock', null, [
+          {
+            kind: 'path',
+            label: 'mock',
+            target: 'file:///tmp/mock.html',
+          },
+        ]),
+        'Approve board mock or say what to change',
+      ],
+      [
+        'look-feff-target',
+        look('look-feff-target', 'board mock', 'ledger', [
+          {
+            kind: 'path',
+            label: null,
+            target: 'https://example.test/a\u{feff}.md',
+          },
+        ]),
+        'Approve board mock or say what to change',
+      ],
+      [
+        'look-nel-target',
+        look('look-nel-target', 'board mock', 'ledger', [
+          {
+            kind: 'path',
+            label: null,
+            target: 'https://example.test/a\u0085.md',
+          },
+        ]),
+        'Approve a\u0085.md or say what to change',
+      ],
+      [
+        'look-padded-subject',
+        look('look-padded-subject', '  board mock  ', 'ledger', []),
+        'Approve board mock or say what to change',
+      ],
+      [
+        'look-blank-subject',
+        look('look-blank-subject', '', 'ledger', []),
+        'Approve this row or say what to change',
+      ],
+      [
+        'look-https-upper',
+        look('look-https-upper', 'board mock', null, [
+          {
+            kind: 'path',
+            label: null,
+            target: 'HTTPS://example.test/mocks/case.html',
+          },
+        ]),
+        'Approve case.html or say what to change',
+      ],
+      [
+        'look-first-wins',
+        look('look-first-wins', 'board mock', null, [
+          {
+            kind: 'pr',
+            label: 'first',
+            target: 'https://a.test/one.html',
+          },
+          {
+            kind: 'path',
+            label: 'second',
+            target: 'https://b.test/two.html',
+          },
+        ]),
+        'Approve first or say what to change',
+      ],
+      [
+        'look-no-links',
+        look('look-no-links', 'vault cache', 'the whole ledger', []),
+        'Approve vault cache or say what to change',
+      ],
+      [
+        'ask-question',
+        ask('ask-question', 'the row subject', 'row detail', 'why it needs you', {
+          kind: 'decision',
+          question: 'Open them?',
+          options: ['Open them', 'Not now'],
+        }),
+        'Open them?',
+      ],
+      [
+        'legacy-detail',
+        ask('legacy-detail', 'the row subject', null, 'sign this off', null),
+        'sign this off',
+      ],
+      [
+        'legacy-row-detail',
+        ask('legacy-row-detail', 'the row subject', 'row detail', null, null),
+        'row detail',
+      ],
+      [
+        'blank-subject',
+        ask('blank-subject', '', null, null, null),
+        'A decision is waiting on you.',
+      ],
+      ['subject-only', ask('subject-only', 'the parser', null, null, null), 'the parser'],
+      [
+        'look-feff-subject',
+        look('look-feff-subject', '\u{feff}board mock\u{feff}', 'ledger', []),
+        'Approve board mock or say what to change',
+      ],
+      [
+        'look-nel-subject',
+        look('look-nel-subject', '\u0085board mock\u0085', 'ledger', []),
+        'Approve \u0085board mock\u0085 or say what to change',
+      ],
+      [
+        'ask-feff-question',
+        ask('ask-feff-question', 'the row subject', 'row detail', 'why it needs you', {
+          kind: 'decision',
+          question: '\u{feff}Open them?\u{feff}',
+          options: [],
+        }),
+        'Open them?',
+      ],
+      [
+        'ask-nel-question',
+        ask('ask-nel-question', 'the row subject', 'row detail', 'why it needs you', {
+          kind: 'decision',
+          question: '\u0085Open them?\u0085',
+          options: [],
+        }),
+        '\u0085Open them?\u0085',
+      ],
+      [
+        'legacy-detail-feff',
+        ask('legacy-detail-feff', 'the row subject', null, '\u{feff}sign this off\u{feff}', null),
+        'sign this off',
+      ],
+      [
+        'legacy-detail-nel',
+        ask('legacy-detail-nel', 'the row subject', null, '\u0085sign this off\u0085', null),
+        '\u0085sign this off\u0085',
+      ],
+      [
+        'legacy-row-detail-feff',
+        ask('legacy-row-detail-feff', 'the row subject', '\u{feff}row detail\u{feff}', null, null),
+        'row detail',
+      ],
+      [
+        'legacy-row-detail-nel',
+        ask('legacy-row-detail-nel', 'the row subject', '\u0085row detail\u0085', null, null),
+        '\u0085row detail\u0085',
+      ],
+      [
+        'look-retained-request',
+        look(
+          'look-retained-request',
+          'board mock',
+          'ledger',
+          [
+            {
+              kind: 'pr',
+              label: 'PR #3475',
+              target: 'https://github.com/busytools/forge/pull/3475',
+            },
+          ],
+          {
+            kind: 'decision',
+            question: 'Ship the mock?',
+            options: [],
+          },
+        ),
+        'Approve PR #3475 or say what to change',
+      ],
+      [
+        'ask-padded-question',
+        ask('ask-padded-question', 'the row subject', 'row detail', 'why it needs you', {
+          kind: 'decision',
+          question: '  Open them?  ',
+          options: [],
+        }),
+        'Open them?',
+      ],
+      [
+        'ask-blank-question',
+        ask('ask-blank-question', 'the row subject', null, 'sign this off', {
+          kind: 'decision',
+          question: '   ',
+          options: [],
+        }),
+        'sign this off',
+      ],
+      [
+        'look-trailing',
+        look('look-trailing', 'board mock', null, [
+          {
+            kind: 'path',
+            label: null,
+            target: 'https://example.test/mocks/board.html/',
+          },
+        ]),
+        'Approve board.html or say what to change',
+      ],
+      [
+        'subject-only-feff',
+        ask('subject-only-feff', '\u{feff}the parser\u{feff}', null, null, null),
+        'the parser',
+      ],
+      [
+        'subject-only-nel',
+        ask('subject-only-nel', '\u0085the parser\u0085', null, null, null),
+        '\u0085the parser\u0085',
+      ],
+    ];
+    for (const [name, row, expected] of cases) {
+      expect(waitAsk(row), name).toBe(expected);
+    }
   });
 
   /** A link's label, its href when followable, its tail otherwise. */

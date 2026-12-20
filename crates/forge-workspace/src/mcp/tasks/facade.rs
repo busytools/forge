@@ -509,6 +509,15 @@ pub(crate) trait TasksFacade: Send + Sync {
         approval: &str,
         version: u64,
     ) -> Result<Task, TasksError>;
+
+    /// Re-raise a row waiting on the user so the person's wait notification
+    /// fires again. Backs `tasks__raise`; the orchestrator's door only.
+    fn raise_task(
+        &self,
+        caller: &SessionSlot,
+        id: &TaskId,
+        version: u64,
+    ) -> Result<Task, TasksError>;
 }
 
 /// Production facade over `Weak<Workspace>` (weak to avoid a cycle with
@@ -1368,6 +1377,37 @@ impl TasksFacade for ProdTasksFacade {
             Err(refused) => Err(TasksError::Refused(refused.to_string())),
         }
     }
+
+    fn raise_task(
+        &self,
+        caller: &SessionSlot,
+        id: &TaskId,
+        version: u64,
+    ) -> Result<Task, TasksError> {
+        if caller.label() != crate::ORCHESTRATOR_LABEL {
+            return Err(TasksError::Refused(
+                "only the project orchestrator re-raises a user wait: a thread hands the ask to \
+                 its orchestrator"
+                    .to_owned(),
+            ));
+        }
+        let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
+        let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
+        match ws.raise_user_wait_at_version(
+            &cx.project_name,
+            id,
+            caller,
+            Some(version),
+            SystemTime::now(),
+        ) {
+            Ok(Some(task)) => Ok(task),
+            Ok(None) => Err(missing_task_error(&ws, &cx.project_name, id)),
+            Err(refused) => Err(TasksError::Refused(refused.to_string())),
+        }
+    }
 }
 
 /// One recorded `create_task` call: caller, draft, the record returned.
@@ -1455,6 +1495,8 @@ pub(crate) struct MockTasksFacade {
     pub answer_result: parking_lot::Mutex<Option<Result<Task, TasksError>>>,
     pub got: parking_lot::Mutex<Vec<(SessionSlot, TaskId)>>,
     pub attested: parking_lot::Mutex<Vec<(SessionSlot, TaskId, String)>>,
+    pub raised: parking_lot::Mutex<Vec<(SessionSlot, TaskId, u64)>>,
+    pub raise_result: parking_lot::Mutex<Option<Result<Task, TasksError>>>,
 }
 
 #[cfg(test)]
@@ -1593,6 +1635,36 @@ impl TasksFacade for MockTasksFacade {
         task.attested = Some(forge_primitives::tasks::Attestation {
             evidence: approval.to_owned(),
             at: SystemTime::UNIX_EPOCH,
+        });
+        Ok(task)
+    }
+
+    fn raise_task(
+        &self,
+        caller: &SessionSlot,
+        id: &TaskId,
+        version: u64,
+    ) -> Result<Task, TasksError> {
+        self.raised.lock().push((caller.clone(), id.clone(), version));
+        if let Some(result) = self.raise_result.lock().clone() {
+            return result;
+        }
+        let mut task = mock_task(caller);
+        task.status = TaskStatus::Waiting;
+        task.waiting_on = Some(forge_primitives::tasks::Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("sign this off".to_owned()),
+            question: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            since: Some(SystemTime::UNIX_EPOCH),
+            raised_at: Some(SystemTime::UNIX_EPOCH),
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
         });
         Ok(task)
     }
@@ -1747,6 +1819,25 @@ mod prod_facade_tests {
                 orchestrator_verified: None,
                 excerpt: None,
             }),
+        }
+    }
+
+    /// A wait on the person as a seeded row carries it.
+    fn user_wait(detail: &str) -> Waiting {
+        Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some(detail.to_owned()),
+            question: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            since: Some(SystemTime::UNIX_EPOCH),
+            raised_at: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
         }
     }
 
@@ -2701,6 +2792,7 @@ mod prod_facade_tests {
                 snoozed: None,
                 expired_at: None,
                 since: None,
+                raised_at: None,
             });
         })
         .expect("seed the legacy wait")
@@ -4296,6 +4388,149 @@ mod prod_facade_tests {
         );
     }
 
+    #[test]
+    fn raise_user_wait_refuses_a_non_orchestrator_caller() {
+        let (ws, facade, _orchestrator, thread) = fixture();
+        let mut row = seeded_task("t-1", "the release");
+        row.status = TaskStatus::Waiting;
+        row.owner = Some(thread.clone());
+        row.waiting_on = Some(user_wait("run just release"));
+        ws.seed_test_task(row);
+
+        let refused = facade
+            .raise_task(&thread, &TaskId::from("t-1"), 0)
+            .expect_err("a thread does not re-raise a user wait");
+        assert!(
+            matches!(&refused, TasksError::Refused(said)
+                if said.contains("only the project orchestrator re-raises a user wait")),
+            "the refusal names the orchestrator's door: {refused:?}",
+        );
+        let row = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row");
+        assert_eq!(
+            row.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            None,
+            "the refusal stamped nothing",
+        );
+    }
+
+    #[test]
+    fn raise_user_wait_stamps_raised_at_on_a_user_wait() {
+        let (ws, facade, orchestrator, _thread) = fixture();
+        let mut row = seeded_task("t-1", "the release");
+        row.status = TaskStatus::Waiting;
+        row.waiting_on = Some(user_wait("run just release, then restart"));
+        ws.seed_test_task(row);
+
+        let raised = facade
+            .raise_task(&orchestrator, &TaskId::from("t-1"), 0)
+            .expect("the orchestrator re-raises the wait");
+        let wait = raised.waiting_on.as_ref().expect("the wait stays");
+        assert!(wait.raised_at.is_some(), "the raise stamps the row: {raised:?}");
+        assert_eq!(
+            wait.detail.as_deref(),
+            Some("run just release, then restart"),
+            "the words stay",
+        );
+        assert_eq!(raised.status, TaskStatus::Waiting, "the row stays waiting");
+        assert_eq!(raised.version, 1, "the raise bumps the version");
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is stored");
+        assert_eq!(
+            stored.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            wait.raised_at,
+            "and the store holds the stamp",
+        );
+    }
+
+    #[test]
+    fn raise_user_wait_stamps_raised_at_on_a_verify_user_look() {
+        let (ws, facade, orchestrator, _thread) = fixture();
+        let mut row = seeded_task("t-1", "the report");
+        row.status = TaskStatus::Waiting;
+        row.verify = Some(Verify::User);
+        row.waiting_on = Some(crate::tasks::look_park(SystemTime::UNIX_EPOCH));
+        ws.seed_test_task(row);
+
+        let raised = facade
+            .raise_task(&orchestrator, &TaskId::from("t-1"), 0)
+            .expect("the orchestrator re-raises the look");
+        let wait = raised.waiting_on.as_ref().expect("the look park stays");
+        assert!(wait.verification, "the wait is still the look: {raised:?}");
+        assert!(wait.raised_at.is_some(), "the look carries the re-raise stamp: {raised:?}");
+    }
+
+    #[test]
+    fn raise_user_wait_stamps_raised_at_on_a_thread_owned_row() {
+        let (ws, facade, orchestrator, thread) = fixture();
+        let mut row = seeded_task("t-1", "the thread's ask");
+        row.status = TaskStatus::Waiting;
+        row.owner = Some(thread.clone());
+        row.waiting_on = Some(user_wait("which account?"));
+        ws.seed_test_task(row);
+
+        let raised = facade
+            .raise_task(&orchestrator, &TaskId::from("t-1"), 0)
+            .expect("the orchestrator re-raises a thread-owned wait");
+        assert!(
+            raised.waiting_on.as_ref().and_then(|wait| wait.raised_at).is_some(),
+            "the thread-owned wait carries the stamp: {raised:?}",
+        );
+        assert_eq!(raised.owner, Some(thread), "and keeps its owner");
+    }
+
+    #[test]
+    fn raise_on_an_unreadable_board_refuses() {
+        let (ws, facade, orchestrator, _thread) = fixture();
+        let mut row = seeded_task("t-1", "a waiting row");
+        row.status = TaskStatus::Waiting;
+        row.waiting_on = Some(user_wait("sign this off"));
+        ws.seed_test_task(row);
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(
+            facade.raise_task(&orchestrator, &TaskId::from("t-1"), 0),
+            Err(TasksError::Unavailable),
+            "an unreadable board is not a row to re-raise",
+        );
+    }
+
+    #[test]
+    fn raise_names_a_missing_id_like_its_siblings() {
+        let (_ws, facade, orchestrator, _thread) = fixture();
+        let raised = facade.raise_task(&orchestrator, &TaskId::from("ghost"), 0);
+        assert_eq!(
+            raised,
+            Err(TasksError::NoSuchTask { id: "ghost".to_owned() }),
+            "a missing id names the absent row the way the sibling doors do",
+        );
+        assert_eq!(
+            raised,
+            facade.answer_task(
+                &orchestrator,
+                &TaskId::from("ghost"),
+                Some("x"),
+                None,
+                None,
+                None,
+                None,
+                0,
+            ),
+            "the answer door names the missing id the same way",
+        );
+        assert_eq!(
+            raised,
+            facade.attest_task(&orchestrator, &TaskId::from("ghost"), "ok", 0),
+            "and the approve door too",
+        );
+    }
+
     /// **A policy write is not the tasks store's.** The policy table is its
     /// own store, so a tasks-store boot failure must not refuse a policy
     /// write that would succeed. The write's own failure is what refuses it.
@@ -4669,6 +4904,7 @@ mod prod_facade_tests {
             snoozed: None,
             expired_at: None,
             since: None,
+            raised_at: None,
         });
         ws.seed_test_task(waiting);
         ws.seed_test_task(seeded_task("plain", "a row with no wait"));

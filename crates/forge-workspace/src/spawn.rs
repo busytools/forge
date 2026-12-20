@@ -13526,7 +13526,13 @@ mod orchestrator_charter_tests {
                 "the withdraw door, and the new-reason requirement",
             ),
             ("park a wait the user deferred (`parked: true`)", "the park door"),
-            ("leave a genuine decision for the user and name it in your line", "the decision door"),
+            (
+                "or re-raise a user wait (an ask or a look) with `tasks__raise` (and when its \
+                 deadline default has run (escalate or reask) or an acknowledgement was \
+                 forgotten, put it to the user directly with `AskUserQuestion` and record the \
+                 answer on the row)",
+                "the decision door",
+            ),
             (
                 "close every epic reading `to_close`, a `verify: user` root parking on the look \
                  first and then being attested",
@@ -13535,7 +13541,7 @@ mod orchestrator_charter_tests {
             ("dispatch the next ready and unowned row", "the dispatch pick"),
             (
                 "report one line: attested, withdrawn, parked, answered, held, advanced, closed, \
-                 dispatched, and the decisions still waiting on the user",
+                 dispatched, and the waits re-raised to the user",
                 "the sweep answers in one line",
             ),
         ] {

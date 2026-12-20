@@ -21,7 +21,7 @@ writes: the working set.
 
 ## Step 2
 
-Settle every unparked, unsnoozed user wait through one door: the board's wait surface - attest a look the user already gave, withdraw a moot ask with a reason, park a wait the user deferred, or leave a genuine decision for the user and name it. Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, withdrawn, parked or snoozed.
+Settle every unparked, unsnoozed user wait through one door: the board's wait surface - attest a look the user already gave, withdraw a moot ask with a reason, park a wait the user deferred, or re-raise a user wait (an ask or a look) with `tasks__raise`. Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, withdrawn, parked or snoozed: a re-surface is `tasks__raise` on the row, never a report line alone. When a user wait's deadline default has run (escalate or reask), or an acknowledgement was forgotten, put the question to the user directly with `AskUserQuestion` (the row's question and options; for a look, approve or send back); record the answer on the row - `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the user's words appended to the row's detail and the row moved back to in_progress with `tasks__update`, then the owner told to resume with `agents__send_message`.
 
 writes: the answered waits.
 
@@ -45,6 +45,6 @@ writes: the closed trees.
 
 ## Step 6
 
-Report one line: rows moved, waits answered, waits advanced, hand-over waits held, epics closed, the next three backlog rows.
+Report one line: rows moved, waits answered, waits advanced, waits re-raised, hand-over waits held, epics closed, the next three backlog rows.
 
 writes: the sweep line.

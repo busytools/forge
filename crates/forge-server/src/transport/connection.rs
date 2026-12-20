@@ -26739,6 +26739,7 @@ mod tests {
                 snoozed: None,
                 expired_at: None,
                 since: Some(std::time::SystemTime::UNIX_EPOCH),
+                raised_at: None,
             }),
             request: None,
             estimate: None,

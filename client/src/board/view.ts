@@ -276,7 +276,7 @@ export interface WaitingView {
   options: string[];
   /** A teaching's class, shown beside the ask. */
   teachingClass: string | null;
-  /** The card's title: the wait's own detail, else the row's, else the state's sentence. */
+  /** The card's title: the ask's own words, else the state's sentence. */
   ask: string;
   /** The row's references, as doors, beside the ask. */
   links: { label: string; href: string | null }[];
@@ -424,8 +424,7 @@ function chipsOf(row: BoardRow, nowSecs: number): BoardCardView['chips'] {
 
 /**
  * The sentence a wait's card says when it states no ask of its own: the
- * state, in the reader's terms. A seeded or legacy wait keeps this, and a
- * wait with a detail leads with the detail instead (#2423 look).
+ * state, in the reader's terms. A seeded or legacy wait keeps this.
  */
 export function waitSentence(task: Task): string {
   const wait = task.waiting_on;
@@ -472,18 +471,41 @@ export function blockerNote(count: number): string {
   return `all ${count} must end before this row is released`;
 }
 
+/** The sentence a look leads with, shared by the strip, the row page and the window. */
+export function lookAsk(task: Task): string {
+  const artifact = artifactOf(task);
+  const looked = artifact === null ? task.subject.trim() || 'this row' : artifact.label;
+  return `Approve ${looked} or say what to change`;
+}
+
 /**
  * The ask a waiting row states, in its own words: an orchestrator wait's
- * question, else the wait's own detail, else the row's. Empty when the row
- * states none, so the caller can fall back to the state's sentence.
+ * question, a look's approve sentence, a user ask's request question, else
+ * the wait's own detail, else the row's detail, else the trimmed subject for
+ * a wait on the user. Only a wait on the user speaks its request question:
+ * an answered ask whose row now waits on something else still carries the
+ * old request on the record. Empty when none, so the caller can fall back to
+ * the state's sentence.
  */
 export function waitAskWords(task: Task): string {
   const wait = task.waiting_on;
-  const question = wait?.kind === 'orchestrator' ? (wait.question?.trim() ?? '') : '';
+  if (wait === null) return '';
+  const question = wait.kind === 'orchestrator' ? (wait.question?.trim() ?? '') : '';
   if (question !== '') return question;
-  const waitDetail = wait?.detail?.trim() ?? '';
+  if (waitOnUser(task)) {
+    if (wait.verification) return lookAsk(task);
+    const asked = task.request?.question?.trim() ?? '';
+    if (asked !== '') return asked;
+  }
+  const waitDetail = wait.detail?.trim() ?? '';
   if (waitDetail !== '') return waitDetail;
-  return task.detail?.trim() ?? '';
+  const rowDetail = task.detail?.trim() ?? '';
+  if (rowDetail !== '') return rowDetail;
+  if (waitOnUser(task)) {
+    const subject = task.subject.trim();
+    if (subject !== '') return subject;
+  }
+  return '';
 }
 
 /** The ask as a card or a row page leads with it, sentence included. */
@@ -667,11 +689,12 @@ export function boardView(
           entry.task.waiting_on?.verification === true ? null : (entry.task.request?.kind ?? null),
         options: entry.task.request?.options ?? [],
         teachingClass: entry.task.request?.class ?? null,
-        // The ask leads with an orchestrator wait's question, else the wait's own
-        // detail, else the row's - a look parks with no wait detail, and its
-        // ask is the row's own words - else the state's sentence. A blank
-        // detail is no detail: a send-back that once appended nothing must
-        // not turn into an empty ask.
+        // The ask leads with an orchestrator wait's question; for a wait on
+        // the user, a look's approve sentence and the request's question;
+        // else the wait's own detail, else the row's detail, else the
+        // trimmed subject for a wait on the user - else the state's
+        // sentence. A blank detail is no detail: a send-back that once
+        // appended nothing must not turn into an empty ask.
         ask: waitAsk(entry.task),
         // The artifact is a reference the row already carries, presented once:
         // the door is its only showing, so the links line keeps the others.

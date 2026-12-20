@@ -74,6 +74,7 @@ describe('a decision wait from the wire', () => {
     subject: 'the parser',
     words: 'sign this off',
     at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
+    raised_at: null,
   };
 
   it('narrows a real item and refuses a malformed one', () => {
@@ -85,6 +86,29 @@ describe('a decision wait from the wire', () => {
       () => attentionFrom({ ...wait, at: {} }),
       'an object with no numbers is no time, and would draw NaNd',
     ).toThrow('a decision wait this page cannot read');
+  });
+
+  it('reads a raised stamp off an attention item and tolerates its absence', () => {
+    const raised = { ...wait, raised_at: { secs_since_epoch: 7, nanos_since_epoch: 0 } };
+    expect(attentionFrom(raised).raised_at, 'a raised stamp survives the read').toEqual({
+      secs_since_epoch: 7,
+      nanos_since_epoch: 0,
+    });
+    const older = {
+      task: wait.task,
+      owner: wait.owner,
+      subject: wait.subject,
+      words: wait.words,
+      at: wait.at,
+    };
+    expect(
+      attentionFrom(older).raised_at,
+      'an older server without the field reads as null',
+    ).toBeNull();
+    expect(
+      attentionFrom({ ...wait, raised_at: 'soon' }).raised_at,
+      'a malformed raise stamp reads as null rather than throwing',
+    ).toBeNull();
   });
 
   /// **One unreadable wait does not blank the home.** The bad item is
@@ -1755,6 +1779,44 @@ describe('what a row says', () => {
         `a row with links = ${JSON.stringify(links)} read as something else`,
       ).toEqual([]);
     }
+  });
+
+  it('reads raised_at off a waiting block and reads a malformed one as null', () => {
+    const base = boardWire.projects[0];
+    if (base === undefined) throw new Error('the fixture holds no project');
+    const raised = { secs_since_epoch: 7, nanos_since_epoch: 0 };
+    const waiting = (raisedAt: unknown) => ({
+      task: {
+        id: 't-wait',
+        project_name: 'proj',
+        subject: 'a raised wait',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        waiting_on: {
+          kind: 'user',
+          detail: 'sign this off',
+          on: [],
+          verification: false,
+          raised_at: raisedAt,
+        },
+      },
+      worked_secs: 0,
+    });
+    const parsed = boardFrom({
+      ...boardWire,
+      projects: [{ ...base, rows: [waiting(raised), waiting('soon')] }],
+    } as unknown as BoardWire);
+    if (parsed === null) throw new Error('the board record did not parse');
+    expect(
+      parsed.projects[0]?.rows[0]?.task.waiting_on?.raised_at,
+      'a raised stamp survives the read',
+    ).toEqual(raised);
+    expect(
+      parsed.projects[0]?.rows[1]?.task.waiting_on?.raised_at,
+      'a malformed stamp reads as null',
+    ).toBeNull();
   });
 
   it('reads a project a server sends no rows for as an empty board', () => {

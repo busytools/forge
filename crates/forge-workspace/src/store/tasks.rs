@@ -112,6 +112,8 @@ struct RecordWaiting {
     #[serde(default)]
     since: Option<std::time::SystemTime>,
     #[serde(default)]
+    raised_at: Option<std::time::SystemTime>,
+    #[serde(default)]
     due: Option<forge_primitives::tasks::Deadline>,
     #[serde(default)]
     acknowledged_at: Option<std::time::SystemTime>,
@@ -139,6 +141,7 @@ impl RecordWaiting {
             parked: self.parked,
             replan: self.replan,
             since: self.since,
+            raised_at: self.raised_at,
             due: self.due,
             acknowledged_at: self.acknowledged_at,
             snoozed: self.snoozed,
@@ -194,6 +197,7 @@ impl TaskRecord {
                     parked: false,
                     replan: false,
                     since: None,
+                    raised_at: None,
                     due: None,
                     acknowledged_at: None,
                     snoozed: None,
@@ -368,6 +372,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
             since: Some(std::time::SystemTime::UNIX_EPOCH),
+            raised_at: None,
         });
         // The bytes a writer before the field would have left.
         let mut json = serde_json::to_value(&task).expect("serialize");
@@ -535,6 +540,7 @@ mod tests {
                 parked: false,
                 replan: false,
                 since: None,
+                raised_at: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -594,6 +600,7 @@ mod tests {
             parked: true,
             replan: true,
             since: Some(at + std::time::Duration::from_secs(10)),
+            raised_at: Some(at + std::time::Duration::from_secs(70)),
             due: Some(Deadline {
                 at: at + std::time::Duration::from_secs(20),
                 default: DefaultIfIgnored::Escalate,
@@ -610,6 +617,11 @@ mod tests {
         upsert(&db, &task).expect("write");
         let read = list(&db).expect("list");
         assert_eq!(read, vec![task], "every Waiting field survives the record seam");
+        assert_eq!(
+            read[0].waiting_on.as_ref().and_then(|wait| wait.raised_at),
+            Some(at + std::time::Duration::from_secs(70)),
+            "the raise stamp survives the record seam",
+        );
     }
 
     /// A fresh row round-trips through the record shape unchanged.
@@ -714,6 +726,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,

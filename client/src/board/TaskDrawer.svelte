@@ -99,6 +99,13 @@
   /** The ask, worded once by the view's helper so no precedence drifts here. */
   const rowAsk = $derived(task.detail?.trim() ?? '');
   const ask = $derived(waitAskWords(task));
+  /**
+   * The ask unless it only repeats the header subject on a wait on the
+   * user: the page already names the subject at the top, so a subject-only
+   * user wait draws the state's own sentence instead of saying the subject
+   * twice. A non-user wait keeps its ask even when it matches the subject.
+   */
+  const askWords = $derived(waitOnUser(task) && ask === task.subject.trim() ? '' : ask);
 
   /** The row's prose is the ask itself when the wait states none. */
   const detailIsAsk = $derived(
@@ -317,9 +324,10 @@
       </dd>
     </dl>
 
-    {#if task.detail !== null && !detailIsAsk}
-      <!-- When the wait states no ask of its own, the row's prose IS the ask
-           in the section below; drawing it here too would say it twice. -->
+    {#if task.detail !== null && !detailIsAsk && (task.waiting_on === null || !waitOnUser(task))}
+      <!-- A row that is not waiting, or waits on something other than the
+           user, keeps its brief here above the wait section. A wait on the
+           user draws its brief under its ask below. -->
       <p class="dr-detail">{task.detail}</p>
     {/if}
 
@@ -337,15 +345,18 @@
         {#if waitOnUser(task)}Waiting on you{:else}What it waits on{/if}
       </h3>
       <div class="dr-ask">
-        <!-- The ASK leads: an orchestrator wait's question, else the wait's own
-             detail, else the row's detail - a look parks with no wait
-             detail, and its ask is the row's own words - else the state's
-             own sentence. A seeded or legacy wait with no detail keeps that
-             sentence. -->
+        <!-- The ASK leads, in waitAskWords's order: an orchestrator wait's
+             question; for a wait on the user, a look's approve sentence and
+             the request's question; the wait's own detail; the row's detail;
+             for a wait on the user, the trimmed subject; else the state's own
+             sentence. An ask on a wait on the user that only repeats the
+             header subject is dropped to that sentence, and a seeded or
+             legacy wait with no detail keeps it; a non-user wait keeps its
+             ask. -->
         <div class="q">
-          {ask !== '' ? ask : waitSentence(task)}
+          {askWords !== '' ? askWords : waitSentence(task)}
         </div>
-        {#if ask !== ''}
+        {#if askWords !== ''}
           <!-- What the ask is, in the state's own words, under the ask itself. -->
           <div class="from">
             {#if waitOnUser(task) && task.waiting_on.verification}
@@ -354,6 +365,10 @@
               {waitSentence(task)}
             {/if}
           </div>
+        {/if}
+        {#if waitOnUser(task) && task.detail !== null && !detailIsAsk}
+          <!-- The row's brief sits under the ask it belongs to. -->
+          <p class="dr-detail">{task.detail}</p>
         {/if}
         {#if refs.length > 0}
           <!-- The row's references are doors here: the ask usually needs one.

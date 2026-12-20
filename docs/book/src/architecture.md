@@ -461,9 +461,10 @@ may `list`, `tell`, `ask` and read its own identity, while the four verbs
 that act on the caller's own project - `spawn`, `despawn`, `update` and
 `capacity` - are orchestrator-only; and inside `tasks`, `tasks__approve` (it
 attests a look the user already gave), `tasks__answer` (it records the
-user's answer, the value their ask kind needs) and `tasks__policy` (it
-reads and writes the project's policy notes) are the orchestrator's own doors and
-are not offered to a thread. One tool does too: `browser_end_host` is an orchestrator's own
+user's answer, the value their ask kind needs), `tasks__raise` (it re-raises
+a row waiting on the user so the person's wait notification fires again) and
+`tasks__policy` (it reads and writes the project's policy notes) are the
+orchestrator's own doors and are not offered to a thread. One tool does too: `browser_end_host` is an orchestrator's own
 door, offered to every session and refused to a thread, because it ends a
 browser host every session on the profile shares. Reach is the same for
 both: a target is a slot, `(org, project, label)`, so a thread addresses

@@ -230,7 +230,7 @@ describe('which decision waits are news', () => {
           live_threads: 1,
           slots: 2,
           queue: 0,
-          waiting_on_user: 1,
+          waiting_on_user: 2,
           attention: [
             {
               task: 't1',
@@ -238,6 +238,14 @@ describe('which decision waits are news', () => {
               subject: 'the parser',
               words: 'sign this off',
               at: at(5),
+            },
+            {
+              task: 't2',
+              owner: 'w1',
+              subject: 'the vault',
+              words: 'look at this',
+              at: at(6),
+              raised_at: at(7),
             },
           ],
           rows: 1,
@@ -251,6 +259,14 @@ describe('which decision waits are news', () => {
         task: 't1',
         words: 'sign this off',
         at: at(5),
+        raised_at: null,
+      },
+      {
+        slot: { org: 'TestOrg', project: 'proj', label: 'w1' },
+        task: 't2',
+        words: 'look at this',
+        at: at(6),
+        raised_at: at(7),
       },
     ]);
   });
@@ -303,6 +319,75 @@ describe('which decision waits are news', () => {
       waitsRising(state, [{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(9) }]),
       'the same task, raised again, is news',
     ).toEqual([{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', more: 0 }]);
+  });
+
+  /// **A re-raise is a fresh identity even with the same wait start**: the
+  /// orchestrator stamps a new `raised_at`, and the new moment is news.
+  it('a re-raise with the same at and a new raised_at is news', () => {
+    const state = askState();
+    waitsRising(state, [
+      { slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5), raised_at: at(6) },
+    ]);
+    expect(
+      waitsRising(state, [
+        { slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5), raised_at: at(7) },
+      ]),
+      'the same wait start with a new raise stamp is news',
+    ).toEqual([{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', more: 0 }]);
+  });
+
+  /// **The same raised stamp stays quiet across re-reads and a restart**:
+  /// the identity is task data, so a new page launch seeds it silently and a
+  /// later read of the same raise announces nothing.
+  it('the same raised_at is not news across reads or a restart', () => {
+    const state = askState();
+    const wait = {
+      slot: ORCHESTRATOR,
+      task: 't1',
+      words: 'sign this off',
+      at: at(5),
+      raised_at: at(6),
+    };
+    waitsRising(state, [wait]);
+    expect(waitsRising(state, [wait]), 'a re-read is the same raise').toEqual([]);
+    const restarted = askState();
+    expect(waitsRising(restarted, [wait]), 'a launch seeds the open wait silently').toEqual([]);
+    expect(
+      waitsRising(restarted, [wait]),
+      'the same raised stamp after the restart is not news',
+    ).toEqual([]);
+  });
+
+  /// **An older server without `raised_at` keeps the wait-start identity**:
+  /// absence and null both fall back to `at`, and a later start is still news.
+  it('an older server without raised_at keeps the at identity', () => {
+    const state = askState();
+    waitsRising(state, [{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5) }]);
+    expect(
+      waitsRising(state, [
+        { slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5), raised_at: null },
+      ]),
+      'null falls back to the same wait start',
+    ).toEqual([]);
+    expect(
+      waitsRising(state, [{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(9) }]),
+      'a later wait start is news on an older server',
+    ).toEqual([{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', more: 0 }]);
+  });
+
+  /// **The launch seeds a re-raised wait silently too**: first-read seeding
+  /// is unchanged by the field.
+  it('the first read still seeds silently with raised_at present', () => {
+    const state = askState();
+    const wait = {
+      slot: ORCHESTRATOR,
+      task: 't1',
+      words: 'sign this off',
+      at: at(5),
+      raised_at: at(6),
+    };
+    expect(waitsRising(state, [wait]), 'the launch announces nothing').toEqual([]);
+    expect(waitsRising(state, [wait]), 'and the next read agrees').toEqual([]);
   });
 
   /// **Two raises in one push are one notification**, naming the first ask
