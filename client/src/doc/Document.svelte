@@ -486,7 +486,11 @@
     const click = (event: MouseEvent): void => {
       if (event.defaultPrevented) return;
       for (const node of event.composedPath()) {
-        if (node instanceof Element && node.localName === 'a' && node.hasAttribute('href')) return;
+        if (!(node instanceof Element)) continue;
+        // A link is the link's and a details summary toggles its disclosure:
+        // neither press also opens the target's composer.
+        if (node.localName === 'a' && node.hasAttribute('href')) return;
+        if (node.localName === 'summary') return;
       }
       const target = targetOfEvent(event);
       if (target !== null) openHtmlComposer(target);

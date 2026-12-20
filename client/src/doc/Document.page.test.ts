@@ -3527,6 +3527,28 @@ describe('the HTML and SVG document viewer', () => {
     expect(badge?.style.top, 'the badge sits 28px below the door center').toBe('28px');
   });
 
+  it('does not open the composer when the press toggles a details summary', () => {
+    mountHtml(
+      '<article data-anchor="guide"><details><summary>More</summary><p>Inside the fold.</p></details></article>',
+    );
+    const summary = shadowRoot().querySelector('summary');
+    expect(summary, 'the details summary rendered').not.toBeNull();
+    summary?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'toggling the details summary opens no composer',
+    ).toBeNull();
+
+    const para = shadowRoot().querySelector('p');
+    para?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'a press on the details content still opens its target composer',
+    ).not.toBeNull();
+  });
+
   it('opens the composer from the + door of a target', () => {
     mountHtml(SAMPLE_HTML);
 
