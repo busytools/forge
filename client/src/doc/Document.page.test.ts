@@ -2778,6 +2778,17 @@ describe('the HTML and SVG document viewer', () => {
     expect(target?.hasAttribute('data-forge-active'), 'the pressed card marks its target').toBe(
       true,
     );
+    const supportBadge = document.querySelector<HTMLButtonElement>(
+      '.doc-html-badge[data-ordinal="3"]',
+    );
+    expect(
+      supportBadge?.classList.contains('is-active'),
+      'the pressed card activates its badge',
+    ).toBe(true);
+    expect(
+      document.querySelectorAll('.doc-html-badge.is-active'),
+      'only the matching badge is active',
+    ).toHaveLength(1);
   });
 
   it('names badges for their targets and opens the panel on Enter, Escape closes to the badge', () => {
