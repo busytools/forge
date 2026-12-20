@@ -1152,9 +1152,13 @@ export function adoptIntoHost(host: HTMLElement, result: SanitizeResult): Shadow
   return root;
 }
 
-/** Every block that can outgrow the sheet's width; measuring is the client's. */
+/**
+ * Every block that can outgrow the sheet's width; measuring is the client's.
+ * An SVG root is not one: its scrollWidth always equals clientWidth, so it
+ * never earns the sideways scroll door.
+ */
 export function wideBlockCandidates(root: ParentNode): Element[] {
-  return Array.from(root.querySelectorAll('table, pre, svg'));
+  return Array.from(root.querySelectorAll('table, pre'));
 }
 
 function isAutoLeaf(el: Element, tag: string): boolean {

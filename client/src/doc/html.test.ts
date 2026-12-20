@@ -1347,7 +1347,31 @@ describe('adopting into a shadow host', () => {
     document.body.appendChild(host);
     const root = adoptIntoHost(host, result);
     if (root === null) throw new Error('expected a shadow root');
-    expect(wideBlockCandidates(root).map((el) => el.localName)).toEqual(['table', 'pre', 'svg']);
+    expect(wideBlockCandidates(root).map((el) => el.localName)).toEqual(['table', 'pre']);
+  });
+
+  it('never selects an overflowing-width svg as a wide block candidate', () => {
+    const result = sanitizeDocument(
+      '<svg width="2000" height="100" viewBox="0 0 2000 100"><rect width="2000" height="100"></rect></svg>',
+      'html',
+    );
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+    expect(root.querySelector('svg')).not.toBeNull();
+    expect(wideBlockCandidates(root)).toEqual([]);
+
+    const standalone = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="100"><rect width="2000" height="100"></rect></svg>',
+      'svg',
+    );
+    const host2 = document.createElement('div');
+    document.body.appendChild(host2);
+    const root2 = adoptIntoHost(host2, standalone);
+    if (root2 === null) throw new Error('expected a shadow root');
+    expect(root2.querySelector('svg')).not.toBeNull();
+    expect(wideBlockCandidates(root2)).toEqual([]);
   });
 });
 
