@@ -74,9 +74,6 @@ EXCLUDE_DIRS_ANY_DEPTH = {
 }
 
 # Somebody else's bytes, which this repo cannot fix and does not author.
-# `reference-captures/` is NOT excluded: its `.jsonl` captures already fall
-# outside INCLUDE_SUFFIXES, and the one thing a path exclusion there would
-# hide is the forge-authored README.
 #
 # Repo-relative, and matched as a path prefix rather than a substring: these
 # entries began with a leading `/` and were tested with `in`, so neither half

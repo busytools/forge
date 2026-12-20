@@ -1,0 +1,67 @@
+{
+  "": [
+    "apiKeySource",
+    "command_uuid",
+    "cwd",
+    "duration_api_ms",
+    "duration_ms",
+    "event",
+    "is_error",
+    "mcp_servers",
+    "message",
+    "model",
+    "num_turns",
+    "parent_tool_use_id",
+    "permissionMode",
+    "session_id",
+    "state",
+    "subtype",
+    "tool_use_result",
+    "tools",
+    "total_cost_usd",
+    "type",
+    "usage",
+    "uuid"
+  ],
+  "/event": [
+    "type"
+  ],
+  "/message": [
+    "content",
+    "id",
+    "model",
+    "role",
+    "stop_reason",
+    "stop_sequence",
+    "usage"
+  ],
+  "/message/content[]": [
+    "content",
+    "id",
+    "input",
+    "is_error",
+    "name",
+    "text",
+    "tool_use_id",
+    "type"
+  ],
+  "/message/content[]/input": [
+    "command",
+    "description"
+  ],
+  "/message/usage": [
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "input_tokens",
+    "output_tokens"
+  ],
+  "/tool_use_result": [
+    "stdout"
+  ],
+  "/usage": [
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "input_tokens",
+    "output_tokens"
+  ]
+}

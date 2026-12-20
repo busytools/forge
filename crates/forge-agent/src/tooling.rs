@@ -274,8 +274,8 @@ mod tests {
     }
 
     /// The CLI's Skill tool_use input is a `skill` name plus optional
-    /// free-text `args` (live shape, reference-captures/skill.jsonl and
-    /// the maintainer's own transcripts). Without an arm the title fell back to
+    /// free-text `args` (live shape, from the maintainer's own transcripts).
+    /// Without an arm the title fell back to
     /// the bare "Skill", so the L1 card header and the L2 group child
     /// row carried no argument information.
     #[test]

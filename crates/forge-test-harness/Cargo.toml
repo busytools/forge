@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Wire-conformance harness for the CLI wire, the server socket record and the port differential. Replay-based CI plus opt-in live capture."
+description = "Wire-conformance harness for the session socket's recorded contract and the opt-in port differential matrix."
 publish = false
 
 [lints]
@@ -17,11 +17,9 @@ forge-primitives = { workspace = true }
 forge-sdk = { path = "../forge-sdk", version = "=1.2.38" }
 tokio = { workspace = true }
 serde_json.workspace = true
-regex.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 # `socket_replay` samples a hand-off's own fields, whose id is a uuid.
 uuid.workspace = true
 # `socket_replay` names the enums that cross the socket - `ServerMessage`,
@@ -30,10 +28,9 @@ uuid.workspace = true
 # below: a test that reads the server's wire is not part of the harness's
 # production surface.
 forge-server = { workspace = true }
-# Workers MCP scenario tests need the in-process MCP server impl plus
-# its mock facade, both of which live in forge-workspace gated behind
-# the `testing` feature flag. Dev-only dep so the harness's production
-# surface (forge-sdk + forge-primitives) stays minimal.
+# `socket_replay` builds its samples from the workspace's view, catalogue,
+# bench and install types. Dev-only dep so the harness's production surface
+# (forge-sdk + forge-primitives) stays minimal.
 forge-workspace = { workspace = true, features = ["testing", "test-helpers"] }
 # `socket_replay` samples the models read, whose snapshot carries the
 # dictate crate's own facts and bench metrics. Dev-only for the same
@@ -42,7 +39,3 @@ forge-dictate = { workspace = true }
 # The speaking bench's result rides that same snapshot, and its metrics
 # are this crate's type.
 forge-tts = { workspace = true }
-# `sdk_scenarios_worktree_spawn` needs a fresh git repo per run to give
-# `--worktree` something to fork off. Dev-only because it's a test fixture
-# concern.
-tempfile.workspace = true
