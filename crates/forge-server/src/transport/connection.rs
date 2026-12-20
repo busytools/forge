@@ -15675,7 +15675,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let record_at = frames
+            let seal_at = frames
                 .iter()
                 .position(|frame| {
                     matches!(
@@ -15710,7 +15710,7 @@ mod tests {
                     )
                 })
                 .expect("the later frame crossed");
-            assert!(record_at < push_at, "the trigger frame crossed before the push");
+            assert!(seal_at < push_at, "the trigger frame crossed before the push");
             assert!(push_at < later_at, "later numbered frames wait for the push");
             assert_eq!(
                 frames
@@ -17389,7 +17389,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let record_at = frames
+            let seal_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -17420,7 +17420,7 @@ mod tests {
                             if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "later-one"))
                 ))
                 .expect("the later frame crossed");
-            assert!(record_at < push_at, "the trigger seal crossed before the push");
+            assert!(seal_at < push_at, "the trigger seal crossed before the push");
             assert!(push_at < later_at, "later numbered frames wait for the push");
             assert_eq!(
                 frames
@@ -17602,7 +17602,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let record_at = frames
+            let seal_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -17626,7 +17626,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(push_positions.len(), 1, "exactly one replacement push");
-            assert!(record_at < push_positions[0], "the seal crosses before the push");
+            assert!(seal_at < push_positions[0], "the seal crosses before the push");
         }
         drop(to_server);
         let _ = driven.await;
@@ -20207,7 +20207,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let record_at = frames
+            let seal_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -20241,7 +20241,7 @@ mod tests {
                             if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "later-after-push"))
                 ))
                 .expect("the later frame crossed");
-            assert!(record_at < push_at, "the trigger seal crosses before the push");
+            assert!(seal_at < push_at, "the trigger seal crosses before the push");
             assert!(push_at < later_at, "later frames wait behind the push");
         }
         drop(to_server);
@@ -20488,7 +20488,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let record_at = frames
+            let seal_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -20518,7 +20518,7 @@ mod tests {
                             if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "held-behind-push"))
                 ))
                 .expect("the captured frame crossed");
-            assert!(record_at < push_at, "the seal crosses before the push");
+            assert!(seal_at < push_at, "the seal crosses before the push");
             assert!(push_at < held_at, "the captured frame waits behind the push");
         }
         drop(to_server);
@@ -20530,7 +20530,7 @@ mod tests {
     /// subscription for the same seat stays watched; the release drops only
     /// the read, so the seal crosses first and the push follows.
     #[tokio::test]
-    async fn releasing_an_in_flight_subscribe_replays_its_record_and_starts_the_push() {
+    async fn releasing_an_in_flight_subscribe_replays_its_seal_and_starts_the_push() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
@@ -20605,7 +20605,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let record_at = frames
+            let seal_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -20627,7 +20627,7 @@ mod tests {
                     )
                 })
                 .expect("the replacement push crossed");
-            assert!(record_at < push_at, "the replayed seal crosses before the push");
+            assert!(seal_at < push_at, "the replayed seal crosses before the push");
         }
         hold.release.add_permits(1);
         drop(to_server);
@@ -20694,7 +20694,7 @@ mod tests {
                         if slot == &seat
                 ))
                 .expect("the answer crossed");
-            let record_at = frames
+            let seal_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -20716,8 +20716,8 @@ mod tests {
                     )
                 })
                 .expect("the push crossed");
-            assert!(answer_at < record_at, "the seal replay follows the subscribe answer");
-            assert!(record_at < push_at, "the replacement push follows the replayed seal");
+            assert!(answer_at < seal_at, "the seal replay follows the subscribe answer");
+            assert!(seal_at < push_at, "the replacement push follows the replayed seal");
         }
         drop(to_server);
         let _ = driven.await;
@@ -31602,7 +31602,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let record_at = frames
+            let seal_at = frames
                 .iter()
                 .position(|frame| {
                     matches!(
@@ -31613,7 +31613,7 @@ mod tests {
                 })
                 .expect("the reseed seal crossed");
             let delta_at = settled_turns_positions(&frames)[0];
-            assert!(record_at < delta_at, "the new epoch's delta follows the reseed seal");
+            assert!(seal_at < delta_at, "the new epoch's delta follows the reseed seal");
             assert_eq!(
                 settled_frame_uuids(&frames[delta_at]),
                 vec!["u7".to_owned(), "new-1".to_owned(), "r7".to_owned()],
@@ -32933,13 +32933,13 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let record_at = seat_update_at(&frames, &seat_a, |update| {
+            let seal_at = seat_update_at(&frames, &seat_a, |update| {
                 matches!(update, SessionUpdate::SessionReplaced { .. })
             })
             .expect("the seal crossed");
             let newest_at = chat_update_at(&frames, &seat_a, &newest)
                 .expect("the newest new-epoch frame crossed");
-            assert!(record_at < newest_at, "the seal crossed before the new epoch's frames");
+            assert!(seal_at < newest_at, "the seal crossed before the new epoch's frames");
             assert!(
                 chat_update_at(&frames, &seat_a, "n0").is_none(),
                 "the oldest ringed update was dropped instead of the seal",
@@ -33017,14 +33017,14 @@ mod tests {
         {
             let frames = written.lock().expect("the frame log");
             let snapshot_at = seat_snapshot_positions(&frames, &seat_a)[0];
-            let record_at = seat_update_at(&frames, &seat_a, |update| {
+            let seal_at = seat_update_at(&frames, &seat_a, |update| {
                 matches!(update, SessionUpdate::SessionReplaced { .. })
             })
             .expect("the seal crossed");
             let newest_at =
                 chat_update_at(&frames, &seat_a, &newest).expect("the newest held row crossed");
-            assert!(snapshot_at < record_at, "the snapshot crossed before the replayed seal");
-            assert!(record_at < newest_at, "the seal replayed before the new epoch's rows");
+            assert!(snapshot_at < seal_at, "the snapshot crossed before the replayed seal");
+            assert!(seal_at < newest_at, "the seal replayed before the new epoch's rows");
             assert!(
                 chat_update_at(&frames, &seat_a, "h0").is_none(),
                 "the oldest ringed frame was dropped instead of the seal",
@@ -34464,7 +34464,7 @@ mod tests {
     /// seal rows answers a reread cue**, logging copy-behind with the
     /// awaits-seal reason.
     #[tokio::test(start_paused = true)]
-    async fn a_copy_behind_awaits_record_answers_a_reread_cue() {
+    async fn a_copy_behind_awaits_seal_answers_a_reread_cue() {
         let (captured, _guard) = catch_records();
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
