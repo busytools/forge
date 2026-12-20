@@ -4205,12 +4205,11 @@
        below are for an empty seat or turns that draw no rows. -->
   <div class="conv" {@attach holdBoxAttach}></div>
 {:else if rows.length === 0 && held.refused !== null}
-  <!-- A refusal over a held conversation whose turns draw no rows: the
-       server's words still draw, as they do above a list, with the
-       reader's retry door as in the zero-turn refusal state. Its own branch
-       gives the hold box its own attachment, so clearing the refusal
-       unmounts this box and hands focus back to the hold branch that
-       replaces it. -->
+  <!-- A refusal over held turns that fold to no rows: the server's words
+       still draw, as they do above a list, with the reader's retry door as in
+       the zero-turn refusal state. Its own branch gives the hold box its own
+       attachment, so clearing the refusal unmounts this box and hands focus
+       back to the hold branch that replaces it. -->
   <div class="conv" {@attach holdBoxAttach}>
     <p class="hold off">
       {#if retrying}
@@ -4220,21 +4219,14 @@
       {/if}
       <button class="chip" type="button" onclick={retryRefused} disabled={retrying}>Retry</button>
     </p>
-    {#if held.turns.length === 0}
-      <div class="hold">
-        Nothing said yet
-        <span class="sub">this seat has no history: what is said here starts it</span>
-      </div>
-    {:else}
-      <!-- Held turns that all fold to zero rows (a page of sub-agent frames,
-           or the wire's no-turn fallback) are no list item at all: the column
-           says so rather than drawing a blank pane. The fill still runs and
-           asks for the page above while a cursor remains. -->
-      <div class="hold">
-        Nothing to show here
-        <span class="sub">this conversation's turns draw no chat rows</span>
-      </div>
-    {/if}
+    <!-- Held turns that all fold to zero rows (a page of sub-agent frames,
+         or the wire's no-turn fallback) are no list item at all: the column
+         says so rather than drawing a blank pane. The Retry control recovers
+         the page. -->
+    <div class="hold">
+      Nothing to show here
+      <span class="sub">this conversation's turns draw no chat rows</span>
+    </div>
   </div>
 {:else if rows.length === 0}
   <div class="conv" {@attach holdBoxAttach}>
