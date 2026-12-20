@@ -2075,6 +2075,125 @@ mod tests {
     }
 
     #[test]
+    fn unaffected_scopes_stay_valid_while_a_write_is_in_flight() {
+        let cache = ApprovalCache::default();
+        let first = seat("first");
+        let generation = 6;
+        let item_one = metadata_key(&first, "item-1");
+        let item_one_fact = item_fact("rev-1");
+        let item_two = metadata_key(&first, "item-2");
+        let item_two_fact = item_fact("rev-2");
+        let item_two_field = CacheKey::Field {
+            seat: first.clone(),
+            item_id: "item-2".to_owned(),
+            field: "password".to_owned(),
+        };
+        let folder = folder_key(&first);
+        let folder_fact = ValidationFact::FolderFingerprint(7);
+        cache.remember(item_two.clone(), item_two_fact.clone(), generation);
+        cache.remember(folder.clone(), folder_fact.clone(), generation);
+        cache.remember(item_one.clone(), item_one_fact.clone(), generation);
+
+        // An item write fences its own item and every search, leaving another
+        // item and the folder scope valid and seedable.
+        cache.begin_item_write("item-1");
+        let item_two_epoch = cache.scope_epoch(&CacheScope::Item("item-2".to_owned()));
+        let folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+        let seat_epoch = cache.seat_epoch(&first);
+        let clear_epoch = cache.clear_epoch();
+        let item_two_keys = std::slice::from_ref(&item_two);
+        assert!(cache.contains_all(item_two_keys, &item_two_fact, generation, item_two_epoch));
+        assert!(cache.all_valid_in_scope(
+            item_two_keys,
+            &item_two_fact,
+            generation,
+            item_two_epoch,
+        ));
+        assert!(cache.lookup_in_scope(&item_two, generation, &item_two_fact, item_two_epoch));
+        let folder_keys = std::slice::from_ref(&folder);
+        assert!(cache.contains_all(folder_keys, &folder_fact, generation, folder_epoch));
+        assert!(cache.all_valid_in_scope(folder_keys, &folder_fact, generation, folder_epoch));
+        assert!(cache.lookup_in_scope(&folder, generation, &folder_fact, folder_epoch));
+        cache.remember_for_seat(
+            item_two_field.clone(),
+            item_two_fact.clone(),
+            generation,
+            seat_epoch,
+            clear_epoch,
+            item_two_epoch,
+        );
+        assert!(
+            cache.contains_key_for_test(&item_two_field),
+            "a seed for an unaffected item lands during the write",
+        );
+        cache.end_item_write("item-1");
+        assert!(!cache.contains_key_for_test(&item_one), "the write cleared item-1");
+
+        // A create write fences searches only: item-2 and folder lists stay
+        // valid.
+        cache.begin_create_write();
+        let item_two_epoch = cache.scope_epoch(&CacheScope::Item("item-2".to_owned()));
+        let folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+        assert!(cache.contains_all(item_two_keys, &item_two_fact, generation, item_two_epoch));
+        assert!(cache.all_valid_in_scope(
+            item_two_keys,
+            &item_two_fact,
+            generation,
+            item_two_epoch,
+        ));
+        assert!(cache.lookup_in_scope(&item_two, generation, &item_two_fact, item_two_epoch));
+        assert!(cache.contains_all(folder_keys, &folder_fact, generation, folder_epoch));
+        assert!(cache.all_valid_in_scope(folder_keys, &folder_fact, generation, folder_epoch));
+        assert!(cache.lookup_in_scope(&folder, generation, &folder_fact, folder_epoch));
+        cache.end_create_write();
+
+        // A folder write fences folder lists and searches: item-2 stays valid,
+        // and a matching folder entry or search entry is refused.
+        cache.begin_folder_write();
+        let item_two_epoch = cache.scope_epoch(&CacheScope::Item("item-2".to_owned()));
+        let folder_epoch = cache.scope_epoch(&CacheScope::Folder);
+        assert!(cache.contains_all(item_two_keys, &item_two_fact, generation, item_two_epoch));
+        assert!(cache.all_valid_in_scope(
+            item_two_keys,
+            &item_two_fact,
+            generation,
+            item_two_epoch,
+        ));
+        assert!(cache.lookup_in_scope(&item_two, generation, &item_two_fact, item_two_epoch));
+        cache.remember_now(folder.clone(), folder_fact.clone(), generation);
+        assert!(
+            !cache.contains_all(folder_keys, &folder_fact, generation, folder_epoch),
+            "contains_all refuses a folder list while a folder write is in flight",
+        );
+        assert!(
+            !cache.all_valid_in_scope(folder_keys, &folder_fact, generation, folder_epoch),
+            "all_valid_in_scope refuses a folder list while a folder write is in flight",
+        );
+        assert!(
+            !cache.lookup_in_scope(&folder, generation, &folder_fact, folder_epoch),
+            "lookup_in_scope refuses a folder list while a folder write is in flight",
+        );
+        let search = search_key(&first, "bank");
+        let search_fact = ValidationFact::SyncFingerprint(11);
+        let search_epoch = cache.scope_epoch(&CacheScope::Search);
+        cache.remember_now(search.clone(), search_fact.clone(), generation);
+        let search_keys = std::slice::from_ref(&search);
+        assert!(
+            !cache.contains_all(search_keys, &search_fact, generation, search_epoch),
+            "contains_all refuses a search while a folder write is in flight",
+        );
+        assert!(
+            !cache.all_valid_in_scope(search_keys, &search_fact, generation, search_epoch),
+            "all_valid_in_scope refuses a search while a folder write is in flight",
+        );
+        assert!(
+            !cache.lookup_in_scope(&search, generation, &search_fact, search_epoch),
+            "lookup_in_scope refuses a search while a folder write is in flight",
+        );
+        cache.end_folder_write();
+    }
+
+    #[test]
     fn cache_keys_map_to_their_invalidation_scope() {
         let first = seat("first");
         let item_scope = CacheScope::Item("item-1".to_owned());
