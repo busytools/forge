@@ -3644,7 +3644,7 @@ describe('the HTML and SVG document viewer', () => {
     expect(para?.hasAttribute('data-forge-active'), 'focus marks it too').toBe(true);
   });
 
-  it('separates the HTML + door and badge centers by at least 24px', () => {
+  it('separates the HTML + door and badge centers by at least 24px outside the right edge', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
     const door = document.querySelector<HTMLButtonElement>(
@@ -3655,6 +3655,58 @@ describe('the HTML and SVG document viewer', () => {
     expect(badge, 'the badge draws').not.toBeNull();
     expect(door?.style.top, 'the door centers on the target top').toBe('0px');
     expect(badge?.style.top, 'the badge sits 28px below the door center').toBe('28px');
+    expect(door?.style.left, 'the door starts 4px outside the target right edge').toBe('4px');
+    expect(badge?.style.left, 'the badge starts 4px outside the target right edge').toBe('4px');
+  });
+
+  it('places the + door and badge outside the right edge of a tall SVG text target', async () => {
+    const anchor = anchorFor('n', 'Flow', 'Document · text');
+    mountHtml(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
+        '<g><text data-anchor="n" x="5" y="20">Flow</text></g></svg>',
+      {
+        kind: 'svg',
+        path: SVG_PATH,
+        threads: [htmlThread('s-1', anchor, { path: SVG_PATH })],
+      },
+    );
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const text = shadowRoot().querySelector('text');
+    if (body === null || text === null) throw new Error('the SVG text target did not render');
+    const box = (top: number, left: number, width: number, height: number): DOMRect => ({
+      top,
+      left,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(body, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(0, 0, 400, 300),
+    });
+    // A viewBox-only SVG scaled to the host draws its text 54px tall.
+    Object.defineProperty(text, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(20, 40, 240, 54),
+    });
+
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      const door = document.querySelector<HTMLButtonElement>(
+        '.doc-html-add[aria-label="comment on Document · text"]',
+      );
+      const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
+      expect(door, 'the + door draws').not.toBeNull();
+      expect(badge, 'the badge draws').not.toBeNull();
+      expect(door?.style.left, 'the + door sits outside the text right edge').toBe('284px');
+      expect(badge?.style.left, 'the badge sits outside the text right edge').toBe('284px');
+      expect(door?.style.top, 'the + door centers on the target top').toBe('20px');
+      expect(badge?.style.top, 'the badge sits 28px below it').toBe('48px');
+    });
   });
 
   it('does not open the composer when the press toggles a details summary', () => {

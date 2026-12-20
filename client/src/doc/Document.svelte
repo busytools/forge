@@ -1289,6 +1289,15 @@
     commentText = '';
   }
 
+  /** **The overlay markers start past the target's right edge**, so a tall
+   *  target - a scaled SVG text box, for one - never lies under the `+` door
+   *  or its numbered badge. The body's right padding reserves the gutter the
+   *  markers sit in, so they stay inside the body and unclipped. */
+  const MARKER_GAP = 4;
+  function markerLeft(rect: HtmlRect): string {
+    return `${rect.left + rect.width + MARKER_GAP}px`;
+  }
+
   /** Highlight a target's card and bring the target into view. */
   function selectOrdinal(ordinal: number): void {
     activeOrdinal = ordinal;
@@ -1987,7 +1996,7 @@
                 type="button"
                 aria-label={`comment on ${target.label}`}
                 style:top={rect === undefined ? null : `${rect.top}px`}
-                style:left={rect === undefined ? null : `${rect.left + rect.width}px`}
+                style:left={rect === undefined ? null : markerLeft(rect)}
                 onclick={() => openHtmlComposer(target)}>+</button
               >
             {/each}
@@ -1999,7 +2008,7 @@
                 type="button"
                 aria-label={badge.name}
                 style:top={rect === undefined ? null : `${rect.top + 28}px`}
-                style:left={rect === undefined ? null : `${rect.left + rect.width}px`}
+                style:left={rect === undefined ? null : markerLeft(rect)}
                 onclick={(event) => pressBadge(badge.ordinal, event.currentTarget)}
                 onkeydown={(event) => {
                   if (event.repeat) return;

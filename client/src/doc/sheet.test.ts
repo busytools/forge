@@ -336,4 +336,30 @@ describe('the document sheet', () => {
     expect(add?.body, 'the + door is 24px wide').toMatch(/width:\s*24px/);
     expect(add?.body, 'and 24px tall').toMatch(/height:\s*24px/);
   });
+
+  /** **The overlay markers sit outside their target's right edge.** The
+   *  inline `left` is the target's right edge plus a gap, so the markers may
+   *  not be horizontally centred over that point - a tall scaled SVG text
+   *  box would lie under them - and the phone body reserves the gutter they
+   *  sit in so they stay inside the sheet. */
+  it('anchors the HTML markers outside the target right edge with a reserved gutter', () => {
+    for (const selector of ['.doc-page .doc-html-add', '.doc-page .doc-html-badge']) {
+      const rule = rulesFor(selector.split('.').at(-1) ?? '').find(
+        (hit) => hit.selector.trim() === selector,
+      );
+      expect(rule, `${selector} exists`).toBeDefined();
+      expect(rule?.body, `${selector} is anchored by its left edge`).toMatch(
+        /transform:\s*translateY\(-50%\)/,
+      );
+      expect(rule?.body, `${selector} has no horizontal centring`).not.toMatch(
+        /translate\(|translateX/,
+      );
+    }
+    const phone = mediaBlocks('@media (max-width: 760px)').find((block) =>
+      block.includes('.doc-html-body'),
+    );
+    expect(phone, 'the phone sheet reserves the marker gutter').toMatch(
+      /\.doc-html-body[^{}]*\{[^}]*padding-right:\s*56px/,
+    );
+  });
 });
