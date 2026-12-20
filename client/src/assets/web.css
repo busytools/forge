@@ -5581,6 +5581,13 @@ details[open] > summary .arw { opacity: 1; }
 .doc-page .doc-html-panel .doc-note, .doc-page .doc-html-rail .doc-note {
   margin-left: 0; }
 .doc-page .doc-html-card { cursor: pointer; }
+/* A card whose target sits inside a closed fold keeps its rail place with a
+   dashed muted left edge - the same edge the cards carry - so the hidden
+   state is drawn and not only named in the label. Style and colour only:
+   widths stay the cards' own, so layout and touch targets do not move. */
+.doc-page .doc-note.doc-html-card-hidden,
+.doc-page .doc-html-resolved.doc-html-card-hidden .rv-marker {
+  border-left-style: dashed; border-left-color: var(--dim); }
 .doc-page .doc-html-card.is-active,
 .doc-page .doc-html-resolved.is-active { border-left-color: var(--accent); background: var(--s2); }
 .doc-page .doc-html-compose { margin: 12px 0 0; }

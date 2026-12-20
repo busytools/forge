@@ -342,6 +342,24 @@ describe('the document sheet', () => {
     );
   });
 
+  /** **A card for a target inside a closed fold draws as hidden.** The class
+   *  is on the card only if the sheet styles it; a dashed muted left edge
+   *  matches the cards' own edge without changing their size or text tone. */
+  it('marks a hidden-target HTML card with a visible dashed edge', () => {
+    const rules = rulesFor('.doc-html-card-hidden');
+    expect(rules.length, 'a rule styles the hidden card').toBeGreaterThan(0);
+    const hidden = rules.find(
+      (rule) =>
+        rule.selector.includes('.doc-note.doc-html-card-hidden') &&
+        rule.selector.includes('.doc-html-resolved.doc-html-card-hidden .rv-marker'),
+    );
+    expect(hidden, 'the thread, draft and resolved cards share the hidden state').toBeDefined();
+    expect(hidden?.body, 'the edge is dashed').toMatch(/border-left-style:\s*dashed/);
+    expect(hidden?.body, 'and muted with a real contrast token').toMatch(
+      /border-left-color:\s*var\(--dim\)/,
+    );
+  });
+
   /** A finger's targets: badges, the `+` door, the sideways door and the
    *  narrow comments control all take the 44px floor, and the doors are
    *  drawn always because a finger has no hover. */
