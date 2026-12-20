@@ -3365,6 +3365,106 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  it('opens the composer on a keyless target whose text repeats, by click and by its + door', () => {
+    mountHtml('<article><p>Same words.</p><p>Same words.</p></article>');
+    const paragraphs = [...shadowRoot().querySelectorAll('p')];
+    const first = paragraphs[0];
+    if (first === undefined) throw new Error('the repeated paragraphs did not render');
+
+    first.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose textarea'),
+      'a click on a duplicate-text keyless target opens the composer',
+    ).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'cancel closes it').toBeNull();
+
+    const doors = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-add')];
+    expect(doors, 'each duplicate target draws its + door').toHaveLength(2);
+    doors[1]?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose textarea'),
+      'the second duplicate target opens the composer from its + door',
+    ).not.toBeNull();
+  });
+
+  it('opens the composer on the clicked target when a data-anchor repeats', () => {
+    const page = mountHtml(
+      '<article><p data-anchor="dup">Same words.</p>' +
+        '<p data-anchor="dup">Same words.</p></article>',
+    );
+    const second = [...shadowRoot().querySelectorAll('p')][1];
+    if (second === undefined) throw new Error('the duplicate anchors did not render');
+
+    second.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    expect(box, 'the composer stays open on the clicked duplicate anchor').not.toBeNull();
+    if (box !== null) {
+      box.value = 'on the second duplicate';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    }
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined);
+    const anchor = thread?.['anchor'] as Record<string, unknown> | undefined;
+    expect(anchor?.['line'], 'the anchor is the clicked target, not the first duplicate').toBe(2);
+    expect(anchor?.['html']).toMatchObject({
+      key: 'dup',
+      quote: 'Same words.',
+      occurrence: 2,
+    });
+  });
+
+  it('re-resolves an open keyless duplicate-quote composer across a content revision', () => {
+    const page = mountHtml('<article><p>Same words.</p><p>Same words.</p></article>');
+    const second = [...shadowRoot().querySelectorAll('p')][1];
+    if (second === undefined) throw new Error('the duplicate paragraphs did not render');
+    second.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose textarea'),
+      'the composer opens on the duplicate',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa('<article><p>Added words.</p><p>Same words.</p><p>Same words.</p></article>'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    expect(box, 'the composer survives a revision whose quote still repeats').not.toBeNull();
+    if (box !== null) {
+      box.value = 'still on the same target';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    }
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined);
+    const anchor = thread?.['anchor'] as Record<string, unknown> | undefined;
+    expect(anchor?.['line'], 'the composer followed the target to its new ordinal').toBe(3);
+    expect(anchor?.['html'], 'and recaptured its anchor against the revision').toMatchObject({
+      quote: 'Same words.',
+      occurrence: 2,
+    });
+  });
+
   it('ages a stale HTML placement even though the server resolution is null', () => {
     const placed = anchorFor('keep', 'Kept words.', 'Document · p');
     const gone = anchorFor('gone-key', 'Vanished words.', 'Document · p');

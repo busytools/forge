@@ -449,23 +449,105 @@
     measureAll(targets);
   });
 
+  /** The targets' text stream, as anchor capture and placement read it. */
+  function targetStream(targets: readonly HtmlTarget[]): string {
+    return targets.map((target) => target.quote).join(' ');
+  }
+
+  function targetOffset(targets: readonly HtmlTarget[], target: HtmlTarget): number {
+    let sum = 0;
+    for (const other of targets) {
+      if (other.ordinal < target.ordinal) sum += other.quote.length;
+    }
+    return sum + (target.ordinal - 1);
+  }
+
+  function targetOccurrence(targets: readonly HtmlTarget[], target: HtmlTarget): number {
+    let occurrence = 1;
+    for (const other of targets) {
+      if (other.ordinal < target.ordinal && other.quote === target.quote) occurrence += 1;
+    }
+    return occurrence;
+  }
+
+  /** The placement scorer's three signals: context before, context after,
+   *  and the quote's occurrence among its repeats. */
+  function anchorScore(
+    targets: readonly HtmlTarget[],
+    candidate: HtmlTarget,
+    anchor: HtmlAnchor,
+  ): number {
+    const stream = targetStream(targets);
+    const offset = targetOffset(targets, candidate);
+    const before = stream.slice(Math.max(0, offset - anchor.prefix.length), offset);
+    const after = stream.slice(
+      offset + candidate.quote.length,
+      offset + candidate.quote.length + anchor.suffix.length,
+    );
+    let score = 0;
+    if (before.endsWith(anchor.prefix)) score += 1;
+    if (after.startsWith(anchor.suffix)) score += 1;
+    if (targetOccurrence(targets, candidate) === anchor.occurrence) score += 1;
+    return score;
+  }
+
+  /** The best-scoring candidate; a match keeps the composer open even when a
+   *  repeated quote leaves placement ambiguous. */
+  function bestCandidate(
+    targets: readonly HtmlTarget[],
+    candidates: readonly HtmlTarget[],
+    anchor: HtmlAnchor | null,
+  ): HtmlTarget | undefined {
+    const first = candidates[0];
+    if (first === undefined || anchor === null || candidates.length === 1) return first;
+    let best = first;
+    let highest = anchorScore(targets, first, anchor);
+    for (const candidate of candidates.slice(1)) {
+      const score = anchorScore(targets, candidate, anchor);
+      if (score > highest) {
+        highest = score;
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
+  /** Resolve a composer's target against the current target list: identity
+   *  first, then its key, then the scored quote - never requiring a unique
+   *  quote, so a keyless target whose text repeats keeps its composer open. */
+  function resolveComposingTarget(
+    at: HtmlTarget,
+    anchor: HtmlAnchor | null,
+    targets: readonly HtmlTarget[],
+  ): HtmlTarget | undefined {
+    const same = targets.find((target) => target === at);
+    if (same !== undefined) return same;
+    const quote = anchor?.quote ?? at.quote;
+    if (at.key !== null) {
+      const keyed = targets.filter((target) => target.key !== null && target.key === at.key);
+      if (keyed.length > 0) {
+        const matching = keyed.filter((target) => target.quote === quote);
+        return bestCandidate(targets, matching.length > 0 ? matching : keyed, anchor);
+      }
+    }
+    const candidates = targets.filter((target) => target.quote === quote);
+    if (candidates.length === 0) return undefined;
+    if (candidates.length === 1) return candidates[0];
+    return bestCandidate(targets, candidates, anchor);
+  }
+
   /** **The composer's anchor belongs to the revision it was captured on.**
    *  A content revision re-adopts the document and rebuilds its targets; the
-   *  open composer re-resolves its target by key first, then by a unique
-   *  quote, recaptures the anchor, and closes when the target is gone. */
+   *  open composer re-resolves its target by identity, then by key, then by
+   *  its scored quote, recaptures the anchor, and closes only when no
+   *  candidate matches. */
   $effect(() => {
     const at = composingHtml;
     const result = htmlResult;
     if (at === null || result === null) return;
     const targets = htmlTargets;
-    let found: HtmlTarget | undefined;
-    if (at.key !== null) {
-      found = targets.find((target) => target.key !== null && target.key === at.key);
-    }
-    if (found === undefined) {
-      const matches = targets.filter((target) => target.quote === at.quote);
-      if (matches.length === 1) found = matches[0];
-    }
+    const anchor = composingAnchor;
+    const found = resolveComposingTarget(at, anchor, targets);
     if (found === undefined) {
       closeComposer();
       return;
