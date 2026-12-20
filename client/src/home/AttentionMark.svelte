@@ -84,9 +84,9 @@
       if (panelEl !== null && path.includes(panelEl)) return;
       open = false;
     };
-    // An open modal owns Escape, and a key another handler claimed stays claimed.
+    // An open modal owns Escape.
     const key = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented || modalOpen()) return;
+      if (event.key !== 'Escape' || modalOpen()) return;
       event.preventDefault();
       open = false;
       backToToggle();

@@ -268,9 +268,9 @@
   /** Escape closes the panel from anywhere inside it, not only from the button. */
   $effect(() => {
     if (!open) return;
-    // An open modal owns Escape, and a key another handler claimed stays claimed.
+    // An open modal owns Escape.
     const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || modalOpen()) return;
+      if (event.key !== 'Escape' || modalOpen()) return;
       close();
     };
     document.addEventListener('keydown', key);
@@ -462,8 +462,8 @@
         aria-label={`${hidden.length} more`}
         onclick={toggle}
         onkeydown={(event) => {
-          // An open modal owns Escape, and a key another handler claimed stays claimed.
-          if (event.key !== 'Escape' || event.defaultPrevented || modalOpen()) return;
+          // An open modal owns Escape.
+          if (event.key !== 'Escape' || modalOpen()) return;
           close();
         }}
       >
