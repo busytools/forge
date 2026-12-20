@@ -459,6 +459,17 @@ function decodedCssScan(css: string): CssScanView {
       i = end === -1 ? css.length : end + 2;
       continue;
     }
+    // The stylesheet parser ignores top-level CDO and CDC tokens; deleting
+    // them without a space keeps the selector the browser applies visible to
+    // the host check (`<!--:host` applies `:host`).
+    if (ch === '<' && css.startsWith('<!--', i)) {
+      i += 4;
+      continue;
+    }
+    if (ch === '-' && css.startsWith('-->', i)) {
+      i += 3;
+      continue;
+    }
     if (ch === 'u' || ch === 'U' || ch === '\\') {
       const ident = readCssIdent(css, i);
       if (ident !== null && ident.name.toLowerCase() === 'url' && css[ident.next] === '(') {
@@ -510,10 +521,15 @@ function decodedCssScan(css: string): CssScanView {
     out += ch;
     i += 1;
   }
+  // Escapes outside strings decode into characters that can spell a CDO or
+  // CDC token in this view (`\3c !--` decodes to `<!--`), so strip those too.
+  // The browser tokenizes an escaped `<` as ident text rather than a CDO, so
+  // this drops conservatively.
+  const text = out.replace(/<!--/g, '').replace(/-->/g, '');
   const reasons: string[] = [];
   if (flags.stringNewline || flags.literalBackslash) addReason(reasons, 'active content removed');
   if (out.includes('/*') || out.includes('*/')) addReason(reasons, 'active content removed');
-  return { text: out, reasons };
+  return { text, reasons };
 }
 
 function isCssWhitespace(ch: string): boolean {

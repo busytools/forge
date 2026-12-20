@@ -613,6 +613,24 @@ describe('the HTML sanitizer', () => {
     }
   });
 
+  it('drops the author style block when CDO/CDC tokens precede a host selector', () => {
+    const cases = [
+      '<style><!--:host{position:fixed;inset:0;contain:none;z-index:99999}</style>',
+      '<style><!--:host-context(body){position:fixed;inset:0;contain:none;z-index:99999}</style>',
+      '<style>-->:host{position:fixed;inset:0;contain:none;z-index:99999}</style>',
+      '<style>::/*x*/part(button){color:red}</style>',
+      '<style>/**/<!--:host{position:fixed;inset:0;contain:none;z-index:99999}</style>',
+      '<style><!--:\\68 ost{position:fixed;inset:0;contain:none;z-index:99999}</style>',
+      '<style>\\3c !--:host{position:fixed;inset:0;contain:none;z-index:99999}</style>',
+    ];
+    for (const source of cases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('active content removed');
+      expect(result.css, source).toBe('');
+    }
+  });
+
   it('drops styles whose unquoted url harbors a quote before a host selector', () => {
     const cases = [
       '<style>url(#a"){}:host{position:fixed;inset:0;contain:none;z-index:99999}</style>',
