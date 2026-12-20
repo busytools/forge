@@ -32559,6 +32559,7 @@ mod catalog_scan_tests {
     fn scan_fixture_dir() -> tempfile::TempDir {
         let dir = tempdir().expect("tempdir");
         let project_path = dir.path().join("proj");
+        fs::create_dir_all(&project_path).expect("project dir");
         let toml = format!(
             r#"
 [[orgs]]
