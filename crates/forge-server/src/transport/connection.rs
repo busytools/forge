@@ -16933,13 +16933,13 @@ mod tests {
         let _ = driven.await;
     }
 
-    /// **A call-output watch for a seat whose subscribe is still settling is
-    /// ignored.** A subscription is admitted into the connection's watch set
-    /// before its first snapshot is encoded, but `call_output_watch` accepts
-    /// only a seat this connection holds a settled subscription for - not one
-    /// pending in the settling wait or queued behind another read. The watch
-    /// is logged as unwatched and pushes nothing; the client re-arms on the
-    /// seat's snapshot.
+    /// **A call-output watch for a seat whose first snapshot has not been
+    /// written on this connection is ignored.** `watch: true` is accepted only
+    /// once the seat's stream has been seeded in `watching.streams` by the
+    /// subscribe answer or push and not cleared by the last release - not
+    /// while its subscribe is queued, encoding its first answer, or waiting in
+    /// the settling wait. The watch is logged as `call_output_watch_unwatched`
+    /// and pushes nothing; the client re-arms on the seat's snapshot.
     #[tokio::test(start_paused = true)]
     async fn a_call_output_watch_for_a_subscribe_still_settling_is_ignored() {
         use std::os::unix::fs::MetadataExt as _;
