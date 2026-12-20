@@ -1817,6 +1817,23 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     ] {
         assert!(conversion.contains(clause), "forge-document-conversion drops '{clause}'");
     }
+    assert!(
+        document.contains(
+            "Two named exceptions: `decisions/YYYY-MM-DD-<slug>-decisions.html` (forge-decision-journal) and `reports/YYYY-MM-DD-<slug>-prompt.md` (forge-ui-research, plain-text prompt)"
+        ),
+        "forge-document names both file-naming exceptions",
+    );
+    let decision_journal =
+        body("forge-decision-journal").expect("forge-decision-journal ships SKILL.md");
+    assert!(
+        decision_journal.contains("decisions/YYYY-MM-DD-<slug>-decisions.html"),
+        "forge-decision-journal keeps the decisions file path",
+    );
+    let ui_research = body("forge-ui-research").expect("forge-ui-research ships SKILL.md");
+    assert!(
+        ui_research.contains("reports/YYYY-MM-DD-<slug>-prompt.md"),
+        "forge-ui-research keeps the prompt file path",
+    );
 }
 
 /// **The document template ships beside its skill and the skill names it.**
