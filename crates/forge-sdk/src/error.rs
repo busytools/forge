@@ -29,11 +29,25 @@ pub enum Error {
         path: String,
     },
 
+    /// The subprocess's working directory exists but cannot be entered,
+    /// because of permissions.
+    ///
+    /// Separate from [`Error::SpawnFailed`] because the process could not
+    /// change into the directory before it ever tried to start the binary.
+    #[error("claude subprocess working directory `{path}` cannot be entered: {source}")]
+    CwdInaccessible {
+        /// The working directory that was attempted.
+        path: String,
+        /// The OS's own reason the directory could not be entered.
+        #[source]
+        source: io::Error,
+    },
+
     /// The binary was found but could not be started: not executable, a
     /// directory, or a format the OS refuses to run.
     ///
-    /// Separate from [`Error::CliNotFound`] so the failure still names
-    /// the binary, which the OS error alone does not.
+    /// Separate from [`Error::Io`] so the failure still names the binary,
+    /// which the OS error alone does not.
     #[error("claude CLI binary `{binary}` could not be started: {source}")]
     SpawnFailed {
         /// The binary path or name that was attempted.

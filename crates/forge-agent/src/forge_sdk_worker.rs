@@ -7313,6 +7313,33 @@ mod tests_reader_terminal {
         );
     }
 
+    /// A working-directory failure is the directory's, not the engine
+    /// binary's: it passes through as the SDK's own error even when the
+    /// `forge` engine chose `claude-headless`.
+    #[test]
+    fn a_working_directory_failure_is_not_rewritten_as_the_engine_binary() {
+        use crate::client::{Engine, EngineScope, EngineSetting, SessionLaunchSettings};
+
+        let launch = SessionLaunchSettings {
+            engine: Some(EngineSetting {
+                engine: Engine::Forge,
+                scope: EngineScope::SpawnArgument,
+            }),
+            ..SessionLaunchSettings::default()
+        };
+        let plain = super::engine_spawn_error(
+            forge_sdk::Error::CwdInaccessible {
+                path: "/locked".to_owned(),
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            },
+            &launch,
+        );
+        assert!(
+            plain.downcast_ref::<forge_sdk::Error>().is_some(),
+            "the directory's failure stays the SDK's to state: {plain}",
+        );
+    }
+
     /// **The spawn's own door applies the rewrite.** `spawn_session` hands
     /// `Client::spawn`'s result to `engine_spawn_result`, so a missing
     /// engine binary reaches the reader as the sentence the book documents

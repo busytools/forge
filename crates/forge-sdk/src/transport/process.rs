@@ -40,8 +40,11 @@ pub const CLOSE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 
 /// Name what actually failed. A spawn that cannot find the program and
 /// one that cannot enter `current_dir` both surface as `ENOENT`, so the
-/// cwd is re-checked here - this is the only point that holds it. Any
-/// other launch error already found the binary and keeps its name.
+/// cwd is re-checked here - this is the only point that holds it. A
+/// permission error can also come from the directory rather than the
+/// binary (an unsearchable `cwd` fails `chdir` with `EACCES`), so the
+/// directory is probed there too; any other launch error already found
+/// the binary and keeps its name.
 fn spawn_error(err: std::io::Error, options: &Options) -> Error {
     if err.kind() == std::io::ErrorKind::NotFound {
         return match options.cwd.as_deref() {
@@ -49,6 +52,17 @@ fn spawn_error(err: std::io::Error, options: &Options) -> Error {
                 Error::CwdNotFound { path: cwd.to_string_lossy().into_owned() }
             }
             _ => Error::CliNotFound { binary: options.binary.clone() },
+        };
+    }
+    if err.kind() == std::io::ErrorKind::PermissionDenied
+        && let Some(cwd) = options.cwd.as_deref()
+        && let Err(cwd_err) = std::fs::metadata(std::path::Path::new(cwd).join("."))
+    {
+        let path = cwd.to_string_lossy().into_owned();
+        return if cwd_err.kind() == std::io::ErrorKind::NotFound {
+            Error::CwdNotFound { path }
+        } else {
+            Error::CwdInaccessible { path, source: cwd_err }
         };
     }
     Error::SpawnFailed { binary: options.binary.clone(), source: err }
@@ -246,12 +260,12 @@ impl Subprocess {
     /// - [`Error::CliNotFound`] when the binary isn't on PATH or the given path
     ///   doesn't exist.
     /// - [`Error::CwdNotFound`] when `cwd` names a directory that isn't there.
+    /// - [`Error::CwdInaccessible`] when `cwd` exists but cannot be entered.
     /// - [`Error::SpawnFailed`] when the binary exists but cannot be started.
     /// - [`Error::McpServerNameConflict`] when one MCP server name is
     ///   registered more than once (repeated in-process, or both in-process
     ///   and external).
-    /// - [`Error::Io`] when called outside a Tokio runtime, or for other
-    ///   spawn failures.
+    /// - [`Error::Io`] when called outside a Tokio runtime.
     pub fn spawn(options: &Options) -> Result<Self, Error> {
         if tokio::runtime::Handle::try_current().is_err() {
             return Err(Error::Io(std::io::Error::other(
@@ -1126,6 +1140,35 @@ mod tests {
         );
     }
 
+    /// A working directory that exists but cannot be entered fails the
+    /// spawn with `EACCES`, the same kind an unexecutable binary gives;
+    /// the error names the directory, not the binary.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unsearchable_cwd_is_reported_as_the_working_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path().join("locked");
+        std::fs::create_dir(&cwd).expect("create the cwd");
+        std::fs::set_permissions(&cwd, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        let options =
+            Options { binary: "/bin/sh".to_owned(), cwd: Some(cwd.clone()), ..Options::default() };
+        let err = Subprocess::spawn(&options).expect_err("an unsearchable cwd must fail");
+        // Restore before asserting so the tempdir cleans up on every path.
+        std::fs::set_permissions(&cwd, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
+        match &err {
+            Error::CwdInaccessible { path, .. } => {
+                assert_eq!(
+                    path,
+                    &cwd.to_string_lossy().into_owned(),
+                    "the error names the cwd: {err}"
+                );
+            }
+            other => panic!("expected CwdInaccessible, got {other:?}"),
+        }
+    }
+
     /// The spawn record must not render a credential. Two carriers
     /// reach it independently: the child environment, and argv.
     #[tokio::test]
@@ -1389,8 +1432,8 @@ mod tests {
     /// and that is exactly the session a freeze happens in. The record also
     /// carries the bound it fired at.
     ///
-    /// Synchronous like the spawn-record test: it builds its own runtime, so
-    /// the capture subscriber is the thread's default for the whole run.
+    /// Synchronous: it builds its own runtime, so the capture subscriber
+    /// is the thread's default for the whole run.
     #[test]
     fn a_stdin_stall_records_the_current_session_and_its_bound() {
         use tracing_subscriber::layer::SubscriberExt;
