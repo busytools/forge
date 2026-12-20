@@ -2525,6 +2525,22 @@ describe('the HTML and SVG document viewer', () => {
     expect(shadowRoot().querySelector('script')).toBeNull();
   });
 
+  it('sanitizes a script-bearing reviewable SVG and draws the notice', () => {
+    mountHtml(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
+        '<script>alert(1)</script>' +
+        '<text data-anchor="n" x="5" y="20">Flow</text></svg>',
+      { kind: 'svg', path: SVG_PATH },
+    );
+
+    const root = shadowRoot();
+    expect(root.querySelector('script'), 'the script payload is stripped').toBeNull();
+    const notice = document.querySelector('.doc-html-notice');
+    expect(notice?.textContent).toContain('viewed as a static document');
+    expect(notice?.textContent).toContain('scripts removed');
+    expect(root.querySelector('text')?.textContent).toBe('Flow');
+  });
+
   it('shows a relative-asset notice when a sibling image was blocked', () => {
     mountHtml('<article><img src="relative.png" alt="diagram"></article>');
 
