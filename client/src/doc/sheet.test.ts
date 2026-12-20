@@ -224,4 +224,238 @@ describe('the document sheet', () => {
     );
     expect(refused?.body, 'a refused answer is drawn at the buttons').toMatch(/margin-top:\s*0/);
   });
+
+  /** **An HTML/SVG document lays out as host plus sticky rail when the body
+   *  is wide**, and the rail collapses to a fixed panel below 1100px. The
+   *  notice sits above the host; badges and doors overlay in the body's own
+   *  coordinates. */
+  it('lays the HTML host beside a sticky rail when wide and a fixed panel below', () => {
+    const layout = rulesFor('.doc-html-layout').find(
+      (rule) =>
+        rule.selector.trim() === '.doc-page .doc-html-layout' && /display:\s*grid/.test(rule.body),
+    );
+    expect(layout, 'the layout is a grid').toBeDefined();
+    expect(layout?.body, 'one main column below the breakpoint').toMatch(
+      /grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    );
+
+    const wide = mediaBlocks('@container (min-width: 1100px)');
+    expect(wide.length, 'the wide rules are a container query on the body').toBeGreaterThan(0);
+    const wideText = wide.join('\n');
+    expect(wideText, 'the rail takes a 320px column').toContain('minmax(0, 1fr) 320px');
+    expect(wideText, 'the rail is sticky').toMatch(/\.doc-html-rail\s*\{[^}]*position:\s*sticky/);
+    expect(wideText, 'the rail is a column of cards').toMatch(
+      /\.doc-html-rail\s*\{[^}]*display:\s*flex/,
+    );
+
+    const host = rulesFor('.doc-html-host').find(
+      (rule) => rule.selector.includes('.doc-page') && /display:\s*block/.test(rule.body),
+    );
+    expect(host, 'the shadow host occupies its column').toBeDefined();
+    const notice = rulesFor('.doc-html-notice').find((rule) => rule.selector.includes('.doc-page'));
+    expect(notice, 'the stripped notice draws above the host').toBeDefined();
+    expect(notice?.body).toMatch(/border-left:\s*2px solid var\(--warn\)/);
+    const panel = rulesFor('.doc-html-panel').find((rule) => rule.selector.includes('.doc-page'));
+    expect(panel?.body, 'the narrow panel is fixed to the bottom').toMatch(/position:\s*fixed/);
+    expect(panel?.body, 'and pins to the bottom edge').toMatch(/bottom:\s*0/);
+    const badge = rulesFor('.doc-html-badge').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-badge',
+    );
+    expect(badge, 'the badge is an overlay button').toBeDefined();
+    expect(badge?.body).toMatch(/position:\s*absolute/);
+    const active = rulesFor('.doc-html-badge.is-active').find((rule) =>
+      rule.selector.includes('.doc-html-badge.is-active'),
+    );
+    expect(active?.body, 'the selected badge carries the accent').toMatch(
+      /background:\s*var\(--accent\)/,
+    );
+    const add = rulesFor('.doc-html-add').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-add',
+    );
+    expect(add, 'the + door is an overlay button').toBeDefined();
+    expect(add?.body).toMatch(/position:\s*absolute/);
+    expect(add?.body, 'hidden until the target is active or focused').toMatch(/opacity:\s*0/);
+    const scroll = rulesFor('.doc-html-scroll').find((rule) =>
+      rule.selector.includes('.doc-page .doc-html-scroll'),
+    );
+    expect(scroll, 'the sideways door is an overlay button').toBeDefined();
+    expect(scroll?.body).toMatch(/position:\s*absolute/);
+  });
+
+  /** **The wide main column reserves room for the markers that hang past a
+   *  target's right edge.** Without the gutter a full-width target puts its
+   *  24px (fine) or 44px (coarse) door and badge over the 320px rail; the
+   *  gutter holds the whole marker and the grid gap then clears the rail. */
+  it('reserves a marker gutter on the wide main column so markers clear the rail', () => {
+    const body = rulesFor('.doc-body.doc-html-body').find((rule) =>
+      /--doc-marker-gutter:\s*\d+px/.test(rule.body),
+    );
+    expect(body, 'the HTML body declares its marker gutter').toBeDefined();
+    const fineGutter = Number(/--doc-marker-gutter:\s*(\d+)px/.exec(body?.body ?? '')?.[1] ?? 0);
+
+    const wide = mediaBlocks('@container (min-width: 1100px)');
+    const wideText = wide.join('\n');
+    expect(wideText, 'the rail keeps its 320px column').toContain('minmax(0, 1fr) 320px');
+    expect(wideText, 'the wide main column reserves the marker gutter').toMatch(
+      /\.doc-html-main\s*\{[^}]*padding-right:\s*var\(--doc-marker-gutter\)/,
+    );
+
+    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
+      block.includes('--doc-marker-gutter'),
+    );
+    expect(coarse, 'the coarse pointer widens the marker gutter').toBeDefined();
+    const coarseGutter = Number(/--doc-marker-gutter:\s*(\d+)px/.exec(coarse ?? '')?.[1] ?? 0);
+
+    const layout = rulesFor('.doc-html-layout').find(
+      (rule) =>
+        rule.selector.trim() === '.doc-page .doc-html-layout' && /gap:\s*\d+px/.test(rule.body),
+    );
+    expect(layout, 'the layout declares the gap between main and rail').toBeDefined();
+    const gap = Number(/gap:\s*(\d+)px/.exec(layout?.body ?? '')?.[1] ?? 0);
+    expect(gap, 'the grid gap is real').toBeGreaterThan(0);
+
+    const fineMarker = 24;
+    const coarseMarker = 44;
+    const markerGap = 4;
+    expect(fineGutter, 'the fine marker fits inside the main column').toBeGreaterThanOrEqual(
+      markerGap + fineMarker,
+    );
+    expect(coarseGutter, 'the coarse marker fits inside the main column').toBeGreaterThanOrEqual(
+      markerGap + coarseMarker,
+    );
+    const fineClearance = gap + fineGutter - (markerGap + fineMarker);
+    const coarseClearance = gap + coarseGutter - (markerGap + coarseMarker);
+    expect(fineClearance, 'fine markers stop before the rail box').toBeGreaterThan(0);
+    expect(coarseClearance, 'coarse markers stop before the rail box').toBeGreaterThan(0);
+  });
+
+  /** **A wide document with no comments keeps no empty rail column.** The
+   *  grid collapses to the one column and the main column gives its marker
+   *  gutter back to the sheet. */
+  it('collapses the wide HTML layout to one full-width column when no comments exist', () => {
+    const wideText = mediaBlocks('@container (min-width: 1100px)').join('\n');
+    expect(wideText, 'the no-rail grid takes the single full-width column').toMatch(
+      /\.doc-html-layout\.no-rail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    );
+    expect(wideText, 'the no-rail main column gives its gutter back to the sheet').toMatch(
+      /\.doc-html-layout\.no-rail\s+\.doc-html-main\s*\{[^}]*padding-right:\s*0/,
+    );
+  });
+
+  /** **A card for a target inside a closed fold draws as hidden.** The class
+   *  is on the card only if the sheet styles it; a dashed muted left edge
+   *  matches the cards' own edge without changing their size or text tone. */
+  it('marks a hidden-target HTML card with a visible dashed edge', () => {
+    const rules = rulesFor('.doc-html-card-hidden');
+    expect(rules.length, 'a rule styles the hidden card').toBeGreaterThan(0);
+    const hidden = rules.find(
+      (rule) =>
+        rule.selector.includes('.doc-note.doc-html-card-hidden') &&
+        rule.selector.includes('.doc-html-resolved.doc-html-card-hidden .rv-marker'),
+    );
+    expect(hidden, 'the thread, draft and resolved cards share the hidden state').toBeDefined();
+    expect(hidden?.body, 'the edge is dashed').toMatch(/border-left-style:\s*dashed/);
+    expect(hidden?.body, 'and muted with a real contrast token').toMatch(
+      /border-left-color:\s*var\(--dim\)/,
+    );
+  });
+
+  /** A finger's targets: badges, the `+` door, the sideways door and the
+   *  narrow comments control all take the 44px floor, and the doors are
+   *  drawn always because a finger has no hover. */
+  it('gives the HTML badges and doors a 44px target under a coarse pointer', () => {
+    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
+      block.includes('.doc-html-scroll'),
+    );
+    expect(coarse, 'the floor is gated on a coarse pointer').toBeDefined();
+    if (coarse === undefined) throw new Error('the coarse block did not land');
+    expect(coarse, 'the badges and controls join the floor').toMatch(
+      /\.doc-html-badge[^{}]*\{[^{}]*min-height:\s*44px/,
+    );
+    expect(coarse, 'the door is 44px square').toMatch(
+      /\.doc-html-scroll[^{}]*\{[^{}]*width:\s*44px;[^{}]*height:\s*44px/,
+    );
+    const rules = [...coarse.matchAll(/([^{}]*)\{([^{}]*)\}/g)].map((hit) => ({
+      selector: hit[1] ?? '',
+      body: hit[2] ?? '',
+    }));
+    const floor = rules.find(
+      (rule) =>
+        rule.selector.includes('.doc-html-add') &&
+        rule.selector.includes('.doc-html-comments') &&
+        /min-height:\s*44px/.test(rule.body) &&
+        /min-width:\s*44px/.test(rule.body),
+    );
+    expect(floor, 'the + door and narrow comments control take the 44px floor').toBeDefined();
+    const drawn = rules.find(
+      (rule) =>
+        rule.selector.includes('.doc-html-add') &&
+        /width:\s*44px/.test(rule.body) &&
+        /height:\s*44px/.test(rule.body) &&
+        /opacity:\s*1/.test(rule.body),
+    );
+    expect(drawn, 'the + door is 44px square and drawn always for a finger').toBeDefined();
+    expect(drawn?.selector, 'the always-drawn rule names the + door').toContain('.doc-html-add');
+  });
+
+  /** **The coarse `+` door and badge do not overlap.** Fine boxes are 24px on
+   *  a 28px drop (4px clear); the coarse boxes are 44px, so the badge steps
+   *  further down - centers 48px apart - and the boxes clear by 4px. */
+  it('separates the coarse HTML + door and badge so their 44px boxes do not overlap', () => {
+    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
+      block.includes('.doc-html-badge'),
+    );
+    expect(coarse, 'the coarse HTML block exists').toBeDefined();
+    if (coarse === undefined) throw new Error('the coarse block did not land');
+    const shift =
+      /\.doc-html-badge\s*\{[^}]*transform:\s*translateY\(calc\(-50% \+ (\d+)px\)\)/.exec(coarse);
+    expect(shift, 'the coarse badge takes a downward transform shift').not.toBeNull();
+    const drop = Number(shift?.[1] ?? '0');
+    // The badge's inline top is 28px below the + door's; each box is 44px
+    // tall and both are centred on their own top, so the gap is 28 + shift - 44.
+    expect(28 + drop - 44, 'the coarse boxes overlap').toBeGreaterThanOrEqual(0);
+  });
+
+  /** Fine pointers still meet the 24px WCAG target floor, and the badge and
+   *  `+` door centers sit far enough apart not to overlap. */
+  it('gives the HTML badge and + door 24px hit boxes on fine pointers', () => {
+    const badge = rulesFor('.doc-html-badge').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-badge',
+    );
+    expect(badge, 'the badge rule exists').toBeDefined();
+    expect(badge?.body, 'the badge is at least 24px wide').toMatch(/min-width:\s*24px/);
+    expect(badge?.body, 'and at least 24px tall').toMatch(/min-height:\s*24px/);
+    const add = rulesFor('.doc-html-add').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-add',
+    );
+    expect(add, 'the + door rule exists').toBeDefined();
+    expect(add?.body, 'the + door is 24px wide').toMatch(/width:\s*24px/);
+    expect(add?.body, 'and 24px tall').toMatch(/height:\s*24px/);
+  });
+
+  /** **The overlay markers sit outside their target's right edge.** The
+   *  inline `left` is the target's right edge plus a gap, so the markers may
+   *  not be horizontally centred over that point - a tall scaled SVG text
+   *  box would lie under them - and the phone body reserves the gutter they
+   *  sit in so they stay inside the sheet. */
+  it('anchors the HTML markers outside the target right edge with a reserved gutter', () => {
+    for (const selector of ['.doc-page .doc-html-add', '.doc-page .doc-html-badge']) {
+      const rule = rulesFor(selector.split('.').at(-1) ?? '').find(
+        (hit) => hit.selector.trim() === selector,
+      );
+      expect(rule, `${selector} exists`).toBeDefined();
+      expect(rule?.body, `${selector} is anchored by its left edge`).toMatch(
+        /transform:\s*translateY\(-50%\)/,
+      );
+      expect(rule?.body, `${selector} has no horizontal centring`).not.toMatch(
+        /translate\(|translateX/,
+      );
+    }
+    const phone = mediaBlocks('@media (max-width: 760px)').find((block) =>
+      block.includes('.doc-html-body'),
+    );
+    expect(phone, 'the phone sheet reserves the marker gutter').toMatch(
+      /\.doc-html-body[^{}]*\{[^}]*padding-right:\s*56px/,
+    );
+  });
 });

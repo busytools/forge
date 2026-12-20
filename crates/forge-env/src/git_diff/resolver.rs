@@ -643,6 +643,7 @@ mod tests {
             content_hash: 0,
             context: context.iter().map(|s| (*s).to_owned()).collect(),
             base_ref: forge_primitives::review::doc_scope_ref("/proj/docs/plan.md"),
+            html: None,
         }
     }
 
@@ -660,6 +661,7 @@ mod tests {
             content_hash: anchor_hash(text),
             context: context.iter().map(|s| (*s).to_owned()).collect(),
             base_ref: "main".to_owned(),
+            html: None,
         }
     }
 

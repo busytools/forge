@@ -20,6 +20,8 @@ The plan, spec or brief, and the tree it will be applied to. If the deliverable 
 - **A decision left open.** A choice between approaches, names, formats or behaviours the plan does not settle. List it with what would settle it: a fact, a preference, or a test.
 - **A target-scope gap.** A file the change must touch that the plan never names, or a named file the tree does not have.
 - **An untestable phase.** A phase whose result nobody can check before the next phase depends on it.
+- **A missing TLDR block.** The document has no TLDR block at the top, or it lacks the table saying what this is, what changes and what the reader decides. Name the document and the gap.
+- **A missing task index table.** A plan with no task index table (Task | Files | Proves | Commit | Parallel), so a reader cannot see the tasks and the parallel slices at a glance.
 
 Zero decisions is the bar. An implementer should never have to choose; they should only have to execute.
 
@@ -44,7 +46,7 @@ Return exactly these sections:
 | # | Severity | Location | Defect | Failure scenario | Fix direction |
 |---|---|---|---|---|---|
 
-Severity: Critical (executing the plan produces the wrong system or blocks), Important (the implementer must guess and may guess wrong), Minor (a gap a careful implementer closes without a decision). Cap at 15 findings and end with "Not reached: ..." when the cap cuts the review.
+Severity: Critical (executing the plan produces the wrong system or blocks), Important (the implementer must guess and may guess wrong), Minor (a gap a careful implementer closes without a decision). Cap at 15 findings and end with "Not reached: ..." when the cap cuts the review. A missing TLDR block is a finding like any other on any document, and a missing task index table is a finding on a plan; a plan missing either is not Ready to execute.
 
 ## What I checked
 
@@ -52,7 +54,7 @@ The plan against the tree: which files exist, which steps you checked, and what 
 
 ## Verdict
 
-Ready to execute, needs decisions settled, or needs a rewrite.
+Ready to execute only when the TLDR block is present and, for a plan, the task index table is too; otherwise needs decisions settled or needs a rewrite as appropriate.
 
 ## Bounds
 

@@ -1147,6 +1147,13 @@ pub(crate) struct LoadedProject {
     /// (e.g. `~/Projects/forge` with `~` un-expanded). Use `path` for
     /// filesystem access; this for human-readable output.
     pub display_path: String,
+    /// The catalog key for the project's path, resolved once at load
+    /// (canonicalized from the longest existing ancestor when the
+    /// directory is not there yet, so a later-appearing directory still
+    /// resolves to the same key, and sanitized the way the CLI's project
+    /// keys are). Documents resolution joins on this instead of
+    /// canonicalizing on every read.
+    pub project_key: String,
     /// Name of the org this project belongs to (matches
     /// `LoadedOrg.name`). The spawn resolves the org's pin and walk
     /// order through this back-reference.
@@ -1209,6 +1216,7 @@ impl std::fmt::Debug for LoadedProject {
         f.debug_struct("LoadedProject")
             .field("name", &self.name)
             .field("path", &self.path)
+            .field("project_key", &self.project_key)
             .field("connector", &self.connector)
             .field("display_path", &self.display_path)
             .field("org", &self.org)
@@ -1473,6 +1481,51 @@ pub(crate) enum GatewayEnvLayer {
 
 pub(crate) const GATEWAY_KEY_ENV_LAYERS: [GatewayEnvLayer; 2] =
     [GatewayEnvLayer::Global, GatewayEnvLayer::Account];
+
+/// The catalog key for a configured project path, stable across the
+/// directory appearing after load: canonicalize the longest existing
+/// ancestor and append the missing tail, lexically normalized, before
+/// deriving the key, so a path whose ancestor is a symlink (`/tmp` ->
+/// `/private/tmp`) hashes the same now as `project_key_for_directory` will
+/// once the directory exists. A path that already exists canonicalizes
+/// whole.
+fn project_key_for_project_path(path: &Path) -> String {
+    let resolved = path.ancestors().find_map(|ancestor| {
+        let canonical = ancestor.canonicalize().ok()?;
+        match path.strip_prefix(ancestor) {
+            Ok(remainder) if remainder.as_os_str().is_empty() => Some(canonical),
+            Ok(remainder) => {
+                let remainder = normalized_remainder(remainder);
+                if remainder.as_os_str().is_empty() {
+                    Some(canonical)
+                } else {
+                    Some(canonical.join(remainder))
+                }
+            }
+            Err(_) => None,
+        }
+    });
+    let resolved = resolved.unwrap_or_else(|| path.to_path_buf());
+    forge_userdata::catalog::scan::project_key_for_directory(Some(&resolved.to_string_lossy()))
+}
+
+/// Normalize the part of a path below its longest existing ancestor
+/// lexically: drop `.` and pop `..` against the preceding remainder
+/// component, never climbing past the canonical ancestor it is joined to,
+/// so `/a/b/../c` names `/a/c` whether or not `/a/b` exists yet.
+fn normalized_remainder(remainder: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in remainder.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
 
 /// Load + validate `forge.toml`. Returns the parsed orgs + projects
 /// with `~` expanded.
@@ -1769,15 +1822,12 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                 .map(|root| {
                     // A bare `~` is home, the same intent as `~/`; anything
                     // else that does not come out absolute is refused.
-                    let expanded = if root == "~" {
-                        dirs::home_dir()
-                    } else {
-                        Some(expand_home(root)).filter(|path| path.is_absolute())
-                    };
-                    expanded.ok_or_else(|| WorkspaceError::ProjectDocumentRootRelative {
-                        path: path.clone(),
-                        name: project_entry.name.clone(),
-                        root: root.clone(),
+                    expand_document_root(root, dirs::home_dir()).ok_or_else(|| {
+                        WorkspaceError::ProjectDocumentRootRelative {
+                            path: path.clone(),
+                            name: project_entry.name.clone(),
+                            root: root.clone(),
+                        }
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1833,9 +1883,12 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                     None => EngineSetting::built_in(),
                 },
             };
+            let project_path = expand_home(&project_entry.path);
+            let project_key = project_key_for_project_path(&project_path);
             projects.push(LoadedProject {
                 name: project_entry.name.clone(),
-                path: expand_home(&project_entry.path),
+                path: project_path,
+                project_key,
                 connector: project_entry.connector,
                 display_path: project_entry.path,
                 org: org_entry.name.clone(),
@@ -2143,6 +2196,22 @@ fn read_env_file(project: &str, raw_path: &str) -> HashMap<String, String> {
     env
 }
 
+/// Expands a `document_roots` entry to an absolute path: a bare `~` is
+/// home, `~/...` is home joined, and anything else is taken as given.
+/// Every branch must end absolute, so a relative `$HOME` or a relative
+/// entry yields `None` rather than a root that would resolve against some
+/// working directory later.
+fn expand_document_root(root: &str, home: Option<PathBuf>) -> Option<PathBuf> {
+    let expanded = if root == "~" {
+        home
+    } else if let Some(rest) = root.strip_prefix("~/") {
+        home.map(|home| home.join(rest))
+    } else {
+        Some(PathBuf::from(root))
+    };
+    expanded.filter(|path| path.is_absolute())
+}
+
 pub(crate) fn expand_home(path: &str) -> PathBuf {
     if let Some(stripped) = path.strip_prefix("~/")
         && let Some(home) = dirs::home_dir()
@@ -2188,6 +2257,35 @@ token = "t"
 models = ["claude-sonnet-5"]
 provider = "anthropic"
 "#
+    }
+
+    /// A project path whose `..` or `.` tail sits over a directory that does
+    /// not exist yet hashes as the normalized path it names, so the key
+    /// cached at load matches the one live keying derives once the
+    /// directories exist.
+    #[test]
+    fn project_key_normalizes_a_dotdot_tail_over_a_missing_directory() {
+        let dir = tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let anchor = base.join("a");
+        fs::create_dir_all(&anchor).expect("anchor dir");
+        let spelled = anchor.join("b").join("..").join("c");
+        assert!(!anchor.join("b").exists(), "the middle directory is absent at load");
+        let expected_path = anchor.join("c");
+        let expected = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            expected_path.to_string_lossy().as_ref(),
+        ));
+        assert_eq!(
+            project_key_for_project_path(&spelled),
+            expected,
+            "a `..` over a missing component normalizes to the same key as its target",
+        );
+        let dotted = anchor.join(".").join("c");
+        assert_eq!(
+            project_key_for_project_path(&dotted),
+            expected,
+            "and a `.` component drops out of the remainder",
+        );
     }
 
     /// A project opts into the GitHub connector by name, and only by a
@@ -6753,5 +6851,22 @@ provider = "anthropic"
             vec![home.join("Madness"), PathBuf::from("/opt/vault"), home],
             "entries expand ~ and ~/, and keep absolutes as themselves",
         );
+    }
+
+    /// Both `~` branches resolve against the supplied home and every
+    /// result must be absolute: a relative home is refused like a relative
+    /// entry rather than passing through as a relative root.
+    #[test]
+    fn expand_document_root_refuses_relative_home_and_entry() {
+        let relative_home = Some(PathBuf::from("relative-home"));
+        assert_eq!(expand_document_root("~", relative_home.clone()), None);
+        assert_eq!(expand_document_root("~/x", relative_home), None);
+
+        let home = Some(PathBuf::from("/home/ved"));
+        assert_eq!(expand_document_root("~", home.clone()), Some(PathBuf::from("/home/ved")));
+        assert_eq!(expand_document_root("~/x", home), Some(PathBuf::from("/home/ved/x")));
+        assert_eq!(expand_document_root("/opt/vault", None), Some(PathBuf::from("/opt/vault")));
+        assert_eq!(expand_document_root("Madness", None), None);
+        assert_eq!(expand_document_root("~user/Madness", None), None);
     }
 }

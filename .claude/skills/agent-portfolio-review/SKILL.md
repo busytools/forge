@@ -10,7 +10,7 @@ Keep the shipped agent and skill portfolios improving on evidence, once a month:
 ## The cadence and its cron
 
 - The orchestrator owns the monthly cron created with `cron__create`; its prompt names this skill, the ledger and both asset roots. On each run check the schedule (`cron__list` where visible, else ask the orchestrator), recreate or flag it if missing or stale, and if the ledger's last entry is more than one cycle old record the missed run and continue.
-- The ledger is `docs/superpowers/reports/agent-portfolio-ledger.md` (git-excluded). The prior reports live beside it: `2026-11-30-forge-subagent-portfolio.md`, `skills-portfolio-2026-12-05.md`, `emil-skills-research-2026-12-18.md`, `skills-coverage/` and this month's review reports. Read from the main checkout, never a thread worktree.
+- The ledger is `reports/agent-portfolio-ledger.md` under the project documents directory (the derived per-project directory beside the transcripts and memory, defined in `docs/book/src/configuration.md` under `document_roots`). The prior reports stay at the frozen legacy `docs/superpowers/reports/` path: `2026-11-30-forge-subagent-portfolio.md`, `skills-portfolio-2026-12-05.md`, `emil-skills-research-2026-12-18.md`, `skills-coverage/` and the earlier monthly review reports; read those prior reports from the main checkout, never a thread worktree.
 - When the ledger has no entry after the shipped skills landed, use the shipped install/release date as the window start and record the gap in the entry.
 
 ## Inputs, re-read every run

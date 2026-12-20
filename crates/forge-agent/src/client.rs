@@ -64,6 +64,11 @@ pub struct SessionLaunchSettings {
     /// runs the built-in through the engine type's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineSetting>,
+    /// The project's derived documents directory for this launch, stamped
+    /// by the workspace from the project's path. The system-prompt builder
+    /// names it to the session; it is not a config key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_root: Option<String>,
 }
 
 impl SessionLaunchSettings {

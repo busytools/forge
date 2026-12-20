@@ -24,6 +24,7 @@
  */
 
 import { echoes } from '../chat/echoes.svelte';
+import type { HtmlAnchor } from '../doc/html-types';
 import { subjectKey } from '../protocol';
 import type { DiffLineRecord, ReviewStatusRecord, ReviewThreadRecord } from '../session/wire';
 import { mintPromptId } from '../wire/ids';
@@ -144,6 +145,8 @@ export interface ThreadPayload {
     content_hash: string;
     context: string[];
     base_ref: string;
+    /** The hybrid HTML/SVG anchor, carried unchanged on a reply or edit. */
+    html?: HtmlAnchor;
   };
   comments: {
     /** `User`, an agent's label, or a shape this build cannot name carried
@@ -221,6 +224,7 @@ export function newThread(comment: NewComment): ThreadPayload {
  * owes a submit.
  */
 export function withReply(thread: ReviewThreadRecord, text: string): ThreadPayload {
+  const html = thread.anchor.html;
   return {
     id: thread.id,
     anchor: {
@@ -232,6 +236,7 @@ export function withReply(thread: ReviewThreadRecord, text: string): ThreadPaylo
       content_hash: thread.anchor.content_hash,
       context: thread.anchor.context,
       base_ref: thread.anchor.base_ref,
+      ...(html !== undefined ? { html } : {}),
     },
     comments: [
       ...thread.comments.map((turn) => ({
@@ -260,6 +265,7 @@ export function withEditedTurn(
   index: number,
   text: string,
 ): ThreadPayload {
+  const html = thread.anchor.html;
   return {
     id: thread.id,
     anchor: {
@@ -269,6 +275,7 @@ export function withEditedTurn(
       content_hash: thread.anchor.content_hash,
       context: thread.anchor.context,
       base_ref: thread.anchor.base_ref,
+      ...(html !== undefined ? { html } : {}),
     },
     comments: thread.comments.map((turn, at) => ({
       author: authorPayload(turn.author),

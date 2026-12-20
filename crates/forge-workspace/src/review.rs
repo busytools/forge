@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use forge_primitives::review::{ReviewAuthor, ReviewSet, ReviewSide, is_doc_scope, is_tree_scope};
+use forge_primitives::review::{
+    HtmlAnchor, ReviewAuthor, ReviewSet, ReviewSide, is_doc_scope, is_tree_scope,
+};
 use forge_primitives::{ReviewStatus, ReviewThread};
 
 use crate::protocol::SessionUpdate;
@@ -62,6 +64,11 @@ pub struct ReviewCommentView {
     /// ([`forge_primitives::review::ReviewAnchor::context`]), so a shifted
     /// line number still locates the code the comment refers to.
     pub context: Vec<String>,
+    /// The anchored element's hybrid anchor on an HTML or SVG document
+    /// thread, so the reader has the author key, label and display path
+    /// beside the quoted element text; `None` on code, tree and Markdown
+    /// document threads.
+    pub html: Option<HtmlAnchor>,
     pub thread: Vec<ReviewTurnView>,
 }
 
@@ -90,6 +97,9 @@ pub struct CommentAnchorView {
     pub side: &'static str,
     pub status: &'static str,
     pub number: Option<u32>,
+    /// The anchored element's hybrid anchor on an HTML or SVG document
+    /// thread; `None` on code, tree and Markdown document threads.
+    pub html: Option<HtmlAnchor>,
 }
 
 /// Build the anchor echo for `thread`, whose state just became `status`.
@@ -107,6 +117,7 @@ pub(crate) fn comment_anchor(
         number: thread
             .latest_review()
             .and_then(|id| reviews.iter().find(|r| r.id == id).map(|r| r.number)),
+        html: thread.anchor.html.clone(),
     }
 }
 
@@ -239,6 +250,7 @@ fn comment_view(thread: &ReviewThread, reviews: &[ReviewSet]) -> ReviewCommentVi
         side: side_str(thread.anchor.side),
         status: status_str(thread.status),
         context: thread.anchor.context.clone(),
+        html: thread.anchor.html.clone(),
         thread: thread
             .comments
             .iter()
@@ -279,6 +291,7 @@ mod view_mapper_tests {
                 content_hash: 7,
                 context: vec!["fn f() {".to_owned(), "    todo!()".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -384,6 +397,48 @@ mod view_mapper_tests {
     fn detail_is_none_for_unknown_review() {
         let reviews = vec![review("r1", 1, None)];
         assert!(detail(&reviews, &[], "nope").is_none());
+    }
+
+    fn html_anchor() -> HtmlAnchor {
+        HtmlAnchor {
+            key: Some("pricing".to_owned()),
+            quote: "Pricing starts at $10".to_owned(),
+            prefix: "the page".to_owned(),
+            suffix: "per month".to_owned(),
+            occurrence: 1,
+            label: "Pricing · p".to_owned(),
+            path: "article#pricing > p:nth-of-type(2)".to_owned(),
+        }
+    }
+
+    /// A document thread anchored to a rendered HTML or SVG element carries
+    /// its hybrid anchor into `review__get`; a code or Markdown thread
+    /// stays `None`.
+    #[test]
+    fn detail_carries_the_html_anchor_when_present_and_none_otherwise() {
+        let reviews = vec![review("r1", 1, None)];
+        let mut with_html = thread("a", Some("r1"), ReviewStatus::Open);
+        with_html.anchor.html = Some(html_anchor());
+        let plain = thread("b", Some("r1"), ReviewStatus::Open);
+
+        let got = detail(&reviews, &[with_html, plain], "r1").expect("review found");
+        assert_eq!(got.comments.len(), 2);
+        assert_eq!(got.comments[0].html, Some(html_anchor()));
+        assert_eq!(got.comments[1].html, None);
+    }
+
+    /// The reply/resolve anchor echo carries the same html anchor, so the
+    /// thread can name the element it landed on.
+    #[test]
+    fn anchor_echo_carries_the_html_anchor_and_stays_none_without() {
+        let reviews = vec![review("r1", 1, None)];
+        let mut with_html = thread("a", Some("r1"), ReviewStatus::Addressed);
+        with_html.anchor.html = Some(html_anchor());
+        let echoed = comment_anchor(&with_html, &reviews, ReviewStatus::Resolved);
+        assert_eq!(echoed.html, Some(html_anchor()));
+
+        let plain = thread("b", Some("r1"), ReviewStatus::Addressed);
+        assert_eq!(comment_anchor(&plain, &reviews, ReviewStatus::Resolved).html, None);
     }
 
     #[test]
@@ -1129,6 +1184,7 @@ mod tests {
                 content_hash: u64::from(line),
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1222,6 +1278,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1598,6 +1655,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1667,6 +1725,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["fn f() {".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1766,6 +1825,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["const glyph = ...".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1866,6 +1926,7 @@ mod tests {
                     content_hash: 1,
                     context: vec!["ctx".to_owned()],
                     base_ref: "main".to_owned(),
+                    html: None,
                 },
                 comments: vec![ReviewComment {
                     author: ReviewAuthor::User,
@@ -1938,6 +1999,7 @@ mod tests {
                     content_hash: 1,
                     context: vec!["ctx".to_owned()],
                     base_ref: "main".to_owned(),
+                    html: None,
                 },
                 comments: vec![ReviewComment {
                     author: ReviewAuthor::User,
@@ -1976,6 +2038,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -2058,6 +2121,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -2114,6 +2178,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -2170,6 +2235,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,

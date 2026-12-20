@@ -535,14 +535,17 @@ pub enum ClientMessage {
         seat: SessionSlot,
         reply_to: Option<u64>,
     },
-    /// One document, read out of a seat's own tree for a viewer's route.
+    /// One document, read for a viewer's route.
     ///
-    /// `path` resolves against the seat's working directory, and `reviewable`
-    /// is what the hand-off asked for - the hand-off's own fact, refused on a
-    /// PDF because that kind can never carry a review. Whether the DOCUMENT
-    /// is reviewable is the read's own answer, not this flag's echo. The
-    /// answer is a `document_read` message or an `error` naming it; those are
-    /// its only two.
+    /// `path` resolves against the seat's working directory, under one of
+    /// its project's configured `document_roots` entries, or under the
+    /// project's derived documents directory - the three accepted roots in
+    /// the protocol 61 shape. `reviewable` is what the hand-off asked for -
+    /// the hand-off's own fact, refused on a PDF because that kind can
+    /// never carry a review. Whether the DOCUMENT is reviewable is the
+    /// read's own answer, not this flag's echo. The answer is a
+    /// `document_read` message or an `error` naming it; those are its only
+    /// two. HTML and SVG reads carry their threads' placement client-side.
     DocumentRead {
         session: SessionSlot,
         path: String,
@@ -938,7 +941,10 @@ pub enum ServerMessage {
     /// and each thread carries where its anchor sits in THIS document - the
     /// code review's re-anchoring, resolved here because only the server
     /// holds the whole file's lines. A thread the revision left nowhere is
-    /// carried with an `outdated` landing rather than dropped.
+    /// carried with an `outdated` landing rather than dropped. HTML and SVG
+    /// threads are placed by the client viewer against the rendered
+    /// document and cross with `resolution: null`; a read whose bytes are
+    /// not text carries no landing either.
     /// `content_hash` crosses as DECIMAL DIGITS for the same reason a
     /// thread's anchor hash does - JS numbers are exact only to 2^53.
     DocumentRead {
@@ -1436,6 +1442,37 @@ mod tests {
         assert_eq!(content_hash, "18446744073709551615", "the hash survives the round trip");
         assert!(threads.is_empty(), "an uncommented document carries no threads");
         assert!(reviews.is_empty(), "and no review sets");
+    }
+
+    /// The HTML and SVG document kinds cross the wire as their own names,
+    /// both directions, so a viewer routes them to the HTML/SVG renderer
+    /// rather than refusing them as an unknown extension.
+    #[test]
+    fn the_html_and_svg_document_kinds_round_trip_through_document_read() {
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        for (kind, name) in [(DocumentKind::Html, "html"), (DocumentKind::Svg, "svg")] {
+            let answer = ServerMessage::DocumentRead {
+                session: seat.clone(),
+                path: format!("/Users/me/proj/docs/page.{name}"),
+                document_kind: kind.clone(),
+                bytes: "aGk=".to_owned(),
+                reviewable: true,
+                content_hash: "7".to_owned(),
+                threads: Vec::new(),
+                reviews: Vec::new(),
+            };
+            let json = serde_json::to_string(&answer).expect("encode");
+            assert!(
+                json.contains(&format!("\"document_kind\":\"{name}\"")),
+                "the kind crosses as its own name: {json}",
+            );
+            let ServerMessage::DocumentRead { document_kind, .. } =
+                serde_json::from_str(&json).expect("decode")
+            else {
+                panic!("{json} decoded into another message")
+            };
+            assert_eq!(document_kind, kind);
+        }
     }
 
     /// **A page's perf batch crosses as its own message**, with the records

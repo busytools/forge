@@ -3,13 +3,19 @@
 //!
 //! Resolution is against the session's own working directory, and nothing
 //! outside that tree reads unless it sits under one of the project's
-//! configured document roots - the check is on the canonicalized path, so a
-//! `..` walk, an absolute path and a symlink pointing out are all refused
-//! the same way, and a spell the filesystem will not resolve is refused
-//! rather than read through its lexical collapse. The read is bounded by
-//! a ceiling and detects the kind by extension. Every refusal is a
-//! sentence naming its reason, because the reason is what a viewer draws
-//! and what a hand-off returns.
+//! configured document roots or the project's derived documents root - the
+//! check is on the canonicalized path, so a `..` walk, an absolute path
+//! and a symlink pointing out are all refused the same way, and a spell
+//! the filesystem will not resolve is refused rather than read through its
+//! lexical collapse. A root that is not absolute names no root and is
+//! skipped. When the cwd itself cannot be canonicalized, a request that
+//! does not depend on it still resolves: an absolute path under an admitted
+//! root, or a relative path under the documents root when one is given; an
+//! absolute path outside every root is refused as outside the tree, and
+//! every other request reports the cwd unreadable. The read is bounded by a
+//! ceiling and detects the kind by extension. Every refusal is a sentence
+//! naming its reason, because the reason is what a viewer draws and what a
+//! hand-off returns.
 
 use std::fs::File;
 use std::io::Read as _;
@@ -37,7 +43,13 @@ pub enum DocumentRefusal {
 
 /// Read one document out of `cwd`'s tree, or under one of `document_roots`.
 ///
-/// `path` resolves against `cwd`. The read answers whether the DOCUMENT is
+/// `path` resolves against `cwd`; this is [`read_with_documents_root`] with
+/// no documents root. When `cwd` cannot be canonicalized, an absolute path
+/// under one of `document_roots` still resolves, an absolute path outside
+/// every root refuses as outside the tree, and a relative path reports the
+/// cwd unreadable.
+///
+/// The read answers whether the DOCUMENT is
 /// reviewable - the commentable set the hand-off has always offered, by
 /// extension, while a PDF and a binary open read-only - so a viewer's door
 /// does not depend on how the page was reached. The Files reader's wider
@@ -49,7 +61,8 @@ pub enum DocumentRefusal {
 /// `ceiling_bytes`, and a refusal names its reason.
 ///
 /// `document_roots` are the extra roots the project allows - the
-/// `document_roots` entries of its `forge.toml` project. Each is
+/// `document_roots` entries of its `forge.toml` project. A root that is not
+/// absolute names no root and is skipped. Each remaining root is
 /// canonicalized before the comparison, like the requested path, so a
 /// root behind a symlink is judged by where it really points; a root
 /// that cannot be canonicalized is compared lexically, which refuses
@@ -61,23 +74,39 @@ pub fn read(
     reviewable: bool,
     ceiling_bytes: u64,
 ) -> Result<DocumentRead, DocumentRefusal> {
-    let root = cwd.canonicalize().map_err(|err| DocumentRefusal::Unreadable {
-        path: cwd.display().to_string(),
-        why: err.to_string(),
-    })?;
-    let (resolved, walked) = match resolve(&root, path) {
-        Landed::Walked(resolved) => (resolved, true),
-        Landed::Collapsed(resolved) => (resolved, false),
-    };
-    if !resolved.starts_with(&root) && !under_any_root(document_roots, &resolved) {
-        return Err(DocumentRefusal::OutsideTheTree { path: path.to_owned() });
-    }
-    if !walked {
-        // The spell does not resolve and the collapse is a different
-        // path, so nothing is opened through it: the spell names
-        // nothing, which is the miss it reports.
-        return Err(DocumentRefusal::Missing { path: path.to_owned() });
-    }
+    read_with_documents_root(cwd, document_roots, None, path, reviewable, ceiling_bytes)
+}
+
+/// [`read`], with the project's derived documents directory as one more
+/// admitted root and relative-path fallback: a relative `path` that misses
+/// under `cwd` resolves under `documents_root`, while an absolute `path`
+/// under it is admitted.
+///
+/// The cwd is always tried first, and an existing candidate that lies
+/// outside the tree is refused as the escape it is rather than falling
+/// through to the documents root. A relative path whose lexical
+/// normalization escapes the documents root is refused the same way, and
+/// a miss under both names the documents-root candidate. A `documents_root`
+/// that is not absolute names no root and is treated as absent, like a
+/// non-absolute configured root.
+///
+/// When the cwd cannot be canonicalized, an absolute path under an admitted
+/// root still resolves on its own, and an absolute path outside every root
+/// refuses as outside the tree; with `documents_root` set a relative path
+/// resolves under it (an unreadable candidate keeps its own refusal; a miss
+/// there reports the cwd unreadable); every other request reports the cwd
+/// unreadable. `read` is this function with `documents_root` `None`, so it
+/// keeps that absolute-under-configured-root fallback and has no documents
+/// root to fall through to.
+pub fn read_with_documents_root(
+    cwd: &Path,
+    document_roots: &[PathBuf],
+    documents_root: Option<&Path>,
+    path: &str,
+    reviewable: bool,
+    ceiling_bytes: u64,
+) -> Result<DocumentRead, DocumentRefusal> {
+    let resolved = resolve_with_documents_root(cwd, document_roots, documents_root, path)?;
     let metadata = std::fs::metadata(&resolved).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             DocumentRefusal::Missing { path: path.to_owned() }
@@ -114,13 +143,190 @@ pub fn read(
         return Err(DocumentRefusal::OverCeiling { size_bytes: bytes.len() as u64, ceiling_bytes });
     }
     // A file the hand-off has always treated as text must still decode: a
-    // corrupt markdown or code file is refused, not handed on.
+    // corrupt markdown, code, HTML or SVG file is refused, not handed on.
     if reviewable_kind(&kind) && std::str::from_utf8(&bytes).is_err() {
         return Err(DocumentRefusal::NotUtf8 { path: path.to_owned() });
     }
     let can_review = reviewable_kind(&kind);
     let content_hash = crate::git_diff::resolver::content_hash_bytes(&bytes);
     Ok(DocumentRead { path: resolved, kind, bytes, reviewable: can_review, content_hash })
+}
+
+/// Resolve `path` inside `cwd`'s tree, a configured `document_roots`
+/// entry, or `documents_root` - see [`read_with_documents_root`].
+fn resolve_with_documents_root(
+    cwd: &Path,
+    document_roots: &[PathBuf],
+    documents_root: Option<&Path>,
+    path: &str,
+) -> Result<PathBuf, DocumentRefusal> {
+    let documents_root = admitted_documents_root(documents_root);
+    let root = match cwd.canonicalize() {
+        Ok(root) => root,
+        Err(err) => {
+            // Best effort: a request that does not depend on the cwd - an
+            // absolute path under an admitted root, or a relative path under
+            // the documents root - still resolves; only one that needs the
+            // cwd's tree reports the cwd as unreadable.
+            return resolve_without_cwd(cwd, &err, document_roots, documents_root, path);
+        }
+    };
+    if !Path::new(path).is_absolute() {
+        return resolve_relative_with_cwd(&root, document_roots, documents_root, path);
+    }
+    let (resolved, walked) = match resolve(&root, path) {
+        Landed::Walked(resolved) => (resolved, true),
+        Landed::Collapsed(resolved) => (resolved, false),
+    };
+    if !resolved.starts_with(&root) && !under_any_root(document_roots, documents_root, &resolved) {
+        return Err(DocumentRefusal::OutsideTheTree { path: path.to_owned() });
+    }
+    if !walked {
+        // The spell does not resolve and the collapse is a different
+        // path, so nothing is opened through it: the spell names
+        // nothing, which is the miss it reports.
+        return Err(DocumentRefusal::Missing { path: path.to_owned() });
+    }
+    Ok(resolved)
+}
+
+/// Resolve a relative `path` against the canonical cwd `root`.
+///
+/// A canonical hit under the tree or an admitted root resolves; an
+/// existing candidate outside every root is refused as the escape it is.
+/// A dangling symlink at the cwd candidate is a cwd hit whose target is
+/// missing, never a miss retried under the documents root; a canonicalize
+/// error that is not `NotFound` is unreadable. Only a genuine miss inside
+/// the tree falls through to the documents root: a missing path under a
+/// configured root keeps the old refusal naming the path as given, and an
+/// escaping parent stays an outside-tree refusal.
+fn resolve_relative_with_cwd(
+    root: &Path,
+    document_roots: &[PathBuf],
+    documents_root: Option<&Path>,
+    path: &str,
+) -> Result<PathBuf, DocumentRefusal> {
+    let candidate = root.join(path);
+    match candidate.canonicalize() {
+        Ok(canonical) => {
+            if canonical.starts_with(root)
+                || under_any_root(document_roots, documents_root, &canonical)
+            {
+                return Ok(canonical);
+            }
+            Err(DocumentRefusal::OutsideTheTree { path: path.to_owned() })
+        }
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(DocumentRefusal::Unreadable { path: path.to_owned(), why: err.to_string() })
+        }
+        Err(_) => {
+            match std::fs::symlink_metadata(&candidate) {
+                Ok(_) => return Err(DocumentRefusal::Missing { path: path.to_owned() }),
+                Err(meta_err) if meta_err.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(DocumentRefusal::Unreadable {
+                        path: path.to_owned(),
+                        why: meta_err.to_string(),
+                    });
+                }
+                Err(_) => {}
+            }
+            let (resolved, walked) = match resolve(root, path) {
+                Landed::Walked(resolved) => (resolved, true),
+                Landed::Collapsed(resolved) => (resolved, false),
+            };
+            if !resolved.starts_with(root) {
+                if under_any_root(document_roots, None, &resolved) {
+                    // Old classification for a missing path under a
+                    // configured root: it names the path as given, never
+                    // the documents-root candidate.
+                    return if walked {
+                        Ok(resolved)
+                    } else {
+                        Err(DocumentRefusal::Missing { path: path.to_owned() })
+                    };
+                }
+                return Err(DocumentRefusal::OutsideTheTree { path: path.to_owned() });
+            }
+            if !walked {
+                return Err(DocumentRefusal::Missing { path: path.to_owned() });
+            }
+            if let Some(documents) = documents_root {
+                return resolve_under_documents_root(path, documents);
+            }
+            Ok(resolved)
+        }
+    }
+}
+
+/// Resolve `path` when `cwd` could not be canonicalized. An absolute path
+/// under an admitted root resolves on its own and one outside every root
+/// refuses as outside the tree; a relative path resolves under the documents
+/// root when it is there, a miss there falling through to the cwd sentence
+/// while an escape or an unreadable candidate keeps its own refusal; every
+/// other request depends on the cwd and names it as unreadable.
+fn resolve_without_cwd(
+    cwd: &Path,
+    err: &std::io::Error,
+    document_roots: &[PathBuf],
+    documents_root: Option<&Path>,
+    path: &str,
+) -> Result<PathBuf, DocumentRefusal> {
+    let cwd_unreadable =
+        || DocumentRefusal::Unreadable { path: cwd.display().to_string(), why: err.to_string() };
+    if Path::new(path).is_absolute() {
+        let (resolved, walked) = match resolve(Path::new(""), path) {
+            Landed::Walked(resolved) => (resolved, true),
+            Landed::Collapsed(resolved) => (resolved, false),
+        };
+        if !under_any_root(document_roots, documents_root, &resolved) {
+            return Err(DocumentRefusal::OutsideTheTree { path: path.to_owned() });
+        }
+        if !walked {
+            return Err(DocumentRefusal::Missing { path: path.to_owned() });
+        }
+        return Ok(resolved);
+    }
+    if let Some(documents) = documents_root {
+        match resolve_under_documents_root(path, documents) {
+            Ok(resolved) => return Ok(resolved),
+            Err(DocumentRefusal::Missing { .. }) => {}
+            Err(refusal) => return Err(refusal),
+        }
+    }
+    Err(cwd_unreadable())
+}
+
+/// Resolve a relative `path` that missed under the cwd against
+/// `documents_root`: reject a lexical escape, canonicalize an existing
+/// candidate and require it inside the root, and name the candidate when
+/// it is missing.
+fn resolve_under_documents_root(
+    path: &str,
+    documents_root: &Path,
+) -> Result<PathBuf, DocumentRefusal> {
+    let canonical_root = canonical_or_lexical(documents_root);
+    if !lexical(&canonical_root.join(path)).starts_with(&canonical_root) {
+        return Err(DocumentRefusal::OutsideTheTree { path: path.to_owned() });
+    }
+    let candidate = canonical_root.join(path);
+    match std::fs::symlink_metadata(&candidate) {
+        Ok(_) => match candidate.canonicalize() {
+            Ok(canonical) if canonical.starts_with(&canonical_root) => Ok(canonical),
+            Ok(_) => Err(DocumentRefusal::OutsideTheTree { path: path.to_owned() }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Err(DocumentRefusal::Missing { path: candidate.display().to_string() })
+            }
+            Err(err) => {
+                Err(DocumentRefusal::Unreadable { path: path.to_owned(), why: err.to_string() })
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(DocumentRefusal::Missing { path: candidate.display().to_string() })
+        }
+        Err(err) => {
+            Err(DocumentRefusal::Unreadable { path: path.to_owned(), why: err.to_string() })
+        }
+    }
 }
 
 /// The extensions whose files the hand-off can carry a review on.
@@ -134,24 +340,37 @@ pub fn read(
 /// draw it.
 const TEXT_EXTENSIONS: &[&str] = &[
     "rs", "ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "jsx", "svelte", "py", "go", "json",
-    "toml", "yaml", "yml", "sh", "bash", "zsh", "css", "html", "htm", "xml", "svg", "sql", "kt",
-    "kts", "md", "markdown", "ini", "txt",
+    "toml", "yaml", "yml", "sh", "bash", "zsh", "css", "xml", "sql", "kt", "kts", "md", "markdown",
+    "ini", "txt",
 ];
 
-/// Whether a kind can carry a review at all: markdown, text and the code
-/// kinds draw as comment targets (the hand-off's comments ride a document
-/// read), and a PDF or an unrecognised kind opens read-only.
+/// Whether a kind can carry a review at all: markdown, text, HTML, SVG
+/// and the code kinds draw as comment targets (the hand-off's comments
+/// ride a document read), and a PDF or an unrecognised kind opens
+/// read-only.
 fn reviewable_kind(kind: &DocumentKind) -> bool {
     match kind {
-        DocumentKind::Markdown | DocumentKind::Text => true,
+        DocumentKind::Markdown | DocumentKind::Text | DocumentKind::Html | DocumentKind::Svg => {
+            true
+        }
         DocumentKind::Other(ext) => TEXT_EXTENSIONS.contains(&ext.as_str()),
         DocumentKind::Pdf => false,
     }
 }
 
-/// Whether `resolved` sits under one of the document roots. The comparison
-/// is by path component - `Path::starts_with` - so `MadnessX` is not
-/// under a `Madness` root.
+/// A root as it resolves, or as it was written when it cannot be
+/// canonicalized (a missing root).
+fn canonical_or_lexical(root: &Path) -> PathBuf {
+    root.canonicalize().unwrap_or_else(|_| lexical(root))
+}
+
+/// Whether `resolved` sits under one of the document roots or the derived
+/// `documents_root`. The comparison is by path component - `Path::starts_with` -
+/// so `MadnessX` is not under a `Madness` root.
+///
+/// A root that is not absolute names no location: it is skipped, as
+/// [`admitted_documents_root`] does for the derived root, rather than
+/// canonicalized against the process launch directory.
 ///
 /// The root is compared both as it resolves and as it was written: a
 /// MISSING path falls back to a lexical walk built from the request's
@@ -159,11 +378,27 @@ fn reviewable_kind(kind: &DocumentKind) -> bool {
 /// refuse a missing document as an escape that its in-tree twin reports
 /// missing. The spelled arm can only ever match a path that is not on
 /// disk, which is what keeps it from admitting an escape.
-fn under_any_root(document_roots: &[PathBuf], resolved: &Path) -> bool {
-    document_roots.iter().any(|root| {
-        let canonical = root.canonicalize().unwrap_or_else(|_| lexical(root));
-        resolved.starts_with(&canonical) || resolved.starts_with(lexical(root))
-    })
+fn under_any_root(
+    document_roots: &[PathBuf],
+    documents_root: Option<&Path>,
+    resolved: &Path,
+) -> bool {
+    document_roots
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|root| root.is_absolute())
+        .chain(admitted_documents_root(documents_root))
+        .any(|root| {
+            let canonical = canonical_or_lexical(root);
+            resolved.starts_with(&canonical) || resolved.starts_with(lexical(root))
+        })
+}
+
+/// The derived documents root when it names a usable location: an empty
+/// or relative value is treated as absent rather than compared, because
+/// `Path::starts_with("")` admits every path.
+fn admitted_documents_root(documents_root: Option<&Path>) -> Option<&Path> {
+    documents_root.filter(|root| root.is_absolute())
 }
 
 /// What a requested path resolved to under `root`.
@@ -228,6 +463,8 @@ fn kind_of(path: &Path) -> DocumentKind {
         Some(ext) if ext == "md" => DocumentKind::Markdown,
         Some(ext) if ext == "pdf" => DocumentKind::Pdf,
         Some(ext) if ext == "txt" => DocumentKind::Text,
+        Some(ext) if ext == "html" || ext == "htm" => DocumentKind::Html,
+        Some(ext) if ext == "svg" => DocumentKind::Svg,
         Some(ext) => DocumentKind::Other(ext),
     }
 }
@@ -252,7 +489,7 @@ mod tests {
     use forge_primitives::document::DocumentKind;
     use tempfile::TempDir;
 
-    use super::{DocumentRefusal, read};
+    use super::{DocumentRefusal, read, read_with_documents_root};
 
     /// 1 MiB, so the over-ceiling case is small rather than a 10 MiB fixture.
     const CEILING: u64 = 1024 * 1024;
@@ -304,6 +541,9 @@ mod tests {
         write(dir.path(), "notes.md", b"# hi\n");
         write(dir.path(), "paper.PDF", b"%PDF-1.4 fake");
         write(dir.path(), "notes.txt", b"x");
+        write(dir.path(), "notes.html", b"<p>hi</p>");
+        write(dir.path(), "page.HTM", b"<p>hi</p>");
+        write(dir.path(), "chart.svg", b"<svg/>");
         write(dir.path(), "sketch.rs", b"x");
         write(dir.path(), "LICENSE", b"x");
 
@@ -311,6 +551,9 @@ mod tests {
         assert_eq!(kind("notes.md"), DocumentKind::Markdown);
         assert_eq!(kind("paper.PDF"), DocumentKind::Pdf, "the extension's case does not matter");
         assert_eq!(kind("notes.txt"), DocumentKind::Text);
+        assert_eq!(kind("notes.html"), DocumentKind::Html);
+        assert_eq!(kind("page.HTM"), DocumentKind::Html, "case-insensitive like the rest");
+        assert_eq!(kind("chart.svg"), DocumentKind::Svg);
         assert_eq!(kind("sketch.rs"), DocumentKind::Other("rs".to_owned()));
         assert_eq!(kind("LICENSE"), DocumentKind::Other(String::new()), "no extension, none kept");
     }
@@ -331,11 +574,12 @@ mod tests {
         write(dir.path(), "sketch.rs", b"fn main() {}");
         write(dir.path(), "Justfile", b"check:\n");
         write(dir.path(), "notes.weird", b"plain words\n");
+        write(dir.path(), "report.html", b"<p>hi</p>");
         write(dir.path(), "mark.svg", b"<svg/>");
         write(dir.path(), "blob.png", b"\x89PNG fake");
 
         // The hand-off's commentable set, by extension, as it always was.
-        for probe in ["plan.md", "notes.txt", "sketch.rs", "mark.svg"] {
+        for probe in ["plan.md", "notes.txt", "sketch.rs", "report.html", "mark.svg"] {
             let cold = read(dir.path(), &[], probe, false, CEILING).expect("reads");
             assert!(cold.reviewable, "{probe}: reviewable however the reader got there");
         }
@@ -674,5 +918,580 @@ mod tests {
             assert!(!binary.reviewable, "{probe}: binary is not reviewable");
             assert_eq!(binary.kind, DocumentKind::Other(ext.to_owned()), "{probe}: its extension");
         }
+    }
+
+    /// HTML and SVG are reviewable document kinds, so the same UTF-8 rule
+    /// the hand-off has always applied to commentable files covers them too.
+    #[test]
+    fn non_utf8_html_is_refused() {
+        let dir = fixture();
+        let bytes = [0xff, 0xfe, 0x00, 0x01];
+        write(dir.path(), "broken.html", &bytes);
+        write(dir.path(), "broken.svg", &bytes);
+
+        for probe in ["broken.html", "broken.svg"] {
+            let refusal = read(dir.path(), &[], probe, false, CEILING)
+                .expect_err("a reviewable document must decode");
+            assert!(matches!(refusal, DocumentRefusal::NotUtf8 { .. }), "{probe}: {refusal:?}");
+            assert!(refusal.to_string().contains("UTF-8"), "{probe}: names the reason: {refusal}");
+        }
+    }
+
+    /// A relative path the cwd does not hold resolves under the given
+    /// documents root, through the same canonical-or-lexical root rule as
+    /// a configured root.
+    #[test]
+    fn a_relative_path_resolves_under_the_documents_root_after_cwd_misses() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = dir.path().join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "documents/specs/x.html", b"<p>x</p>");
+
+        let document = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "specs/x.html",
+            false,
+            CEILING,
+        )
+        .expect("the documents root resolves it");
+
+        assert_eq!(document.kind, DocumentKind::Html);
+        assert_eq!(document.path, base.join("documents/specs/x.html"));
+        assert!(document.reviewable);
+    }
+
+    /// The cwd is consulted first: when both hold the relative path, the
+    /// in-tree file wins.
+    #[test]
+    fn a_cwd_candidate_wins_over_the_documents_root() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = base.join("documents");
+        write(&base, "tree/specs/x.html", b"cwd");
+        write(&base, "documents/specs/x.html", b"documents");
+
+        let document = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "specs/x.html",
+            false,
+            CEILING,
+        )
+        .expect("the cwd candidate resolves");
+
+        assert_eq!(document.bytes, b"cwd");
+        assert_eq!(document.path, base.join("tree/specs/x.html"));
+    }
+
+    /// An absolute path under the documents root is admitted just as one
+    /// under a configured document root is.
+    #[test]
+    fn an_absolute_path_under_the_documents_root_is_admitted() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = dir.path().join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "documents/specs/x.html", b"<p>x</p>");
+        let absolute = documents.join("specs/x.html");
+        let given = absolute.to_str().expect("utf8").to_owned();
+
+        let document =
+            read_with_documents_root(&cwd, &[], Some(documents.as_path()), &given, false, CEILING)
+                .expect("an absolute path under the documents root is admitted");
+
+        assert_eq!(document.path, base.join("documents/specs/x.html"));
+    }
+
+    /// A relative path whose lexical normalization escapes the documents
+    /// root is refused with the existing sentence, naming the path as
+    /// given - even when a file exists at the escaped location.
+    #[test]
+    fn a_relative_path_escaping_the_documents_root_refuses_by_name() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree").join("inner");
+        let documents = base.join("nested").join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        std::fs::create_dir_all(&documents).expect("the documents root");
+        write(&base, "nested/escape.html", b"<p>secret</p>");
+
+        let refusal = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "../escape.html",
+            false,
+            CEILING,
+        )
+        .expect_err("an escaping relative path never reads");
+
+        assert!(matches!(refusal, DocumentRefusal::OutsideTheTree { .. }), "{refusal:?}");
+        assert!(
+            refusal.to_string().contains("../escape.html"),
+            "the refusal names the path as given: {refusal}"
+        );
+    }
+
+    /// A dangling symlink at the cwd candidate is a cwd hit whose target is
+    /// missing: it reports missing naming the path as given and never falls
+    /// through to a documents-root file of the same name.
+    #[test]
+    fn a_dangling_symlink_at_the_cwd_candidate_is_a_cwd_hit_miss() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "documents/link.md", b"# from the documents root\n");
+        std::os::unix::fs::symlink(base.join("gone.md"), cwd.join("link.md"))
+            .expect("the dangling symlink");
+
+        let refusal = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "link.md",
+            false,
+            CEILING,
+        )
+        .expect_err("the dangling cwd link is a miss, not the documents file");
+
+        assert!(matches!(refusal, DocumentRefusal::Missing { .. }), "{refusal:?}");
+        assert_eq!(
+            refusal.to_string(),
+            "no document at link.md",
+            "the miss names the path as given",
+        );
+    }
+
+    /// An escaping parent stays an outside-tree refusal naming the path as
+    /// given: an existing target through a symlinked parent and a missing
+    /// tail through the same parent never fall through to the documents
+    /// root.
+    #[test]
+    fn an_escaping_symlinked_parent_refuses_as_outside_the_tree() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let outside = base.join("elsewhere");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        std::fs::create_dir_all(&outside).expect("the outside dir");
+        write(&base, "elsewhere/secret.md", b"secret");
+        write(&base, "documents/link/secret.md", b"# documents copy\n");
+        write(&base, "documents/link/gone.md", b"# documents copy\n");
+        std::os::unix::fs::symlink(&outside, cwd.join("link")).expect("the escaping parent");
+        let roots = vec![base.join("vault")];
+
+        for probe in ["link/secret.md", "link/gone.md"] {
+            let refusal = read_with_documents_root(
+                &cwd,
+                &roots,
+                Some(documents.as_path()),
+                probe,
+                false,
+                CEILING,
+            )
+            .expect_err("an escaping parent never reads or falls through");
+
+            assert!(
+                matches!(refusal, DocumentRefusal::OutsideTheTree { .. }),
+                "{probe}: {refusal:?}",
+            );
+            assert!(
+                refusal.to_string().contains(&format!(": {probe}")),
+                "{probe}: names the path as given: {refusal}",
+            );
+        }
+    }
+
+    /// A relative path that misses under the cwd but lands under a
+    /// configured document root keeps the old Missing naming the path as
+    /// given, rather than falling through to the documents root.
+    #[test]
+    fn a_missing_relative_path_under_a_configured_root_keeps_the_path_as_given() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let vault = base.join("vault");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        std::fs::create_dir_all(&vault).expect("the configured root");
+        std::fs::create_dir_all(&documents).expect("the documents root");
+        let roots = vec![vault];
+
+        let refusal = read_with_documents_root(
+            &cwd,
+            &roots,
+            Some(documents.as_path()),
+            "../vault/gone.md",
+            false,
+            CEILING,
+        )
+        .expect_err("nothing to read under the configured root");
+
+        assert!(matches!(refusal, DocumentRefusal::Missing { .. }), "{refusal:?}");
+        assert_eq!(
+            refusal.to_string(),
+            "no document at ../vault/gone.md",
+            "the miss names the path as given",
+        );
+    }
+
+    /// A canonicalize error that is not `NotFound` is unreadable, never a
+    /// cwd miss that falls through to the documents root.
+    #[test]
+    fn a_non_missing_cwd_candidate_error_is_unreadable() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "tree/blocker.md", b"a file");
+        write(&base, "documents/blocker.md/child.md", b"# documents copy\n");
+
+        let refusal = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "blocker.md/child.md",
+            false,
+            CEILING,
+        )
+        .expect_err("a file in the parent position is unreadable");
+
+        assert!(
+            matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == "blocker.md/child.md"),
+            "{refusal:?}",
+        );
+    }
+
+    /// A documents-root candidate whose metadata or canonicalization fails
+    /// for a reason other than `NotFound` is unreadable, not missing.
+    #[test]
+    fn a_non_missing_documents_root_candidate_error_is_unreadable() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "documents/blocks.md", b"a file");
+
+        let refusal = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "blocks.md/child.md",
+            false,
+            CEILING,
+        )
+        .expect_err("a file in the parent position is unreadable");
+
+        assert!(
+            matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == "blocks.md/child.md"),
+            "{refusal:?}",
+        );
+    }
+
+    /// An unreadable documents root reports unreadable naming the path,
+    /// rather than conflating the permission failure with a miss.
+    #[test]
+    fn an_unreadable_documents_root_reports_unreadable() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        std::fs::create_dir_all(&documents).expect("the documents root");
+        std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o000))
+            .expect("lock the documents root");
+
+        let refusal = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "x.html",
+            false,
+            CEILING,
+        )
+        .expect_err("an unreadable root is not a miss");
+
+        std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o755))
+            .expect("unlock the documents root");
+        assert!(
+            matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == "x.html"),
+            "{refusal:?}",
+        );
+    }
+
+    /// When the path is missing under both the cwd and the documents root,
+    /// the miss names the documents-root candidate it looked for.
+    #[test]
+    fn a_missing_document_names_the_documents_root_candidate() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = dir.path().join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        std::fs::create_dir_all(&documents).expect("the documents root");
+
+        let refusal = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "specs/gone.html",
+            false,
+            CEILING,
+        )
+        .expect_err("nothing to read");
+
+        assert!(matches!(refusal, DocumentRefusal::Missing { .. }), "{refusal:?}");
+        let candidate = base.join("documents/specs/gone.html");
+        assert_eq!(refusal.to_string(), format!("no document at {}", candidate.display()));
+    }
+
+    /// The control: with no documents root, the read is exactly what it
+    /// was before - a file that exists only under the root is not found,
+    /// and the refusal names the path as given.
+    #[test]
+    fn without_a_documents_root_the_read_keeps_todays_refusal() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "documents/specs/x.html", b"<p>x</p>");
+
+        for refusal in [
+            read_with_documents_root(&cwd, &[], None, "specs/x.html", false, CEILING)
+                .expect_err("None never consults the documents root"),
+            read(&cwd, &[], "specs/x.html", false, CEILING)
+                .expect_err("the old read keeps its refusal"),
+        ] {
+            assert!(matches!(refusal, DocumentRefusal::Missing { .. }), "{refusal:?}");
+            assert_eq!(refusal.to_string(), "no document at specs/x.html");
+        }
+    }
+
+    /// A missing cwd does not refuse a request that does not depend on it:
+    /// an absolute path under the documents root or a configured root, and
+    /// a relative path under the documents root, still resolve. A relative
+    /// path with no admitted root names the unreadable cwd.
+    #[test]
+    fn a_missing_cwd_still_resolves_paths_under_the_admitted_roots() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let missing_cwd = base.join("no-such-tree");
+        let documents = base.join("documents");
+        write(&base, "documents/specs/x.html", b"<p>x</p>");
+        write(&base, "vault/notes.md", b"# vault\n");
+
+        let absolute = documents.join("specs/x.html");
+        let document = read_with_documents_root(
+            &missing_cwd,
+            &[],
+            Some(documents.as_path()),
+            absolute.to_str().expect("utf8"),
+            false,
+            CEILING,
+        )
+        .expect("an absolute path under the documents root resolves without a cwd");
+        assert_eq!(document.path, base.join("documents/specs/x.html"));
+
+        let document = read_with_documents_root(
+            &missing_cwd,
+            &[],
+            Some(documents.as_path()),
+            "specs/x.html",
+            false,
+            CEILING,
+        )
+        .expect("a relative path under the documents root resolves without a cwd");
+        assert_eq!(document.path, base.join("documents/specs/x.html"));
+
+        let roots = vec![base.join("vault")];
+        let absolute_root = base.join("vault/notes.md");
+        let document = read_with_documents_root(
+            &missing_cwd,
+            &roots,
+            None,
+            absolute_root.to_str().expect("utf8"),
+            false,
+            CEILING,
+        )
+        .expect("an absolute path under a configured root resolves without a cwd");
+        assert_eq!(document.path, base.join("vault/notes.md"));
+
+        let refusal =
+            read_with_documents_root(&missing_cwd, &roots, None, "in-tree.md", false, CEILING)
+                .expect_err("a relative path depends on the cwd");
+        assert!(
+            matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == &missing_cwd.display().to_string()),
+            "{refusal:?}",
+        );
+
+        // An absolute path outside every admitted root refuses as outside
+        // the tree even with a missing cwd, the same classification the
+        // readable-cwd arm gives it, rather than blaming the cwd.
+        let outside = base.join("elsewhere.md");
+        let outside = outside.to_str().expect("utf8");
+        let refusal = read_with_documents_root(&missing_cwd, &roots, None, outside, false, CEILING)
+            .expect_err("an absolute path outside every root is outside the tree");
+        assert!(
+            matches!(&refusal, DocumentRefusal::OutsideTheTree { path } if path == outside),
+            "{refusal:?}",
+        );
+        assert!(refusal.to_string().contains(outside), "the refusal names the path: {refusal}");
+    }
+
+    /// A missing cwd does not hide an unreadable documents-root candidate:
+    /// when the derived root refuses the lookup, that refusal names the
+    /// document path and cause rather than reporting the cwd unreadable.
+    #[test]
+    fn a_missing_cwd_with_an_unreadable_documents_root_candidate_reports_the_document_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let missing_cwd = base.join("no-such-tree");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&documents).expect("the documents root");
+        std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o000))
+            .expect("lock the documents root");
+
+        let refusal = read_with_documents_root(
+            &missing_cwd,
+            &[],
+            Some(documents.as_path()),
+            "x.html",
+            false,
+            CEILING,
+        )
+        .expect_err("an unreadable documents root is not a cwd miss");
+
+        std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o755))
+            .expect("unlock the documents root");
+        let DocumentRefusal::Unreadable { path, why } = &refusal else {
+            panic!("expected an unreadable refusal naming the document: {refusal:?}");
+        };
+        assert_eq!(path, "x.html", "the refusal names the document path, not the cwd");
+        assert!(!why.is_empty(), "the refusal carries the filesystem cause");
+        let rendered = refusal.to_string();
+        assert!(
+            rendered.contains("x.html") && rendered.contains(why),
+            "the sentence names the document path and cause: {rendered}",
+        );
+    }
+
+    /// An empty or relative documents root names no root: it is treated as
+    /// absent, so it neither admits an absolute path outside the tree nor
+    /// catches a relative miss.
+    #[test]
+    fn an_empty_or_relative_documents_root_is_treated_as_absent() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "outside.md", b"secret");
+        write(&base, "documents/specs/x.html", b"<p>x</p>");
+        let absolute = base.join("outside.md").to_str().expect("utf8").to_owned();
+
+        for root in [Some(Path::new("")), Some(Path::new("documents")), None] {
+            let refusal = read_with_documents_root(&cwd, &[], root, &absolute, false, CEILING)
+                .expect_err("no documents root admits an outside absolute path");
+            assert!(
+                matches!(refusal, DocumentRefusal::OutsideTheTree { .. }),
+                "{root:?}: {refusal:?}",
+            );
+
+            let refusal = read_with_documents_root(&cwd, &[], root, "specs/x.html", false, CEILING)
+                .expect_err("no documents root catches the relative miss");
+            assert!(matches!(refusal, DocumentRefusal::Missing { .. }), "{root:?}: {refusal:?}");
+            assert_eq!(
+                refusal.to_string(),
+                "no document at specs/x.html",
+                "{root:?}: the miss names the path as given",
+            );
+        }
+    }
+
+    /// A relative path that leaves the cwd through a symlink into the
+    /// derived documents root reads as an in-root document: the canonical
+    /// candidate is judged against the derived root as well as the cwd.
+    #[test]
+    fn a_symlinked_cwd_path_into_the_documents_root_is_admitted() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "documents/specs/x.html", b"<p>x</p>");
+        std::os::unix::fs::symlink(&documents, cwd.join("derived")).expect("the symlink");
+
+        let document = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "derived/specs/x.html",
+            false,
+            CEILING,
+        )
+        .expect("the symlinked path into the derived root resolves");
+
+        assert_eq!(document.path, base.join("documents/specs/x.html"));
+        assert_eq!(document.bytes, b"<p>x</p>");
+    }
+
+    /// A documents root reached through a symlink resolves through its
+    /// canonical target and returns the canonical path.
+    #[test]
+    fn a_symlinked_documents_root_resolves() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "vault/specs/x.html", b"<p>vaulted</p>");
+        std::os::unix::fs::symlink(base.join("vault"), base.join("spelled")).expect("symlink");
+        let documents = base.join("spelled");
+
+        let document = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "specs/x.html",
+            false,
+            CEILING,
+        )
+        .expect("a symlinked documents root resolves");
+
+        assert_eq!(document.path, base.join("vault/specs/x.html"));
+        assert_eq!(document.bytes, b"<p>vaulted</p>");
+    }
+
+    /// A relative configured root names no root: the check skips it rather
+    /// than canonicalizing it against the process launch directory, so an
+    /// absolute path under the process's cwd never becomes admitted by a
+    /// relative spelling. The absolute root of the same directory still
+    /// admits it.
+    #[test]
+    fn under_any_root_skips_a_relative_configured_root() {
+        let cwd = std::env::current_dir().expect("the process cwd");
+        let inside = cwd.join("documents").join("x.html");
+        assert!(
+            !super::under_any_root(&[std::path::PathBuf::from(".")], None, &inside),
+            "a relative root must not admit a path through the process cwd",
+        );
+        assert!(
+            super::under_any_root(std::slice::from_ref(&cwd), None, &inside),
+            "the control: the absolute root admits the same path",
+        );
     }
 }

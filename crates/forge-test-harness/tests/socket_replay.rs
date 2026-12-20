@@ -504,6 +504,7 @@ fn the_review_commands_cross_as_their_names() {
             content_hash: 12_051_066_714_322_805_831,
             context: vec!["ctx".to_owned()],
             base_ref: "main".to_owned(),
+            html: None,
         },
         comments: vec![ReviewComment {
             author: ReviewAuthor::User,
@@ -1503,6 +1504,7 @@ fn frames_record() -> Value {
                             base_ref: forge_primitives::review::doc_scope_ref(
                                 "/proj/docs/readme.md",
                             ),
+                            html: None,
                         },
                         comments: vec![forge_primitives::review::ReviewComment {
                             author: forge_primitives::review::ReviewAuthor::User,
@@ -1531,6 +1533,7 @@ fn frames_record() -> Value {
                             base_ref: forge_primitives::review::doc_scope_ref(
                                 "/proj/docs/readme.md",
                             ),
+                            html: None,
                         },
                         comments: Vec::new(),
                         status: forge_primitives::review::ReviewStatus::Open,
@@ -1558,6 +1561,7 @@ fn frames_record() -> Value {
                             base_ref: forge_primitives::review::doc_scope_ref(
                                 "/proj/docs/readme.md",
                             ),
+                            html: None,
                         },
                         comments: Vec::new(),
                         status: forge_primitives::review::ReviewStatus::Open,
@@ -1577,6 +1581,65 @@ fn frames_record() -> Value {
                 summary: None,
                 created_at: "2026-10-12T00:00:00Z".to_owned(),
             }],
+        }),
+    );
+    // **The HTML and SVG document answers, and an element-anchored thread.**
+    // v61 widened `document_kind` to `html` and `svg` and added the optional
+    // `html` anchor to a thread for a rendered element; both sample answers
+    // pin the kind's shape here, and the Html sample's thread carries the
+    // `anchor.html` fields a viewer reads to re-attach a comment.
+    payload_sampled.insert(
+        "DocumentReadHtml".to_owned(),
+        shape_of(&ServerMessage::DocumentRead {
+            session: seat.clone(),
+            path: "/proj/docs/page.html".to_owned(),
+            document_kind: forge_primitives::document::DocumentKind::Html,
+            bytes: "PHA+aGk8L3A+".to_owned(),
+            reviewable: true,
+            content_hash: "10".to_owned(),
+            threads: vec![ReviewedThreadWire {
+                thread: forge_primitives::review::ReviewThread {
+                    id: "h1".to_owned(),
+                    anchor: forge_primitives::review::ReviewAnchor {
+                        path: "/proj/docs/page.html".to_owned(),
+                        side: forge_primitives::review::ReviewSide::New,
+                        line: 1,
+                        content_hash: 10,
+                        context: Vec::new(),
+                        base_ref: forge_primitives::review::doc_scope_ref("/proj/docs/page.html"),
+                        html: Some(forge_primitives::review::HtmlAnchor {
+                            key: Some("pricing".to_owned()),
+                            quote: "Per seat".to_owned(),
+                            prefix: String::new(),
+                            suffix: String::new(),
+                            occurrence: 1,
+                            label: "Pricing · p".to_owned(),
+                            path: "article > p:nth-of-type(2)".to_owned(),
+                        }),
+                    },
+                    comments: Vec::new(),
+                    status: forge_primitives::review::ReviewStatus::Open,
+                    created_at: "2026-10-12T00:00:00Z".to_owned(),
+                    updated_at: "2026-10-12T00:00:00Z".to_owned(),
+                    commit: None,
+                },
+                resolution: None,
+                excerpt: None,
+            }],
+            reviews: Vec::new(),
+        }),
+    );
+    payload_sampled.insert(
+        "DocumentReadSvg".to_owned(),
+        shape_of(&ServerMessage::DocumentRead {
+            session: seat.clone(),
+            path: "/proj/docs/chart.svg".to_owned(),
+            document_kind: forge_primitives::document::DocumentKind::Svg,
+            bytes: "PHN2Zy8+".to_owned(),
+            reviewable: true,
+            content_hash: "11".to_owned(),
+            threads: Vec::new(),
+            reviews: Vec::new(),
         }),
     );
     // The commit answer's own fields, one file with one hunk: the review
@@ -2217,6 +2280,7 @@ fn a_review_thread_for_sample() -> forge_primitives::review::ReviewThread {
             content_hash: 1,
             context: Vec::new(),
             base_ref: "main".to_owned(),
+            html: None,
         },
         comments: Vec::new(),
         status: forge_primitives::review::ReviewStatus::Open,

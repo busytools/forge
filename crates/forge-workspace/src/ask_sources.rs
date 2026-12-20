@@ -20,7 +20,7 @@ use forge_primitives::{Ask, AskSource, PendingAsk, PendingInteractionKind, Sessi
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-use crate::documents::ParkedDocument;
+use crate::documents::DocumentHandOffRegistry;
 use crate::settings_ask::ParkedSettingsWrite;
 use crate::workspace::ParkedBrowserHandOff;
 
@@ -34,7 +34,7 @@ pub(crate) fn registered(
     slack: &Arc<forge_tools::slack::Slack>,
     browser_handoffs: &Arc<Mutex<HashMap<Uuid, ParkedBrowserHandOff>>>,
     terminal_handoffs: &Arc<Mutex<crate::terminal::TerminalHandOffs>>,
-    document_handoffs: &Arc<Mutex<HashMap<Uuid, ParkedDocument>>>,
+    document_handoffs: &Arc<Mutex<DocumentHandOffRegistry>>,
     vault_asks: &Arc<forge_tools::vault::VaultAsks>,
     settings_writes: &Arc<Mutex<HashMap<Uuid, ParkedSettingsWrite>>>,
 ) -> Vec<Arc<dyn AskSource>> {
@@ -105,12 +105,13 @@ impl AskSource for TerminalHandOffs {
 }
 
 /// Document hand-offs parked for the person at a client.
-pub(crate) struct DocumentHandOffs(pub Arc<Mutex<HashMap<Uuid, ParkedDocument>>>);
+pub(crate) struct DocumentHandOffs(pub Arc<Mutex<DocumentHandOffRegistry>>);
 
 impl AskSource for DocumentHandOffs {
     fn asks(&self, seat: &SessionSlot) -> Vec<Ask> {
         self.0
             .lock()
+            .parked
             .values()
             .filter(|held| &held.seat == seat)
             .map(|held| Ask {
@@ -122,7 +123,7 @@ impl AskSource for DocumentHandOffs {
     }
 
     fn held(&self, seat: &SessionSlot) -> Vec<(PendingInteractionKind, usize)> {
-        let count = self.0.lock().values().filter(|held| &held.seat == seat).count();
+        let count = self.0.lock().parked.values().filter(|held| &held.seat == seat).count();
         vec![(PendingInteractionKind::DocumentHandOff, count)]
     }
 

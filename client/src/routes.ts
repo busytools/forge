@@ -226,6 +226,44 @@ export function titleFor(route: Route): string {
 export const currentRoute = writable<Route>({ name: 'home' });
 
 /**
+ * The route a `popstate` should show.
+ *
+ * **A pop to the address the app is already showing is not a route change.**
+ * The document viewer's narrow panel opens a history entry at the document's
+ * own URL so Back closes it, and stepping back over that entry fires
+ * `popstate` with the same address; re-parsing it would build a fresh doc
+ * route without the hand-off's `reviewable` flag or parked call id, which the
+ * URL cannot carry, and move the viewer back into a read that drops the
+ * answer row. A genuinely different address still parses as usual, so the
+ * back/forward move remains the URL's own.
+ */
+export function routeForPop(current: Route, pathname: string): Route {
+  // **notFound has no address of its own**: `hrefFor` answers `/` for it,
+  // so the same-URL shortcut would keep the error screen through a pop to
+  // the root. Only a route the URL really names can survive a matching pop.
+  if (current.name === 'notFound') return parseRoute(pathname);
+  return hrefFor(current) === pathname ? current : parseRoute(pathname);
+}
+
+/**
+ * The history-state key the document viewer's narrow panel entry carries.
+ *
+ * The panel pushes one entry at the document's own URL so a hardware Back
+ * closes it; the shell's popstate handler reads the marker to step over an
+ * entry the viewer left buried when it moved on with the panel still open.
+ */
+export const DOC_PANEL_STATE = 'docPanel';
+
+/** Whether a history state is a document viewer's narrow-panel entry. */
+export function isDocPanelState(state: unknown): boolean {
+  return (
+    state !== null &&
+    typeof state === 'object' &&
+    (state as Record<string, unknown>)[DOC_PANEL_STATE] === true
+  );
+}
+
+/**
  * Move the app to `route` in place.
  *
  * The store is what moves it; the push is for the address bar and history.
@@ -239,6 +277,19 @@ export const currentRoute = writable<Route>({ name: 'home' });
  * nothing else: the parameter is its only reader.
  */
 export function goTo(route: Route): void {
+  // **A document panel's history entry is cleaned on the way out.** The
+  // viewer pushes a marked entry at its own URL while its narrow panel is
+  // open; pushing the next route on top of it would bury a marked entry
+  // the shell's popstate handler always steps backward over, making the
+  // page just left unreachable by Forward. Clearing the mark leaves the
+  // entry as the document's own address before the next route is pushed.
+  if (isDocPanelState(history.state)) {
+    const state: Record<string, unknown> = {
+      ...(history.state as Record<string, unknown>),
+    };
+    delete state[DOC_PANEL_STATE];
+    history.replaceState(Object.keys(state).length === 0 ? null : state, '', location.href);
+  }
   currentRoute.set(route);
   history.pushState(null, '', `${hrefFor(route)}${location.search}`);
 }

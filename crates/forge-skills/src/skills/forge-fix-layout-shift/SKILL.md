@@ -78,7 +78,7 @@ The observer records each shift and outlines what moved, so the video shows it:
 
 `selectorPath` names the element and two ancestors by tag, id, first three classes, and `data-testid`, never by their text: the page renders other people's content, and you'll read this report (Hard Rule 6). `flash` draws a fixed-position 3px red outline over the rect and fades it after about a second.
 
-Then write `out/layout-shift/<label>/report.md`: a table with each page, width, CLS on load, the number of shifts, how many moved an interactive element, and how many came after input, followed by every shift with its time, score, and each element's selector and its rect before -> after. Compute CLS the way Chrome does: the largest session window of shifts without recent input, where shifts are less than 1s apart and the window is at most 5s long.
+Then write `out/layout-shift/<label>/report.md`: a table with each page, width, CLS on load, the number of shifts, how many moved an interactive element, and how many came after input, followed by every shift with its time, score, and each element's selector and its rect before -> after. Compute CLS the way Chrome does: the largest session window of shifts without recent input, where shifts are less than 1s apart and the window is at most 5s long. That report is this skill's own stated output and keeps this path rather than following forge-document's path.
 
 Write the harness once, before any fix, and run it with the label `before`. Phase 6 runs the same file unchanged. If the harness changes between runs, the comparison measures the harness.
 

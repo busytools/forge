@@ -762,7 +762,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "browser_hand_off",
-            description: "Ask the person at the client to act in the browser - solve a CAPTCHA, sign in, confirm something only they can - and wait for their word. Before any hand-off or ask that needs a login or a credential, search the vault for the service when this session carries the vault family, type a login's value into the page with `vault__fill`, and have `vault__get` write what you need to a private temp file; sign in with the stored item, and hand off only when the vault has no entry or the step genuinely needs the person - a push approval, a device confirmation, a CAPTCHA. **A visual artifact - an HTML mockup, a PNG - is raised here**: navigate to it first, then hand off the tab it landed on; a document - Markdown, PDF, plain text - goes through `documents__hand_off`, never this tool. The prompt sits with no timeout, like any other ask; it returns once they are done, send you a message about the page, or decline. The raise shows the page this session has been driving, exactly as it stands, and their answer does not close it: prepare the page first, and the person acts on the very page you prepared.",
+            description: "Ask the person at the client to act in the browser - solve a CAPTCHA, sign in, confirm something only they can - and wait for their word. Before any hand-off or ask that needs a login or a credential, search the vault for the service when this session carries the vault family, type a login's value into the page with `vault__fill`, and have `vault__get` write what you need to a private temp file; sign in with the stored item, and hand off only when the vault has no entry or the step genuinely needs the person - a push approval, a device confirmation, a CAPTCHA. **A visual artifact - an interactive HTML mockup or a PNG - is raised here**: navigate to it first, then hand off the tab it landed on; a document - Markdown, HTML (static), SVG, PDF, plain text - goes through `documents__hand_off`, never this tool. The prompt sits with no timeout, like any other ask; it returns once they are done, send you a message about the page, or decline. The raise shows the page this session has been driving, exactly as it stands, and their answer does not close it: prepare the page first, and the person acts on the very page you prepared.",
             schema: json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
@@ -861,8 +861,8 @@ mod tests {
     }
 
     /// **A visual artifact is raised in the browser, and the stale catalogue
-    /// is named.** The description is read at the moment of the call: an HTML
-    /// mockup or a PNG belongs here while a document goes to
+    /// is named.** The description is read at the moment of the call: an
+    /// interactive HTML mockup or a PNG belongs here while a document goes to
     /// `documents__hand_off`, and a tool list recorded while `tab` was a
     /// number only a fresh session refreshes.
     #[test]
@@ -870,8 +870,8 @@ mod tests {
         let spec =
             specs().into_iter().find(|spec| spec.name == "browser_hand_off").expect("the tool");
         for phrase in [
-            "A visual artifact - an HTML mockup, a PNG - is raised here",
-            "goes through `documents__hand_off`, never this tool",
+            "A visual artifact - an interactive HTML mockup or a PNG - is raised here",
+            "a document - Markdown, HTML (static), SVG, PDF, plain text - goes through `documents__hand_off`, never this tool",
         ] {
             assert!(
                 spec.description.contains(phrase),
