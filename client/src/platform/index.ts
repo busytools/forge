@@ -16,6 +16,7 @@ import type { PerfRecord } from '../perf';
 import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
 import type { Route } from '../routes';
 import type { Shared } from '../share/pending';
+import type { SessionSlot } from '../wire/types';
 import { tauriPlatform } from './tauri';
 import { webPlatform } from './web';
 
@@ -48,7 +49,7 @@ export interface Platform {
   setBrowserKeyboard(active: boolean): Promise<void>;
   micDevices(): Promise<MicDevice[]>;
   micSilence(): Promise<MicSilence | null>;
-  openMic(device: string | null): Promise<MicSource>;
+  openMic(device: string | null, seat: SessionSlot): Promise<MicSource>;
   holdMic(device: string | null, hidden: boolean): Promise<MicDevice | null>;
   hiddenMic(hidden: boolean): void;
   onMicAwake(cb: () => void): () => void;

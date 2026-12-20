@@ -85,6 +85,12 @@ describe('the shell capture', () => {
     expect(shell.invoked[0]?.args).toMatchObject({ device: 'coreaudio:one' });
   });
 
+  it('names the session the press serves on the shell start', async () => {
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+    await ShellMic.open('coreaudio:one', seat);
+    expect(shell.invoked).toMatchObject([{ command: 'client_mic_start', args: { session: seat } }]);
+  });
+
   it('states the same page id on the hold and the press', async () => {
     await holdShellMic('coreaudio:one', false);
     await ShellMic.open('coreaudio:one');

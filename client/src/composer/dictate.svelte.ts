@@ -48,8 +48,8 @@ import type { Take } from './wire';
  * start and all. One definition, so every surface that takes typing opens the
  * device the same way; everything after the open is one path.
  */
-export function openCapture(device: string | null): Promise<MicSource> {
-  return platform().openMic(device);
+export function openCapture(device: string | null, seat: SessionSlot): Promise<MicSource> {
+  return platform().openMic(device, seat);
 }
 
 /** What registering the push-to-talk key needs of one surface. */
@@ -432,7 +432,7 @@ interface DictationWiring {
    * desktop shell's native capture. The surface states which, because the
    * choice is the platform's rather than the take's.
    */
-  capture: (device: string | null) => Promise<MicSource>;
+  capture: (device: string | null, seat: SessionSlot) => Promise<MicSource>;
   /**
    * A take is being attempted: whatever line the last attempt left is stale,
    * so a retry does not open under it.

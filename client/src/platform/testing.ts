@@ -16,6 +16,7 @@ import type { PerfRecord } from '../perf';
 import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
 import type { Route } from '../routes';
 import type { Shared } from '../share/pending';
+import type { SessionSlot } from '../wire/types';
 import type { Platform } from './index';
 
 /** One call the fake recorded, in order. */
@@ -91,9 +92,9 @@ export function fakePlatform(overrides: Partial<Platform> = {}): FakePlatform {
       return (await overrides.micSilence?.()) ?? null;
     },
 
-    async openMic(device: string | null): Promise<MicSource> {
-      record('openMic', device);
-      return (await overrides.openMic?.(device)) ?? mic;
+    async openMic(device: string | null, seat: SessionSlot): Promise<MicSource> {
+      record('openMic', device, seat);
+      return (await overrides.openMic?.(device, seat)) ?? mic;
     },
 
     async holdMic(device: string | null, hidden: boolean): Promise<MicDevice | null> {
