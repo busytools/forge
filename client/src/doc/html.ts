@@ -1118,10 +1118,10 @@ export function sanitizeDocument(source: string, kind: HtmlDocKind): SanitizeRes
       // content, and removing them is not a reader-facing change.
       if (entry.element.nodeType !== 1) continue;
       const name = entry.element.nodeName.toLowerCase();
-      // DOMPurify's node walk treats the body wrapper it receives (or its
-      // own scratch body for an SVG root) as a disallowed element and records
-      // it; the wrapper is structural, never content.
-      if (name === 'body') continue;
+      // DOMPurify's node walk treats the body wrapper it returns as a
+      // disallowed element and records it; the wrapper is structural, never
+      // content. An author `<body>` in an SVG document is not that wrapper.
+      if (entry.element === sanitized) continue;
       if (name === 'script') {
         note('scripts removed');
         continue;

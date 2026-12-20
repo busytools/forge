@@ -1271,6 +1271,30 @@ describe('the SVG sanitizer corpus', () => {
     }
   });
 
+  it('classifies an author body element removed from an SVG document', () => {
+    const result = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg"><body onload="alert(1)"><rect width="4" height="4"/></body></svg>',
+      'svg',
+    );
+    expect(result.refused).toBeNull();
+    expect(result.stripped).toBe(true);
+    expect(result.reasons).toContain('unsupported markup removed');
+    expect(bodyOf(result).querySelector('svg body')).toBeNull();
+    expect(bodyOf(result).querySelector('svg')).not.toBeNull();
+  });
+
+  it('skips only the structural HTML body wrapper', () => {
+    expectClean(sanitizeDocument('<article><p>kept</p></article>', 'html'));
+
+    const handler = sanitizeDocument(
+      '<html><body onload="alert(1)"><p>kept</p></body></html>',
+      'html',
+    );
+    expect(handler.stripped).toBe(true);
+    expect(handler.reasons).toContain('scripts removed');
+    expect(bodyOf(handler).querySelector('p')?.textContent).toBe('kept');
+  });
+
   it('treats SVG comments and processing instructions as benign', () => {
     const result = sanitizeDocument(
       '<svg xmlns="http://www.w3.org/2000/svg"><!-- note --><?pi keep?><rect width="4" height="4"/></svg>',
