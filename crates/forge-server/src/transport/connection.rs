@@ -16999,6 +16999,28 @@ mod tests {
             .collect()
     }
 
+    /// Every call-output frame pushed for `seat`, whatever its call id or
+    /// output shape.
+    fn call_output_frames(
+        written: &Arc<Mutex<Vec<ServerMessage>>>,
+        seat: &SessionSlot,
+    ) -> Vec<(String, forge_primitives::CallOutput)> {
+        written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter_map(|frame| match frame {
+                ServerMessage::Update { update, .. } => match &**update {
+                    SessionUpdate::CallOutput { key, call_id, output } if key == seat => {
+                        Some((call_id.clone(), output.clone()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The planted call-output seat the watch tests share: a fleet whose one
     /// seat has a running task (`t-run`, tool use `tu-run`), its output file
     /// planted at `one`, the `task_started` frame in the seat's conversation,
@@ -17284,9 +17306,23 @@ mod tests {
             "the connection processed the ignored watches",
         )
         .await;
+        // An ignored watch logs unwatched synchronously; a watch that had been
+        // admitted instead would start its tail task and push a call-output
+        // frame (a NoPath for an unknown call id). Wait for either outcome so
+        // the frame assertion cannot pass before an admitted watch has pushed.
+        until(
+            || {
+                !call_output_frames(&written, &fixture.seat).is_empty()
+                    || records(&captured, "call_output_watch_unwatched").len()
+                        == MAX_CALL_OUTPUT_WATCHES + 1
+            },
+            "every pre-snapshot watch was either ignored or pushed a call-output frame",
+        )
+        .await;
         assert!(
-            call_output_lines(&written, &fixture.seat).is_empty(),
-            "a watch before the first snapshot pushes nothing",
+            call_output_frames(&written, &fixture.seat).is_empty(),
+            "a watch before the first snapshot pushes nothing; it pushed {:?}",
+            call_output_frames(&written, &fixture.seat),
         );
         assert_eq!(
             records(&captured, "call_output_watch_unwatched").len(),
