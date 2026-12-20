@@ -1787,7 +1787,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         "Brief: TLDR table",
         "Decision journal: TLDR table",
         "write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
-        "the hand-off resolves cwd first, then the documents root",
+        "the hand-off resolves cwd first, then the project documents directory",
         "Split child specs under the main spec as the index",
     ] {
         assert!(document.contains(clause), "forge-document drops '{clause}'");
@@ -2015,7 +2015,7 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
         "and the skills you ran, one line per stage, naming any stage you skipped",
         "a reviewable document you write lives under the project documents directory the system prompt names",
         "write it at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
-        "hand it off yourself with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the documents root)",
+        "hand it off yourself with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the project documents directory)",
         "a document under a configured `document_roots` entry is equally accepted",
         "other material may come from your own tree",
     ] {

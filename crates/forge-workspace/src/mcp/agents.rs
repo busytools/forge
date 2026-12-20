@@ -729,7 +729,7 @@ impl Tool for Spawn {
          that directory as `<kind>/YYYY-MM-DD-<slug>.html` and hands it off \
          itself with `documents__hand_off` `reviewable: true` using the path \
          relative to that directory (the hand-off resolves cwd first, then the \
-         documents root); a document under a configured `document_roots` \
+         project documents directory); a document under a configured `document_roots` \
          entry is equally accepted; where a project wants an extra root, a \
          missing root is added to the project's `document_roots` through the \
          settings tools; you present a thread's document only when the thread \
@@ -910,7 +910,7 @@ impl Tool for Spawn {
                     under that directory as `<kind>/YYYY-MM-DD-<slug>.html` and hands it \
                     off itself with `documents__hand_off` `reviewable: true` using the path \
                     relative to that directory (the hand-off resolves cwd first, then the \
-                    documents root); a document under a configured `document_roots` entry \
+                    project documents directory); a document under a configured `document_roots` entry \
                     is equally accepted; where a project wants an extra root, a missing root \
                     is added to the project's `document_roots` through the settings tools; \
                     you present a thread's document only when the thread genuinely cannot \
@@ -2021,8 +2021,8 @@ mod tests {
              documents directory the system prompt names: the THREAD writes it at its \
              absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
             "hands it off itself with `documents__hand_off` `reviewable: true` using the path \
-             relative to that directory (the hand-off resolves cwd first, then the documents \
-             root)",
+             relative to that directory (the hand-off resolves cwd first, then the project \
+             documents directory)",
             "a document under a configured `document_roots` entry is equally accepted",
             "a missing root is added to the project's `document_roots` through the settings \
              tools",

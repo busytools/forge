@@ -1852,8 +1852,8 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
         ),
         (
             "hands it off itself with `documents__hand_off` `reviewable: true` using the path \
-             relative to that directory (the hand-off resolves cwd first, then the documents \
-             root)",
+             relative to that directory (the hand-off resolves cwd first, then the project \
+             documents directory)",
             "the thread places and hands off its own document by relative path",
         ),
         (
