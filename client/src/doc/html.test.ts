@@ -716,6 +716,25 @@ describe('the HTML sanitizer', () => {
     expect(active.reasons).toContain('active content removed');
   });
 
+  it('treats comments inside an unquoted url() as URL text', () => {
+    const cssCases = [
+      '<style>.a{background:url(/*x*/data:image/png;base64,AA)}</style>',
+      '<style>.b{background:url(/*c*/#g)}</style>',
+    ];
+    for (const source of cssCases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('remote fetch blocked');
+      expect(result.css, source).toBe('');
+    }
+
+    const attr = sanitizeDocument('<svg><rect fill="url(/*x*/#g)"/></svg>', 'html');
+    expect(bodyOf(attr).querySelector('rect')).not.toBeNull();
+    expect(bodyOf(attr).querySelector('rect')?.getAttribute('fill')).toBeNull();
+    expect(attr.stripped).toBe(true);
+    expect(attr.reasons).toContain('remote fetch blocked');
+  });
+
   it('keeps local fragment url(#id) references in SVG attributes and CSS', () => {
     const svg = sanitizeDocument(
       '<svg><defs><linearGradient id="grad"></linearGradient></defs><rect fill="url(#grad)" stroke="url( #grad )"/></svg>',

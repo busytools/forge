@@ -515,20 +515,16 @@ function readCssIdent(css: string, at: number): CssIdent | null {
 /**
  * Reads the argument of a `url(` function from raw CSS: either one quoted CSS
  * string followed by optional whitespace and `)`, or an unquoted url token
- * ending at `)` with escapes decoded. A raw `"`, `'`, `(`, interior
- * whitespace or a missing closing paren is a bad-url token and returns null,
- * which the caller treats as target ''.
+ * ending at `)` with escapes decoded. Only leading CSS whitespace is skipped;
+ * a comment inside an unquoted token stays URL text because CSS does not
+ * treat `/*` as a comment there. A raw `"`, `'`, `(`, interior whitespace or
+ * a missing closing paren is a bad-url token and returns null, which the
+ * caller treats as target ''.
  */
 function readUrlTarget(css: string, open: number): { target: string; end: number } | null {
   let i = open + 1;
   while (i < css.length) {
-    const ch = css[i] ?? '';
-    if (ch === '/' && css[i + 1] === '*') {
-      const end = css.indexOf('*/', i + 2);
-      i = end === -1 ? css.length : end + 2;
-      continue;
-    }
-    if (isCssWhitespace(ch)) {
+    if (isCssWhitespace(css[i] ?? '')) {
       i += 1;
       continue;
     }
@@ -570,12 +566,6 @@ function readUrlTarget(css: string, open: number): { target: string; end: number
       const escaped = decodeCssEscape(css, i);
       value += escaped.decoded;
       i = escaped.next;
-      continue;
-    }
-    if (ch === '/' && css[i + 1] === '*') {
-      const end = css.indexOf('*/', i + 2);
-      i = end === -1 ? css.length : end + 2;
-      value += ' ';
       continue;
     }
     if (ch === ')') return { target: trimCssWhitespace(value), end: i + 1 };
