@@ -987,7 +987,7 @@ function opensATurn(message: unknown): boolean {
  * a `/model` switch moved to and the mode a `/mode` moved to arrive. The frame
  * a reader might expect to carry the turn's state - `system/session_state_changed` -
  * is emitted only behind an environment variable forge never sets and appears
- * in none of the committed live captures, so nothing here reads it.
+ * in none of the recorded wire shapes, so nothing here reads it.
  */
 function headerFrom(held: SessionHeader, message: unknown): SessionHeader {
   const frame = record(message);
