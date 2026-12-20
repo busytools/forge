@@ -698,7 +698,8 @@ pub(crate) fn crossings(
                      or despawn it only once the purpose it was spawned for is finished; a \
                      thread waiting on an open PR from its cut (an upstream or third-party PR \
                      it opened or submitted included) stays live, holding a row it owns on a \
-                     resource wait naming that PR in `detail` or without a row."
+                     resource wait naming that PR in `detail` or without a row, unless the \
+                     cut closes - refused or abandoned."
                 ),
             });
         }
@@ -1625,7 +1626,8 @@ mod tests {
              it only once the purpose it was spawned for is finished; a thread waiting on an \
              open PR from its cut (an upstream or third-party PR it opened or submitted \
              included) stays live, holding a row it owns on a resource wait naming that PR \
-             in `detail` or without a row.{BOARD_SKILL_SUFFIX}"
+             in `detail` or without a row, unless the cut closes - refused or abandoned.\
+             {BOARD_SKILL_SUFFIX}"
         );
         assert_eq!(seen[0].1, expected, "the unaccounted naming states the full purpose condition",);
     }
@@ -4453,7 +4455,8 @@ mod tests {
                     despawn it only once the purpose it was spawned for is finished; a thread \
                     waiting on an open PR from its cut (an upstream or third-party PR it opened \
                     or submitted included) stays live, holding a row it owns on a resource wait \
-                    naming that PR in `detail` or without a row.";
+                    naming that PR in `detail` or without a row, unless the cut closes - \
+                    refused or abandoned.";
         assert_eq!(deliver.to_seat(&key, text), Delivery::Delivered);
 
         match ws.drain_test_dispatch_buffer().as_slice() {

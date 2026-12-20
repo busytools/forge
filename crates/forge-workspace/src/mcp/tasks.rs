@@ -546,22 +546,23 @@ impl Tool for Update {
          verify=user child parks in waiting on the user and counts only once the user \
          approves); and completing the epic's ROOT row closes it and archives the whole \
          tree. The thread lives until the purpose it was spawned for is \
-         finished (or the user ends it) - for a cut, every PR it produced, the \
-         project PR in its own repository that carries the reviewed head and any \
-         PR in another repository it opened or submitted (an upstream or \
-         third-party PR), merged or closed - or the cut closes; completing its \
-         row or merging its project PR is not the purpose finishing, and a live \
-         thread with an unfinished purpose is not a despawn candidate whether or \
-         not it holds a row: the thread itself holds a row it owns on a \
-         `tasks__wait` `kind: resource` wait naming that open PR in `detail`, or \
-         stays live without a row. A thread whose output is not a PR, and that \
-         is not a long-running thread, finishes at hand-over when it has no cut \
-         with an open PR. For a long-running thread - a loop, watcher, steward \
-         or long-lived reviewer - the purpose ends only when the user ends it or \
-         says it is no longer wanted. For a cut not yet pushed in a project with \
-         no override, the push itself waits on the user's word, and a refusal \
-         closes the cut; for a PR already in hand under no override, the user's \
-         word gates the merge; a refusal closes the cut. A child of an epic \
+         finished (or the user ends it, or the cut closes; a refused or abandoned \
+         cut releases its thread even while a PR from it is open) - for a cut, \
+         its purpose includes every PR it produced, the project PR in its own \
+         repository that carries the reviewed head and any PR in another \
+         repository it opened or submitted (an upstream or third-party PR), \
+         merged or closed. Completing its row or merging its project PR is not \
+         the purpose finishing, and a live thread with an unfinished purpose is \
+         not a despawn candidate whether or not it holds a row: the thread itself \
+         holds a row it owns on a `tasks__wait` `kind: resource` wait naming that \
+         open PR in `detail`, or stays live without a row. A thread whose output \
+         is not a PR, and that is not a long-running thread, finishes at hand-over \
+         when it has no cut with an open PR. For a long-running thread - a loop, \
+         watcher, steward or long-lived reviewer - the purpose ends only when the \
+         user ends it or says it is no longer wanted. For a cut not yet pushed in \
+         a project with no override, the push itself waits on the user's word, \
+         and a refusal closes the cut; for a PR already in hand under no override, \
+         the user's word gates the merge; a refusal closes the cut. A child of an epic \
          completes when its \
          deliverable is out - for a change, the thread's hand-over is the local head; a \
          verify=user child is completed by the user's approve, before the merge, and a \
@@ -1554,7 +1555,7 @@ impl Tool for Wait {
          them to park work the decision model, your peers or the review can settle. A thread \
          whose next step is blocked on its orchestrator's answer parks the row with `kind: orchestrator` and \
          its `question`, and messages its orchestrator about the wait in the same turn - a waiting \
-         state is never a resting state; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A thread waiting on an open PR from its cut can hold a row it owns with `kind: resource`, naming the PR's repository and number or link in `detail`, and moves the row off waiting once the PR merges or closes. A dependency wait is on the task or tasks it names, not on the user. A blocker parked on \
+         state is never a resting state; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A thread waiting on an open PR from its cut can hold a row it owns with `kind: resource`, naming the PR's repository and number or link in `detail`; the thread moves the row off waiting once the PR merges or closes, checking on its next turn or when the orchestrator says it has landed. A dependency wait is on the task or tasks it names, not on the user. A blocker parked on \
          the user's look has not ended, so the chain keeps waiting until the user approves it. \
          The waiting row is not itself waiting on the user: a row's `verify: user` gates its own \
          completion, not its dependency wait, so the row stays movable and deletable. A \
@@ -4574,24 +4575,36 @@ mod tests {
         assert!(
             update.description().contains(
                 "The thread lives until the purpose it was spawned for is finished (or the \
-                 user ends it) - for a cut, every PR it produced, the project PR in its own \
-                 repository that carries the reviewed head and any PR in another repository it \
-                 opened or submitted (an upstream or third-party PR), merged or closed - or the \
-                 cut closes; completing its row or merging its project PR is not the purpose \
-                 finishing, and a live thread with an unfinished purpose is not a despawn \
-                 candidate whether or not it holds a row: the thread itself holds a row it owns \
-                 on a `tasks__wait` `kind: resource` wait naming that open PR in `detail`, or \
-                 stays live without a row. A thread whose output is not a PR, and that is not a \
-                 long-running thread, finishes at hand-over when it has no cut with an open PR. \
-                 For a long-running thread - a loop, watcher, steward or long-lived reviewer - \
-                 the purpose ends only when the user ends it or says it is no longer wanted. For \
-                 a cut not yet pushed in a project with no override, the push itself waits on \
-                 the user's word, and a refusal closes the cut; for a PR already in hand under \
-                 no override, the user's word gates the merge; a refusal closes the cut"
+                 user ends it, or the cut closes; a refused or abandoned cut releases its \
+                 thread even while a PR from it is open) - for a cut, its purpose includes \
+                 every PR it produced, the project PR in its own repository that carries the \
+                 reviewed head and any PR in another repository it opened or submitted (an \
+                 upstream or third-party PR), merged or closed. Completing its row or merging \
+                 its project PR is not the purpose finishing, and a live thread with an \
+                 unfinished purpose is not a despawn candidate whether or not it holds a row: \
+                 the thread itself holds a row it owns on a `tasks__wait` `kind: resource` \
+                 wait naming that open PR in `detail`, or stays live without a row. A thread \
+                 whose output is not a PR, and that is not a long-running thread, finishes at \
+                 hand-over when it has no cut with an open PR. For a long-running thread - a \
+                 loop, watcher, steward or long-lived reviewer - the purpose ends only when \
+                 the user ends it or says it is no longer wanted. For a cut not yet pushed in \
+                 a project with no override, the push itself waits on the user's word, and a \
+                 refusal closes the cut; for a PR already in hand under no override, the \
+                 user's word gates the merge; a refusal closes the cut."
             ),
             "the update description does not scope the purpose endpoint and its refusal: {}",
             update.description(),
         );
+        for stale in [
+            "a merged PR, or equally a reviewed local head",
+            "lives until the PR that carries the reviewed head merges",
+        ] {
+            assert!(
+                !update.description().contains(stale),
+                "the update description still carries the old merge endpoint ({stale}): {}",
+                update.description(),
+            );
+        }
     }
 
     /// The waiting-completion refusal is shipped text (#2414): a caller
@@ -6838,8 +6851,9 @@ mod tests {
              merge or cancels it with the close's verdict",
             "the thread instructions carry the rest",
             "A thread waiting on an open PR from its cut can hold a row it owns with `kind: \
-             resource`, naming the PR's repository and number or link in `detail`, and moves \
-             the row off waiting once the PR merges or closes.",
+             resource`, naming the PR's repository and number or link in `detail`; the thread \
+             moves the row off waiting once the PR merges or closes, checking on its next turn \
+             or when the orchestrator says it has landed.",
             "an open PR from a cut, waited on until the PR merges or closes",
         ] {
             assert!(

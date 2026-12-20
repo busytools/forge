@@ -1634,14 +1634,34 @@ mod tests {
         assert_eq!(tool.name(), "agents__spawn");
         assert!(
             tool.description().contains("no merge to wait for"),
-            "the two-case despawn trigger stays: {}",
+            "the purpose rule states a non-PR thread finishes at hand-over: {}",
             tool.description()
         );
         assert!(
             tool.description().contains("a finished sweep"),
-            "non-PR outputs stay named as despawn triggers: {}",
+            "the purpose rule names non-PR outputs: {}",
             tool.description()
         );
+        assert!(
+            tool.description().contains(
+                "A thread whose output is not a PR - a written report, an answered question \
+                 or a finished sweep - and that is not a long-running thread, with no cut that \
+                 has an open PR, has no merge to wait for and has finished its purpose at \
+                 hand-over."
+            ),
+            "the purpose rule states a non-PR thread finishes at hand-over: {}",
+            tool.description()
+        );
+        for stale in [
+            "a merged PR, or equally a reviewed local head",
+            "lives until the PR that carries the reviewed head merges",
+        ] {
+            assert!(
+                !tool.description().contains(stale),
+                "the spawn no longer carries the old merge endpoint ({stale}): {}",
+                tool.description()
+            );
+        }
         assert!(
             tool.description().contains(
                 "for a cut, its purpose includes every PR it produced - the project PR in its \
@@ -2181,6 +2201,25 @@ mod tests {
             "the despawn waits for the purpose it was spawned for to be finished: {}",
             tool.description()
         );
+        assert!(
+            tool.description().contains(
+                "Completing its row or merging its project PR is not the purpose finishing, \
+                 and a live thread with an unfinished purpose is not a despawn candidate \
+                 whether or not it holds a row"
+            ),
+            "the despawn states the purpose is unfinished despite the row or project PR: {}",
+            tool.description()
+        );
+        for stale in [
+            "a merged PR, or equally a reviewed local head",
+            "lives until the PR that carries the reviewed head merges",
+        ] {
+            assert!(
+                !tool.description().contains(stale),
+                "the despawn no longer carries the old merge endpoint ({stale}): {}",
+                tool.description()
+            );
+        }
         assert!(
             tool.description().contains(
                 "the thread lives until that purpose is finished or the cut closes; for a cut \

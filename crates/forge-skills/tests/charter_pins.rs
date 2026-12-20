@@ -865,9 +865,11 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
     );
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
-            "The worked example is the hub-modules thread rclone-sftp-options: its project PR \
-             #470 merged and its rows were completed while its upstream rclone PR #10683 \
-             stayed open, and the thread should have stayed live until that PR merged or closed."
+            "The worked example is the hub-modules thread rclone-sftp-options: a thread \
+             working in one project that also opened a PR in another repository - its project \
+             PR #470 merged and its rows were completed while its upstream rclone PR #10683 \
+             stayed open, and the thread should have stayed live until that PR merged or \
+             closed."
         ),
         "the full worked-example sentence names the project, its merged PR and its open upstream \
          PR: {DEFAULT_ORCHESTRATOR_CHARTER}",
@@ -895,9 +897,15 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
             "an unfinished-purpose thread stays live in the board section",
         ),
         (
-            "if its purpose is finished, despawn it; while its purpose is unfinished, never \
-             read that mark as a despawn signal",
+            "if its purpose is finished, despawn it; unless the cut closes, while its purpose \
+             is unfinished, never read that mark as a despawn signal",
             "the unaccounted mark is not a despawn signal while purpose is unfinished",
+        ),
+        (
+            "while a thread that itself opened or submitted a PR stays live until every PR it \
+             produced is merged or closed, unless the cut closes - refused or abandoned, which \
+             releases its thread even while a PR is open.",
+            "the stage thread's live period carries the cut-close carve-out",
         ),
         (
             "On success, despawn the ad-hoc thread via the handshake above only once the \
@@ -943,6 +951,50 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
         assert!(
             !DEFAULT_ORCHESTRATOR_CHARTER.contains(retired),
             "the old despawn wording must not come back: {retired}",
+        );
+    }
+    for (clause, why) in [
+        (
+            "not when its row completes or its project PR merges while another PR from the \
+             same cut is still open",
+            "the despawn waits for every PR the cut produced, not its first merge",
+        ),
+        (
+            "For a cut, its purpose includes every PR it produced - the project PR (the hub \
+             PR, the PR in this project's own repository) and any PR in another repository it \
+             opened or submitted (an upstream or third-party PR) - merged or closed",
+            "the despawn step names the project and another-repository PRs",
+        ),
+        (
+            "The thread's hand-over names every PR its cut produced and which are still open;",
+            "the hand-over's PR list is named at the despawn step",
+        ),
+        (
+            "Closing a cut closes no PR: any open PR it produced stays open.",
+            "closing a cut closes no PR",
+        ),
+        (
+            "a thread waiting on an open PR holds a row it owns on a `tasks__wait` `kind: \
+             resource` wait naming that PR in `detail` (which accounts for it) or stays live \
+             without a row",
+            "the invariant names the hold shapes for a thread waiting on an open PR",
+        ),
+        (
+            "**The invariant that makes it worth reading: a live thread has a purpose still \
+             unfinished, and a thread whose purpose is finished is despawned.** A live thread \
+             with an unfinished purpose is not a despawn candidate whether or not it holds a \
+             row, unless the cut closes",
+            "the invariant's headline and its cut-close carve-out",
+        ),
+        (
+            "unless the cut closes - refused or abandoned, which releases its thread even \
+             while a PR is open",
+            "the cut-close carve-out names the refusals and the release",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter drops the purpose rule ({why}): {clause}",
         );
     }
 }
