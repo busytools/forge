@@ -5533,6 +5533,79 @@ details[open] > summary .arw { opacity: 1; }
 /* An answer's refusal is drawn where the buttons are, not 10vh below them. */
 .doc-page .doc-exit .doc-said { margin-top: 0; text-align: left; }
 
+/* ---------- an HTML/SVG document: the sanitized shadow host ---------- */
+/* The document renders sanitized inside a shadow root: a quiet notice above
+   when active content or a remote asset was removed, the host in the main
+   column, the comment rail beside it when the body is wide enough, and the
+   badges and doors overlaid in the body's own coordinates. */
+.doc-page .doc-body.doc-html-body { position: relative; --doc-marker-gutter: 28px; }
+.doc-page .doc-html-notice { margin: 0 0 14px; padding: 6px 10px;
+  border-left: 2px solid var(--warn); background: var(--s2); color: var(--muted);
+  font-family: var(--mono); font-size: var(--fs-label); }
+.doc-page .doc-html-layout { display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 20px; align-items: start; }
+.doc-page .doc-html-main { min-width: 0; }
+.doc-page .doc-html-host { display: block; min-width: 0; }
+.doc-page .doc-html-rail { display: none; }
+.doc-page .doc-html-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+.doc-page .doc-html-badge { position: absolute; pointer-events: auto;
+  transform: translateY(-50%); min-width: 24px; min-height: 24px; height: 24px;
+  padding: 0 5px;
+  display: inline-grid; place-items: center; border: 1px solid var(--accent);
+  border-radius: 999px; background: var(--s1); color: var(--text);
+  font-family: var(--mono); font-size: var(--fs-label); line-height: 1;
+  cursor: pointer; }
+.doc-page .doc-html-badge.is-active { background: var(--accent); color: var(--s1); }
+.doc-page .doc-html-add { position: absolute; pointer-events: auto;
+  transform: translateY(-50%); width: 24px; height: 24px;
+  display: grid; place-items: center; padding: 0; border: 0; background: none;
+  color: var(--dim); font-family: var(--mono); font-size: 16px; line-height: 1;
+  cursor: pointer; opacity: 0; transition: color 120ms ease, opacity 120ms ease; }
+.doc-page .doc-html-add.is-active, .doc-page .doc-html-add:hover,
+.doc-page .doc-html-add:focus-visible { opacity: 1; }
+.doc-page .doc-html-add:hover, .doc-page .doc-html-add:focus-visible { color: var(--text); }
+.doc-page .doc-html-scroll { position: absolute; pointer-events: auto;
+  transform: translateY(-50%); padding: 4px 8px; border: 1px solid var(--ctl);
+  border-radius: 999px; background: var(--s1); color: var(--text);
+  font-family: var(--mono); font-size: var(--fs-label); cursor: pointer; }
+.doc-page .doc-html-comments { position: fixed; right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 39;
+  padding: 8px 14px; border: 1px solid var(--ctl); border-radius: 999px;
+  background: var(--s1); color: var(--text); font-family: var(--mono);
+  font-size: var(--fs-label); cursor: pointer; }
+.doc-page .doc-html-panel { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+  display: flex; flex-direction: column; gap: 8px; max-height: 70dvh;
+  overflow-y: auto; padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: var(--s1); border-top: 1px solid var(--line);
+  border-radius: 14px 14px 0 0; box-shadow: 0 -8px 30px rgb(0 0 0 / 0.3); }
+.doc-page .doc-html-panel .doc-note, .doc-page .doc-html-rail .doc-note {
+  margin-left: 0; }
+.doc-page .doc-html-card { cursor: pointer; }
+/* A card whose target sits inside a closed fold keeps its rail place with a
+   dashed muted left edge - the same edge the cards carry - so the hidden
+   state is drawn and not only named in the label. Style and colour only:
+   widths stay the cards' own, so layout and touch targets do not move. */
+.doc-page .doc-note.doc-html-card-hidden,
+.doc-page .doc-html-resolved.doc-html-card-hidden .rv-marker {
+  border-left-style: dashed; border-left-color: var(--dim); }
+.doc-page .doc-html-card.is-active,
+.doc-page .doc-html-resolved.is-active { border-left-color: var(--accent); background: var(--s2); }
+.doc-page .doc-html-compose { margin: 12px 0 0; }
+@container (min-width: 1100px) {
+  .doc-page .doc-html-layout { grid-template-columns: minmax(0, 1fr) 320px; }
+  /* The markers sit outside their target's right edge (inline left is the
+     target's right edge + 4px): reserve that gutter inside the main column
+     so a full-width target's 24px door and badge stop at the column edge
+     and the grid gap keeps them clear of the rail. With no rail the column
+     is the whole sheet and the body's own padding holds the markers. */
+  .doc-page .doc-html-main { padding-right: var(--doc-marker-gutter); }
+  .doc-page .doc-html-layout.no-rail { grid-template-columns: minmax(0, 1fr); }
+  .doc-page .doc-html-layout.no-rail .doc-html-main { padding-right: 0; }
+  .doc-page .doc-html-rail { display: flex; flex-direction: column; gap: 8px;
+    position: sticky; top: 16px; max-height: calc(100dvh - 32px); overflow-y: auto; }
+  .doc-page .doc-html-comments { display: none; }
+}
+
 @media (pointer: coarse) {
   /* **A finger's targets are the block, its `+`, the answer buttons and the
      one done**, each at the 44px floor. The `+` is drawn always because a
@@ -5555,6 +5628,15 @@ details[open] > summary .arw { opacity: 1; }
   :is(.doc-page, .files-reader)
     .doc-blocks > .doc-block:not(:has(~ .doc-block)) { margin-bottom: 0; }
   .doc-page .doc-note, .doc-page .doc-compose { margin-left: 1.8rem; }
+  .doc-page .doc-html-add, .doc-page .doc-html-badge, .doc-page .doc-html-scroll,
+  .doc-page .doc-html-comments { min-height: 44px; min-width: 44px; }
+  .doc-page .doc-html-add, .doc-page .doc-html-scroll { width: 44px; height: 44px; opacity: 1; }
+  /* The coarse markers are 44px wide, so the wide column reserves a wider
+     gutter (4px gap + 44px marker) to keep them off the rail. */
+  .doc-page .doc-body.doc-html-body { --doc-marker-gutter: 48px; }
+  /* The badge's inline top is 28px below the + door's; 44px boxes on that
+     drop would overlap, so it steps 20px further down (centers 48px apart). */
+  .doc-page .doc-html-badge { transform: translateY(calc(-50% + 20px)); }
 }
 
 /* The phone's page: the sheet keeps its padding, but it cannot keep the
@@ -5564,6 +5646,9 @@ details[open] > summary .arw { opacity: 1; }
    same padding as the body it aligns to. */
 @media (max-width: 760px) {
   .doc-page .doc-body { padding: 28px 20px 30px; }
+  /* The overlay markers sit outside their target's right edge; the sheet
+     reserves that gutter so the body stays unclipped on a phone. */
+  .doc-page .doc-body.doc-html-body:has(> .doc-html-overlay) { padding-right: 56px; }
   .doc-page .doc-exit { padding-inline: 20px; }
   .doc-page .doc-block { padding-left: 2.1rem; margin-left: 0; }
   .doc-page .doc-add { left: 0; }

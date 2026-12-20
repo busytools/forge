@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Document title</title>
+<style>
+* {
+  box-sizing: border-box;
+}
+
+.doc {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 28px 24px 48px;
+  color: var(--doc-text, #1b1b18);
+  background: var(--doc-bg, #ffffff);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.doc-head {
+  margin-bottom: 24px;
+}
+
+.meta {
+  margin: 0 0 6px;
+  color: var(--doc-muted, #6b6b63);
+  font-size: 13px;
+}
+
+h1 {
+  margin: 0 0 8px;
+  font-size: 28px;
+  line-height: 1.2;
+  font-weight: 650;
+}
+
+h2 {
+  margin: 0 0 10px;
+  font-size: 19px;
+  line-height: 1.3;
+  font-weight: 620;
+}
+
+.lede {
+  margin: 0;
+  color: var(--doc-muted, #6b6b63);
+}
+
+section {
+  margin-top: 28px;
+}
+
+p {
+  margin: 0 0 10px;
+}
+
+.tldr {
+  padding: 16px 18px;
+  border: 1px solid var(--doc-line, #deded6);
+  border-left: 4px solid var(--doc-accent, #2f6f4e);
+  border-radius: 8px;
+  background: var(--doc-bg, #ffffff);
+}
+
+.tldr h2 {
+  margin-bottom: 8px;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--doc-accent, #2f6f4e);
+}
+
+.tldr p {
+  margin: 0 0 6px;
+}
+
+.tldr table {
+  margin-top: 12px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+th,
+td {
+  padding: 8px 10px;
+  border: 1px solid var(--doc-line, #deded6);
+  text-align: left;
+  vertical-align: top;
+}
+
+thead th {
+  background: var(--doc-line, #deded6);
+  color: var(--doc-text, #1b1b18);
+  font-weight: 620;
+}
+
+tbody th {
+  font-weight: 600;
+}
+
+figure {
+  margin: 16px 0 0;
+}
+
+.diagram {
+  padding: 14px;
+  border: 1px solid var(--doc-line, #deded6);
+  border-radius: 8px;
+  background: var(--doc-bg, #ffffff);
+}
+
+.diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+
+.diagram .node {
+  fill: var(--doc-bg, #ffffff);
+  stroke: var(--doc-muted, #6b6b63);
+  stroke-width: 1.5;
+}
+
+.diagram .node-accent {
+  fill: var(--doc-bg, #ffffff);
+  stroke: var(--doc-accent, #2f6f4e);
+  stroke-width: 1.5;
+}
+
+.diagram .arrow {
+  fill: none;
+  stroke: var(--doc-muted, #6b6b63);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.diagram .arrow-head {
+  fill: var(--doc-muted, #6b6b63);
+}
+
+.diagram text {
+  fill: var(--doc-text, #1b1b18);
+  font-size: 13px;
+}
+
+.diagram .label {
+  fill: var(--doc-muted, #6b6b63);
+  font-size: 11px;
+}
+
+figcaption {
+  margin: 8px 0;
+  color: var(--doc-muted, #6b6b63);
+  font-size: 13px;
+}
+
+ul {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+
+li {
+  margin-bottom: 4px;
+}
+
+details {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--doc-line, #deded6);
+  border-radius: 8px;
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--doc-line, #deded6);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+a {
+  color: var(--doc-accent, #2f6f4e);
+}
+</style>
+</head>
+<body>
+<article class="doc" data-anchor="document">
+  <header class="doc-head" data-anchor="header">
+    <p class="meta" data-anchor="meta">2026-12-20 | project-slug | owner</p>
+    <h1 data-anchor="title">Document title</h1>
+    <p class="lede" data-anchor="lede">One sentence saying what this document is and what it settles.</p>
+  </header>
+
+  <section class="tldr" data-anchor="tldr" aria-label="TLDR">
+    <h2 data-anchor="tldr-title">TLDR</h2>
+    <p data-anchor="tldr-line-1">Line one: what this is and why it exists.</p>
+    <p data-anchor="tldr-line-2">Line two: what changes, what stays, and what the reader decides or does next.</p>
+    <table data-anchor="tldr-table">
+      <thead>
+        <tr>
+          <th colspan="2">At a glance</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th>What this is</th>
+          <td data-anchor="tldr-what">One phrase naming the document and its cut.</td>
+        </tr>
+        <tr>
+          <th>What changes</th>
+          <td data-anchor="tldr-changes">One phrase naming the outcome the reader is looking at.</td>
+        </tr>
+        <tr>
+          <th>What you decide</th>
+          <td data-anchor="tldr-decide">One phrase naming the decision, approval or feedback requested.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section data-anchor="overview">
+    <h2 data-anchor="overview-title">Overview</h2>
+    <p data-anchor="overview-p">State the problem and the outcome in a few plain sentences. Keep the detail below; the reader reads this first.</p>
+    <figure class="diagram" data-anchor="diagram">
+      <svg viewBox="0 0 720 200" role="img" aria-label="Before and after flow">
+        <g data-anchor="diagram-flow">
+          <rect class="node" x="24" y="58" width="190" height="84" rx="10" />
+          <text x="119" y="92" text-anchor="middle" data-anchor="diagram-before">Before</text>
+          <text class="label" x="119" y="114" text-anchor="middle" data-anchor="diagram-before-label">how it works today</text>
+          <line class="arrow" x1="226" y1="100" x2="292" y2="100" />
+          <polygon class="arrow-head" points="292,94 304,100 292,106" />
+          <rect class="node-accent" x="318" y="58" width="190" height="84" rx="10" />
+          <text x="413" y="92" text-anchor="middle" data-anchor="diagram-change">Change</text>
+          <text class="label" x="413" y="114" text-anchor="middle" data-anchor="diagram-change-label">the one step that moves</text>
+          <line class="arrow" x1="520" y1="100" x2="586" y2="100" />
+          <polygon class="arrow-head" points="586,94 598,100 586,106" />
+          <rect class="node" x="612" y="58" width="84" height="84" rx="10" />
+          <text x="654" y="92" text-anchor="middle" data-anchor="diagram-after">After</text>
+          <text class="label" x="654" y="114" text-anchor="middle" data-anchor="diagram-after-label">outcome</text>
+        </g>
+      </svg>
+      <figcaption data-anchor="diagram-caption">Figure 1. Replace this with the flow, state or structure the document is about.</figcaption>
+    </figure>
+  </section>
+
+  <section data-anchor="details">
+    <h2 data-anchor="details-title">Details</h2>
+    <p data-anchor="details-p">Give the evidence or the options in a table a reader can scan; each row states the choice and its consequence.</p>
+    <figure class="table-figure" data-anchor="data-figure">
+      <figcaption data-anchor="data-caption">Table 1. Replace with the comparison, blast radius or decision rows.</figcaption>
+      <table data-anchor="data-table">
+        <thead>
+          <tr>
+            <th>Option</th>
+            <th>Cost</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-anchor="row-a-option">Option A</td>
+            <td data-anchor="row-a-cost">Low</td>
+            <td data-anchor="row-a-result">Fast</td>
+          </tr>
+          <tr>
+            <td data-anchor="row-b-option">Option B</td>
+            <td data-anchor="row-b-cost">High</td>
+            <td data-anchor="row-b-result">Slow</td>
+          </tr>
+        </tbody>
+      </table>
+    </figure>
+  </section>
+
+  <section data-anchor="next">
+    <h2 data-anchor="next-title">What happens next</h2>
+    <ul>
+      <li data-anchor="next-1">The first decision or action the reader takes.</li>
+      <li data-anchor="next-2">The follow-up that waits on that decision.</li>
+    </ul>
+    <details data-anchor="notes">
+      <summary>Notes and sources</summary>
+      <p data-anchor="notes-p">Put links, commands and background here; the top of the page stays short.</p>
+    </details>
+  </section>
+</article>
+</body>
+</html>

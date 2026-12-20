@@ -20,7 +20,7 @@ use forge_primitives::SessionSlot;
 use forge_primitives::browser::{
     BrowserFrame, BrowserInputEvent, BrowserTabList, BrowserViewState, MouseAction,
 };
-use forge_primitives::document::DocumentRead;
+use forge_primitives::document::{DocumentKind, DocumentRead};
 use forge_primitives::wire::COMPRESSED_JSON_TAG;
 use forge_workspace::browser::BrowserAttachment;
 use serde_json::json;
@@ -44,6 +44,7 @@ use super::wire::{
 };
 use super::{PROTOCOL_VERSION, TransportState, WRITE_BOUND, WriteStalled, write_within};
 use crate::live::Live;
+use crate::surface::reviews::PlacedThread;
 use crate::surface::{DictateOutcome, ViewSurface};
 use crate::{Command, DispatchError, SeatUpdate, SessionUpdate};
 
@@ -9333,8 +9334,14 @@ fn document_answer(
             }
         })
     };
-    let threads: Vec<ReviewedThreadWire> = surface
-        .place_document_threads(threads, lines.as_deref())
+    let placed: Vec<PlacedThread> = if matches!(read.kind, DocumentKind::Html | DocumentKind::Svg) {
+        // HTML/SVG threads are placed by the client viewer against the
+        // rendered DOM; a stored HTML anchor never matches source lines.
+        threads.into_iter().map(|thread| PlacedThread { thread, placement: None }).collect()
+    } else {
+        surface.place_document_threads(threads, lines.as_deref())
+    };
+    let threads: Vec<ReviewedThreadWire> = placed
         .into_iter()
         .map(|held| ReviewedThreadWire {
             thread: held.thread,
@@ -11546,6 +11553,7 @@ mod tests {
                 content_hash: 1,
                 context: Vec::new(),
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![forge_primitives::review::ReviewComment {
                 author: forge_primitives::review::ReviewAuthor::User,
@@ -23552,7 +23560,8 @@ mod tests {
     fn a_document_answer_carries_the_bytes_and_the_kind_or_the_refusal() {
         use forge_primitives::document::{DocumentKind, DocumentRead};
         use forge_primitives::review::{
-            ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
+            HtmlAnchor, ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus,
+            ReviewThread,
         };
 
         let (workspace, _dir) = crate::surface::testing::workspace();
@@ -23572,6 +23581,7 @@ mod tests {
                 content_hash: 7,
                 context: vec!["# hi".to_owned()],
                 base_ref: base_ref.to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -23695,7 +23705,8 @@ mod tests {
 
         // **A read whose bytes are not text carries no landing.** The PDF's
         // bytes fail UTF-8, so there are no source lines to place against and
-        // every thread answers `resolution: null` - what socket.md promises.
+        // every thread answers `resolution: null`. HTML and SVG are
+        // client-side placement for the same reason and never line-placed.
         // A lossy decode would keep every test above green while placing a
         // thread against replacement characters.
         let pdf_path = "/proj/docs/scan.pdf";
@@ -23709,6 +23720,7 @@ mod tests {
                 content_hash: 9,
                 context: vec!["a page".to_owned()],
                 base_ref: pdf_scope.clone(),
+                html: None,
             },
             comments: Vec::new(),
             status: ReviewStatus::Open,
@@ -23734,6 +23746,69 @@ mod tests {
             "a non-text read has no lines, so it carries no landing: {:?}",
             threads[0].resolution,
         );
+
+        // **An HTML/SVG read never runs line placement.** Its threads are
+        // anchored to rendered elements and placed by the client viewer, so
+        // even bytes that WOULD place a Markdown thread (the same `# hi`
+        // line as above) answer `resolution: null`, never an outdated
+        // landing, with the stored html anchor carried through. Both kinds
+        // are exercised so dropping either from the skip cannot pass.
+        for (kind, path, label, content_hash) in [
+            (DocumentKind::Html, "/proj/docs/page.html", "HTML", 46),
+            (DocumentKind::Svg, "/proj/docs/chart.svg", "SVG", 47),
+        ] {
+            let scope = forge_primitives::review::doc_scope_ref(path);
+            let anchor = HtmlAnchor {
+                key: Some("pricing".to_owned()),
+                quote: "# hi".to_owned(),
+                prefix: String::new(),
+                suffix: String::new(),
+                occurrence: 1,
+                label: "Document · p".to_owned(),
+                path: "article > p:nth-of-type(1)".to_owned(),
+            };
+            let thread = ReviewThread {
+                id: format!("{label}-anchor"),
+                anchor: ReviewAnchor {
+                    path: path.to_owned(),
+                    side: ReviewSide::New,
+                    line: 1,
+                    content_hash: 7,
+                    context: vec!["# hi".to_owned()],
+                    base_ref: scope.clone(),
+                    html: Some(anchor.clone()),
+                },
+                comments: Vec::new(),
+                status: ReviewStatus::Open,
+                created_at: String::new(),
+                updated_at: String::new(),
+                commit: None,
+            };
+            assert!(workspace.upsert_review_thread("forge", &scope, thread));
+            let read = Ok(DocumentRead {
+                path: std::path::PathBuf::from(path),
+                kind,
+                bytes: b"# hi\n".to_vec(),
+                reviewable: true,
+                content_hash,
+            });
+            let ServerMessage::DocumentRead { threads, .. } =
+                document_answer(&surface, &seat, read)
+            else {
+                panic!("a read that landed is its own answer")
+            };
+            assert_eq!(threads.len(), 1, "the {label} scope's thread rides the answer");
+            assert!(
+                threads[0].resolution.is_none(),
+                "an {label} read carries no server-side landing: {:?}",
+                threads[0].resolution,
+            );
+            assert_eq!(
+                threads[0].thread.anchor.html,
+                Some(anchor),
+                "the stored html anchor survives the {label} answer untouched",
+            );
+        }
 
         // A scope with nothing in it crosses empty rather than carrying the
         // other document's rows - the control for the read's own scope.

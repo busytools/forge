@@ -1841,27 +1841,33 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "an orchestrator-chat decision still requires the full chain",
         ),
         (
-            "A reviewable spec or plan a THREAD writes lives under a configured document root",
-            "the document's home is a configured root, not a worktree",
+            "A reviewable spec, plan, report or design a THREAD writes lives under the project \
+             documents directory",
+            "the document's home is the project documents directory, not a worktree",
         ),
         (
-            "an absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
-             `forge.toml`, such as a git-excluded reports directory",
-            "the key, its absolute-path rule and the git-excluded example are named",
+            "the project documents directory the system prompt names: the THREAD writes it at \
+             its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
+            "the system prompt's directory and the absolute write path are named",
         ),
         (
-            "a missing root is added to the project's `document_roots` through the settings \
-             tools",
-            "a missing root has a named route",
+            "hands it off itself with `documents__hand_off` `reviewable: true` using the path \
+             relative to that directory (the hand-off resolves cwd first, then the project \
+             documents directory)",
+            "the thread places and hands off its own document by relative path",
         ),
         (
-            "placed there by the THREAD by absolute path and handed off by the thread itself \
-             with `documents__hand_off` `reviewable: true`",
-            "the thread places and hands off its own document",
+            "a document under a configured `document_roots` entry is equally accepted",
+            "a configured root stays an accepted home",
         ),
         (
-            "you present a thread's document only when the thread genuinely cannot reach a \
-             document root",
+            "where a project wants an extra root, add it to the project's `document_roots` \
+             through the settings tools",
+            "an extra root is added by the thread's own settings route",
+        ),
+        (
+            "you present a thread's document only when the thread genuinely cannot reach the \
+             documents directory",
             "the orchestrator is the fallback, not the default hander",
         ),
         (

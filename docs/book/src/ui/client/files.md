@@ -87,12 +87,13 @@ empty editor.
 **The reader draws by one policy; the document hand-off does not, by
 design.** The read answers the hand-off's extension kind and its
 commentable set; it does not widen. The reader's UTF-8 drawing
-classification is the client policy above. So an SVG is a picture here and
-a `.svg` document in a hand-off, and an extensionless Justfile opens as
-`just` here and read-only in a hand-off - the hand-off's set is what a
-reader may comment on, not what this page can draw. A file whose commentable
-extension is not UTF-8 is refused with the read's own sentence; bytes
-outside that set are a binary read.
+classification is the client policy above. So `/files` still shows a `.html`
+file as highlighted source and an `.svg` as a picture, over raw bytes, while
+a handed `.html` or `.svg` opens as a document; an extensionless Justfile
+opens as `just` here and read-only in a hand-off - the hand-off's set is
+what a reader may comment on, not what this page can draw. A file whose
+commentable extension is not UTF-8 is refused with the read's own sentence;
+bytes outside that set are a binary read.
 
 In the editor, **a press on any line is a comment**: the line takes the
 tint and the gutter `+`, and the box opens under it with the caret in. In

@@ -154,7 +154,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 60,
+  "version": 61,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -170,7 +170,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v60. v59
+`version` is the protocol the server speaks; this revision is v61. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -190,7 +190,14 @@ commands (`plugin_install`, `plugin_update`, `plugin_update_all`,
 `Plugins*` updates (`plugins_inventory_refresh_failed`,
 `plugins_cli_action_succeeded`, `plugins_cli_action_failed`,
 `plugins_update_run_progress`, `plugins_update_run_finished`); nothing else
-changes shape.
+changes shape. From v61: a `document_read` answer's `document_kind` carries
+the HTML and SVG document kinds (`"html"` and `"svg"`) for the two kinds the
+viewer renders sanitized in a Shadow DOM host, with comments on anchored
+elements, and a review thread's anchor gains an additive `html` object
+(absent on code, tree and Markdown document threads) carrying the author
+key, quote, prefix, suffix, occurrence, label and display path; an HTML or
+SVG read's threads cross with `resolution: null` and the client viewer
+places them against its rendered DOM.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -1198,9 +1205,18 @@ of is the server's business. `null` means there is nothing above the page it
 came with, and that is where a walk backwards ends.
 
 **`document_read {session, path, reviewable}`** - one document out of a
-seat's own working tree or its project's `document_roots` in `forge.toml`,
-for the client's viewer. `path` resolves against that tree, and nothing
-outside the tree or those roots reads, however the path is spelled: a
+seat's own working tree, its project's derived documents directory when
+`<config_dir>` is absolute (`<config_dir>/projects/<project key>/documents`,
+where `<project key>` is the CLI's sanitized project-path directory name -
+the slug `read_call_output` below spells out - not a forge.toml project
+key or a `[[orgs.projects]]` name), or its project's
+configured `document_roots` in `forge.toml`, for the client's viewer. A
+relative `path` resolves against the seat's tree first, then against the
+derived documents directory; a configured root admits an absolute path, and
+also a relative spelling whose tree-joined target lands inside it. An
+absolute path is admitted under the tree, the derived directory or a
+configured root. Nothing outside the tree, the
+derived directory or those roots reads, however the path is spelled: a
 `..` walk, an absolute path elsewhere and a symlink pointing out are each
 refused BY NAME. `reviewable` is what a hand-off asked for - the hand-off's own
 fact rather than the reader's, so it decides nothing about whether the
@@ -1210,9 +1226,10 @@ bounded by the `[documents] max_size_mib` ceiling (`10` unless `forge.toml`
 says otherwise), and a document over it is refused naming the size before
 any bytes are read. **Every refusal is an `error` naming `document_read`,
 with the sentence as its `why`** - missing, unreadable, outside the tree,
-over the ceiling, a PDF handed reviewable, or a markdown or text kind that
-is not UTF-8 - and that sentence is what a viewer draws as its own line. The
-answer is a `document_read` message or that error; those are its only two.
+over the ceiling, a PDF handed reviewable, or a commentable kind - markdown,
+text, HTML, SVG or a commentable code extension - that is not UTF-8 - and
+that sentence is what a viewer draws as its own line. The answer is a
+`document_read` message or that error; those are its only two.
 
 **`answer_document_hand_off {key, id, answer}`** - answer the parked
 document hand-off `id` for the seat `key` names. **The answer is the
@@ -1552,7 +1569,11 @@ realpath of that directory, or the path as written when it cannot be
 resolved, NFC-normalized, with every character that is not an ASCII
 letter or digit replaced by `-`, and a sanitized form over 200 characters
 truncated to 200 characters and suffixed `-<hash>`. That is the same slug
-the sessions catalog uses under `<config_dir>/projects/`. The file is
+the sessions catalog uses under `<config_dir>/projects/`, and it follows
+the same sanitizing formula as the `<project key>` the derived documents
+directory uses; it equals that key only when the seat's cwd is the project
+root, because a thread's worktree has a slug of its own while the derived
+documents directory keys on the configured project path. The file is
 there from launch, so a read taken between the launch and the command's
 first line comes back as an empty tail rather than as a path the read
 could not find. A composed path with no file there answers no-path; once
@@ -1799,20 +1820,28 @@ on an already-settled call. Nothing is parsed out of prose on either side.
 - **`document_read {session, path, document_kind, bytes, reviewable,
 content_hash, threads, reviews}`** - in answer to `document_read`: the
   seat it was read for, the resolved absolute path the viewer addresses by,
-  the kind the read detected (`markdown`, `pdf`, `text`, or `{"other":
-"<extension>"}` kept as itself), the bytes base64 - the ceiling keeps a
+  the kind the read detected (`markdown`, `pdf`, `text`, `html`, `svg`, or
+  `{"other": "<extension>"}` kept as itself), the bytes base64 - the ceiling keeps a
   document inside the client socket's 256 MiB inflate limit (at the 190 MiB
   ceiling the base64 text is about 253.3 MiB; the 10 MiB default is well
   inside) - whether the DOCUMENT is reviewable, which is its own fact:
-  markdown and text are, a PDF and an
-  unrecognised kind are not, so the viewer's door does not depend on how the
-  page was reached - the document's own hash as DECIMAL DIGITS (the same convention an
+  markdown, text, HTML, SVG and the hand-off's commentable code extensions
+  (`rs`, `ts`, `mts`, `cts`, `tsx`, `js`, `mjs`, `cjs`, `jsx`, `svelte`, `py`,
+  `go`, `json`, `toml`, `yaml`, `yml`, `sh`, `bash`, `zsh`, `css`, `xml`,
+  `sql`, `kt`, `kts`, `markdown`, `ini`) are, while a PDF, an extensionless
+  file, a binary and an unknown extension are not, so the viewer's door does
+  not depend on how the page was reached - the document's own hash as DECIMAL DIGITS (the same convention an
   anchor's `content_hash` crosses under), and the document's scope read:
   its comment threads - each carrying a `resolution` naming where its
   anchor sits in THIS document now, re-found by its first captured line,
-  or `outdated` when the revision left it nowhere; a read whose bytes are
-  not text carries no landing at all, so `resolution` is `null` for every
-  thread - and the reviews they were filed into. `session` is
+  or `outdated` when the revision left it nowhere; an HTML or SVG read's
+  threads cross with `resolution: null` and the client viewer places them
+  against its rendered DOM, and a read whose bytes are not text carries no
+  landing at all, so `resolution` is `null` for every thread - and the
+  reviews they were filed into. A thread anchored to an HTML or SVG element
+  carries the additive `html` object on its anchor (absent on code, tree and
+  Markdown document threads): the author key, quote, prefix, suffix,
+  occurrence, label and display path. `session` is
   named back so a client holding two seats routes each answer to its own
   viewer; a refused read comes back as an `error` naming `document_read`,
   under the seat that asked - and so does one whose review store could not

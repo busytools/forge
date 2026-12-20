@@ -251,6 +251,46 @@ describe('the commands the page writes', () => {
     expect(payload.id, "the thread's id is what makes the upsert a replace").toBe('t1');
   });
 
+  it('preserves the hybrid HTML anchor on a reply and on an edit', () => {
+    const html = {
+      key: 'pricing-model',
+      quote: 'The model bills per seat.',
+      prefix: 'Pricing',
+      suffix: 'billed monthly',
+      occurrence: 1,
+      label: 'Pricing · p',
+      path: 'article#pricing > p:nth-of-type(2)',
+    };
+    const thread: ReviewThreadRecord = {
+      id: 't1',
+      anchor: {
+        path: '/proj/docs/spec.html',
+        side: 'new',
+        line: 2,
+        content_hash: '42',
+        context: [html.quote],
+        base_ref: 'doc:/proj/docs/spec.html',
+        html,
+      },
+      comments: [
+        { author: { kind: 'user' }, text: 'one note', at: '2026-01-01T00:00:00Z', review_id: null },
+      ],
+      status: 'open',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      commit: null,
+      resolution: null,
+      excerpt: null,
+    };
+    expect(withReply(thread, 'follow-up').anchor.html, 'a reply keeps the HTML anchor').toEqual(
+      html,
+    );
+    expect(
+      withEditedTurn(thread, 0, 'better words').anchor.html,
+      'an edit keeps the HTML anchor',
+    ).toEqual(html);
+  });
+
   it('builds the retraction the cards dispatch', () => {
     expect(deleteCommand(SLOT, 'b', 't1')).toEqual({
       delete_review_thread: { project: 'forge', branch: 'b', thread_id: 't1' },

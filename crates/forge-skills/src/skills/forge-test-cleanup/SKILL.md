@@ -7,7 +7,7 @@ description: "Surveys a project's existing tests against the test bar, classifie
 
 Not for writing a new feature's tests (forge-test-driven-development), not for reviewing one diff's tests (forge-test-reviewer), not for mutation campaigns (forge-mutation-testing).
 
-Board: the cleanup ledger - before and after counts, verdicts and the behaviour-coverage proof - in the project's reports directory where it has one (else ask the user where the project keeps reports), and on the row when run in a cut.
+Board: the cleanup ledger - before and after counts, verdicts and the behaviour-coverage proof - in the project documents directory `reports/` via forge-document, and on the row when run in a cut.
 
 ## Step 1
 
@@ -49,6 +49,6 @@ writes: the applied batches with their before and after test output.
 
 ## Step 6
 
-Report before and after counts (files, lines, cases), the verdicts, the behaviour coverage kept with the proof per removal (or "none - guards no behaviour"), the gaps added and deferred, the contradicting memory notes, and what was left alone. Write the report to the project's reports directory where it has one (else the user's answer for where reports belong) and put the same ledger on the row when run in a cut.
+Report before and after counts (files, lines, cases), the verdicts, the behaviour coverage kept with the proof per removal (or "none - guards no behaviour"), the gaps added and deferred, the contradicting memory notes, and what was left alone. Write the report to the project documents directory `reports/` via forge-document and put the same ledger on the row when run in a cut.
 
 writes: the cleanup report.

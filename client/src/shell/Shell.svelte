@@ -22,7 +22,16 @@
   import { noteSeatClick, setPerfSocket } from '../perf';
   import { platform } from '../platform';
   import { skewMessage, subjectKey, type Skew } from '../protocol';
-  import { currentRoute, goTo, hrefFor, parseRoute, shownSeat, type Route } from '../routes';
+  import {
+    currentRoute,
+    goTo,
+    hrefFor,
+    isDocPanelState,
+    parseRoute,
+    routeForPop,
+    shownSeat,
+    type Route,
+  } from '../routes';
   import { forgetClosed, removedLanding, watchReleases, watchRemovals } from '../session/close';
   import { releaseSeat } from '../session/live';
   import { silenceOf } from '../silence';
@@ -290,9 +299,22 @@
 
   $effect(() => {
     // Back and forward are the URL's own move, so the address is re-parsed
-    // there - which is where a hand-off's flag and parked id fall away.
+    // there - which is where a hand-off's flag and parked id fall away. A
+    // same-URL pop is not a move: the document panel's own history entry
+    // sits at the document's address, and re-parsing it would drop the
+    // hand-off the viewer is already showing.
     const restore = () => {
-      currentRoute.set(parseRoute(location.pathname));
+      // A document panel entry the viewer left behind is stepped over: when
+      // the route moved while the panel was open its entry stayed buried at
+      // the document's URL, and popping onto it later must not stop the
+      // reader on a phantom document entry or mount a read-only viewer. A
+      // live panel's own close pops back to the entry below this one, whose
+      // state is not the panel's, so only a stale entry reaches this branch.
+      if (isDocPanelState(history.state)) {
+        history.back();
+        return;
+      }
+      currentRoute.set(routeForPop(get(currentRoute), location.pathname));
     };
     addEventListener('popstate', restore);
     return () => removeEventListener('popstate', restore);

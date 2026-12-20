@@ -17,7 +17,7 @@ writes: the ask's one-paragraph summary.
 
 ## Step 2
 
-Write the brief fields: ask, acceptance criteria, scope boundary, non-goals, constraints; measure the ask's factual claims at the branch you hand over and correct a stale or false premise in the brief.
+Write the brief under the project documents directory `briefs/` via forge-document: TLDR, ASK (the user's words, dated), What the user gets, Acceptance criteria (outcome level), Scope boundary, Non-goals, Constraints, Thread owns (what the thread decides and delivers - the design, the plan, the code and the review); measure the ask's factual claims at the branch you hand over and correct a stale or false premise in the brief.
 
 writes: the brief file.
 

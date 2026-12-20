@@ -60,12 +60,17 @@ describe('the protocol version', () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());
   });
 
-  it('is 60 after the Extensions removal', () => {
-    expect(PROTOCOL_VERSION).toBe(60);
-  });
-
   it('does not read the removed extensions subject from a store key', () => {
     expect(subjectFromKey('extensions')).toBeNull();
+  });
+
+  /**
+   * The HTML and SVG document kinds and the additive anchor `html` field
+   * bumped the protocol to 61. Two wire cuts can claim one number; the
+   * second to merge takes the next free number rather than sharing it.
+   */
+  it('is exactly 61 after the HTML and SVG document kinds, the next free number when two wire cuts collide', () => {
+    expect(PROTOCOL_VERSION).toBe(61);
   });
 });
 

@@ -427,6 +427,7 @@ mod tests {
                             content_hash: 0,
                             context: Vec::new(),
                             base_ref: "main".to_owned(),
+                            html: None,
                         },
                         comments: Vec::new(),
                         status: forge_primitives::review::ReviewStatus::Open,
