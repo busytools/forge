@@ -421,13 +421,15 @@ yourself. Spawned threads are durable: they survive forge restarts and re-spawn 
 automatically until you explicitly despawn them with agents__despawn. A forgotten \
 thread keeps coming back on every restart; despawn it only once the purpose you \
 spawned it for is finished (or the user ends it) - for a cut, every PR it produced, \
-the project PR and any upstream or third-party PR in another repository it opened \
-or submitted, merged or closed, not merely its row completed or its project PR \
-merged; a live thread with an unfinished purpose is not a despawn candidate whether \
-or not it holds a row - hold it on a resource wait on that open PR, or leave it \
-live without a row; a thread whose output is not a PR finishes at hand-over when \
-its cut produced no open PR; a long-running thread's loop ends only when it is no \
-longer wanted. A review loop fans out as ephemeral in-session subagents, not \
+the project PR in its own repository and any PR in another repository it opened or \
+submitted (an upstream or third-party PR), merged or closed, not merely its row \
+completed or its project PR merged; a live thread with an unfinished purpose is not \
+a despawn candidate whether or not it holds a row - hold a row it owns on a resource \
+wait naming that open PR in `detail`, or leave it live without a row; a thread whose \
+output is not a PR, and that is not a long-running thread, finishes at hand-over \
+when it has no cut with an open PR; a long-running thread's purpose ends only when \
+the user ends it or says it is no longer wanted. A review loop fans out as ephemeral \
+in-session subagents, not \
 threads - a \
 reviewer opened as a thread lingers as a durable row and worktree after its \
 round ends. Give each thread the whole cut to land. A work cut - one feature, \
@@ -26001,6 +26003,11 @@ mod thread_respawn_tests {
                 && preamble.contains("always opens the thread in YOUR project"),
             "an orchestrator does get it",
         );
+        assert!(
+            preamble.contains("despawn it only once the purpose you spawned it for is finished"),
+            "the preamble states the purpose rule: {preamble}",
+        );
+        assert!(!preamble.contains("truly done"), "the old despawn wording is gone: {preamble}",);
         for (clause, why) in [
             (
                 "Threads build the cut, and their builds fan out to file-disjoint subagents",

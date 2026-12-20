@@ -148,12 +148,12 @@ fn the_charter_reviews_before_the_push() {
         ),
         (
             "The thread lives until the purpose it was spawned for is finished - for a cut, \
-             every PR it produced (the project PR that carries the reviewed head and any \
-             upstream or third-party PR in another repository it opened or submitted) merged \
-             or closed - or the cut closes. For a cut not yet pushed in a project with no \
-             override, the push itself waits on the user's word, and a refusal closes the \
-             cut; for a PR already in hand under no override, the user's word gates the \
-             merge; a refusal closes the cut",
+             every PR it produced - the project PR in its own repository that carries the \
+             reviewed head, and any PR in another repository it opened or submitted (an \
+             upstream or third-party PR) - merged or closed - or the cut closes. For a cut \
+             not yet pushed in a project with no override, the push itself waits on the \
+             user's word, and a refusal closes the cut; for a PR already in hand under no \
+             override, the user's word gates the merge; a refusal closes the cut",
             "the purpose endpoint and its refusal: the purpose finished or the cut's close",
         ),
         (
@@ -254,12 +254,17 @@ fn bundled_orchestrator_charter_assumes_no_local_environment() {
             "bundled orchestrator charter names '{token}' ({why})"
         );
     }
-    // The worked example deliberately names one real project; it must be
-    // the only mention of that project in the charter.
+    // Ved's 2026-12-20 direction requires the worked example to name this
+    // project once, and it is the charter's only mention of it.
     assert_eq!(
         DEFAULT_ORCHESTRATOR_CHARTER.matches("hub-modules").count(),
         1,
         "bundled orchestrator charter names hub-modules only in the worked example",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("The worked example is the hub-modules thread rclone-sftp-options:"),
+        "the single project mention is bound to the worked-example sentence",
     );
 }
 
@@ -857,12 +862,13 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
         "the despawn waits for the purpose it was spawned for to be finished: {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
     assert!(
-        DEFAULT_ORCHESTRATOR_CHARTER.contains("rclone-sftp-options"),
-        "the worked example names the thread that should have stayed live: {DEFAULT_ORCHESTRATOR_CHARTER}",
-    );
-    assert!(
-        DEFAULT_ORCHESTRATOR_CHARTER.contains("upstream rclone PR #10683"),
-        "the worked example names the open upstream PR: {DEFAULT_ORCHESTRATOR_CHARTER}",
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "The worked example is the hub-modules thread rclone-sftp-options: its project PR \
+             #470 merged and its rows were completed while its upstream rclone PR #10683 \
+             stayed open, and the thread should have stayed live until that PR merged or closed."
+        ),
+        "the full worked-example sentence names the project, its merged PR and its open upstream \
+         PR: {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
@@ -871,6 +877,43 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
         "an unfinished-purpose thread is never a despawn candidate, row or no row: \
          {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
+    for (clause, why) in [
+        (
+            "A stage thread's purpose is the stage: it is finished at absorption when the \
+             thread produced no PR still open",
+            "the stage thread's purpose and its absorption endpoint",
+        ),
+        (
+            "get despawned only once the purpose they were spawned for is finished",
+            "task-scoped threads are despawned only once their purpose is finished",
+        ),
+        (
+            "a thread with an unfinished purpose (a PR from its cut still open) is expected \
+             to stay live",
+            "an unfinished-purpose thread stays live in the board section",
+        ),
+        (
+            "if its purpose is finished, despawn it; while its purpose is unfinished, never \
+             read that mark as a despawn signal",
+            "the unaccounted mark is not a despawn signal while purpose is unfinished",
+        ),
+        (
+            "On success, despawn the ad-hoc thread via the handshake above only once the \
+             purpose it was spawned for is finished",
+            "the merge gate repeats the purpose endpoint",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter drops the purpose rule ({why}): {clause}",
+        );
+    }
+    for retired in ["despawned or fed", "get despawned once they have delivered"] {
+        assert!(
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains(retired),
+            "the old despawn wording must not come back: {retired}",
+        );
+    }
 }
 
 /// The wind-down used to tell orchestrators to have the thread reset its
