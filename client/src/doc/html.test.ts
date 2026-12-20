@@ -371,6 +371,38 @@ describe('the HTML sanitizer', () => {
     expect(bodyOf(result).querySelector('p.note')?.textContent).toBe('Hi');
   });
 
+  it('keeps benign attributes and CSS strings that merely contain url(', () => {
+    const link = sanitizeDocument('<a href="https://example.com/search?q=url(foo)">x</a>', 'html');
+    expectClean(link);
+    const a = bodyOf(link).querySelector('a');
+    expect(a?.getAttribute('href')).toBe('https://example.com/search?q=url(foo)');
+    expect(a?.getAttribute('target')).toBe('_blank');
+
+    const titled = sanitizeDocument(
+      '<p title="call url(foo)" aria-label="url(foo)" class="url(cls)" id="url(id)" data-anchor="url(anchor)">x</p>',
+      'html',
+    );
+    expectClean(titled);
+    const p = bodyOf(titled).querySelector('p');
+    expect(p?.getAttribute('title')).toBe('call url(foo)');
+    expect(p?.getAttribute('aria-label')).toBe('url(foo)');
+    expect(p?.getAttribute('data-anchor')).toBe('url(anchor)');
+
+    const image = sanitizeDocument(
+      '<img src="data:image/png;base64,iVBORw0KGgo=" alt="url(foo)">',
+      'html',
+    );
+    expectClean(image);
+    expect(bodyOf(image).querySelector('img')?.getAttribute('alt')).toBe('url(foo)');
+
+    const styled = sanitizeDocument(
+      '<style>.a::before { content: "url(http://x)"; }</style><p class="a">x</p>',
+      'html',
+    );
+    expectClean(styled);
+    expect(styled.css).toContain('content: "url(http://x)"');
+  });
+
   it('keeps the shipped document template body but drops its host style block', () => {
     const template = readFileSync(
       repoPath('crates/forge-skills/src/skills/forge-document/references/document-template.html'),
