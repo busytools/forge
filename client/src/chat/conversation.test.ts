@@ -11410,14 +11410,19 @@ describe('the conversation the chat draws', () => {
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
-    server.send({
-      kind: 'update',
-      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'early line' } },
-      seq: 2,
-      span: 1,
-    });
     server.reach('closed');
     server.reach('open');
+    for (const [seq, text] of [
+      [10, 'post-ask one'],
+      [11, 'post-ask two'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 5));
     server.send({
       kind: 'seat_frames',
@@ -11430,7 +11435,7 @@ describe('the conversation the chat draws', () => {
           update: { chat_appended: { key: ORCHESTRATOR, msg: said('below earlier coverage') } },
         },
         {
-          seq: 10,
+          seq: 12,
           update: { chat_appended: { key: ORCHESTRATOR, msg: said('above earlier coverage') } },
         },
       ],
@@ -11439,6 +11444,32 @@ describe('the conversation the chat draws', () => {
       'below earlier coverage',
     );
     expect(words(chat), 'an above-boundary row was dropped').toContain('above earlier coverage');
+    stop();
+  });
+
+  it('lowers the record boundary on a restarted run with no folded frames', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 1));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 5,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('new run repair') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a restarted run repair was skipped by the stale boundary').toContain(
+      'new run repair',
+    );
     stop();
   });
 
