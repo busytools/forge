@@ -94,6 +94,7 @@
     wideBlockCandidates,
   } from './html';
   import type { HtmlAnchor, HtmlTarget } from './html-types';
+  import { placeHtmlDrafts, type DocDraftPlacement } from './draft-placement';
   import { watchDocument, type DocRead } from './live';
   import Pdf from './Pdf.svelte';
 
@@ -126,7 +127,7 @@
   /** One card in the HTML rail or panel: a placed thread or a draft. */
   type HtmlCard =
     | { kind: 'thread'; ordinal: number; placement: DocThreadPlacement; key: string }
-    | { kind: 'draft'; ordinal: number; draft: DocDraft; key: string };
+    | { kind: 'draft'; ordinal: number; placement: DocDraftPlacement; key: string };
 
   /** Why a command was refused, as a sentence: the socket rejects with the
    *  server's own string; anything else is spoken as itself. */
@@ -281,6 +282,21 @@
   /** The HTML/SVG drafts in this scope, drawn as drafted rail rows. */
   const htmlDrafts = $derived(drafts.filter((draft) => draft.html !== undefined));
 
+  /** Where each HTML/SVG draft currently places against the rendered targets. */
+  const htmlDraftPlacements = $derived(
+    htmlKind !== null
+      ? placeHtmlDrafts(drafts, htmlTargets, held.path ?? path)
+      : ([] as DocDraftPlacement[]),
+  );
+  /** Drafts whose anchor still matches a target in this version. */
+  const placedDrafts = $derived(
+    htmlDraftPlacements.filter(
+      (spot): spot is DocDraftPlacement & { ordinal: number } => spot.ordinal !== null,
+    ),
+  );
+  /** Drafts whose anchor no longer matches any target. */
+  const unplaceableDrafts = $derived(htmlDraftPlacements.filter((spot) => spot.ordinal === null));
+
   /** The store echoes a draft back as a thread with the same id. The shelf
    *  row is the one that draws only while a row would hold it; past the last
    *  row the echo is the only one left. HTML and SVG echo by id alone: the
@@ -314,8 +330,8 @@
       if (line === null) continue;
       counts[line] = (counts[line] ?? 0) + 1;
     }
-    for (const draft of htmlDrafts) {
-      counts[draft.line] = (counts[draft.line] ?? 0) + 1;
+    for (const spot of placedDrafts) {
+      counts[spot.ordinal] = (counts[spot.ordinal] ?? 0) + 1;
     }
     const badges: HtmlBadge[] = [];
     let number = 0;
@@ -350,8 +366,13 @@
         key: `t-${spot.thread.id}`,
       });
     }
-    for (const draft of htmlDrafts) {
-      cards.push({ kind: 'draft', ordinal: draft.line, draft, key: `d-${draft.id}` });
+    for (const spot of placedDrafts) {
+      cards.push({
+        kind: 'draft',
+        ordinal: spot.ordinal,
+        placement: spot,
+        key: `d-${spot.draft.id}`,
+      });
     }
     return cards.sort(
       (a, b) => a.ordinal - b.ordinal || (a.kind === b.kind ? 0 : a.kind === 'thread' ? -1 : 1),
@@ -365,7 +386,7 @@
 
   /** The N the narrow comments control names. */
   const htmlCommentCount = $derived(
-    placed.filter((spot) => spot.line !== null).length + htmlDrafts.length,
+    placed.filter((spot) => spot.line !== null).length + placedDrafts.length,
   );
 
   /**
@@ -1694,6 +1715,29 @@
   }
 </script>
 
+{#snippet draftEditor(draft: DocDraft)}
+  <WordsBox
+    class="doc-note doc-editbox"
+    rows={2}
+    placeholder="the comment's words..."
+    label="edit this comment"
+    sendLabel="save"
+    box={edit}
+    {voice}
+    onsend={sendEdit}
+    oncancel={() => {
+      edit.draftId = null;
+      edit.draft = '';
+    }}
+    onpress={() => (pressedEdit = true)}
+    onhold={() => (pressedEdit = true)}
+    field={(el: HTMLElement | null) => {
+      editField = el;
+      el?.focus();
+    }}
+  />
+{/snippet}
+
 {#snippet htmlCard(card: HtmlCard)}
   {#if card.kind === 'thread'}
     {@const spot = card.placement}
@@ -1767,7 +1811,7 @@
       </div>
     {/if}
   {:else if card.kind === 'draft'}
-    {@const draft = card.draft}
+    {@const draft = card.placement.draft}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
@@ -1775,7 +1819,7 @@
       class:is-active={activeOrdinal === card.ordinal}
       role="group"
       tabindex="0"
-      aria-label={`Show ${draft.html?.label ?? targetLabel(card.ordinal)} on the page`}
+      aria-label={`Show ${targetLabel(card.ordinal)} on the page`}
       data-ordinal={card.ordinal}
       onclick={(event) => {
         if (cardControl(event)) return;
@@ -1783,8 +1827,11 @@
       }}
       onkeydown={(event) => cardKeydown(event, card.ordinal)}
     >
+      {#if card.placement.movedFrom !== null}
+        <span class="doc-movedfrom">moved from {card.placement.movedFrom}</span>
+      {/if}
       <span class="doc-who">you</span>
-      <span class="doc-where">{draft.html?.label ?? targetLabel(card.ordinal)}</span>
+      <span class="doc-where">{targetLabel(card.ordinal)}</span>
       <Prose text={draft.text} preserveLines />
       <span class="doc-cc">drafted</span>
       <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -1804,26 +1851,7 @@
       </div>
     </div>
     {#if edit.draftId === draft.id}
-      <WordsBox
-        class="doc-note doc-editbox"
-        rows={2}
-        placeholder="the comment's words..."
-        label="edit this comment"
-        sendLabel="save"
-        box={edit}
-        {voice}
-        onsend={sendEdit}
-        oncancel={() => {
-          edit.draftId = null;
-          edit.draft = '';
-        }}
-        onpress={() => (pressedEdit = true)}
-        onhold={() => (pressedEdit = true)}
-        field={(el: HTMLElement | null) => {
-          editField = el;
-          el?.focus();
-        }}
-      />
+      {@render draftEditor(draft)}
     {/if}
   {/if}
 {/snippet}
@@ -1992,7 +2020,7 @@
               >
             {/each}
           </div>
-          {#if unplaceable.length > 0}
+          {#if unplaceable.length > 0 || unplaceableDrafts.length > 0}
             <section class="doc-stale">
               <h2>cannot be placed in this version of the document</h2>
               {#each unplaceable as spot (spot.thread.id)}
@@ -2036,6 +2064,38 @@
                     />
                   {/each}
                 </div>
+              {/each}
+              {#each unplaceableDrafts as placement (placement.draft.id)}
+                {@const draft = placement.draft}
+                <div class="doc-note doc-draft doc-quoted">
+                  <div class="doc-notehead">
+                    <span class="doc-cc">outdated</span>
+                    <div class="rv-acts">
+                      <button
+                        class="rv-a"
+                        type="button"
+                        onclick={() => {
+                          edit.draftId = draft.id;
+                          edit.thread = null;
+                          edit.index = null;
+                          edit.draft = draft.text;
+                        }}>edit</button
+                      >
+                      <ThreadDelete ondelete={() => deletedDraft(draft.id)} />
+                    </div>
+                  </div>
+                  {#if draft.html !== undefined}
+                    <div class="doc-quote"><div>{draft.html.quote}</div></div>
+                  {/if}
+                  <p class="doc-why">{placement.why ?? 'its anchor is no longer here'}</p>
+                  <span class="doc-who">you</span>
+                  <span class="doc-where">{draft.html?.label ?? `line ${draft.line}`}</span>
+                  <Prose text={draft.text} preserveLines />
+                  <span class="doc-cc">drafted</span>
+                </div>
+                {#if edit.draftId === draft.id}
+                  {@render draftEditor(draft)}
+                {/if}
               {/each}
             </section>
           {/if}

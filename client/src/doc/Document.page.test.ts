@@ -3289,7 +3289,98 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
-  it('suppresses a stale or moved HTML draft echo without drawing or ageing it', () => {
+  it('re-places an HTML draft after a revision moves its anchor', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-move',
+      line: 2,
+      text: 'a moved draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    const page = mountHtml(SAMPLE_HTML);
+    const card = (): HTMLElement | null =>
+      document.querySelector<HTMLElement>('.doc-html-rail .doc-html-card.doc-draft');
+    expect(card()?.getAttribute('data-ordinal'), 'the draft starts on target 2').toBe('2');
+    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
+      'Comment on Pricing · p',
+    );
+
+    // The revision inserts a target before the draft's target and drops its
+    // data-anchor key; the quote is still unique, so the anchor scoring finds
+    // the target at its new ordinal.
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="extra">Extra.</p>' +
+          '<p>The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    expect(card()?.getAttribute('data-ordinal'), 'the card follows the placed target').toBe('3');
+    expect(card()?.textContent, 'and names where it moved from').toContain('moved from 2');
+    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
+      'Comment on Pricing · p',
+    );
+    expect(document.querySelector('.doc-stale'), 'nothing is unplaceable').toBeNull();
+
+    card()?.click();
+    flushSync();
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(target?.hasAttribute('data-forge-active'), 'selecting the draft marks its target').toBe(
+      true,
+    );
+  });
+
+  it('draws an HTML draft as outdated and unplaceable when its anchor is removed', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-gone',
+      line: 2,
+      text: 'the vanished draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    const page = mountHtml(SAMPLE_HTML);
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="other">Other words.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    const stale = document.querySelector('.doc-stale');
+    expect(stale?.textContent, 'the unplaceable draft collects at the end').toContain(
+      'the vanished draft',
+    );
+    expect(stale?.textContent, 'with its anchor quote').toContain('The model bills per seat.');
+    expect(stale?.textContent, 'with the reason').toContain('text not found');
+    expect(stale?.textContent, 'marked outdated').toContain('outdated');
+    expect(document.querySelector('.doc-html-badge'), 'no badge for an unplaced draft').toBeNull();
+    expect(document.querySelector('.doc-html-rail .doc-draft'), 'no rail card').toBeNull();
+  });
+
+  it('suppresses a stale or moved HTML draft echo while the drafts draw where they place', () => {
     const stale = anchorFor('gone-key', 'Not in document.', 'Document · p');
     const moved = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     addDraft(docScope(HTML_PATH), {
@@ -3313,12 +3404,24 @@ describe('the HTML and SVG document viewer', () => {
       ],
     });
 
-    expect(document.querySelector('.doc-stale'), 'the stale echo is not unplaceable').toBeNull();
     expect(
       document.querySelectorAll('.doc-html-card:not(.doc-draft)'),
-      'the moved echo does not draw beside its draft',
+      'neither echo draws as a thread card',
     ).toHaveLength(0);
-    expect(document.querySelectorAll('.doc-html-card.doc-draft')).toHaveLength(2);
+    const railDraft = document.querySelector<HTMLElement>(
+      '.doc-html-rail .doc-html-card.doc-draft',
+    );
+    expect(railDraft?.getAttribute('data-ordinal'), 'the moved draft follows its target').toBe('2');
+    expect(railDraft?.textContent, 'and names where it moved from').toContain('moved from 1');
+    expect(railDraft?.textContent).toContain('moved words');
+    const staleSection = document.querySelector('.doc-stale');
+    expect(staleSection?.textContent, 'the gone draft collects as outdated').toContain(
+      'stale words',
+    );
+    expect(staleSection?.textContent).toContain('text not found');
+    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
+      'Comment on Pricing · p',
+    );
     const aged = (page.sent as Record<string, Record<string, unknown>>[]).filter(
       (command) => 'set_review_thread_status' in command,
     );
