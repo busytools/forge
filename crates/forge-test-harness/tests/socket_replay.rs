@@ -2863,12 +2863,16 @@ fn floors(built: &Contract) -> Result<(), String> {
             ));
         }
     }
-    if built.chat_paths == 0 || built.chat_keys == 0 {
-        return Err(
-            "the chat record carries no path and no key, so a rename inside a fold payload is as \
-             invisible as it was before the record existed"
-                .to_owned(),
-        );
+    // A floor, not just non-zero: losing a sample (the hook_started frame
+    // that keeps the hook keys pinned, for one) would otherwise shrink the
+    // record with nothing red. Raise the floor when the sample set grows.
+    if built.chat_paths < 8 || built.chat_keys < 52 {
+        return Err(format!(
+            "the chat record carries {} paths and {} keys, fewer than the 8 paths and 52 keys \
+             the sample set covers, so a sample was dropped and its record coverage went with \
+             it",
+            built.chat_paths, built.chat_keys,
+        ));
     }
     // The sampled counts have a floor for the same reason the others do, and
     // this one had none: a map holding no update payload printed `sampled 0
