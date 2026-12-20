@@ -24,12 +24,21 @@ file, and the document is the whole of what is on screen.
 A readable markdown, text, HTML or SVG document draws as its rendered
 targets and can carry comments, whoever opened it. HTML and SVG documents
 draw sanitized in a shadow host and are reviewable like Markdown; an HTML
-document never goes through the Markdown renderer. A PDF opens read-only,
-with no comment affordance anywhere. Any other kind opens read-only with the
-refusing line - `This is a .rs document; the viewer draws HTML, SVG,
-markdown, PDFs and text.` (the path's own extension in place of `.rs`), or
-`This document has no extension, and the viewer draws HTML, SVG, markdown,
-PDFs and text.` when the path carries no extension.
+document never goes through the Markdown renderer. The read's `reviewable`
+flag follows the hand-off's commentable set rather than the chrome the
+viewer draws: it is true for markdown, text, HTML, SVG and a commentable
+code extension - an extension in `forge-env/src/documents.rs`'s
+`TEXT_EXTENSIONS` list: `rs`, `ts`, `mts`, `cts`, `tsx`, `js`, `mjs`, `cjs`,
+`jsx`, `svelte`, `py`, `go`, `json`, `toml`, `yaml`, `yml`, `sh`, `bash`,
+`zsh`, `css`, `xml`, `sql`, `kt`, `kts`, `ini` (the list also carries `md`,
+`markdown` and `txt`). The viewer draws comment targets and comment chrome
+only for markdown, text, HTML and SVG: any other kind, a commentable code
+extension included, draws read-only as the unrendered line - `This is a
+.rs document; the viewer draws HTML, SVG, markdown, PDFs and text.` (the
+path's own extension in place of `.rs`), or `This document has no extension,
+and the viewer draws HTML, SVG, markdown, PDFs and text.` when the path
+carries no extension. A PDF opens read-only, with no comment affordance
+anywhere.
 
 ## What it draws
 
