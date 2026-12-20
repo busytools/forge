@@ -92,6 +92,9 @@ interface DocForge {
   address: string;
   reads: { slot: SessionSlot; path: string; reviewable: boolean }[];
   homeReads: () => number;
+  /** Wait for a WebSocket ping/pong round-trip: every frame the client sent
+   *  before this call has reached the server by the time it resolves. */
+  barrier: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -102,7 +105,12 @@ async function stubForge(): Promise<DocForge> {
   const { port } = server.address() as AddressInfo;
   const reads: { slot: SessionSlot; path: string; reviewable: boolean }[] = [];
   let homeReads = 0;
+  let live: WebSocket | null = null;
   server.on('connection', (socket: WebSocket) => {
+    live = socket;
+    socket.on('close', () => {
+      if (live === socket) live = null;
+    });
     socket.send(
       JSON.stringify({
         kind: 'greeting',
@@ -149,6 +157,22 @@ async function stubForge(): Promise<DocForge> {
     address: `127.0.0.1:${port}`,
     reads,
     homeReads: () => homeReads,
+    async barrier() {
+      const socket = live;
+      if (socket === null || socket.readyState !== Socket.OPEN) return;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          socket.off('pong', onPong);
+          reject(new Error('the WebSocket barrier timed out'));
+        }, WAIT_MS);
+        const onPong = (): void => {
+          clearTimeout(timer);
+          resolve();
+        };
+        socket.once('pong', onPong);
+        socket.ping();
+      });
+    },
     async close() {
       for (const client of server.clients) client.terminate();
       await new Promise((resolve) => server.close(resolve));
@@ -169,13 +193,6 @@ async function until(what: () => boolean, why = 'the page to settle'): Promise<v
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${why}`);
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  flushSync();
-}
-
-/** A window for an absence claim: the span a repeat read would have arrived in. */
-async function quiet(ms = 60): Promise<void> {
-  flushSync();
-  await new Promise((resolve) => setTimeout(resolve, ms));
   flushSync();
 }
 
@@ -271,7 +288,7 @@ describe('the document viewer through the shell', () => {
 
     /** The route, footer, focus and read count after the panel closed. */
     const assertIntact = async (how: string): Promise<void> => {
-      await quiet();
+      await forge.barrier();
       expect(document.querySelector('.doc-html-panel'), `${how}: the panel closed`).toBeNull();
       const footer = handoffFooter();
       expect(footer.box, `${how}: the feedback box remains`).not.toBeNull();
@@ -363,7 +380,7 @@ describe('the document viewer through the shell', () => {
       name: 'session',
       slot: SLOT,
     });
-    await quiet();
+    await forge.barrier();
     expect(forge.reads, 'and the document is not read again').toHaveLength(1);
   });
 });
