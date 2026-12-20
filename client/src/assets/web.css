@@ -5616,6 +5616,9 @@ details[open] > summary .arw { opacity: 1; }
   .doc-page .doc-html-add, .doc-page .doc-html-badge, .doc-page .doc-html-scroll,
   .doc-page .doc-html-comments { min-height: 44px; min-width: 44px; }
   .doc-page .doc-html-add, .doc-page .doc-html-scroll { width: 44px; height: 44px; opacity: 1; }
+  /* The badge's inline top is 28px below the + door's; 44px boxes on that
+     drop would overlap, so it steps 20px further down (centers 48px apart). */
+  .doc-page .doc-html-badge { transform: translateY(calc(-50% + 20px)); }
 }
 
 /* The phone's page: the sheet keeps its padding, but it cannot keep the

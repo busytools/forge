@@ -320,6 +320,24 @@ describe('the document sheet', () => {
     expect(drawn?.selector, 'the always-drawn rule names the + door').toContain('.doc-html-add');
   });
 
+  /** **The coarse `+` door and badge do not overlap.** Fine boxes are 24px on
+   *  a 28px drop (4px clear); the coarse boxes are 44px, so the badge steps
+   *  further down - centers 48px apart - and the boxes clear by 4px. */
+  it('separates the coarse HTML + door and badge so their 44px boxes do not overlap', () => {
+    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
+      block.includes('.doc-html-badge'),
+    );
+    expect(coarse, 'the coarse HTML block exists').toBeDefined();
+    if (coarse === undefined) throw new Error('the coarse block did not land');
+    const shift =
+      /\.doc-html-badge\s*\{[^}]*transform:\s*translateY\(calc\(-50% \+ (\d+)px\)\)/.exec(coarse);
+    expect(shift, 'the coarse badge takes a downward transform shift').not.toBeNull();
+    const drop = Number(shift?.[1] ?? '0');
+    // The badge's inline top is 28px below the + door's; each box is 44px
+    // tall and both are centred on their own top, so the gap is 28 + shift - 44.
+    expect(28 + drop - 44, 'the coarse boxes overlap').toBeGreaterThanOrEqual(0);
+  });
+
   /** Fine pointers still meet the 24px WCAG target floor, and the badge and
    *  `+` door centers sit far enough apart not to overlap. */
   it('gives the HTML badge and + door 24px hit boxes on fine pointers', () => {
