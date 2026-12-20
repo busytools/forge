@@ -122,9 +122,9 @@ pub fn decode_dispatch(line: &str, line_number: u64) -> DecodedLine {
             // request_id we originally sent. A `control_response` with
             // no `request_id` is wire corruption - route it through
             // `DecodedLine::Unknown` so callers see an unknown frame
-            // rather than a "valid" ControlResponse. The runtime path
-            // (`send_control` / `next_event`) treats unknowns as
-            // warn-and-skip.
+            // rather than a "valid" ControlResponse. The reader loop
+            // warns and surfaces an unknown frame as `Message::Unknown`
+            // on `ClientEvents`.
             match value.pointer("/response/request_id").and_then(Value::as_str) {
                 Some(rid) => {
                     DecodedLine::ControlResponse { request_id: rid.to_string(), raw: value }
@@ -142,8 +142,8 @@ pub fn decode_dispatch(line: &str, line_number: u64) -> DecodedLine {
         },
         "tool_progress" => {
             // A heartbeat that fails to fit is an unrecognised shape,
-            // not a corrupt line: degrade to `Unknown` so the harness
-            // counts it there.
+            // not a corrupt line: degrade to `Unknown` so callers see
+            // an unknown frame rather than a corrupt line.
             match serde_json::from_value::<Message>(value.clone()) {
                 Ok(msg) => DecodedLine::Message(Box::new(msg)),
                 Err(_) => DecodedLine::Unknown {
