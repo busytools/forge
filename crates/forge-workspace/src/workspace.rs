@@ -4097,9 +4097,9 @@ impl Workspace {
         // reload cannot pair an old cwd with a new root. The documents
         // directory is assigned for every target here: a caller's pre-loop
         // value may come from another config generation, and the thread
-        // targets would otherwise carry it.
-        let launch_documents_root = self.derived_documents_root_for(&project);
-        settings.documents_root = Some(launch_documents_root.to_string_lossy().into_owned());
+        // targets would otherwise carry it. A relative config dir derives
+        // no absolute root, so the field is cleared rather than stamped.
+        settings.documents_root = self.launch_documents_root_for(Some(&project));
         let launch_cwd = project.path.clone();
         // The account and model checks have passed, so this spawn is
         // committed: record the id its orchestrator will run under, either the
@@ -5655,10 +5655,9 @@ impl Workspace {
         self.stamp_engine(slot, project.as_ref(), launch_settings);
         // The documents directory rides every respawn, not just an
         // orchestrator's, so a thread's `/new` and `/resume` keep the
-        // directory its cold spawn named.
-        launch_settings.documents_root = project
-            .as_ref()
-            .map(|project| self.derived_documents_root_for(project).to_string_lossy().into_owned());
+        // directory its cold spawn named. A relative config dir derives no
+        // absolute root, so any stale caller stamp is cleared.
+        launch_settings.documents_root = self.launch_documents_root_for(project.as_ref());
         // The seat's record moves with the stamp. The successor's
         // `SessionReplaced` already makes every client re-read the record,
         // so the header redraws the engine from this field with no frame of
@@ -11752,17 +11751,33 @@ impl Workspace {
 
     /// The project's derived documents directory, keyed the way its
     /// transcripts and memory are keyed; `None` for a slot naming no loaded
-    /// project.
+    /// project, or when the config dir is relative so the derived path is not
+    /// absolute (treated as absent, matching the read and every stamp).
     pub fn documents_root_for_session(&self, session_key: &SessionSlot) -> Option<PathBuf> {
         let project = self.project_for_slot(session_key)?;
-        Some(self.derived_documents_root_for(&project))
+        self.derived_documents_root_for(&project)
     }
 
     /// The derived documents directory for `project`: a pure join over the
     /// project's cached catalog key, so a caller holding a settled project
-    /// snapshot reads no config and touches no filesystem.
-    fn derived_documents_root_for(&self, project: &LoadedProject) -> PathBuf {
-        forge_sdk::projects_dir_for(self.config_dir()).join(&project.project_key).join("documents")
+    /// snapshot reads no config and touches no filesystem. `None` when the
+    /// joined path is not absolute (a relative config dir), which every
+    /// caller treats as an absent directory.
+    fn derived_documents_root_for(&self, project: &LoadedProject) -> Option<PathBuf> {
+        let root = forge_sdk::projects_dir_for(self.config_dir())
+            .join(&project.project_key)
+            .join("documents");
+        root.is_absolute().then_some(root)
+    }
+
+    /// A launch's stamped documents directory, taken from a settled project
+    /// snapshot: `None` when the project names none or the derived root is
+    /// not absolute, so neither a launch setting nor the prompt carries a
+    /// relative path.
+    fn launch_documents_root_for(&self, project: Option<&LoadedProject>) -> Option<String> {
+        project
+            .and_then(|project| self.derived_documents_root_for(project))
+            .map(|root| root.to_string_lossy().into_owned())
     }
 
     /// One seat's document resolution, taken from a single config snapshot;
@@ -11774,7 +11789,7 @@ impl Workspace {
         let document_roots =
             project.as_ref().map_or_else(Vec::new, |project| project.document_roots.clone());
         let documents_root =
-            project.as_ref().map(|project| self.derived_documents_root_for(project));
+            project.as_ref().and_then(|project| self.derived_documents_root_for(project));
         let cwd = if session_key.is_orchestrator() {
             project.as_ref().map(|project| project.path.clone())
         } else {
@@ -11785,8 +11800,11 @@ impl Workspace {
 
     /// The document roots the seat resolves against: its project's
     /// configured `document_roots` entries, `~` expanded at load, plus the
-    /// project's derived documents directory when it is not already listed.
-    /// Empty only for a slot whose project is not loaded.
+    /// project's derived documents directory when it is absolute and not
+    /// already listed. Non-absolute entries are dropped, matching the read's
+    /// admission rule, so the list is empty when the slot names no loaded
+    /// project, or when the project declares no absolute roots and the config
+    /// dir is relative (its derived directory is not absolute either).
     pub fn document_roots_for_session(&self, session_key: &SessionSlot) -> Vec<PathBuf> {
         self.document_access_for_session(session_key).admitted_roots()
     }
@@ -32310,6 +32328,70 @@ provider = "anthropic"
             rooted.document_roots_for_session(&rooted_slot),
             vec![extra, derived],
             "configured roots keep their order and the derived root appears once",
+        );
+    }
+
+    /// A relative config dir yields no derived documents root anywhere: the
+    /// accessor returns `None`, the access snapshot carries none, the
+    /// admitted roots stay empty, and the launch stamps clear rather than
+    /// carrying a relative path. An absolute config dir keeps its derived
+    /// root unchanged.
+    #[test]
+    fn a_relative_config_dir_yields_no_derived_documents_root_or_launch_stamp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        // A relative config dir that cannot be created, so the stub's
+        // `ensure_forge_data_dir` never touches the launch directory.
+        let relative_cfg = PathBuf::from("relative\0config");
+        assert!(!relative_cfg.is_absolute());
+        let project = loaded_project_with_roots("TestOrg", "rel", &project_path, Vec::new());
+        let ws = ws_with_loaded_projects(&relative_cfg, vec![project.clone()]);
+        let slot = SessionSlot::orchestrator("TestOrg", "rel");
+
+        assert_eq!(
+            ws.documents_root_for_session(&slot),
+            None,
+            "a relative config dir yields no derived documents root",
+        );
+        assert_eq!(
+            ws.document_access_for_session(&slot).documents_root,
+            None,
+            "and the access snapshot carries none",
+        );
+        assert!(
+            ws.document_roots_for_session(&slot).is_empty(),
+            "so no derived root is admitted",
+        );
+        assert_eq!(
+            ws.launch_documents_root_for(Some(&project)),
+            None,
+            "and the launch stamp carries no relative path",
+        );
+        let thread = SessionSlot::thread("TestOrg", "rel", "impl");
+        let mut settings = SessionLaunchSettings {
+            documents_root: Some("/stale/documents".to_owned()),
+            ..SessionLaunchSettings::default()
+        };
+        ws.stamp_respawn_overrides(&thread, "new-id", &mut settings);
+        assert_eq!(
+            settings.documents_root, None,
+            "a respawn clears a stale stamp instead of carrying a relative root",
+        );
+
+        // The control: an absolute config dir still derives and stamps the
+        // same root it always did.
+        let absolute_cfg = dir.path().join("cfg");
+        let absolute_project =
+            loaded_project_with_roots("TestOrg", "abs", &project_path, Vec::new());
+        let absolute = ws_with_loaded_projects(&absolute_cfg, vec![absolute_project.clone()]);
+        let absolute_slot = SessionSlot::orchestrator("TestOrg", "abs");
+        let root = absolute.documents_root_for_session(&absolute_slot).expect("derived root");
+        assert_eq!(root, expected_documents_root(&absolute_cfg, &project_path));
+        assert_eq!(
+            absolute.launch_documents_root_for(Some(&absolute_project)).as_deref(),
+            root.to_str(),
+            "an absolute config dir keeps its derived launch stamp",
         );
     }
 
