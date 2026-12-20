@@ -48,12 +48,6 @@ function answerListen(): ReturnType<typeof vi.fn> {
   return unlisten;
 }
 
-/** Let the listen promise's continuation run. */
-async function flush(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-}
-
 beforeEach(() => {
   shell.pending.length = 0;
   shell.invoke.mockClear();
@@ -64,33 +58,39 @@ describe('stopping a shell listener before listen resolves', () => {
     const stop = tauriPlatform.onForeground(() => {});
     stop();
     const unlisten = answerListen();
-    await flush();
-    expect(unlisten, 'the late foreground listener stayed registered').toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(unlisten, 'the late foreground listener stayed registered').toHaveBeenCalledTimes(1),
+    );
   });
 
   it('unlistens a late browser chord registration', async () => {
     const stop = tauriPlatform.onBrowserChord(() => {});
     stop();
     const unlisten = answerListen();
-    await flush();
-    expect(unlisten, 'the late browser chord listener stayed registered').toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(unlisten, 'the late browser chord listener stayed registered').toHaveBeenCalledTimes(
+        1,
+      ),
+    );
   });
 
   it('unlistens a late share registration', async () => {
     const stop = tauriPlatform.onShare(() => {});
     stop();
     const unlisten = answerListen();
-    await flush();
-    expect(unlisten, 'the late share listener stayed registered').toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(unlisten, 'the late share listener stayed registered').toHaveBeenCalledTimes(1),
+    );
   });
 
   it('unlistens a late microphone wake registration', async () => {
     const stop = onShellMicAwake(() => {});
     stop();
     const unlisten = answerListen();
-    await flush();
-    expect(unlisten, 'the late microphone wake listener stayed registered').toHaveBeenCalledTimes(
-      1,
+    await vi.waitFor(() =>
+      expect(unlisten, 'the late microphone wake listener stayed registered').toHaveBeenCalledTimes(
+        1,
+      ),
     );
   });
 });
