@@ -238,6 +238,10 @@ export const currentRoute = writable<Route>({ name: 'home' });
  * back/forward move remains the URL's own.
  */
 export function routeForPop(current: Route, pathname: string): Route {
+  // **notFound has no address of its own**: `hrefFor` answers `/` for it,
+  // so the same-URL shortcut would keep the error screen through a pop to
+  // the root. Only a route the URL really names can survive a matching pop.
+  if (current.name === 'notFound') return parseRoute(pathname);
   return hrefFor(current) === pathname ? current : parseRoute(pathname);
 }
 

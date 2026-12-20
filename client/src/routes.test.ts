@@ -8,6 +8,7 @@ import {
   hrefFor,
   hrefForSlot,
   parseRoute,
+  routeForPop,
   shownSeat,
   titleFor,
   type Route,
@@ -327,6 +328,35 @@ describe('the document route', () => {
 
   it('is not a document without a path', () => {
     expect(parseRoute('/doc/Busytools/forge/orchestrator')).toEqual({ name: 'notFound' });
+  });
+});
+
+describe('the route a popstate shows', () => {
+  /** **notFound has no URL of its own.** Its synthetic href is `/`, so a
+   *  same-URL match on it would keep the error screen when the browser
+   *  pops back to the root - and Forward past it would never land. */
+  it('leaves notFound on a Back or Forward pop to the root', () => {
+    const notFound: Route = { name: 'notFound' };
+    expect(routeForPop(notFound, '/')).toEqual({ name: 'home' });
+    expect(routeForPop({ name: 'home' }, '/sessions')).toEqual({ name: 'notFound' });
+  });
+
+  it('keeps a hand-off route only when the pop lands on its own address', () => {
+    const doc: Route = {
+      name: 'doc',
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+      path: '/proj/docs/plan.md',
+      reviewable: true,
+      handoff: 'h-1',
+    };
+    expect(routeForPop(doc, hrefFor(doc)), 'same URL keeps the fields the URL cannot').toBe(doc);
+    expect(
+      routeForPop(doc, '/session/Busytools/forge/orchestrator'),
+      'a genuinely different address parses as usual',
+    ).toEqual({
+      name: 'session',
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+    });
   });
 });
 
