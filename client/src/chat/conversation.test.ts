@@ -3210,6 +3210,10 @@ describe('the conversation the chat draws', () => {
       'a released-before-answer sentence folded as a conversation refusal',
     ).toBeNull();
     expect(get(chat.value).loaded, 'the released frame loaded the conversation').toBe(false);
+
+    const why = 'a later subscribe was refused';
+    server.refuse('subscribe', why, ORCHESTRATOR, { session: ORCHESTRATOR });
+    expect(get(chat.value).refused, 'the released frame disarmed the owed seat recovery').toBe(why);
     stop();
   });
 
