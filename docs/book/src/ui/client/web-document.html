@@ -519,7 +519,7 @@
       }
       .doc-html-host .diagram .node {
         fill: var(--doc-bg);
-        stroke: var(--doc-line);
+        stroke: var(--doc-muted);
         stroke-width: 1.5;
       }
       .doc-html-host .diagram .node-accent {
@@ -531,11 +531,47 @@
         fill: none;
         stroke: var(--doc-muted);
         stroke-width: 1.5;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .doc-html-host .diagram .arrow-head {
+        fill: var(--doc-muted);
+      }
+      .doc-html-host .diagram .label {
+        fill: var(--doc-muted);
+        font-size: 11px;
       }
       .doc-html-host figcaption {
         margin: 8px 0;
         color: var(--doc-muted);
         font-size: 13px;
+      }
+      .doc-html-host ul {
+        margin: 0 0 12px;
+        padding-left: 20px;
+      }
+      .doc-html-host li {
+        margin-bottom: 4px;
+      }
+      .doc-html-host details {
+        margin-top: 14px;
+        padding: 10px 12px;
+        border: 1px solid var(--doc-line);
+        border-radius: 8px;
+      }
+      .doc-html-host summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      .doc-html-host code {
+        padding: 1px 4px;
+        border-radius: 4px;
+        background: var(--doc-line);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 13px;
+      }
+      .doc-html-host a {
+        color: var(--doc-accent);
       }
       .doc-html-rail {
         display: none;
@@ -742,6 +778,11 @@
          positioning context, as the body is in the live page. */
       .strip .spec-frame {
         position: relative;
+      }
+      /* A standalone SVG fills the live host: the doc-body's 1400px sheet
+         less its 2px border, 96px padding, 20px gap and 320px rail is 962px. */
+      .strip .doc-html-host .diagram {
+        max-width: 962px;
       }
       .strip .doc-html-add {
         opacity: 1;
@@ -1722,7 +1763,7 @@ max_size_mib = 10</pre>
         <div class="state">
           <div class="cap">
             read-only HTML - sanitized in the shadow host, no comment chrome,
-            reached by a deep-link read; clean HTML draws no notice
+            when an answer carries reviewable: false; clean HTML draws no notice
           </div>
           <div class="doc-html-host">
             <div class="doc">
@@ -1739,7 +1780,7 @@ max_size_mib = 10</pre>
         <div class="state">
           <div class="cap">
             read-only SVG - sanitized in the shadow host with one svg root,
-            reached by a deep-link read; body and notice only
+            when an answer carries reviewable: false; body and notice only
           </div>
           <p class="doc-html-notice">viewed as a static document; active content removed</p>
           <div class="doc-html-host">
@@ -1777,7 +1818,7 @@ max_size_mib = 10</pre>
                   <rect class="node-accent" x="210" y="25" width="130" height="50" rx="8" />
                   <path class="arrow" d="M130 50 H210" />
                   <text data-anchor="before" x="75" y="55" text-anchor="middle">Before</text>
-                  <text id="svg-after" data-anchor="after" x="275" y="55" text-anchor="middle">After</text>
+                  <text id="svg-after" data-anchor="after" data-forge-active x="275" y="55" text-anchor="middle">After</text>
                 </svg>
               </div>
             </div>
