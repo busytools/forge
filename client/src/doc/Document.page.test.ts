@@ -3146,13 +3146,12 @@ describe('the HTML and SVG document viewer', () => {
     replyBox.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     openTurnCard.querySelector<HTMLButtonElement>('.rv-turnedit .rv-acts button.on')?.click();
-    await Promise.resolve();
-    flushSync();
-    const reply = upserts().at(-1) as {
-      thread: { id: string; comments: { text: string }[] };
-    };
-    expect(reply.thread.id).toBe('open-1');
-    expect(reply.thread.comments[0]?.text).toBe('from before, edited');
+    await vi.waitFor(() => {
+      const reply = upserts().at(-1) as
+        { thread: { id: string; comments: { text: string }[] } } | undefined;
+      expect(reply?.thread.id, 'the filed thread is edited in place').toBe('open-1');
+      expect(reply?.thread.comments[0]?.text, 'with the revised words').toBe('from before, edited');
+    });
 
     // Resolve the open thread.
     [...openCard().querySelectorAll<HTMLButtonElement>('.rv-a')]
