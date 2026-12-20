@@ -29,8 +29,8 @@ pub enum Error {
         path: String,
     },
 
-    /// The subprocess's working directory exists but cannot be entered,
-    /// because of permissions.
+    /// The subprocess's working directory exists but cannot be entered:
+    /// permissions, a path that is not a directory, or a symlink loop.
     ///
     /// Separate from [`Error::SpawnFailed`] because the process could not
     /// change into the directory before it ever tried to start the binary.

@@ -39,23 +39,12 @@ use crate::options::{Options, WireTee};
 pub const CLOSE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Name what actually failed. A spawn that cannot find the program and
-/// one that cannot enter `current_dir` both surface as `ENOENT`, so the
-/// cwd is re-checked here - this is the only point that holds it. A
-/// permission error can also come from the directory rather than the
-/// binary (an unsearchable `cwd` fails `chdir` with `EACCES`), so the
-/// directory is probed there too; any other launch error already found
-/// the binary and keeps its name.
+/// one that cannot enter `current_dir` both surface as `ENOENT`, and a
+/// directory that cannot be entered, names a file or loops fails there
+/// rather than at the binary; the cwd is probed here because this is the
+/// only point that holds it.
 fn spawn_error(err: std::io::Error, options: &Options) -> Error {
-    if err.kind() == std::io::ErrorKind::NotFound {
-        return match options.cwd.as_deref() {
-            Some(cwd) if !cwd.is_dir() => {
-                Error::CwdNotFound { path: cwd.to_string_lossy().into_owned() }
-            }
-            _ => Error::CliNotFound { binary: options.binary.clone() },
-        };
-    }
-    if err.kind() == std::io::ErrorKind::PermissionDenied
-        && let Some(cwd) = options.cwd.as_deref()
+    if let Some(cwd) = options.cwd.as_deref()
         && let Err(cwd_err) = std::fs::metadata(std::path::Path::new(cwd).join("."))
     {
         let path = cwd.to_string_lossy().into_owned();
@@ -64,6 +53,9 @@ fn spawn_error(err: std::io::Error, options: &Options) -> Error {
         } else {
             Error::CwdInaccessible { path, source: cwd_err }
         };
+    }
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return Error::CliNotFound { binary: options.binary.clone() };
     }
     Error::SpawnFailed { binary: options.binary.clone(), source: err }
 }
@@ -1158,6 +1150,11 @@ mod tests {
     async fn an_unsearchable_cwd_is_reported_as_the_working_directory() {
         use std::os::unix::fs::PermissionsExt as _;
 
+        if rustix::process::geteuid().as_raw() == 0 {
+            // Root ignores the directory's mode, so the spawn would succeed
+            // and the case cannot be driven here.
+            return;
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let cwd = dir.path().join("locked");
         std::fs::create_dir(&cwd).expect("create the cwd");
@@ -1168,11 +1165,46 @@ mod tests {
         // Restore before asserting so the tempdir cleans up on every path.
         std::fs::set_permissions(&cwd, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
         match &err {
-            Error::CwdInaccessible { path, .. } => {
+            Error::CwdInaccessible { path, source } => {
                 assert_eq!(
                     path,
                     &cwd.to_string_lossy().into_owned(),
                     "the error names the cwd: {err}"
+                );
+                assert_eq!(
+                    source.kind(),
+                    std::io::ErrorKind::PermissionDenied,
+                    "the error keeps the OS reason: {err}"
+                );
+            }
+            other => panic!("expected CwdInaccessible, got {other:?}"),
+        }
+    }
+
+    /// A cwd that names a regular file fails `chdir` with `ENOTDIR`; the
+    /// error names the directory path, not the binary.
+    #[tokio::test]
+    async fn a_cwd_that_is_a_file_is_reported_as_the_working_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file_cwd = dir.path().join("not-a-directory");
+        std::fs::write(&file_cwd, "plain file").expect("write the cwd file");
+        let options = Options {
+            binary: "/bin/sh".to_owned(),
+            cwd: Some(file_cwd.clone()),
+            ..Options::default()
+        };
+        let err = Subprocess::spawn(&options).expect_err("a cwd that is a file must fail");
+        match &err {
+            Error::CwdInaccessible { path, source } => {
+                assert_eq!(
+                    path,
+                    &file_cwd.to_string_lossy().into_owned(),
+                    "the error names the cwd: {err}"
+                );
+                assert_eq!(
+                    source.kind(),
+                    std::io::ErrorKind::NotADirectory,
+                    "the error keeps the OS reason: {err}"
                 );
             }
             other => panic!("expected CwdInaccessible, got {other:?}"),
