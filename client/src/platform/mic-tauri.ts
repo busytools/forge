@@ -74,6 +74,11 @@ export class ShellMic implements MicSource {
    * The listener goes up before the shell is asked to start, because the
    * first frames arrive as soon as the device does. The shell answers the
    * start with the input it opened.
+   *
+   * **The seat is the session whose work the take serves.** It rides the
+   * start to the shell's press log; `null` is the default for callers with
+   * no seat (one-argument tests and helpers), and renders `session none`
+   * there. Every take passes its seat through `Platform.openMic`.
    */
   static async open(device: string | null, seat: SessionSlot | null = null): Promise<ShellMic> {
     const take = mintPromptId();
@@ -143,7 +148,10 @@ export class ShellMic implements MicSource {
   }
 }
 
-/** The shell's capture, as a take opens it. */
+/**
+ * The shell's capture, as a take opens it. `seat` is the session whose work
+ * the take serves; `null` is the default for callers with no seat.
+ */
 export function openShellMic(
   device: string | null,
   seat: SessionSlot | null = null,
