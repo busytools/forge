@@ -4239,6 +4239,54 @@ mod tests {
         );
     }
 
+    /// **The stamped documents directory reaches the Preset append through
+    /// the launch settings.** `build_options_with_callback` reads
+    /// `launch_settings.documents_root` when it builds the forge append, so
+    /// a stamped launch carries the directory sentence and an unstamped one
+    /// omits it. Dropping that wiring at the Preset call leaves the append
+    /// without the sentence.
+    #[test]
+    fn launch_settings_documents_root_reaches_the_preset_append() {
+        use crate::client::SessionLaunchSettings;
+        use std::path::Path;
+        use tokio::sync::mpsc;
+
+        let append_of = |documents_root: Option<&str>| {
+            let (event_tx, _rx) = mpsc::unbounded_channel();
+            let launch = SessionLaunchSettings {
+                documents_root: documents_root.map(str::to_owned),
+                ..SessionLaunchSettings::default()
+            };
+            let server = forge_sdk::mcp::McpServerBuilder::new("forge", "0.0.0").build();
+            let options = super::build_options_with_callback(
+                "",
+                SessionId::Unassigned,
+                &launch,
+                event_tx,
+                fresh_pending(),
+                fresh_pending_questions(),
+                Arc::new(Mutex::new(String::new())),
+                vec![("forge".to_owned(), server)],
+                &super::AccountBinding { config_dir: Path::new("/cfg/x"), env: &HashMap::new() },
+            );
+            match options.system_prompt {
+                Some(forge_sdk::SystemPromptKind::Preset { append: Some(text), .. }) => text,
+                other => panic!("expected a Preset append, got {other:?}"),
+            }
+        };
+
+        let with_root = append_of(Some("/tmp/x/documents"));
+        assert!(
+            with_root.contains("The project's documents directory is `/tmp/x/documents`."),
+            "the launch settings' documents_root reaches the Preset append: {with_root}",
+        );
+        let without_root = append_of(None);
+        assert!(
+            !without_root.contains("The project's documents directory is"),
+            "without a stamped directory the append omits the sentence: {without_root}",
+        );
+    }
+
     /// The documents-directory template carries a placeholder, not any
     /// literal config or filesystem path; the resolved root arrives only
     /// at launch time.
