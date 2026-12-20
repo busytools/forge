@@ -4,7 +4,7 @@
 import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { MORE_TURNS, subjectKey } from '../protocol';
+import { MORE_TURNS, RELEASED_BEFORE_ANSWER, subjectKey } from '../protocol';
 import { dropAsks, forgetAsk, forgetAsks, noteAsk } from '../ask-ledger';
 import { pendingAsksFor } from '../ask-ledger.testing';
 import { startPerfProbe, type PerfRecord } from '../perf';
@@ -3125,31 +3125,6 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A held seat subscription owns the recovery read.** The seat watcher's
-   * fresh read answers the fault, and its snapshot carries the conversation
-   * page the chat takes - so the chat issues no newest-page read of its own.
-   */
-  it('leaves the recovery read to a held seat subscription', () => {
-    const server = fakeConnection();
-    // A held seat subscription, as a live seat watcher keeps on the connection.
-    server.connection.subscribe({ session: ORCHESTRATOR });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('old', [turn('t1', 'old words')], null));
-    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
-    expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
-    const before = newestReads(server);
-
-    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
-
-    expect(newestReads(server), 'the held seat subscription owns the recovery read').toBe(before);
-    server.send(recordOf('next', [turn('n1', 'next words')], 'c1'));
-    expect(words(chat), 'the fresh seat snapshot loads the chat').toContain('next words');
-    expect(get(chat.value).loaded, 'the conversation loaded from the fresh snapshot').toBe(true);
-    stop();
-  });
-
-  /**
    * **A refused seat recovery folds into the chat.** When the pushed record
    * faults and the held seat watcher owns the recovery read, a refused
    * subscribe for that seat is the recovery's answer: the chat must reflect
@@ -3169,7 +3144,7 @@ describe('the conversation the chat draws', () => {
     expect(newestReads(server), 'precondition: the watcher owns the recovery read').toBe(before);
 
     const why = 'forge holds no session for TestOrg/proj/orchestrator';
-    server.refuse('subscribe', why, ORCHESTRATOR);
+    server.refuse('subscribe', why, ORCHESTRATOR, { session: ORCHESTRATOR });
 
     const held = get(chat.value);
     expect(held.refused, 'the refused recovery draws on the conversation').toBe(why);
@@ -3202,12 +3177,62 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).loaded, 'the fresh seat snapshot loaded the conversation').toBe(true);
     expect(words(chat), 'the fresh seat snapshot page landed').toContain('next words');
 
-    server.refuse('subscribe', 'a later subscribe was refused', ORCHESTRATOR);
+    server.refuse('subscribe', 'a later subscribe was refused', ORCHESTRATOR, {
+      session: ORCHESTRATOR,
+    });
     expect(
       get(chat.value).refused,
       'a later subscribe refusal does not fold a stale recovery refusal',
     ).toBeNull();
     expect(words(chat), 'the loaded conversation stays').toContain('next words');
+    stop();
+  });
+
+  /**
+   * **A released-before-answer sentence is bookkeeping, not a refusal.** The
+   * socket sends it, seat-named and with no subject, when a refresh or
+   * unsubscribe cancelled the superseded ask; it must not fold a refused
+   * recovery into the conversation.
+   */
+  it('does not fold a released-before-answer frame as a refused seat recovery', () => {
+    const server = fakeConnection();
+    server.connection.subscribe({ session: ORCHESTRATOR });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('old', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+
+    server.refuse('subscribe', RELEASED_BEFORE_ANSWER, ORCHESTRATOR);
+
+    expect(
+      get(chat.value).refused,
+      'a released-before-answer sentence folded as a conversation refusal',
+    ).toBeNull();
+    expect(get(chat.value).loaded, 'the released frame loaded the conversation').toBe(false);
+    stop();
+  });
+
+  /**
+   * **An occupant swap clears the owed seat recovery.** After the swap the
+   * owed flag belongs to the retired occupant; a later subscribe refusal must
+   * not fold a stale refusal over the new chat.
+   */
+  it('clears the owed seat recovery on an occupant swap', () => {
+    const server = fakeConnection();
+    server.connection.subscribe({ session: ORCHESTRATOR });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('old', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'third' } });
+    server.refuse('subscribe', 'a later subscribe was refused', ORCHESTRATOR, {
+      session: ORCHESTRATOR,
+    });
+
+    expect(get(chat.value).refused, 'the swap did not clear the owed seat recovery').toBeNull();
     stop();
   });
 

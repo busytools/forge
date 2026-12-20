@@ -25,7 +25,7 @@ import { writable, type Readable } from 'svelte/store';
 
 import { abandonAsks, dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
 import { JOURNAL_CAP, pushCapped, takeJournal, type EvictedCarry } from '../eviction-journal';
-import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
+import { MORE_TURNS, RELEASED_BEFORE_ANSWER, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { report } from '../report';
@@ -3936,6 +3936,11 @@ export class Chat {
             // the seat store, and the pushed record answers when the session
             // appears.
             this.snapshotExpected = false;
+            // **A released-before-answer sentence is bookkeeping, not a
+            // refusal.** The socket sends it when a refresh or unsubscribe
+            // cancelled the superseded ask; it must not fold as the
+            // recovery's refusal.
+            if (message.why === RELEASED_BEFORE_ANSWER) return;
             if (this.seatRecoveryOwed) {
               // **A refused seat recovery is this conversation's answer
               // too.** The pushed record faulted and the held seat watcher
