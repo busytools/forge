@@ -165,11 +165,10 @@ comment earns its place when a future reader would otherwise ask why,
 or when it records an external constraint or an API quirk that is not
 visible locally.
 
-**New wire surface ships with a captured baseline.** If you add a
-control-request subtype, a message type, a hook event or a tool
-integration, the same pull request needs a live-capture scenario, the
-captured baseline committed under the pinned CLI version's directory,
-and a clean replay. See
+**Socket wire changes regenerate the contract record.** If you change a
+session-socket command, update, subject or snapshot field, regenerate the
+record with `just conformance-record-socket`, read the diff against the
+client, and keep `socket_replay` green. See
 [the wire contract page](https://busytools.github.io/forge/wire-contract.html)
 for the details.
 

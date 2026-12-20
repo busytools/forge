@@ -4,6 +4,6 @@ needs. Link the issue it closes.
 -->
 
 - [ ] CI is green on the final head (it is the gate for a pull request)
-- [ ] New wire surface, if any, ships with a captured baseline under the pinned CLI version
+- [ ] Socket wire changes regenerate the contract record under `crates/forge-test-harness/baselines/socket/` and `socket_replay` passes
 - [ ] UI changes are reflected in the book's `docs/book/src/ui/` pages
 - [ ] Anything this change makes false in `docs/book/` (published on merge), `README.md`, `CONTRIBUTING.md` or `CLAUDE.md` is updated here, not later

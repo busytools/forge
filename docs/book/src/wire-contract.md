@@ -18,43 +18,16 @@ is not a port of the Python `claude-agent-sdk` and carries no
 public-API parity contract with it; the two speak the same wire - the
 reference CLI's stream-json contract, which the certified port replicates.
 
-## The conformance harness
+**The CLI wire is tested by forge-sdk's decode tests and the certified
+port repository's differential probes.** forge does not keep a replay
+corpus of captured CLI traces: the certified port replicates the
+reference's behaviour, and the port repository carries its own probes
+that diff the two engines directly.
 
-`forge-test-harness` is how the wire requirement is enforced rather
-than asserted. Each scenario runs in one of two modes.
+## The engine parity matrix
 
-**Replay mode** is the default and runs on every `just check`. It loads
-a committed baseline trace and feeds every inbound line through
-forge-sdk's `decode_dispatch`. It costs nothing and hits no API. The
-test fails if any line produces a decode error, decodes to an unknown
-message type, or decodes to an unknown control-request subtype.
-
-**Live-capture mode** runs only when you ask for it, with
-`FORGE_WIRE_CAPTURE=1` and `--run-ignored only`. It spawns the real
-`claude`, drives forge-sdk through the scenario, and writes the full
-stdin and stdout trace to `target/wire-traces/`. It burns real API
-tokens, so it is not part of any automated run.
-
-`FORGE_WIRE_BINARY` points every live spawn at another drop-in binary
-instead of the `claude` CLI on `PATH`. The certified `claude-headless`
-port takes the same argv, stdin and environment, so
-`FORGE_WIRE_CAPTURE=1 FORGE_WIRE_BINARY=claude-headless` runs the whole
-suite against it through the same assertions.
-
-```bash
-just conformance                                  # replay everything, offline
-just conformance-capture-sdk wire_capture_trivial_prompt   # one live capture
-```
-
-The argument is a nextest test name, not a baseline name, and the two
-namespaces do not always match. It is matched as a substring, so a
-loose argument selects several live captures and bills for all of them.
-An empty argument is rejected outright rather than passed through,
-because with no filter left it would capture everything against the
-real API.
-
-**The engine parity matrix** is a separate opt-in run rather than a
-scenario mode. It spawns the same session shape and environment on
+The opt-in engine parity matrix is how the two engines are compared on
+this side. It spawns the same session shape and environment on
 `claude` and on `claude-headless`, captures every answer forge consumes -
 the init frame, context usage before and after a turn, turn usage and cost,
 model resolution, streaming frame shapes, the control protocol, hook
@@ -82,73 +55,32 @@ just engine-parity context_usage     # one check
 just engine-parity-control           # reference-vs-reference noise control
 ```
 
-## Baselines
-
-Committed baselines live at:
-
-```
-crates/forge-test-harness/baselines/sdk/<PINNED_CLI_VERSION>/<scenario>.jsonl
-```
-
-`PINNED_CLI_VERSION` is a constant in the harness. The directory name
-is that constant, so bumping the pin means re-capturing the baselines
-under a new directory. Between the bump and the re-capture, replay is
-expected to fail.
-
-Each line is a JSON object recording a direction and a raw wire line.
-Traces are redacted on the way out, at serialisation, so both the
-live-capture write and baseline promotion go through the same
-redaction point.
-
-### Baselines have to be live-captured
-
-A baseline is a recording of the bytes that actually crossed the pipe.
-It is not derived from anything else and cannot be hand-written from a
-schema, because the point of the artifact is to be evidence of what the
-CLI really sent, not of what we believe it sends. A synthesised
-baseline would replay cleanly against a decoder that is wrong in the
-same way the synthesis was.
-
-The CLI's own on-disk session files are not a substitute either. They
-are a different format from the wire: the harness has to run them
-through a transformer to get them into wire shape before the decoder
-will accept them. There is a separate opt-in probe that does exactly
-that, pointed at a directory of real sessions with
-`FORGE_REAL_SESSIONS`, so decoder regressions can be caught against
-accumulated real-world data without committing any of it.
-
-### What replay does and does not check
-
-Replay reads inbound lines. It proves forge can decode everything the
-CLI sent, which is the half that regresses silently. It does not
-generally assert the bytes forge puts on the wire; the one outbound
-check is on the in-process MCP `initialize` handshake, where the test
-re-runs the current server code against the recorded request and
-compares that live answer to the recorded response, rather than just
-checking the two recorded lines agree with each other.
-
 ## Shipping new wire surface
 
-If your change adds a control-request subtype, a message type, a hook
-event or a tool integration, it needs three things in the same pull
-request:
+**The session socket's own contract is recorded.** A change to a
+session-socket command, update, subject or snapshot field regenerates the
+record with `just conformance-record-socket`, reads the diff against the
+client, and keeps `socket_replay` green:
 
-1. A live-capture scenario that exercises it.
-2. The captured baseline committed under the pinned CLI version's
-   directory.
-3. A clean replay: every inbound line round-trips through the decoder
-   with no unknown variants and no decode errors.
+- Regenerate with `just conformance-record-socket`. The writer pins what
+  the encoder currently emits, so a diff is read rather than accepted
+  blindly.
+- Read the diff against the client. A renamed field is a page that draws
+  blank; the question the diff answers is which client read follows it.
+- Keep `socket_replay` green: it replays the committed record on every
+  `just check` and fails when the server's emitted shape moves without the
+  record being regenerated.
 
-`.claude/skills/claude-cli-upgrade/` in the repository holds the CLI
-version-bump ritual: the capture command, the baseline layout, and how
-to add a scenario.
+The CLI wire is tested by forge-sdk's decode tests and by the certified
+port repository's differential probes. A new control-request subtype, message
+type, hook event or tool integration owes those tests and a matching probe in
+the port repository; it does not ship a capture baseline here.
 
 ## The socket's own contract
 
-The CLI wire is not the only one forge records. A client reads a second
-wire, the socket `forge-server` serves, and it has the same failure mode
-one layer up: the server renames a field, every test passes, and the page
-draws blank because nothing compares the two ends.
+The socket `forge-server` serves is the second wire a client reads, and it
+has the same failure mode one layer up: the server renames a field, every
+test passes, and the page draws blank because nothing compares the two ends.
 
 Those shapes are recorded under:
 
@@ -156,9 +88,9 @@ Those shapes are recorded under:
 crates/forge-test-harness/baselines/socket/<PROTOCOL_VERSION>/{frames,chat}.json
 ```
 
-They live under `baselines/` beside the CLI captures and are not captures
-themselves: nothing here is recorded live. Both are derived from the
-current code, which is why regenerating one is a deliberate act.
+They are not captures themselves: nothing here is recorded live. Both are
+derived from the current code, which is why regenerating one is a deliberate
+act.
 
 **Only the current version is read.** A bump files the new record beside
 the old one and leaves that one where it is: the directory is an archive of
@@ -183,17 +115,16 @@ not pinned here: they are the CLI's words rather than forge's, and what
 carry.
 
 `chat.json` carries the key set of the `Message` payload the chat fold
-reads, walked off the committed SDK baselines rather than derived from a
-schema. That is the payload `chat_appended` carries, and it is where a
-renamed field stops matching a name a page reads. `frames.json` also
-carries the path-and-key shape of the sampled frames - the `chat_appended`
-update and a `page` with one turn in it -
+reads, drawn from the harness's own representative sample set (`CHAT_SAMPLES`
+in `tests/socket_replay.rs`) rather than from a schema. That is the payload
+`chat_appended` carries, and it is where a renamed field stops matching a
+name a page reads. `frames.json` also carries the path-and-key shape of the
+sampled frames - the `chat_appended` update and a `page` with one turn in it -
 so the paging fields a client reads are pinned rather than declared.
 
 **Keys and paths only, never a value.** A key that is not an identifier is
 read as a map key and collapsed to its value's shape, because a model name
-or a question's own text would otherwise move the record whenever the
-content moved.
+or a question's own text would otherwise move whenever the content moved.
 
 Both records are rebuilt from the current code on every `just check` and
 compared with the committed copy. Regenerate one deliberately:

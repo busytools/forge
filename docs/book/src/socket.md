@@ -154,7 +154,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 60,
+  "version": 62,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -170,7 +170,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v60. v59
+`version` is the protocol the server speaks; this revision is v62. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -190,6 +190,9 @@ commands (`plugin_install`, `plugin_update`, `plugin_update_all`,
 `Plugins*` updates (`plugins_inventory_refresh_failed`,
 `plugins_cli_action_succeeded`, `plugins_cli_action_failed`,
 `plugins_update_run_progress`, `plugins_update_run_finished`); nothing else
+changes shape. From v62: the CLI version view is gone - the home snapshot's
+`cli_version` field and the `cli_version_changed` update, with the header's
+`claude` build pair and the rail footer's CLI version line; nothing else
 changes shape.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
@@ -748,10 +751,9 @@ variants, 63 of them struct variants; the five unit variants,
 `voice_bench_stop` and `vault_lock`, cross as the name alone. An update is
 the same shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
-and 72 of `SessionUpdate`'s 75 variants are struct variants too. The other
-three are why the update payload is not one shape: they are unit variants and
-cross as the name alone - `"catalog_loaded"`, `"cli_version_changed"` and
-`"dictate_availability"`.
+and 72 of `SessionUpdate`'s 74 variants are struct variants too. The other
+two are why the update payload is not one shape: they are unit variants and
+cross as the name alone - `"catalog_loaded"` and `"dictate_availability"`.
 
 ## What a client sends
 
@@ -1925,7 +1927,6 @@ facts a row is drawn from.
 | `connectors`                           | The connector liveness: Gotify's connection, Slack's workspaces and whether the stored subscription set failed to load. **What a project is subscribed to is not here** - those sets are per project and ride the `board` subject's project row.                                                                                                                                                            |
 | `dictate`                              | Whether dictation is on, the per-model fetch and load state, and where the models land.                                                                                                                                                                                                                                                                                                                      |
 | `voice`                                | Whether `[tts] enabled` is set, and where the speaking model's files land.                                                                                                                                                                                                                                                                                                                                    |
-| `cli_version`                          | The installed and latest `claude` versions.                                                                                                                                                                                                                                                                                                                                                                  |
 | `forge_version`, `forge_version_short` | Which forge build is serving the socket. A client draws it as the `server` build beside its own `client` build.                                                                                                                                                                                                                                                                                              |
 | `boot_id`                              | The server run's own identity, minted once per process. **An ask's sequence restarts with the run**, so a client scopes the asks it has announced by this - a mark from a dead run can never match a live one.                                                                                                                                                                                              |
 | `service_status`                       | The statuspage's last answer, `null` for healthy or unreachable.                                                                                                                                                                                                                                                                                                                                             |

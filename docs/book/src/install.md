@@ -7,11 +7,10 @@
   components. With `rustup` installed, the pin is applied
   automatically the first time you run a cargo command inside the
   repository, so there is nothing to select by hand.
-- **The `claude` CLI.** The `cli` engine spawns it, and forge reads it even
-  when every session runs the port: `claude --version` supplies the CLI's
-  version row in the rail's footer and the User-Agent the usage probe
-  sends. forge does not bundle the CLI or talk to the Anthropic API on
-  its own. See
+- **The `claude` CLI, only for the `cli` engine.** The built-in `forge`
+  engine and the usage probe need nothing from it: the provider
+  User-Agent is forge's own version. forge does not bundle the CLI or
+  talk to the Anthropic API on its own. See
   [The engine](./configuration.md#the-engine) for the two values.
 - **The `claude-headless` binary.** That is the built-in engine's binary: a
   session whose config resolves no other engine spawns the certified port
@@ -31,11 +30,8 @@
   the row), or despawn it. Never install the port as `claude`:
   that name is the `cli` engine's binary, and taking it over leaves every
   CLI session running the port. It takes the same arguments, stdin and
-  environment as `claude -p`, and needs no config or side file; it must
-  answer `--version` at or above the `2.0.0` floor the SDK checks before
-  every spawn, so a port older than that fails the version check with the
-  spawn error forge builds, naming the binary, the version it reported,
-  the minimum and what chose it. Without it, a spawn on the built-in
+  environment as `claude -p`, and needs no config or side file; forge never
+  runs `--version` on it. Without it, a spawn on the built-in
   engine - or on an `engine` key or `agents__spawn` argument that names
   `forge` - fails with an error naming the binary and what chose it rather
   than falling back to `claude`; a session whose resolved engine is `cli`
@@ -248,7 +244,7 @@ just fmt              # rewrite files to match rustfmt
 just clippy           # lints only
 just test-all         # whole workspace, all features
 just test             # forge-sdk only
-just conformance      # replay every committed wire baseline
+just conformance      # the socket contract record replay and the harness tests
 just doctest          # compile the workspace's doctests
 just doc              # rustdoc with warnings denied
 just check-delta <crate>   # fmt, clippy and nextest for the named crates
