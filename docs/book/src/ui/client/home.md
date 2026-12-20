@@ -149,14 +149,13 @@ happening to it, and nothing about it is the reader's to act on.
   on a build that is current, or to the failure line below. It is a control:
   clicking installs the update and the line becomes `ready - restart to
   finish`, which is the click that swaps into the new build. On the phone the
-  same click opens the release page in the
-  browser, where the APK is installed by hand; the line goes back to the
-  offer, so a second tap reopens the page. A failed install draws `- update
-  failed, retry`. A check
-  that could not run draws `update check failed - <reason>`, in the platform's
-  own words and as text rather than a control: a build that is current and a
-  check that failed are different facts, and the reason is what tells them
-  apart.
+  same click opens the release page in the browser, where the APK is
+  installed by hand; the line goes back to the offer, so a second tap
+  reopens the page. A failed install draws `- update failed, retry`. A
+  check that could not run draws `update check failed - <reason>`, in the
+  platform's own words and as text rather than a control: a build that is
+  current and a check that failed are different facts, and the reason is
+  what tells them apart.
 - **A browser tab**: a web page has no Tauri host and nothing to install, so the
   header draws the two facts instead - `client vX`, the build it is serving,
   and `latest vY` when the app it was served with carries a manifest naming a
