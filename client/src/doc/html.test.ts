@@ -699,6 +699,27 @@ describe('the HTML sanitizer', () => {
     }
   });
 
+  it('drops the author style block for src() functions in CSS and SVG', () => {
+    const htmlCases = [
+      '<style>.a { background: src("http://x/a.png"); }</style>',
+      '<style>.b { background: src(http://x/b.png); }</style>',
+    ];
+    for (const source of htmlCases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('remote fetch blocked');
+      expect(result.css, source).toBe('');
+    }
+
+    const svg = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg"><style>.a{fill:src(http://x/c.svg#i)}</style><rect class="a"/></svg>',
+      'svg',
+    );
+    expect(svg.stripped).toBe(true);
+    expect(svg.reasons).toContain('remote fetch blocked');
+    expect(svg.css).toBe('');
+  });
+
   it('drops CSS strings terminated by raw newlines or carrying escaped newlines', () => {
     for (const nl of ['\n', '\r', '\f']) {
       const source = `<style>.a { content: "x${nl}; background-image: url(http://evil.example/p.png); " }</style>`;
