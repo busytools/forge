@@ -376,6 +376,34 @@ describe('the web download save', () => {
       }),
       'a refused save keeps the server host reason',
     ).toBe('the download was not saved: the file was too large');
+    expect(
+      saveDownloadOnWeb({
+        tab: null,
+        name: 'a.pdf',
+        data: null,
+        error: '',
+        dropped: false,
+        lost: null,
+      }),
+      'an empty refusal reason keeps the generic line',
+    ).toBe('the download was not saved');
+  });
+
+  it('draws the generic refusal when the save itself fails', () => {
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      throw new Error('the blob URL could not be made');
+    });
+    expect(
+      saveDownloadOnWeb({
+        tab: 3,
+        name: 'report.pdf',
+        data: 'aGk=',
+        error: null,
+        dropped: false,
+        lost: null,
+      }),
+      'a failed save keeps the generic line',
+    ).toBe('the download was not saved');
   });
 
   it('saves the bytes through a Blob anchor and answers null', () => {
