@@ -2,9 +2,9 @@
 //!
 //! `tests/socket_replay.rs` - the session socket's recorded contract. The
 //! server's frames, updates and payload shapes are pinned against
-//! `baselines/socket/<PROTOCOL_VERSION>/` and replay on every
-//! `cargo nextest run`; `just conformance-record-socket` regenerates the
-//! record deliberately.
+//! `baselines/socket/<PROTOCOL_VERSION>/` and replay whenever this crate's
+//! tests run (`just conformance`, `just check`);
+//! `just conformance-record-socket` regenerates the record deliberately.
 //!
 //! [`engine_parity`] - the opt-in live differential matrix between `claude`
 //! and the certified `claude-headless` port. Run with `just engine-parity`.
