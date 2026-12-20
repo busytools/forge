@@ -136,6 +136,7 @@ fn resolve_with_documents_root(
     documents_root: Option<&Path>,
     path: &str,
 ) -> Result<PathBuf, DocumentRefusal> {
+    let documents_root = admitted_documents_root(documents_root);
     let root = cwd.canonicalize().map_err(|err| DocumentRefusal::Unreadable {
         path: cwd.display().to_string(),
         why: err.to_string(),
@@ -247,10 +248,19 @@ fn under_any_root(
     documents_root: Option<&Path>,
     resolved: &Path,
 ) -> bool {
-    document_roots.iter().map(PathBuf::as_path).chain(documents_root).any(|root| {
-        let canonical = canonical_or_lexical(root);
-        resolved.starts_with(&canonical) || resolved.starts_with(lexical(root))
-    })
+    document_roots.iter().map(PathBuf::as_path).chain(admitted_documents_root(documents_root)).any(
+        |root| {
+            let canonical = canonical_or_lexical(root);
+            resolved.starts_with(&canonical) || resolved.starts_with(lexical(root))
+        },
+    )
+}
+
+/// The derived documents root when it names a usable location: an empty
+/// or relative value is treated as absent rather than compared, because
+/// `Path::starts_with("")` admits every path.
+fn admitted_documents_root(documents_root: Option<&Path>) -> Option<&Path> {
+    documents_root.filter(|root| root.is_absolute())
 }
 
 /// What a requested path resolved to under `root`.
@@ -936,6 +946,38 @@ mod tests {
         ] {
             assert!(matches!(refusal, DocumentRefusal::Missing { .. }), "{refusal:?}");
             assert_eq!(refusal.to_string(), "no document at specs/x.html");
+        }
+    }
+
+    /// An empty or relative documents root names no root: it is treated as
+    /// absent, so it neither admits an absolute path outside the tree nor
+    /// catches a relative miss.
+    #[test]
+    fn an_empty_or_relative_documents_root_is_treated_as_absent() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "outside.md", b"secret");
+        write(&base, "documents/specs/x.html", b"<p>x</p>");
+        let absolute = base.join("outside.md").to_str().expect("utf8").to_owned();
+
+        for root in [Some(Path::new("")), Some(Path::new("documents")), None] {
+            let refusal = read_with_documents_root(&cwd, &[], root, &absolute, false, CEILING)
+                .expect_err("no documents root admits an outside absolute path");
+            assert!(
+                matches!(refusal, DocumentRefusal::OutsideTheTree { .. }),
+                "{root:?}: {refusal:?}",
+            );
+
+            let refusal = read_with_documents_root(&cwd, &[], root, "specs/x.html", false, CEILING)
+                .expect_err("no documents root catches the relative miss");
+            assert!(matches!(refusal, DocumentRefusal::Missing { .. }), "{root:?}: {refusal:?}");
+            assert_eq!(
+                refusal.to_string(),
+                "no document at specs/x.html",
+                "{root:?}: the miss names the path as given",
+            );
         }
     }
 
