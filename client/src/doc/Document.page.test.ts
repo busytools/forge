@@ -2827,6 +2827,184 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
+  it('drives the HTML rail card flow through the same commands as markdown', async () => {
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const support = anchorFor('support', 'Support is extra.', 'Pricing · p');
+    const page = mountHtml(
+      '<h2 data-anchor="pricing">Pricing</h2>' +
+        '<p data-anchor="pricing-model">The model bills per seat.</p>' +
+        '<p data-anchor="support">Support is extra.</p>',
+      {
+        handoff: 'h-1',
+        threads: [
+          htmlThread('open-1', model, { line: 2, text: 'from before' }),
+          htmlThread('res-1', support, { line: 3, status: 'Resolved', text: 'settled before' }),
+          htmlThread('del-1', support, { line: 3, text: 'to delete' }),
+        ],
+      },
+    );
+
+    const upserts = (): Record<string, unknown>[] =>
+      (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+        .filter((command) => 'upsert_review_thread' in command)
+        .map((command) => command['upsert_review_thread'] ?? {});
+
+    // Draft submit from the HTML composer.
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    target?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    if (box === null) throw new Error('no HTML composer');
+    box.value = 'a fresh note';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+
+    const written = upserts()[0];
+    expect(written?.['branch']).toBe(`doc:${HTML_PATH}`);
+    const writtenThread = written?.['thread'] as Record<string, unknown>;
+    const draftId = writtenThread['id'] as string;
+    expect((writtenThread['comments'] as { text: string }[])[0]?.text).toBe('a fresh note');
+
+    // Edit the draft's words.
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-rail .doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    edit?.click();
+    flushSync();
+    const draftBox = document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea');
+    if (draftBox === null) throw new Error('no draft edit box');
+    draftBox.value = 'a better note';
+    draftBox.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    [...document.querySelectorAll<HTMLButtonElement>('.doc-editbox .rv-acts button')]
+      .find((button) => button.textContent?.trim() === 'save')
+      ?.click();
+    flushSync();
+    const edited = upserts().at(-1) as {
+      thread: { id: string; comments: { text: string }[] };
+    };
+    expect(edited.thread.id).toBe(draftId);
+    expect(edited.thread.comments[0]?.text).toBe('a better note');
+
+    // Reply: edit a filed turn and save the same thread back.
+    const openCard = (): HTMLElement => {
+      const card = [
+        ...document.querySelectorAll<HTMLElement>(
+          '.doc-html-rail .doc-html-card:not(.doc-draft)',
+        ),
+      ].find((candidate) => candidate.getAttribute('data-ordinal') === '2');
+      if (card === undefined) throw new Error('no open thread card');
+      return card;
+    };
+    const openTurnCard = openCard();
+    openTurnCard.querySelector<HTMLButtonElement>('button.rv-edit')?.click();
+    flushSync();
+    const replyBox = openTurnCard.querySelector<HTMLTextAreaElement>('.rv-turnedit .rv-txarea');
+    if (replyBox === null) throw new Error('no turn edit box');
+    replyBox.value = 'from before, edited';
+    replyBox.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    openTurnCard.querySelector<HTMLButtonElement>('.rv-turnedit .rv-acts button.on')?.click();
+    await Promise.resolve();
+    flushSync();
+    const reply = upserts().at(-1) as {
+      thread: { id: string; comments: { text: string }[] };
+    };
+    expect(reply.thread.id).toBe('open-1');
+    expect(reply.thread.comments[0]?.text).toBe('from before, edited');
+
+    // Resolve the open thread.
+    [...openCard().querySelectorAll<HTMLButtonElement>('.rv-a')]
+      .find((button) => button.textContent?.trim() === 'resolve')
+      ?.click();
+    flushSync();
+
+    // Expand the resolved marker and reopen it.
+    const marker = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-resolved .rv-marker')].find(
+      (button) => button.textContent?.includes('settled before'),
+    );
+    marker?.click();
+    flushSync();
+    const resolvedCard = [...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card')].find(
+      (candidate) => candidate.textContent?.includes('settled before'),
+    );
+    [...(resolvedCard?.querySelectorAll<HTMLButtonElement>('.rv-a') ?? [])]
+      .find((button) => button.textContent?.trim() === 'reopen')
+      ?.click();
+    flushSync();
+
+    // Delete a thread through its confirm.
+    const deleteCard = [...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card')].find(
+      (candidate) => candidate.textContent?.includes('to delete'),
+    );
+    deleteCard
+      ?.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]')
+      ?.click();
+    flushSync();
+    [...(deleteCard?.querySelectorAll<HTMLButtonElement>('.rv-delask .rv-a') ?? [])]
+      .find((button) => button.textContent?.trim() === 'delete')
+      ?.click();
+    flushSync();
+
+    const statuses = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'set_review_thread_status' in command)
+      .map((command) => command['set_review_thread_status']);
+    expect(statuses).toEqual([
+      { project: SLOT.project, branch: `doc:${HTML_PATH}`, thread_id: 'open-1', status: 'Resolved' },
+      { project: SLOT.project, branch: `doc:${HTML_PATH}`, thread_id: 'res-1', status: 'Open' },
+    ]);
+    const deleted = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'delete_review_thread' in command,
+    )?.['delete_review_thread'] as { branch: string; thread_id: string } | undefined;
+    expect(deleted).toEqual({
+      project: SLOT.project,
+      branch: `doc:${HTML_PATH}`,
+      thread_id: 'del-1',
+    });
+
+    // Approve the hand-off: the draft files into a review and answers the call.
+    const feedback = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    if (feedback === null) throw new Error('no feedback box');
+    feedback.value = 'the html reads well';
+    feedback.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
+    });
+
+    const submit = (page.sent as Record<string, unknown>[]).find(
+      (command) => 'submit_review' in command,
+    ) as
+      | { submit_review: { branch: string; thread_ids: string[]; summary: string | null } }
+      | undefined;
+    expect(submit?.submit_review.branch).toBe(`doc:${HTML_PATH}`);
+    expect(submit?.submit_review.thread_ids).toEqual([draftId]);
+    expect(submit?.submit_review.summary).toBe('the html reads well');
+    const answered = (page.sent as Record<string, unknown>[]).find(
+      (command) => 'answer_document_hand_off' in command,
+    ) as
+      | {
+          answer_document_hand_off: {
+            id: string;
+            answer: { approve: { review_id: string; note: string | null } };
+          };
+        }
+      | undefined;
+    expect(answered?.answer_document_hand_off.id).toBe('h-1');
+    expect(answered?.answer_document_hand_off.answer.approve).toEqual({
+      review_id: 'r9',
+      note: 'the html reads well',
+    });
+  });
+
   it('keeps the shadow content when a re-read has the same content and replaces it when it changes', () => {
     const page = mountHtml(SAMPLE_HTML);
     const before = shadowRoot().querySelector('article');
