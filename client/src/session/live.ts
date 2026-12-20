@@ -2197,8 +2197,9 @@ function createSeat(
           read();
           if (cannotPaint()) {
             // **A hidden page defers the read to its return, like the
-            // seat_range refusal branch.** `wake` serves it on either
-            // transport.
+            // seat_range refusal branch.** `wake` serves it on the page's
+            // return listeners: `visibilitychange` when visible, `pageshow`
+            // and `focus`.
             deferredReread = true;
           } else {
             reread();
@@ -2262,7 +2263,8 @@ function createSeat(
           if (cannotPaint()) {
             // **A hidden page has no paint to wait for and no reader to
             // redraw.** Keep the reset and defer the read to the page's
-            // return, where `wake` serves it on either transport.
+            // return, where `wake` serves it on `visibilitychange` when
+            // visible, `pageshow` and `focus`.
             deferredReread = true;
             return;
           }
