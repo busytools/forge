@@ -5589,8 +5589,11 @@ details[open] > summary .arw { opacity: 1; }
   /* The markers sit outside their target's right edge (inline left is the
      target's right edge + 4px): reserve that gutter inside the main column
      so a full-width target's 24px door and badge stop at the column edge
-     and the grid gap keeps them clear of the rail. */
+     and the grid gap keeps them clear of the rail. With no rail the column
+     is the whole sheet and the body's own padding holds the markers. */
   .doc-page .doc-html-main { padding-right: var(--doc-marker-gutter); }
+  .doc-page .doc-html-layout.no-rail { grid-template-columns: minmax(0, 1fr); }
+  .doc-page .doc-html-layout.no-rail .doc-html-main { padding-right: 0; }
   .doc-page .doc-html-rail { display: flex; flex-direction: column; gap: 8px;
     position: sticky; top: 16px; max-height: calc(100dvh - 32px); overflow-y: auto; }
   .doc-page .doc-html-comments { display: none; }

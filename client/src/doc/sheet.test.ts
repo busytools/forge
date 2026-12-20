@@ -291,9 +291,7 @@ describe('the document sheet', () => {
       /--doc-marker-gutter:\s*\d+px/.test(rule.body),
     );
     expect(body, 'the HTML body declares its marker gutter').toBeDefined();
-    const fineGutter = Number(
-      /--doc-marker-gutter:\s*(\d+)px/.exec(body?.body ?? '')?.[1] ?? 0,
-    );
+    const fineGutter = Number(/--doc-marker-gutter:\s*(\d+)px/.exec(body?.body ?? '')?.[1] ?? 0);
 
     const wide = mediaBlocks('@container (min-width: 1100px)');
     const wideText = wide.join('\n');
@@ -306,9 +304,7 @@ describe('the document sheet', () => {
       block.includes('--doc-marker-gutter'),
     );
     expect(coarse, 'the coarse pointer widens the marker gutter').toBeDefined();
-    const coarseGutter = Number(
-      /--doc-marker-gutter:\s*(\d+)px/.exec(coarse ?? '')?.[1] ?? 0,
-    );
+    const coarseGutter = Number(/--doc-marker-gutter:\s*(\d+)px/.exec(coarse ?? '')?.[1] ?? 0);
 
     const layout = rulesFor('.doc-html-layout').find(
       (rule) =>
@@ -331,6 +327,19 @@ describe('the document sheet', () => {
     const coarseClearance = gap + coarseGutter - (markerGap + coarseMarker);
     expect(fineClearance, 'fine markers stop before the rail box').toBeGreaterThan(0);
     expect(coarseClearance, 'coarse markers stop before the rail box').toBeGreaterThan(0);
+  });
+
+  /** **A wide document with no comments keeps no empty rail column.** The
+   *  grid collapses to the one column and the main column gives its marker
+   *  gutter back to the sheet. */
+  it('collapses the wide HTML layout to one full-width column when no comments exist', () => {
+    const wideText = mediaBlocks('@container (min-width: 1100px)').join('\n');
+    expect(wideText, 'the no-rail grid takes the single full-width column').toMatch(
+      /\.doc-html-layout\.no-rail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    );
+    expect(wideText, 'the no-rail main column gives its gutter back to the sheet').toMatch(
+      /\.doc-html-layout\.no-rail\s+\.doc-html-main\s*\{[^}]*padding-right:\s*0/,
+    );
   });
 
   /** A finger's targets: badges, the `+` door, the sideways door and the

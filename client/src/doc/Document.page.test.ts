@@ -2557,13 +2557,35 @@ describe('the HTML and SVG document viewer', () => {
     const root = shadowRoot();
     expect(root.querySelector('h1')?.getAttribute('data-anchor')).toBe('title');
     expect(root.querySelector('p')?.textContent).toBe('The model bills per seat.');
-    expect(document.querySelector('.doc-html-rail')).not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-layout'),
+      'the HTML layout wraps the host',
+    ).not.toBeNull();
     expect(document.querySelector('.doc-html-host')).not.toBeNull();
     const doors = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-add')];
     expect(doors.map((door) => door.getAttribute('aria-label'))).toEqual([
       'comment on Document · h1',
       'comment on Pricing · p',
     ]);
+  });
+
+  it('hides an empty rail and takes the full sheet width at the wide layout', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    mountHtml(SAMPLE_HTML);
+
+    expect(document.querySelector('.doc-html-rail'), 'no empty rail column').toBeNull();
+    expect(
+      document.querySelector('aside[aria-label="document comments"]'),
+      'no empty landmark',
+    ).toBeNull();
+    const layout = document.querySelector<HTMLElement>('.doc-html-layout');
+    expect(layout?.classList.contains('no-rail'), 'the grid takes the one-column state').toBe(true);
+    expect(layout?.children, 'only the main column remains in the layout').toHaveLength(1);
+    expect(document.querySelector('.doc-html-main .doc-html-host')).not.toBeNull();
   });
 
   it('draws a reviewable SVG document with one svg root and its targets', () => {

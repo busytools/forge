@@ -389,6 +389,17 @@
     placed.filter((spot) => spot.line !== null).length + placedDrafts.length,
   );
 
+  /** **A rail appears or leaves with its cards.** The body's width does not
+   *  change when the rail column is added or removed, so the body's
+   *  ResizeObserver stays silent; re-measure the overlay from here. */
+  let railShown = false;
+  $effect(() => {
+    const shown = htmlCards.length > 0;
+    if (shown === railShown) return;
+    railShown = shown;
+    queueMeasure();
+  });
+
   /**
    * Renders a sanitized document into the host's open shadow root and reads
    * its targets. The root is reused on every re-read, so a reply, edit or
@@ -1983,7 +1994,7 @@
               viewed as a static document; {htmlResult.reasons.join(', ')}
             </p>
           {/if}
-          <div class="doc-html-layout">
+          <div class="doc-html-layout" class:no-rail={htmlCards.length === 0}>
             <div class="doc-html-main">
               <div class="doc-html-host" bind:this={htmlHost}></div>
               {#if composing !== null && composingHtml !== null}
@@ -2062,11 +2073,13 @@
                 </div>
               {/if}
             </div>
-            <aside class="doc-html-rail" aria-label="document comments">
-              {#each htmlCards as card (card.key)}
-                {@render htmlCard(card)}
-              {/each}
-            </aside>
+            {#if htmlCards.length > 0}
+              <aside class="doc-html-rail" aria-label="document comments">
+                {#each htmlCards as card (card.key)}
+                  {@render htmlCard(card)}
+                {/each}
+              </aside>
+            {/if}
           </div>
           <div class="doc-html-overlay">
             {#each overlayTargets as target (target.ordinal)}
