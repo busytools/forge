@@ -1342,6 +1342,23 @@ mod tests {
         }
     }
 
+    /// **The book's stated protocol revision is the constant this server
+    /// ships.** A shape change bumps `PROTOCOL_VERSION` and moves the book's
+    /// greeting example and revision sentence in the same cut; drift fails
+    /// here rather than leaving a client author reading the wrong number.
+    #[test]
+    fn the_book_states_the_shipped_protocol_revision() {
+        let book = include_str!("../../../docs/book/src/socket.md");
+        assert!(
+            book.contains(&format!("\"version\": {},", PROTOCOL_VERSION)),
+            "the greeting example states the shipped protocol version {PROTOCOL_VERSION}",
+        );
+        assert!(
+            book.contains(&format!("this revision is v{PROTOCOL_VERSION}.")),
+            "the revision sentence states the shipped protocol version {PROTOCOL_VERSION}",
+        );
+    }
+
     /// **The shipping keepalive is the pair the book states.** Those numbers
     /// are what a client author reads, and the dead one is how fast a call on
     /// a paused host fails, so a drift here must fail a test rather than
