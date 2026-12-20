@@ -489,6 +489,15 @@ describe('the HTML sanitizer', () => {
     expect(result.css).toBe('');
   });
 
+  it('draws template diagram nodes with the muted stroke token', () => {
+    const template = readFileSync(
+      repoPath('crates/forge-skills/src/skills/forge-document/references/document-template.html'),
+      'utf8',
+    );
+    const node = /\.diagram \.node \{[\s\S]*?\}/.exec(template)?.[0] ?? '';
+    expect(node).toContain('stroke: var(--doc-muted, #6b6b63);');
+  });
+
   it('drops the author style block when it targets the host or shadow parts', () => {
     const cases = [
       '<style>:host { color: red; } .a { color: blue; }</style>',
