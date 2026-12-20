@@ -91,6 +91,8 @@ const ALLOWED_TAGS = [
   'linearGradient',
   'radialGradient',
   'stop',
+  'marker',
+  'pattern',
   'symbol',
   'clipPath',
   'mask',
@@ -107,6 +109,10 @@ const ALLOWED_ATTR = [
   'title',
   'target',
   'rel',
+  'lang',
+  'dir',
+  'datetime',
+  'cite',
   'colspan',
   'rowspan',
   'points',
@@ -114,19 +120,57 @@ const ALLOWED_ATTR = [
   'start',
   'open',
   'viewBox',
+  'preserveAspectRatio',
+  'version',
   'd',
   'fill',
   'fill-rule',
+  'fill-opacity',
   'stroke',
   'stroke-width',
   'stroke-linecap',
   'stroke-linejoin',
   'stroke-dasharray',
+  'stroke-miterlimit',
+  'stroke-opacity',
   'opacity',
   'clip-rule',
+  'clip-path',
+  'mask',
+  'filter',
+  'cursor',
   'text-anchor',
+  'font-family',
   'font-size',
+  'font-weight',
+  'font-style',
   'dominant-baseline',
+  'letter-spacing',
+  'text-decoration',
+  'dx',
+  'dy',
+  'rotate',
+  'visibility',
+  'display',
+  'vector-effect',
+  'paint-order',
+  'stop-color',
+  'stop-opacity',
+  'offset',
+  'gradientUnits',
+  'gradientTransform',
+  'spreadMethod',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'markerWidth',
+  'markerHeight',
+  'refX',
+  'refY',
+  'orient',
+  'patternUnits',
+  'patternContentUnits',
+  'pathLength',
   'x',
   'y',
   'x1',
@@ -176,12 +220,49 @@ const ALLOWED_URI_REGEXP =
 const PURIFY_CONFIG = {
   ALLOWED_TAGS,
   ALLOWED_ATTR,
-  ALLOW_DATA_ATTR: false,
+  ALLOW_DATA_ATTR: true,
   FORBID_TAGS,
   ALLOWED_URI_REGEXP,
   RETURN_DOM: true as const,
   RETURN_DOM_FRAGMENT: false as const,
 };
+
+const ACTIVE_TAGS = new Set([
+  ...FORBID_TAGS.map((tag) => tag.toLowerCase()),
+  'applet',
+  'audio',
+  'frame',
+  'frameset',
+  'portal',
+  'source',
+  'track',
+  'video',
+]);
+
+const ACTIVE_ATTRS = new Set([
+  'action',
+  'archive',
+  'background',
+  'classid',
+  'codebase',
+  'data',
+  'dynsrc',
+  'formaction',
+  'href',
+  'longdesc',
+  'lowsrc',
+  'manifest',
+  'ping',
+  'poster',
+  'profile',
+  'src',
+  'srcdoc',
+  'srcset',
+  'style',
+  'usemap',
+  'xlink:href',
+  'xml:base',
+]);
 
 const REFUSED_NO_SVG_ROOT = 'This .svg document has no <svg> root, so it cannot be drawn.';
 const REFUSED_SVG_PARSE = 'This .svg document could not be parsed, so it cannot be drawn.';
@@ -894,7 +975,11 @@ export function sanitizeDocument(source: string, kind: HtmlDocKind): SanitizeRes
         note('scripts removed');
         continue;
       }
-      note('active content removed');
+      if (ACTIVE_TAGS.has(name)) {
+        note('active content removed');
+        continue;
+      }
+      note('unsupported markup removed');
     } else {
       const name = (entry.attribute?.name ?? '').toLowerCase();
       // Namespace declarations are not active content and HTML embedding
@@ -905,7 +990,11 @@ export function sanitizeDocument(source: string, kind: HtmlDocKind): SanitizeRes
         note('scripts removed');
         continue;
       }
-      note('active content removed');
+      if (ACTIVE_ATTRS.has(name)) {
+        note('active content removed');
+        continue;
+      }
+      note('unsupported markup removed');
     }
   }
 

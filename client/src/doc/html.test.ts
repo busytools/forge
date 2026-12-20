@@ -386,6 +386,83 @@ describe('the HTML sanitizer', () => {
     expect(bodyOf(titled).querySelector('title')?.textContent).toBe('Chart title');
   });
 
+  it('keeps benign SVG presentation and HTML attributes clean', () => {
+    const result = sanitizeDocument(
+      '<article><p lang="en" dir="ltr" data-note="kept">Text</p>' +
+        '<time datetime="2026-01-01">Jan 1</time>' +
+        '<blockquote cite="https://example.com/src">Quote</blockquote>' +
+        '<svg viewBox="0 0 40 20" preserveAspectRatio="xMidYMid meet" version="1.1">' +
+        '<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" gradientTransform="rotate(45)" spreadMethod="pad">' +
+        '<stop offset="0" stop-color="#fff" stop-opacity="1"></stop></linearGradient>' +
+        '<marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2" orient="auto"><path d="M0 0 L4 2 L0 4"></path></marker>' +
+        '<pattern id="p" patternUnits="userSpaceOnUse" patternContentUnits="userSpaceOnUse"><rect width="2" height="2"></rect></pattern></defs>' +
+        '<rect width="10" height="10" fill="url(#g)" clip-path="url(#c)" mask="url(#m2)" filter="url(#f)" stroke-opacity="0.5" stroke-miterlimit="4" pathLength="10"></rect>' +
+        '<text x="1" y="15" font-family="serif" font-weight="600" font-style="italic" dx="1" dy="0" letter-spacing="1" text-decoration="underline" rotate="0" visibility="visible">hi</text>' +
+        '</svg></article>',
+      'html',
+    );
+    expectClean(result);
+    const body = bodyOf(result);
+    expect(body.querySelector('p')?.getAttribute('lang')).toBe('en');
+    expect(body.querySelector('p')?.getAttribute('dir')).toBe('ltr');
+    expect(body.querySelector('p')?.getAttribute('data-note')).toBe('kept');
+    expect(body.querySelector('time')?.getAttribute('datetime')).toBe('2026-01-01');
+    expect(body.querySelector('blockquote')?.getAttribute('cite')).toBe(
+      'https://example.com/src',
+    );
+    expect(body.querySelector('svg')?.getAttribute('preserveAspectRatio')).toBe('xMidYMid meet');
+    expect(body.querySelector('stop')?.getAttribute('offset')).toBe('0');
+    expect(body.querySelector('stop')?.getAttribute('stop-color')).toBe('#fff');
+    expect(body.querySelector('stop')?.getAttribute('stop-opacity')).toBe('1');
+    expect(body.querySelector('linearGradient')?.getAttribute('gradientUnits')).toBe(
+      'userSpaceOnUse',
+    );
+    expect(body.querySelector('linearGradient')?.getAttribute('spreadMethod')).toBe('pad');
+    expect(body.querySelector('marker')?.getAttribute('markerWidth')).toBe('4');
+    expect(body.querySelector('pattern')?.getAttribute('patternUnits')).toBe('userSpaceOnUse');
+    const shape = body.querySelector('svg > rect');
+    expect(shape?.getAttribute('clip-path')).toBe('url(#c)');
+    expect(shape?.getAttribute('mask')).toBe('url(#m2)');
+    expect(shape?.getAttribute('filter')).toBe('url(#f)');
+    expect(shape?.getAttribute('stroke-miterlimit')).toBe('4');
+    expect(body.querySelector('text')?.getAttribute('font-weight')).toBe('600');
+    expect(body.querySelector('text')?.getAttribute('font-family')).toBe('serif');
+    expect(body.querySelector('text')?.getAttribute('dx')).toBe('1');
+  });
+
+  it('classifies ordinary disallowed removals separately from active content', () => {
+    const unsupported = sanitizeDocument(
+      '<div foo="bar" contenteditable="true"><marquee>hi</marquee></div>',
+      'html',
+    );
+    expect(unsupported.stripped).toBe(true);
+    expect(unsupported.reasons).toContain('unsupported markup removed');
+    expect(unsupported.reasons).not.toContain('active content removed');
+    const div = bodyOf(unsupported).querySelector('div');
+    expect(div?.getAttribute('foo')).toBeNull();
+    expect(div?.getAttribute('contenteditable')).toBeNull();
+    expect(bodyOf(unsupported).querySelector('marquee')).toBeNull();
+    expect(bodyOf(unsupported).textContent).toContain('hi');
+
+    const script = sanitizeDocument('<article><p>ok</p><script>alert(1)</script></article>', 'html');
+    expect(script.reasons).toContain('scripts removed');
+    expect(script.reasons).not.toContain('unsupported markup removed');
+
+    const iframe = sanitizeDocument('<iframe src="http://x"></iframe>', 'html');
+    expect(iframe.reasons).toContain('active content removed');
+    expect(iframe.reasons).not.toContain('unsupported markup removed');
+
+    const form = sanitizeDocument('<form><input><button>Send</button></form>', 'html');
+    expect(form.reasons).toContain('active content removed');
+    expect(form.reasons).not.toContain('unsupported markup removed');
+
+    const styleAttr = sanitizeDocument('<p style="color:red">x</p>', 'html');
+    expect(styleAttr.stripped).toBe(true);
+    expect(styleAttr.reasons).toContain('active content removed');
+    expect(styleAttr.reasons).not.toContain('unsupported markup removed');
+    expect(bodyOf(styleAttr).querySelector('p')?.getAttribute('style')).toBeNull();
+  });
+
   it('keeps tables, details and summary', () => {
     const result = sanitizeDocument(
       '<table><thead><tr><th colspan="2">Head</th></tr></thead><tbody><tr><td>A</td><td>B</td></tr></tbody></table><details open><summary>More</summary><p>Body</p></details>',
