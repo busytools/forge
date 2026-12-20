@@ -9,6 +9,7 @@ import {
   MAX_UPLOAD_BYTES,
   MAX_UPLOAD_FILES,
   saveDownloadOnWeb,
+  withoutPromptState,
 } from './picker';
 
 /** One selected file, with a real ArrayBuffer for the picker to read. */
@@ -133,6 +134,40 @@ describe('the web file picker', () => {
   });
 
   /**
+   * **A stale prompt mark left in history across a reload is not this open's
+   * entry.** A reload with the prompt open leaves `forgeFilePrompt: true` in
+   * the current entry, and a later takeover push copies that flag forward.
+   * A freshly opened prompt must not treat the stale flag as its own: it
+   * pushes its own entry, and a cancel pops only that entry rather than the
+   * live takeover beneath it.
+   */
+  it('does not trust a stale prompt flag left in history across a reload', async () => {
+    window.history.replaceState({ base: true }, '', '/');
+    window.history.pushState({ base: true, forgeFilePrompt: true }, '', '/');
+    window.history.pushState(
+      { base: true, forgeFilePrompt: true, forgeTakeover: true, forgeTakeoverToken: 7 },
+      '',
+      '/',
+    );
+    const pushed = vi.spyOn(window.history, 'pushState');
+
+    const first = opened({ id: 41 });
+    expect(
+      pushed,
+      'the fresh prompt trusted the stale flag and pushed no history entry of its own',
+    ).toHaveBeenCalledTimes(1);
+
+    first.cancel.click();
+    await expect(first.answer).resolves.toEqual([]);
+    await vi.waitFor(() =>
+      expect(
+        window.history.state,
+        'cancel popped the live takeover entry the prompt did not push',
+      ).toMatchObject({ forgeTakeover: true, forgeTakeoverToken: 7 }),
+    );
+  });
+
+  /**
    * **A closing takeover or an unmounting surface aborts the prompt empty.**
    * The browser surface sends the cancel event on unmount and the surface's
    * close does too; the lowered takeover event covers the keyboard's way out.
@@ -150,6 +185,18 @@ describe('the web file picker', () => {
     await expect(second.answer).resolves.toEqual([]);
     expect(second.overlay.isConnected).toBe(false);
     await vi.waitFor(() => expect(window.history.state).toEqual({ base: true }));
+  });
+
+  it('strips the prompt keys from copied history state and keeps the rest', () => {
+    expect(
+      withoutPromptState({
+        base: true,
+        forgeFilePrompt: true,
+        forgeFilePromptToken: 4,
+        forgeTakeover: true,
+      }),
+      'the prompt keys survived into the copied history state',
+    ).toEqual({ base: true, forgeTakeover: true });
   });
 
   it('answers empty on cancel and Escape', async () => {
@@ -295,7 +342,8 @@ describe('the web download save', () => {
         dropped: false,
         lost: null,
       }),
-    ).toBe('the download was not saved');
+      'a refused save keeps the server host reason',
+    ).toBe('the download was not saved: the file was too large');
   });
 
   it('saves the bytes through a Blob anchor and answers null', () => {

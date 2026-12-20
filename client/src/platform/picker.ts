@@ -57,6 +57,25 @@ let supersedeActive: (() => void) | null = null;
 /** The history-state key the open prompt owns, so Back closes the prompt. */
 const PROMPT_ENTRY = 'forgeFilePrompt';
 
+/** The history-state key carrying this open's token, so a stale flag is foreign. */
+const PROMPT_TOKEN = 'forgeFilePromptToken';
+
+/**
+ * The token of the open prompt's own history entry, or `null` when none is
+ * open. A flag left in history across a reload is not ours: only an entry
+ * whose token matches this module's held token belongs to the open prompt.
+ */
+let heldEntryToken: number | null = null;
+let promptTokens = 0;
+
+/** A copy of `state` without the open prompt's history keys. */
+export function withoutPromptState(state: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...state };
+  delete copy[PROMPT_ENTRY];
+  delete copy[PROMPT_TOKEN];
+  return copy;
+}
+
 /** The current history entry's state, as an object this module can read. */
 function heldState(): Record<string, unknown> {
   const held: unknown = history.state;
@@ -88,8 +107,16 @@ export function chooseFilesPrompt(options: {
     const supersede = (): void => finish([], { keepEntry: true, superseded: true });
     // A superseded prompt hands its entry to its successor, so push one only
     // when the current entry is not already ours.
-    if (heldState()[PROMPT_ENTRY] !== true) {
-      history.pushState({ ...heldState(), [PROMPT_ENTRY]: true }, '', location.href);
+    const held = heldState();
+    const ownEntry = heldEntryToken !== null && held[PROMPT_TOKEN] === heldEntryToken;
+    if (!ownEntry) {
+      const token = (promptTokens += 1);
+      heldEntryToken = token;
+      history.pushState(
+        { ...held, [PROMPT_ENTRY]: true, [PROMPT_TOKEN]: token },
+        '',
+        location.href,
+      );
     }
 
     const onPop = (): void => finish([], { popped: true });
@@ -143,7 +170,9 @@ export function chooseFilesPrompt(options: {
       host.remove();
       // **The entry this prompt pushed goes with it**, unless a newer prompt
       // took it over or the pop that ended it already left it behind.
-      if (!options.keepEntry && !options.popped && heldState()[PROMPT_ENTRY] === true) {
+      const ownEntry = heldEntryToken !== null && heldState()[PROMPT_TOKEN] === heldEntryToken;
+      if (!options.keepEntry) heldEntryToken = null;
+      if (!options.keepEntry && !options.popped && ownEntry) {
         history.back();
       }
       if (previous !== null && previous.isConnected) previous.focus();
@@ -174,7 +203,12 @@ function base64Bytes(data: string): Uint8Array {
  * a known many is the only case that reads plural.
  */
 export function downloadRefusal(download: BrowserDownloadWire): string {
-  if (!download.dropped) return 'the download was not saved';
+  if (!download.dropped) {
+    if (typeof download.error === 'string' && download.error !== '') {
+      return `the download was not saved: ${download.error}`;
+    }
+    return 'the download was not saved';
+  }
   return download.lost !== null && download.lost !== 1
     ? 'downloads were dropped before they were read'
     : 'a download was dropped before it was read';
