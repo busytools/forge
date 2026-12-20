@@ -35,7 +35,7 @@ Put `data-anchor="<stable-slug>"` on every section, paragraph, list item, figure
 - Round hand-off report: a long-running multi-round thread (a trim or port loop) writes one at the end of each round, when it reports back, under `reports/` for the user's review. It is distinct from the forge-handoff note, which stays in the project memory directory in its own shape. Skeleton: TLDR / This round entails / Done / Removed / Decisions settled / Deferred to next rounds / Recommended next round.
 - Decision journal: TLDR table / title + row id, date, base and head / append-only `D1..Dn` (Decision, Alternatives considered, Reason, Reopens if + owner, Status).
 - Plan audit: the reviewer agents' own tables; readiness also checks the TLDR and task index exist.
-- Mockup: an HTML visual specimen (a static mockup or a visual companion) goes to `mockups/`; a thread's brainstorm or UI stage writes it, and it carries no design prose - the design doc and its decisions live in `brainstorms/`. Skeleton: the visual itself, with the anchors a viewer comments on.
+- Mockup: an HTML visual specimen (a static mockup or a visual companion) goes to `mockups/`; a thread's brainstorm or UI stage writes it, and it carries no design prose - the design doc and its decisions live in `brainstorms/`. Skeleton: TLDR block, then the visual itself, with the anchors a viewer comments on.
 - Ledger: the board row detail is canonical; a file ledger only where evidence volume needs one, under `reports/`, with no fixed headings.
 
 ## Step 6 - Visual triggers (automatic, never wait to be asked)
