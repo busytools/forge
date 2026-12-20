@@ -11515,6 +11515,45 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('clears the folded set when a pushed record lowers the count', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    for (const [seq, text] of [
+      [2, 'first run two'],
+      [3, 'first run three'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
+    server.reach('closed');
+    server.reach('open');
+    server.send(pushedOf(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 3)));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 3,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('after the pushed restart') },
+          },
+        },
+      ],
+    });
+    expect(words(chat), 'a pushed lowered record kept the old folded set').toContain(
+      'after the pushed restart',
+    );
+    stop();
+  });
+
   it('keeps the record boundary when a snapshot answer carries no sequence', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);

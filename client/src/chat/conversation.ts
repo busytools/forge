@@ -2586,8 +2586,8 @@ export class Chat {
   }
 
   /**
-   * Adopt a valid same-occupant answered snapshot's count into the record
-   * boundary, mirroring the seat store's answer rule (`session/live.ts`): a
+   * Adopt a valid same-occupant record's count into the record boundary,
+   * mirroring the seat store's answer rule (`session/live.ts`): a
    * count below the sequence high-water with no numbered frame folded since
    * the ask is a restarted run (its fold set is cleared and the boundary
    * lowered); one the folded frames outran leaves the boundary alone; a
@@ -3990,6 +3990,7 @@ export class Chat {
             Object.hasOwn(conversation, 'cursor');
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
           const named = validPage;
+          if (sameOccupant && validPage) this.adoptBoundary(headerSeq, fresh);
           if (pushed) {
             if (occupant !== null && !sameOccupant) {
               if (!validPage) {
@@ -4068,7 +4069,6 @@ export class Chat {
           if (sameOccupant) {
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
-            if (validPage) this.adoptBoundary(headerSeq, fresh);
           }
           if (fresh && sameOccupant) {
             // **An authoritative record loads the conversation even when its
