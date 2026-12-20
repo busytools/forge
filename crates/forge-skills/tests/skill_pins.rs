@@ -2112,9 +2112,14 @@ fn the_test_skills_carry_the_test_bar() {
     for clause in [
         "KEEP - names a behaviour a plausible production change would break",
         "a deletion that leaves behaviour uncovered is not TRIM",
+        "Write the report to the project documents directory `reports/` via forge-document",
     ] {
         assert!(cleanup.contains(clause), "forge-test-cleanup drops '{clause}'");
     }
+    assert!(
+        !cleanup.contains("else ask the user where the project keeps reports"),
+        "forge-test-cleanup drops the ask-the-user reports fallback",
+    );
     let reviewer = agent_contents("forge-test-reviewer").expect("the test reviewer ships");
     for clause in
         ["names the test or tests to delete or merge", "one test may prove several criteria"]
