@@ -914,8 +914,9 @@ replay; a reconnect's fresh answer in the same epoch does, once. **A push that f
 with `what: "snapshot_push"`, `seat` naming the seat and no `ask`: the seat's
 column draws its refusal line, `This forge would not answer for the seat:
 <why>`, and asks one fresh seat read - a single one-shot read, which a hidden
-page (a tab whose document is hidden) defers to its return (the visibility
-change, page show or window focus that brings it back). The refusal clears
+page (a page whose document is hidden - a backgrounded tab, window or app)
+defers to its return (the visibility change, page show or window focus that
+brings it back). The refusal clears
 when that fresh answer or the next push lands; never a timer.
 
 - **A seat with a conversation**, which is the ordinary case.
