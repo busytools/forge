@@ -19,7 +19,7 @@ One self-contained static HTML file: inline CSS, inline SVG, `data:` URIs only; 
 
 ## Step 3 - First screen
 
-Every document except a plain-text note or a ledger file opens with its TLDR block: 2-4 lines plus one table saying what this is, what changes and what the reader decides or does next. Refresh the TLDR at the top each round: the document is the settled set; in-flight discussion and explanations stay in chat.
+Every document except a plain-text note, a ledger file or a reviewer report opens with its TLDR block: 2-4 lines plus one table saying what this is, what changes and what the reader decides or does next. Reviewer reports (the forge-readiness-reviewer and forge-comprehension-reviewer reports) follow their own templates and are exempt like ledgers. Refresh the TLDR at the top each round: the document is the settled set; in-flight discussion and explanations stay in chat.
 
 ## Step 4 - Anchors
 
@@ -34,7 +34,7 @@ Put `data-anchor="<stable-slug>"` on every section, paragraph, list item, figure
 - Report: TLDR / verdict table (What changes | What stays | What I need from you) / Findings ranked with reproduction or evidence / Recommendations table / What I read and skills used / Limits. Retro: Findings then Recommendations.
 - Round hand-off report: a long-running multi-round thread (a trim or port loop) writes one at the end of each round, when it reports back, under `reports/` for the user's review. It is distinct from the forge-handoff note, which stays in the project memory directory in its own shape. Skeleton: TLDR / This round entails / Done / Removed / Decisions settled / Deferred to next rounds / Recommended next round.
 - Decision journal: TLDR table / title + row id, date, base and head / append-only `D1..Dn` (Decision, Alternatives considered, Reason, Reopens if + owner, Status).
-- Plan audit: the forge-readiness-reviewer and forge-comprehension-reviewer reports' own tables; forge-readiness-reviewer also checks the TLDR block exists and, for a plan, the task index table.
+- Plan audit: the forge-readiness-reviewer and forge-comprehension-reviewer reports' own tables, following their own templates and exempt from the TLDR block like ledgers; forge-readiness-reviewer also checks the TLDR block exists and, for a plan, the task index table.
 - Mockup: an HTML visual specimen (a static mockup) goes to `mockups/`; a thread's brainstorm or UI stage writes it, and it carries no design prose - the design doc and its decisions live in `brainstorms/`. Skeleton: TLDR block, then the visual itself, with the anchors a viewer comments on.
 - Ledger: the board row detail is canonical; a file ledger only where evidence volume needs one, under `reports/`, with no fixed headings.
 

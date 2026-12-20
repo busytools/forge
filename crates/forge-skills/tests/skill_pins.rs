@@ -1874,7 +1874,8 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         "forge-cut-brief matches the forge-document brief field set",
     );
     for clause in [
-        "Every document except a plain-text note or a ledger file opens with its TLDR block",
+        "Every document except a plain-text note, a ledger file or a reviewer report opens with its TLDR block",
+        "Reviewer reports (the forge-readiness-reviewer and forge-comprehension-reviewer reports) follow their own templates and are exempt like ledgers",
         "Refresh the TLDR at the top each round",
         "Put `data-anchor=\"<stable-slug>\"` on every section, paragraph, list item, figure, table, SVG `<g>` and `<text>` a reader may comment on",
         "The viewer re-attaches a comment by key first, then by the element's text",
@@ -1884,7 +1885,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         "Spec: TLDR table",
         "Plan: TLDR table / Global constraints (verbatim) / Settled decisions",
         "Report: TLDR",
-        "Plan audit: the forge-readiness-reviewer and forge-comprehension-reviewer reports' own tables; forge-readiness-reviewer also checks the TLDR block exists and, for a plan, the task index table",
+        "Plan audit: the forge-readiness-reviewer and forge-comprehension-reviewer reports' own tables, following their own templates and exempt from the TLDR block like ledgers; forge-readiness-reviewer also checks the TLDR block exists and, for a plan, the task index table",
     ] {
         assert!(document.contains(clause), "forge-document drops '{clause}'");
     }
