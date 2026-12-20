@@ -1661,7 +1661,7 @@
       // uses up and down for its own lines.
       const queue = field
         ?.closest('.session-page')
-        ?.querySelector<HTMLElement>('.pile [role="listbox"]');
+        ?.querySelector<HTMLElement>('.pile [role="listbox"], .pile .qends');
       if (queue !== null && queue !== undefined) {
         event.preventDefault();
         queue.focus();
@@ -1899,6 +1899,7 @@
         // A field outside this box keeps its own Tab; inside it - and from
         // anywhere else on the page - the keyboard cycles the box.
         if (typing && (at === null || !at.contains(active))) return;
+        if (active instanceof Element && active.closest('.pile') !== null) return;
         const list = tabbables();
         if (list.length === 0) return;
         event.preventDefault();

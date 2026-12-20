@@ -135,6 +135,7 @@ vi.mock('./mic', () => ({
 import FilePrompt from '../components/FilePrompt.svelte';
 import Harness from './Harness.svelte';
 import { encodeFrame } from './capture.svelte';
+import Queue from '../chat/Queue.svelte';
 import { echoes, type PendingSend } from '../chat/echoes.svelte';
 import { NO_WORD_AFTER_MS } from '../chat/queue';
 import { pinnedRow } from '../chat/pinnedRow.svelte';
@@ -910,6 +911,80 @@ describe('the box', () => {
     type('a draft');
     press('ArrowUp');
     expect(document.activeElement, 'a draft keeps the key for its own lines').toBe(field());
+  });
+
+  const endingOnlyStop = (): HTMLElement => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    const conv = document.createElement('div');
+    conv.className = 'conv-body';
+    const pileHost = document.createElement('div');
+    conv.append(pileHost);
+    column.append(conv);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    shell.append(column);
+    document.body.append(shell);
+
+    const shared = wire();
+    second = mount(Queue, {
+      target: pileHost,
+      props: {
+        rows: [],
+        ended: {
+          text: 'a lost prompt',
+          state: 'not_sent',
+          reason: 'the session ended before this prompt ran',
+          source: 'you',
+        },
+        slot: SLOT,
+        connection: shared.connection as never,
+      },
+    });
+    app = mount(Harness, { target, props: { wire: shared, initial: {}, dictation: false } });
+    flushSync();
+
+    const ends = document.querySelector<HTMLElement>('.pile.endings .qends');
+    if (ends === null) throw new Error('the ending-only pile drew no focus stop');
+    return ends;
+  };
+
+  it('hands an empty box up to the ending-only pile focus stop', () => {
+    // With no cards waiting the pile draws only its ending lines, and its
+    // `.qends` group is the tabindex=0 keyboard stop the queue page promises.
+    // The up entry must land on that stop rather than looking only for the
+    // card listbox, which this branch does not draw.
+    const ends = endingOnlyStop();
+    expect(
+      ends.querySelector('button.retry'),
+      'precondition: the ending line offers its retry control',
+    ).not.toBeNull();
+
+    field().focus();
+    press('ArrowUp');
+    expect(
+      document.activeElement,
+      'the empty box hands the keyboard to the ending-only pile focus stop',
+    ).toBe(ends);
+  });
+
+  it('lets Tab leave the ending-only pile focus stop instead of trapping it in the box', () => {
+    const ends = endingOnlyStop();
+    ends.focus();
+    const tab = pressWith('Tab', {});
+    expect(tab.defaultPrevented, 'the box trap took Tab from the pile').toBe(false);
+  });
+
+  it('returns to the box on ArrowDown from the ending-only pile focus stop', () => {
+    const ends = endingOnlyStop();
+    ends.focus();
+    press('ArrowDown');
+    expect(document.activeElement, 'ArrowDown hands the keyboard back to the box').toBe(field());
   });
 
   it('sends on a plain-http origin, where randomUUID does not exist', () => {
