@@ -901,7 +901,9 @@ function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
       if (tag === 'a' && name === 'href') continue;
       if (tag === 'img' && name === 'src') continue;
       if (name === 'href' || name === 'xlink:href') {
-        const value = decodedCssScan(attr.value).text;
+        // href is a URL attribute, not CSS: CSS escapes carry no meaning
+        // here, so the raw (entity-decoded) value decides.
+        const value = trimUrlAttribute(attr.value);
         if (value.startsWith('#')) continue;
         el.removeAttribute(attr.name);
         if (/^(?:javascript|vbscript|data)\s*:/i.test(value)) note('active content removed');

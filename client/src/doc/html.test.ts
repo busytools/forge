@@ -769,6 +769,25 @@ describe('the HTML sanitizer', () => {
     expect(stringed.css).toContain('/* not a comment */');
   });
 
+  it('checks raw non-anchor hrefs for a leading fragment and rejects escaped hashes', () => {
+    const escaped = sanitizeDocument(
+      '<svg><linearGradient id="g" href="\\23 x"></linearGradient><rect fill="url(#g)"/></svg>',
+      'html',
+    );
+    const grad = bodyOf(escaped).querySelector('linearGradient');
+    expect(grad).not.toBeNull();
+    expect(grad?.getAttribute('href')).toBeNull();
+    expect(escaped.stripped).toBe(true);
+    expect(escaped.reasons).toContain('remote fetch blocked');
+
+    const local = sanitizeDocument(
+      '<svg><linearGradient id="g" href="#g"></linearGradient><rect fill="url(#g)"/></svg>',
+      'html',
+    );
+    expectClean(local);
+    expect(bodyOf(local).querySelector('linearGradient')?.getAttribute('href')).toBe('#g');
+  });
+
   it('removes escaped SVG presentation attributes and non-anchor remote hrefs', () => {
     const escapedFill = sanitizeDocument('<svg><rect fill="u\\72l(http://x)"/></svg>', 'html');
     const rect = bodyOf(escapedFill).querySelector('rect');
