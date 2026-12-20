@@ -2569,7 +2569,10 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-layout'),
       'the HTML layout wraps the host',
     ).not.toBeNull();
-    expect(document.querySelector('.doc-html-host')).not.toBeNull();
+    expect(
+      document.querySelector('.doc-body .doc-html-host'),
+      'the shadow host nests inside the document body',
+    ).not.toBeNull();
     const doors = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-add')];
     expect(doors.map((door) => door.getAttribute('aria-label'))).toEqual([
       'comment on Document · h1',
