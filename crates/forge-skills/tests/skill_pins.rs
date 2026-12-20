@@ -1796,6 +1796,14 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         !document.contains("Never spell the storage location yourself"),
         "forge-document no longer contradicts the absolute write path",
     );
+    assert!(
+        document.contains("The project's documents directory is the one the system prompt names"),
+        "forge-document names the documents directory by the system prompt",
+    );
+    assert!(
+        !document.contains("session context"),
+        "forge-document drops the undefined session-context term",
+    );
     for clause in [
         "Round hand-off report: a long-running multi-round thread (a trim or port loop) writes one at the end of each round, when it reports back, under `reports/` for the user's review",
         "It is distinct from the forge-handoff note, which stays in the project memory directory in its own shape",
@@ -1956,7 +1964,7 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
          failing test is the spec's first criterion",
         "writes: the audit result, the user's plan approval and the plan link",
         "and the skills you ran, one line per stage, naming any stage you skipped",
-        "a reviewable document you write lives under the project documents directory",
+        "a reviewable document you write lives under the project documents directory the system prompt names",
         "write it at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
         "hand it off yourself with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the documents root)",
         "a document under a configured `document_roots` entry is equally accepted",

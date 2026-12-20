@@ -1846,9 +1846,9 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the document's home is the project documents directory, not a worktree",
         ),
         (
-            "(the resolved path is in its session context): the THREAD writes it at its \
-             absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
-            "the session context and the absolute write path are named",
+            "the project documents directory the system prompt names: the THREAD writes it at \
+             its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
+            "the system prompt's directory and the absolute write path are named",
         ),
         (
             "hands it off itself with `documents__hand_off` `reviewable: true` using the path \

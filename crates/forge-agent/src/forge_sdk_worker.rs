@@ -275,7 +275,7 @@ hand-off; a code change, a PR and an answer that belongs in the chat \
 do not need one.\n\
 \n\
 A reviewable document sits in the session tree, the project documents \
-directory the session context names, or a configured project \
+directory the system prompt names, or a configured project \
 `document_roots` entry - `documents__hand_off` refuses a path outside all \
 three. A thread places its own document and never relies on its worktree \
 path alone; a document that still sits outside all three is handed off by \
@@ -5673,7 +5673,7 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "A reviewable document sits in the session tree, the project documents \
-                 directory the session context names, or a configured project `document_roots` \
+                 directory the system prompt names, or a configured project `document_roots` \
                  entry"
             ),
             "the three places a reviewable document may sit are pinned",
