@@ -44,7 +44,7 @@ PDFs and text.` when the path carries no extension.
 | Numbered badges | one button per target holding at least one thread or draft, numbered in document order; named `Comment on <label>` or `<N> comments on <label>`, the active one accent-filled; a wide press highlights the target and scrolls its rail card, a narrow press opens the panel on that target | the answer's `threads`, the page's own drafts and the target index |
 | The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide: thread cards and drafts in target order, a thread before a draft at the same target, each with its turns, `moved from N` and the usual resolve, edit and delete acts; a resolved thread collapses to its marker; an unplaced thread is not in the rail but in the end section | the placed threads, the drafts and the page's own opened set |
 | The narrow panel | when the sheet's content box is below 1100px the rail collapses to a fixed bottom sheet opened by the fixed `N comments` control or a badge; `close`, Escape and hardware Back close it and return focus to the opener | the placed threads, the drafts and the page's own panel state |
-| A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
+| A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
 | A sideways door | a `table`, `pre` or `svg` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the sheet stays vertical | the measured `scrollWidth` against `clientWidth` |
 | A comment on a line   | the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context                                                                                                       | the target's own source line                                                                                                 |
 | A comment on a section | a press on the target (outside its `+`) opens the composer anchored at the target's first line, its whole span captured                                                                                                                                     | the target's own source span                                                                                                 |
@@ -57,7 +57,7 @@ PDFs and text.` when the path carries no extension.
 | The answer            | **approve** and **send feedback**, with one feedback box above them. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and the review's description; either answer files the drafts as one round and answers the parked call | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
 | The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts, pushes the review-ready line and returns                                                                                                                               | `submit_review`'s reply                                                                                                      |
 | The chat line         | `Review #N ready on the document - scope doc:<path>. Read it back under that scope`, the page's own nudge                                                                               | the page's own dispatch after the round is filed                                                                             |
-| A refusal             | the server's sentence as its own line - missing, unreadable, over the ceiling, outside the session's tree, a text kind that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the two answers still draw for a parked call | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
+| A refusal             | the server's sentence as its own line - missing, unreadable, over the ceiling, outside the session's tree, a markdown, text, HTML or SVG kind that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the two answers still draw for a parked call | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
 | Opening               | `Opening <path>...` while the read is out                                                                                                                                                                                                                   | the page's own state                                                                                                         |
 | Empty                 | its own line, before any kind is drawn                                                                                                                                                                                                                      | an answer with zero bytes                                                                                                    |
 
@@ -93,8 +93,9 @@ other's viewer.
 knows why a read did not happen, so the client draws its `why` rather than
 composing a reason of its own - including the connection being down, which
 is the page's own sentence because nothing on the wire could carry it. A
-text kind that is not UTF-8 is refused at the READ: decoding it here would
-draw replacement characters as if they were the document.
+markdown, text, HTML or SVG kind that is not UTF-8 is refused at the READ:
+decoding it here would draw replacement characters as if they were the
+document.
 
 **A PDF opens read-only, and the reviewable flag on one is refused with the
 reason.** The refusal is the read's own and happens before any raise: the
@@ -157,24 +158,28 @@ carrying `url(` in an attribute outside that set (a `title`, `alt`, `class`,
 removal except the extracted `<style>` block, namespace declarations, the
 silent head chrome and an inert link sets a quiet notice above the host -
 `viewed as a static document;` followed by the deduplicated reasons
-`scripts removed`, `active content removed`, `remote fetch blocked` and
+`scripts removed`, `active content removed`, `unsupported markup removed`
+(for disallowed markup that is not active), `remote fetch blocked` and
 `relative asset blocked`, joined with `, ` - and clean HTML or SVG draws no
 notice.
 
-Author CSS travels in `<style>` blocks: they are extracted, normalized
-before any policy decision (CSS comments become a space and escape sequences
-are decoded, so a construct cannot hide behind masking), and injected after
-the app style, while the allow-list carries no `style` attribute, so inline
-style attributes are removed. A dangerous construct drops the WHOLE author
-style block rather than the offending declaration, with its notice reason:
+Author CSS travels in `<style>` blocks: they are extracted, and the selector
+and at-rule checks read a decoded scan view of the raw CSS - comments
+deleted, quoted strings blanked under CSS string rules (a raw newline ends
+the string before it, a backslash consumes one full escape), escapes decoded
+- while the URL checks scan the raw CSS with the same token rules, and clean
+author CSS is injected after the app style as the author's own raw text
+unchanged. The allow-list carries no `style` attribute, so inline style
+attributes are removed. A dangerous construct drops the WHOLE author style
+block rather than the offending declaration, with its notice reason:
 `@import`, `@namespace`, a host-targeting selector (`:host`, `:host-context`,
-`::part`, `::slotted`) or a backslash escape surviving normalization is
-`active content removed`, while `@font-face`, any `url(` whose target is
-not a `data:` URI or a local `#fragment`, and every `image-set(`,
-`-webkit-image-set(`, `image(` and `src(` function whatever its target is
-`remote fetch blocked`. Clean CSS comes back normalized. The app style puts
-`contain: layout paint` on `:host`. An interactive page stays a browser
-hand-off, not a document.
+`::part`, `::slotted`), a decoded literal backslash, a decoded comment
+delimiter, or a quoted string whose decoded value contains LF, CR or FF is
+`active content removed`, while `@font-face`, every `image-set(`,
+`-webkit-image-set(`, `image(` and `src(` function whatever its target, and
+any `url(` whose target is not a `data:` URI or a local `#fragment`, are
+`remote fetch blocked`. The app style puts `contain: layout paint` on
+`:host`. An interactive page stays a browser hand-off, not a document.
 
 **The shadow host carries the app's tokens.** The host is a plain `div` with
 an open shadow root, reused on every re-read: the root is adopted with
@@ -400,18 +405,21 @@ the page draws.
   drawn; SVG `text` and anchored groups are comment targets, badges and the
   rail or panel draw the same, and the viewport and shapes keep their
   attributes.
-- **Read-only HTML**: the sanitized body inside the host, reached by a
-  deep-link read whose answer carries the document's own `reviewable: false`,
-  with no badges, `+` doors, rail, panel, composer or press handling; the
-  stripped notice still sits above it when anything was removed.
-- **Read-only SVG**: the same sanitized shadow render with one `<svg>` root,
-  likewise reached by a deep-link read and drawn as body and notice only,
-  with no comment chrome and no press handling; the stripped notice sits
-  above it when anything was removed.
+- **Read-only HTML**: the sanitized shadow render with no comment chrome -
+  no badges, `+` doors, rail, panel, composer or press handling - whenever an
+  answer carries `reviewable: false`; the stripped notice still sits above it
+  when anything was removed. The server reports HTML as reviewable, so a
+  deep-link read answers `reviewable: true` and draws the reviewable chrome.
+- **Read-only SVG**: the same sanitized shadow render with one `<svg>` root
+  and no comment chrome whenever an answer carries `reviewable: false`; the
+  stripped notice sits above it when anything was removed. The server reports
+  SVG as reviewable, so a deep-link read answers `reviewable: true` and draws
+  the reviewable chrome.
 - **A sanitized notice**: `viewed as a static document; scripts removed`
   above the host - or the reasons the sanitizer recorded, joined with `, `
-  (`scripts removed`, `active content removed`, `remote fetch blocked`,
-  `relative asset blocked`); clean HTML and SVG draw no notice.
+  (`scripts removed`, `active content removed`, `unsupported markup removed`,
+  `remote fetch blocked`, `relative asset blocked`); clean HTML and SVG draw
+  no notice.
 - **A relative-asset notice**: a sibling image or other relative asset is
   blocked: `viewed as a static document; relative asset blocked`, and the
   image's `src` is gone while its alt text stays.
