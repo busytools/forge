@@ -12164,6 +12164,79 @@ describe('an occupant change settles a saved place with no live Chat', () => {
     seat.stop();
   });
 
+  it('keeps a saved place when a pushed snapshot is the first identification', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }, { push: 'session' }));
+    places.keep(key, null, anchor);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }, { push: 'session' }));
+
+    expect(
+      places.of(key)?.session,
+      'the pushed place stays unassigned until a real change',
+    ).toBeNull();
+    expect(places.of(key), 'the first identified epoch is not an occupant change').toMatchObject({
+      session: null,
+      anchor,
+    });
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }, { push: 'session' }));
+    expect(places.of(key), 'a later pushed replacement still settles it').toBeUndefined();
+    seat.stop();
+  });
+
+  it('keeps the place and asks when a pushed snapshot names no occupant id', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }, { push: 'session' }));
+    places.keep(key, 'first', anchor);
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'older', before: 'c0' });
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }, { push: 'session' }));
+
+    expect(places.of(key), 'a pushed record with no id cannot settle the place').toMatchObject({
+      session: 'first',
+      anchor,
+    });
+    expect(
+      retireFor(connection, pageOf()),
+      'a pushed record with no id abandoned the asks',
+    ).toEqual({
+      token,
+      state: 'superseded',
+      meta: { direction: 'older', before: 'c0' },
+    });
+    seat.stop();
+  });
+
+  it('keeps the place and asks when a pushed snapshot keeps the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(
+      snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }, { push: 'replacement' }),
+    );
+    places.keep(key, 'first', anchor);
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'newest', before: null });
+
+    connection.land(
+      snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 2 }, { push: 'replacement' }),
+    );
+
+    expect(places.of(key), 'a same-epoch push cannot settle the place').toMatchObject({
+      session: 'first',
+      anchor,
+    });
+    expect(retireFor(connection, pageOf()), 'a same-epoch push abandoned the asks').toEqual({
+      token,
+      state: 'superseded',
+      meta: { direction: 'newest', before: null },
+    });
+    seat.stop();
+  });
+
   it('keeps an evicted seat asks when the first snapshot names the epoch', () => {
     const connection = drivable();
     const seat = watch(connection);
@@ -12214,6 +12287,29 @@ describe('an occupant change settles a saved place with no live Chat', () => {
 
     try {
       connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+      expect(retireFor(connection, pageOf()), 'the live Chat owns the abandon').toEqual({
+        token,
+        state: 'superseded',
+        meta: { direction: 'newest', before: null },
+      });
+    } finally {
+      stopChat();
+      seat.stop();
+    }
+  });
+
+  it('leaves the abandon to a live Chat when a pushed snapshot moves the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }, { push: 'session' }));
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'newest', before: null });
+    const stopChat = liveChat(connection);
+
+    try {
+      connection.land(
+        snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }, { push: 'replacement' }),
+      );
       expect(retireFor(connection, pageOf()), 'the live Chat owns the abandon').toEqual({
         token,
         state: 'superseded',
