@@ -75,7 +75,8 @@ client, and keeps `socket_replay` green:
 The CLI wire is tested by forge-sdk's decode tests and by the private
 port repository's differential probes. A new control-request subtype, message
 type, hook event or tool integration owes those tests and a matching probe in
-the private port repository; it does not ship a capture baseline here.
+that repository (the [install page](./install.md) names its certification
+record); it does not ship a capture baseline here.
 
 ## The socket's own contract
 
