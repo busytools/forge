@@ -106,11 +106,13 @@
   /**
    * The last home wire drawn.
    *
-   * Svelte 5.58.1 defers a block's DOM commit in synchronous mode, so the
-   * child Home still mounted in a leaving branch can receive its prop update
-   * after `home.wire` turns null and before that branch is removed. Handing
-   * it the wire it was already drawing keeps the child mounted on a real
-   * record until the commit removes it.
+   * Svelte 5.58.1 defers a block's DOM commit in synchronous mode, so a
+   * branch leaving with the home mounted can receive its prop update after
+   * `home.wire` turns null and before that branch is removed. That holds for
+   * the child Home and for every non-home branch that receives the home wire
+   * beside its own route (Board, Session and Share): handing each the wire it
+   * was already drawing keeps it mounted on a real record until the commit
+   * removes it.
    */
   let lastHomeWire = $state.raw<HomeWire | null>(null);
   $effect(() => {
