@@ -121,10 +121,10 @@ pub fn decode_dispatch(line: &str, line_number: u64) -> DecodedLine {
             // `response.request_id` is where the CLI echoes the
             // request_id we originally sent. A `control_response` with
             // no `request_id` is wire corruption - route it through
-            // `DecodedLine::Unknown` so the conformance harness counts
-            // it under `unknown_types` rather than as a "valid"
-            // ControlResponse. The runtime path (`send_control` /
-            // `next_event`) treats unknowns as warn-and-skip.
+            // `DecodedLine::Unknown` so callers see an unknown frame
+            // rather than a "valid" ControlResponse. The runtime path
+            // (`send_control` / `next_event`) treats unknowns as
+            // warn-and-skip.
             match value.pointer("/response/request_id").and_then(Value::as_str) {
                 Some(rid) => {
                     DecodedLine::ControlResponse { request_id: rid.to_string(), raw: value }
