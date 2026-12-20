@@ -42,8 +42,8 @@ PDFs and text.` when the path carries no extension.
 | An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
 | An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) unless inside a `[data-anchor]` ancestor; hover or focus draws the `data-forge-active` outline and the `+` door, and a press on the target or its `+` opens the composer under the host, anchored to that element | the rendered shadow DOM and the target's captured anchor |
 | Numbered badges | one button per target holding at least one thread or draft, numbered in document order; named `Comment on <label>` or `<N> comments on <label>`, the active one accent-filled; a wide press highlights the target and scrolls its rail card, a narrow press opens the panel on that target | the answer's `threads`, the page's own drafts and the target index |
-| The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide: thread cards and drafts in target order, a thread before a draft at the same target, each with its turns, `moved from N`, `outdated` and the usual resolve, edit and delete acts; a resolved thread collapses to its marker | the placed threads, the drafts and the page's own opened set |
-| The narrow panel | below 1100px the rail collapses to a fixed bottom sheet opened by the fixed `N comments` control or a badge; `close`, Escape and hardware Back close it and return focus to the opener | the placed threads, the drafts and the page's own panel state |
+| The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide: thread cards and drafts in target order, a thread before a draft at the same target, each with its turns, `moved from N` and the usual resolve, edit and delete acts; a resolved thread collapses to its marker; an unplaced thread is not in the rail but in the end section | the placed threads, the drafts and the page's own opened set |
+| The narrow panel | when the sheet's content box is below 1100px the rail collapses to a fixed bottom sheet opened by the fixed `N comments` control or a badge; `close`, Escape and hardware Back close it and return focus to the opener | the placed threads, the drafts and the page's own panel state |
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
 | A sideways door | a `table`, `pre` or `svg` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the sheet stays vertical | the measured `scrollWidth` against `clientWidth` |
 | A comment on a line   | the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context                                                                                                       | the target's own source line                                                                                                 |
@@ -139,23 +139,42 @@ sanitized.** The viewer's own pipeline parses the source, pulls out every
 iframes, objects, embeds, forms and their controls, `link`, `base`, `meta`
 refresh, `template`, `noscript` and SVG `foreignObject`, `use` and `image`
 do not survive; `javascript:`, `vbscript:` and `data:text/html` URLs fail
-the allow-list; CSS `@import` and any `url(...)` that is not `data:` are
-stripped; images keep only base64 `data:` sources; absolute `http(s)` links
-are kept and open in a new tab with `target="_blank" rel="noopener
-noreferrer"`, while relative, fragment and `data:` links lose their `href`
-silently. Inline SVG and `data:` images survive, and an SVG `<title>` is
+the allow-list. Images keep only base64 `data:image/` sources; absolute
+`http(s)` links are kept and open in a new tab with `target="_blank"
+rel="noopener noreferrer"`, while relative, fragment and `data:` links lose
+their `href` silently, and an `href` outside an anchor keeps only a local
+`#fragment`. Inline SVG and `data:` images survive, and an SVG `<title>` is
 kept. In the HTML head, `charset`, `viewport` and `title` go silently;
 active `link`, `base`, `meta http-equiv="refresh"`, `template` and
-`noscript` go as active content. Every removal except the extracted
-`<style>` block, namespace declarations, the silent head chrome and an inert
-link sets a quiet notice above the host - `viewed as a static document;`
-followed by the deduplicated reasons `scripts removed`,
-`active content removed`, `remote fetch blocked` and
+`noscript` go as active content. Attribute URL checks cover only the
+URL-bearing and SVG presentation attributes (`href`, `src`, `xlink:href`,
+`style`, `fill`, `stroke`, `filter`, `clip-path`, `mask`, `marker-start`,
+`marker-mid`, `marker-end` and `cursor`), which drop any value that
+fetches: `data:image/` and local `#fragment` references are allowed, while
+a remote fetch or an active scheme is removed with its reason; benign text
+carrying `url(` in an attribute outside that set (a `title`, `alt`, `class`,
+`id` or `data-anchor`) and a string literal inside CSS are kept. Every
+removal except the extracted `<style>` block, namespace declarations, the
+silent head chrome and an inert link sets a quiet notice above the host -
+`viewed as a static document;` followed by the deduplicated reasons
+`scripts removed`, `active content removed`, `remote fetch blocked` and
 `relative asset blocked`, joined with `, ` - and clean HTML or SVG draws no
-notice. Author CSS travels in `<style>` blocks: they are extracted, cleaned
-of the same hazards and injected after the app style, while the allow-list
-carries no `style` attribute, so inline style attributes are removed. An
-interactive page stays a browser hand-off, not a document.
+notice.
+
+Author CSS travels in `<style>` blocks: they are extracted, normalized
+before any policy decision (CSS comments become a space and escape sequences
+are decoded, so a construct cannot hide behind masking), and injected after
+the app style, while the allow-list carries no `style` attribute, so inline
+style attributes are removed. A dangerous construct drops the WHOLE author
+style block rather than the offending declaration, with its notice reason:
+`@import`, `@namespace`, a host-targeting selector (`:host`, `:host-context`,
+`::part`, `::slotted`) or a backslash escape surviving normalization is
+`active content removed`, while `@font-face`, any `url(` whose target is
+not a `data:` URI or a local `#fragment`, and every `image-set(`,
+`-webkit-image-set(`, `image(` and `src(` function whatever its target is
+`remote fetch blocked`. Clean CSS comes back normalized. The app style puts
+`contain: layout paint` on `:host`. An interactive page stays a browser
+hand-off, not a document.
 
 **The shadow host carries the app's tokens.** The host is a plain `div` with
 an open shadow root, reused on every re-read: the root is adopted with
@@ -216,8 +235,11 @@ ordinal it was written at; a stale thread collects in the end section
 `cannot be placed in this version of the document`, keeping its quote and
 reason, its turns, its resolve and delete acts, marked `outdated` - never
 dropped. Stale open or addressed threads age to `Outdated` through the same
-status command a code thread rides; a draft's pending echo is neither drawn
-beside its draft row nor aged.
+status command a code thread rides; a draft's pending echo - matched by
+draft/thread id, and on HTML/SVG by id alone, so it may be stale or moved -
+is neither drawn beside its draft row, nor collected in the end section, nor
+aged, while a pre-existing thread on the same target stays drawn and
+counted.
 
 **Numbered badges, a rail and a panel are the HTML comment chrome.** One
 numbered badge sits on every target holding at least one thread or draft,
@@ -230,11 +252,13 @@ comment open. The composer is the Markdown composer's: `comment on this
 part...`, `comment`, `cancel` and the mic, and a written comment is stored
 at once and drawn as a draft until the answer files it. At a wide sheet a
 sticky rail shows the cards in target order - a thread before a draft at the
-same target - each with its turns, `moved from N`, `outdated` and the usual
-`resolve`, `edit` and `delete` acts; a resolved thread collapses to its
-marker and `reopen`/`collapse`. Pressing a badge highlights the target and
+same target - each with its turns, `moved from N` and the usual `resolve`,
+`edit` and `delete` acts; a resolved thread collapses to its marker and
+`reopen`/`collapse`, and an unplaced thread is not in the rail but in the
+end section. Pressing a badge highlights the target and
 scrolls its rail card; pressing a card highlights the target in the body.
-Below the wide breakpoint the rail collapses behind the fixed `N comments`
+When the sheet's content box is below the wide breakpoint the rail collapses
+behind the fixed `N comments`
 control: a badge press opens the panel on that target, the same badge press
 toggles it closed, and the panel lists the cards in a fixed bottom sheet
 with `close`, Escape and hardware Back all closing it and returning focus to
@@ -346,6 +370,12 @@ the page draws.
 - **Approved**: `approved - review left (R{n}) - the agent has it.`
 - **Sent back**: `sent back - review left (R{n}) - the agent has it.`
 - **Done (a deep link)**: `done - review left (R{n}).`
+- **A finish with no review**: when nothing was commented the
+  ` - review left (R{n})` clause is absent: `approved - the agent has it.`,
+  `sent back - the agent has it.` or `done.`.
+- **A resolved thread**: its card collapses to the shared `ResolvedMarker`
+  line (the first comment's words and where it sits) in the rail, panel or
+  inline; a press opens the full thread, where `reopen` and `collapse` sit.
 - **A moved thread**: drawn at its new line with `moved from N` beside its
   mark, the agent's reply still in the thread.
 - **An outdated thread**: drawn at its captured line, marked `outdated`, its
@@ -370,8 +400,13 @@ the page draws.
   drawn; SVG `text` and anchored groups are comment targets, badges and the
   rail or panel draw the same, and the viewport and shapes keep their
   attributes.
-- **Read-only HTML or SVG**: the sanitized body inside the host with no
-  badges, `+` doors, rail, panel or composer; the stripped notice still sits
+- **Read-only HTML**: the sanitized body inside the host, reached by a
+  deep-link read whose answer carries the document's own `reviewable: false`,
+  with no badges, `+` doors, rail, panel, composer or press handling; the
+  stripped notice still sits above it when anything was removed.
+- **Read-only SVG**: the same sanitized shadow render with one `<svg>` root,
+  likewise reached by a deep-link read and drawn as body and notice only,
+  with no comment chrome and no press handling; the stripped notice sits
   above it when anything was removed.
 - **A sanitized notice**: `viewed as a static document; scripts removed`
   above the host - or the reasons the sanitizer recorded, joined with `, `
@@ -389,10 +424,11 @@ the page draws.
   the cards in target order; a badge press highlights the target and scrolls
   its card, a card press highlights the target in the body, and no panel
   opens.
-- **The 430 panel**: below 1100px the `N comments` control (or a badge
-  press) opens a fixed bottom panel - the selected target's cards or every
-  card; `close`, Escape and hardware Back close it and return focus to the
-  opener.
+- **The 430 panel**: when the sheet's content box is below 1100px - the
+  `.doc-body` `@container` query, not the window - the `N comments` control
+  (or a badge press) opens a fixed bottom panel: the selected target's cards
+  or every card; `close`, Escape and hardware Back close it and return focus
+  to the opener.
 - **A moved HTML or SVG thread**: drawn in the rail or panel with `moved
   from N` when its key or quote placed at a different ordinal, its turns
   intact and its badge at the new target.
@@ -490,7 +526,11 @@ that line, and the keyboard reaches both with a focus and Enter. On an HTML
 or SVG document the numbered badges, the `+` doors, the sideways `scroll`
 door and the narrow `N comments` control join the 44px floor (`min-height`
 and `min-width` 44px; the `+` and `scroll` doors 44x44 and drawn always for
-a finger), and the composer's `comment` and `cancel` pair, the answer and
+a finger). On a fine pointer the HTML badge and `+` hit boxes are at least
+24x24px, their centres at least 24px apart (the `+` centred on the target's
+top-right corner and its badge 28px below it), while the wide-block `scroll`
+door keeps its own behaviour and placement. The composer's `comment` and
+`cancel` pair, the answer and
 done buttons, and the panel's `close` control carry the same floor. The
 narrow panel is pushed onto history so
 hardware Back closes it; the close button and Escape do too, and focus
