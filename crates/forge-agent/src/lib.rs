@@ -45,6 +45,9 @@ pub use forge_primitives::permission::PermissionMode;
 #[cfg(any(test, feature = "testing"))]
 pub use forge_sdk_worker::set_test_sdk_binary;
 
+#[cfg(any(test, feature = "testing"))]
+pub use forge_sdk_worker::session_conduct_prompt_for_testing;
+
 /// The messages a session's transcript holds and the compactions it
 /// records. The same read the spawn performs, available for a session that
 /// is already running.

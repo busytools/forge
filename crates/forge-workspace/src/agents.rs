@@ -153,7 +153,7 @@ mod tests {
 
     /// The catalogue this release ships. A change here is a decision about
     /// the portfolio, not a typo fix.
-    const EXPECTED: [&str; 30] = [
+    const EXPECTED: [&str; 34] = [
         "forge-claims-auditor",
         "forge-ci-reviewer",
         "forge-comprehension-reviewer",
@@ -164,16 +164,19 @@ mod tests {
         "forge-go-api-reviewer",
         "forge-go-concurrency-reviewer",
         "forge-go-errors-reviewer",
+        "forge-implementer",
         "forge-incident-diagnoser",
         "forge-makefile-reviewer",
         "forge-math-reviewer",
         "forge-performance-reviewer",
+        "forge-python-implementer",
         "forge-readiness-reviewer",
         "forge-release-auditor",
         "forge-requirements-writer",
         "forge-review-judge",
         "forge-rust-api-reviewer",
         "forge-rust-concurrency-reviewer",
+        "forge-rust-implementer",
         "forge-rust-soundness-reviewer",
         "forge-safety-critical-reviewer",
         "forge-security-reviewer",
@@ -182,6 +185,7 @@ mod tests {
         "forge-sre-reviewer",
         "forge-system-designer",
         "forge-test-reviewer",
+        "forge-ts-implementer",
         "forge-ts-logic-reviewer",
         "forge-ts-ui-reviewer",
     ];
@@ -190,7 +194,7 @@ mod tests {
     /// table must fail the checks below rather than pass them vacuously.
     fn agents() -> &'static [ShippedAgent] {
         let agents = shipped_agents();
-        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 30-agent set");
+        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 34-agent set");
         agents
     }
 

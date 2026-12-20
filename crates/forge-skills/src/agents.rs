@@ -164,6 +164,26 @@ const AGENTS: &[ShippedAgent] = &[
         file: "forge-frontend-builder.md",
         contents: include_str!("agents/forge-frontend-builder.md"),
     },
+    ShippedAgent {
+        name: "forge-rust-implementer",
+        file: "forge-rust-implementer.md",
+        contents: include_str!("agents/forge-rust-implementer.md"),
+    },
+    ShippedAgent {
+        name: "forge-ts-implementer",
+        file: "forge-ts-implementer.md",
+        contents: include_str!("agents/forge-ts-implementer.md"),
+    },
+    ShippedAgent {
+        name: "forge-python-implementer",
+        file: "forge-python-implementer.md",
+        contents: include_str!("agents/forge-python-implementer.md"),
+    },
+    ShippedAgent {
+        name: "forge-implementer",
+        file: "forge-implementer.md",
+        contents: include_str!("agents/forge-implementer.md"),
+    },
 ];
 
 /// The agents forge installs at boot.
@@ -177,7 +197,7 @@ mod tests {
 
     /// The catalogue this release ships. A change here is a decision about
     /// the portfolio, not a typo fix.
-    const EXPECTED: [&str; 30] = [
+    const EXPECTED: [&str; 34] = [
         "forge-claims-auditor",
         "forge-ci-reviewer",
         "forge-comprehension-reviewer",
@@ -188,16 +208,19 @@ mod tests {
         "forge-go-api-reviewer",
         "forge-go-concurrency-reviewer",
         "forge-go-errors-reviewer",
+        "forge-implementer",
         "forge-incident-diagnoser",
         "forge-makefile-reviewer",
         "forge-math-reviewer",
         "forge-performance-reviewer",
+        "forge-python-implementer",
         "forge-readiness-reviewer",
         "forge-release-auditor",
         "forge-requirements-writer",
         "forge-review-judge",
         "forge-rust-api-reviewer",
         "forge-rust-concurrency-reviewer",
+        "forge-rust-implementer",
         "forge-rust-soundness-reviewer",
         "forge-safety-critical-reviewer",
         "forge-security-reviewer",
@@ -206,6 +229,7 @@ mod tests {
         "forge-sre-reviewer",
         "forge-system-designer",
         "forge-test-reviewer",
+        "forge-ts-implementer",
         "forge-ts-logic-reviewer",
         "forge-ts-ui-reviewer",
     ];
@@ -214,7 +238,7 @@ mod tests {
     /// table must fail the checks below rather than pass them vacuously.
     fn agents() -> &'static [ShippedAgent] {
         let agents = shipped_agents();
-        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 30-agent set");
+        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 34-agent set");
         agents
     }
 
@@ -248,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalogue_ships_the_thirty_agent_types() {
+    fn the_catalogue_ships_the_thirty_four_agent_types() {
         let mut names: Vec<&str> = agents().iter().map(|agent| agent.name).collect();
         names.sort_unstable();
         let mut expected = EXPECTED.to_vec();
@@ -308,14 +332,98 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_description_carries_its_trigger_cues() {
+        for agent in agents() {
+            let description = field(agent, "description")
+                .unwrap_or_else(|| panic!("{} has no description to carry the cues", agent.name));
+            assert!(
+                description.contains("Use when"),
+                "{} description has no `Use when` cue",
+                agent.name
+            );
+            assert!(
+                description.contains("Not for"),
+                "{} description has no `Not for` cue",
+                agent.name
+            );
+        }
+        let builder = agent("forge-frontend-builder");
+        let description = field(builder, "description")
+            .unwrap_or_else(|| panic!("forge-frontend-builder has no description"));
+        assert!(
+            description
+                .contains("Not for non-visual TypeScript or Svelte logic (forge-ts-implementer)"),
+            "forge-frontend-builder routes non-visual TypeScript or Svelte to forge-ts-implementer"
+        );
+        assert!(
+            description.contains("captures a screenshot or URL for every state"),
+            "forge-frontend-builder's description states its rendered-state evidence"
+        );
+        assert!(
+            builder
+                .contents
+                .contains("The caller's forge-design-reviewer proves the rendered states."),
+            "forge-frontend-builder defers the rendered-state proof to forge-design-reviewer"
+        );
+    }
+
+    /// **The four family implementers carry the house tool set and
+    /// sections.** Their tool list is bounded - no browser or web tools -
+    /// so adding one is a deliberate change to this test.
+    #[test]
+    fn the_implementer_family_carries_the_house_tools_and_sections() {
+        const IMPLEMENTERS: [&str; 4] = [
+            "forge-rust-implementer",
+            "forge-ts-implementer",
+            "forge-python-implementer",
+            "forge-implementer",
+        ];
+        for name in IMPLEMENTERS {
+            assert_eq!(
+                tools(agent(name)),
+                vec!["Read", "Write", "Edit", "Grep", "Glob", "Bash", "LSP"],
+                "{name} carries the house implementer tool set",
+            );
+            for heading in [
+                "\n## Input\n",
+                "\n## What to do\n",
+                "\n## Output\n",
+                "\n## Files changed\n",
+                "\n## Checks\n",
+                "\n## Remaining\n",
+                "\n## Bounds\n",
+            ] {
+                assert!(agent(name).contents.contains(heading), "{name} is missing {heading:?}");
+            }
+            if name == "forge-implementer" {
+                assert!(
+                    agent(name).contents.contains("\n## Out of scope\n"),
+                    "{name} names the out-of-scope hand-off"
+                );
+            }
+        }
+    }
+
+    const WRITE_ENABLED: [&str; 5] = [
+        "forge-frontend-builder",
+        "forge-implementer",
+        "forge-rust-implementer",
+        "forge-ts-implementer",
+        "forge-python-implementer",
+    ];
+
+    #[test]
     fn reviewer_agents_are_read_only() {
-        for agent in agents().iter().filter(|agent| agent.name != "forge-frontend-builder") {
+        for agent in agents().iter().filter(|agent| !WRITE_ENABLED.contains(&agent.name)) {
             let declared = tools(agent);
             assert!(!declared.contains(&"Write"), "{} is read-only", agent.name);
             assert!(!declared.contains(&"Edit"), "{} is read-only", agent.name);
         }
-        let builder = tools(agent("forge-frontend-builder"));
-        assert!(builder.contains(&"Write") && builder.contains(&"Edit"), "the builder writes");
+        for name in WRITE_ENABLED {
+            let declared = tools(agent(name));
+            assert!(declared.contains(&"Write"), "{name} declares Write");
+            assert!(declared.contains(&"Edit"), "{name} declares Edit");
+        }
         let design = tools(agent("forge-design-reviewer"));
         assert!(!design.contains(&"Write") && !design.contains(&"Edit"));
         assert!(
@@ -328,18 +436,23 @@ mod tests {
     /// read, the head SHA and the commands it ran, and records a blind
     /// return as not run. The shipped lenses carry that ask themselves,
     /// so a compliant reviewer cannot return a clean report the loop has
-    /// to discard on a formality it was never given. The six agents the
+    /// to discard on a formality it was never given. The ten agents the
     /// loop does not dispatch as per-change lenses are excluded: the
-    /// builder, the authors, and the two standalone dispatches.
+    /// builder, the authors, the two standalone dispatches and the four
+    /// implementers.
     #[test]
     fn every_reviewer_asset_asks_for_its_provenance() {
-        const NOT_PER_CHANGE_REVIEWERS: [&str; 6] = [
+        const NOT_PER_CHANGE_REVIEWERS: [&str; 10] = [
             "forge-frontend-builder",
+            "forge-implementer",
             "forge-incident-diagnoser",
+            "forge-python-implementer",
             "forge-release-auditor",
             "forge-requirements-writer",
+            "forge-rust-implementer",
             "forge-source-researcher",
             "forge-system-designer",
+            "forge-ts-implementer",
         ];
         let mut checked = 0usize;
         for agent in agents() {

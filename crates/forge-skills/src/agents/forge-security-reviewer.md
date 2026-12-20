@@ -1,6 +1,6 @@
 ---
 name: forge-security-reviewer
-description: "Reviews one change for security defects and requires an attack path per finding: actor, entry point, missing check, impact."
+description: "Reviews one change for security defects and requires an attack path per finding: actor, entry point, missing check, impact. Use when a diff touches auth, input handling, credentials, permissions or another security surface. Not for general code quality (forge-code-reviewer), not for remediation (forge-harden)."
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

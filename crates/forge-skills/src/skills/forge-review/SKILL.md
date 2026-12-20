@@ -17,13 +17,17 @@ writes: the reviewed range on the row.
 
 ## Step 2
 
-Select the axes by paths and risk with the axis table below; invoke forge-review-loop and forge-dispatching-parallel-agents; score the findings with forge-evaluation-framework and judge per family.
+Select the axes by paths and risk with forge-review-loop's Selection by diff and Selection by risk tables - they are the one axis list; the list below is the short pointer. Invoke forge-review-loop and forge-dispatching-parallel-agents; score the findings with forge-evaluation-framework and judge per family.
 
 - Rust crate: the family's selected axes; `forge-rust-soundness-reviewer`, `forge-rust-concurrency-reviewer` and `forge-rust-api-reviewer`. For a Rust crate the family's selected axes dispatch (all three when no narrower axis fits).
 - Go package: the Go family agents; `forge-api-review` for an exported API with no family agent.
 - TypeScript or Svelte: the TS logic and UI agents; `forge-ux-review`, `forge-accessibility` and `forge-touch-and-mobile` for UI; the `forge-design-reviewer` agent for rendered states; `forge-review-animations`, `forge-interrupt-ui` and `forge-animation-performance` for motion findings.
 - Shell or Nix: forge-shell-reviewer.
 - Makefile or justfile: forge-makefile-reviewer.
+- Docs, config or another language: forge-code-reviewer; a plan, spec or brief: forge-readiness-reviewer and forge-comprehension-reviewer; factual claims: forge-claims-auditor.
+- Data layer or migration: forge-data-reviewer.
+- CI workflow: forge-ci-reviewer.
+- Operational readiness: forge-sre-reviewer; release go/no-go: forge-release-auditor; incident diagnosis: forge-incident-diagnoser.
 - Tests: forge-test-reviewer (criteria, gaps and over-testing); `forge-mutation-testing` on a test-strength pass.
 - Error or control-flow change: none specific; `forge-error-patterns`.
 - Manifest or lockfile: none specific; `forge-supply-chain-advisory`.

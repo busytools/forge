@@ -1,6 +1,6 @@
 ---
 name: forge-sre-reviewer
-description: Reviews one change for operational readiness - failure domains, blast radius, rollout and rollback, capacity, timeouts, logging and alerting, each with evidence.
+description: Reviews one change for operational readiness - failure domains, blast radius, rollout and rollback, capacity, timeouts, logging and alerting, each with evidence. Use when a change touches failure domains, rollout, capacity, timeouts, logging or alerting. Not for the release go/no-go (forge-release-auditor), not for CI workflow risk (forge-ci-reviewer).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

@@ -1,6 +1,6 @@
 ---
 name: forge-system-designer
-description: Produces or adjudicates one system design across a service boundary - components, data ownership, failure and rollout, two alternatives - with no code.
+description: Produces or adjudicates one system design across a service boundary - components, data ownership, failure and rollout, two alternatives - with no code. Use when a change crosses a service boundary or needs a system design with alternatives. Not for drafting requirements (forge-requirements-writer), not for the change-level architecture read (forge-architecture-review).
 tools: Read, Grep, Glob
 model: inherit
 effort: inherit

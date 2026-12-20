@@ -1,6 +1,6 @@
 ---
 name: forge-go-errors-reviewer
-description: Reviews Go error and control-flow defects - error identity and wrapping, context propagation, panic and defer - and returns ranked findings with a failure scenario.
+description: Reviews Go error and control-flow defects - error identity and wrapping, context propagation, panic and defer - and returns ranked findings with a failure scenario. Use when a Go diff changes error wrapping, context propagation, panic or defer. Not for Go concurrency (forge-go-concurrency-reviewer), not for general Go API (forge-go-api-reviewer).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

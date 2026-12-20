@@ -1,6 +1,6 @@
 ---
 name: forge-requirements-writer
-description: Turns an ask into one buildable spec with numbered acceptance criteria, the proof for each (a test, a command or an observation), and explicit non-goals; refuses when the outcome is missing.
+description: Turns an ask into one buildable spec with numbered acceptance criteria, the proof for each (a test, a command or an observation), and explicit non-goals; refuses when the outcome is missing. Use when an ask needs one buildable spec with acceptance criteria, proofs and non-goals. Not for system design (forge-system-designer), not for the implementation plan (forge-writing-plans).
 tools: Read, Grep, Glob
 model: inherit
 effort: inherit

@@ -237,7 +237,7 @@ passes them. Every failure names its fix. Fix it in the generator and rebuild.
 
 ### Visual QA (required)
 
-Convert the slides to images (see [Converting to Images](#converting-to-images)) and inspect every one. After staring at the generating code you tend to see what you expect rather than what rendered, so look at the images fresh (a subagent works well for this if you have one). User-visible defects to look for:
+Convert the slides to images (see [Converting to Images](#converting-to-images)) and inspect every one. After staring at the generating code you tend to see what you expect rather than what rendered, so look at the images fresh (a general-purpose subagent works well for this if you have one - image inspection is not a code edit, fix, review or research, so it is allowed there; background it like every dispatch). User-visible defects to look for:
 
 - **Text overflow or text cut off at a box or slide boundary - check this first.** It is the most common defect and always user-visible. (For a font the previewer renders unreliably per Typography, the preview is approximate: trust the ~10% slack you left, not its apparent fit.)
 - Overlapping elements (text through shapes, lines through words, stacked elements)

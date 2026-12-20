@@ -1,6 +1,6 @@
 ---
 name: forge-data-reviewer
-description: Reviews a migration or data-layer change for lock risk, backfill, rollback and data loss, with engine-specific evidence.
+description: Reviews a migration or data-layer change for lock risk, backfill, rollback and data loss, with engine-specific evidence. Use when a diff changes a database schema, migration, backfill or data layer. Not for general business logic (dispatch the family for the language, or forge-code-reviewer for a language without one), not for infrastructure rollout (forge-sre-reviewer).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit
