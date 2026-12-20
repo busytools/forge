@@ -17,7 +17,7 @@ pub struct AgentHost;
 /// 2026-05-26 against claude CLI 2.1.133: `claude-code/<version>`, no
 /// parens, no `(external, cli)` suffix - distinct from the /v1/messages
 /// UA shape. The version is forge's own compile-time version: the port
-/// ships with forge and reports no version of its own.
+/// reports no version of its own.
 const UA_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[async_trait]
