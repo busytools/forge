@@ -1569,8 +1569,11 @@ realpath of that directory, or the path as written when it cannot be
 resolved, NFC-normalized, with every character that is not an ASCII
 letter or digit replaced by `-`, and a sanitized form over 200 characters
 truncated to 200 characters and suffixed `-<hash>`. That is the same slug
-the sessions catalog uses under `<config_dir>/projects/`, and the
-`<project key>` the derived documents directory uses. The file is
+the sessions catalog uses under `<config_dir>/projects/`, and it follows
+the same sanitizing formula as the `<project key>` the derived documents
+directory uses; it equals that key only when the seat's cwd is the project
+root, because a thread's worktree has a slug of its own while the derived
+documents directory keys on the configured project path. The file is
 there from launch, so a read taken between the launch and the command's
 first line comes back as an empty tail rather than as a path the read
 could not find. A composed path with no file there answers no-path; once
