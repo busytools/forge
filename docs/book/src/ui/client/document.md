@@ -27,7 +27,7 @@ draw sanitized in a shadow host and are reviewable like Markdown; an HTML
 document never goes through the Markdown renderer. The read's `reviewable`
 flag follows the hand-off's commentable set rather than the chrome the
 viewer draws: it is true for markdown, text, HTML, SVG and a commentable
-code extension - an extension in `forge-env/src/documents.rs`'s
+code extension - an extension in `crates/forge-env/src/documents.rs`'s
 `TEXT_EXTENSIONS` list: `rs`, `ts`, `mts`, `cts`, `tsx`, `js`, `mjs`, `cjs`,
 `jsx`, `svelte`, `py`, `go`, `json`, `toml`, `yaml`, `yml`, `sh`, `bash`,
 `zsh`, `css`, `xml`, `sql`, `kt`, `kts`, `ini` (the list also carries `md`,
