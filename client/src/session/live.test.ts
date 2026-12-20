@@ -3341,6 +3341,50 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
+   * **A push marker this client does not know is ignored even when the frame
+   * also names a pending ask.** The wire carries exactly one of `ask` and
+   * `push`, and only `session` and `replacement` are pushes; a malformed
+   * frame naming both must neither adopt its record nor spend the mark its
+   * `ask` names.
+   */
+  it('ignores a snapshot with an unknown push marker and a matching ask', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    const pending = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    expect(pending, 'precondition: the seat subscribe ask is outstanding').toBeDefined();
+    const ask = pending ?? 0;
+
+    for (const push of ['bogus', null]) {
+      page.land({
+        ...snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: String(push) } },
+          { epoch: 'A', seq: 1 },
+          { push: push as unknown as SnapshotPush },
+        ),
+        ask,
+      } as ServerMessage);
+      paint();
+      expect(
+        page.read().wire,
+        `a snapshot with push ${String(push)} and an ask was adopted`,
+      ).toBeNull();
+    }
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'valid' } },
+        { epoch: 'A', seq: 1 },
+        { ask },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the invalid pushes spent the ask mark').toBe('valid');
+    page.stop();
+  });
+
+  /**
    * **A push fault draws on the seat and clears on the next push.** The server
    * names the seat on `snapshot_push`; the seat shows those words until the
    * next pushed record or fresh answer lands.

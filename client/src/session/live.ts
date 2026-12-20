@@ -2321,11 +2321,14 @@ function createSeat(
         // thing, so `===` never matches it.
         if (subjectKey(message.subject) !== key) return;
         const reach = reachOf(message.data);
-        // **A wire snapshot carries exactly one of `ask` and `push`.** The
-        // socket reports and drops a both/neither frame; a page listening
+        // **A wire snapshot carries exactly one of `ask` and `push`, and a
+        // push is one of the two known sources.** The socket reports and
+        // drops a both/neither frame or an unknown push; a page listening
         // beside it ignores one too.
-        const pushed = isSnapshotPush(message.push);
-        if (pushed === (message.ask !== undefined)) return;
+        const hasPush = message.push !== undefined;
+        if (hasPush && !isSnapshotPush(message.push)) return;
+        if (hasPush === (message.ask !== undefined)) return;
+        const pushed = hasPush;
         if (pushed) {
           // **A pushed record is the server's current full record.** It resets
           // the run to its epoch and count like a fresh replacement answer,
