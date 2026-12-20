@@ -17113,6 +17113,146 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// **A watch ignored before the seat's first snapshot takes no slot
+    /// against the connection's watch cap.** More than
+    /// [`MAX_CALL_OUTPUT_WATCHES`] `watch: true` frames sent while the seat's
+    /// subscribe is still encoding are each logged unwatched, none capped; once
+    /// the snapshot is written, a valid watch is admitted and pushes the tail.
+    #[tokio::test]
+    async fn ignored_call_output_watches_take_no_watch_slot() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let (captured, _guard) = catch_records();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        fleet.workspace().set_session_id_in_domain(
+            &seat,
+            Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
+        );
+        let base = tempfile::tempdir().expect("the task output base");
+        forge_workspace::output_tail::set_task_output_base(Some(base.path().to_path_buf()));
+        let _base_reset = TaskOutputBaseReset;
+        let cwd = state.surface.cwd_for_session(&seat).expect("the seat's cwd resolves");
+        let slug = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(
+            &cwd.to_string_lossy(),
+        ));
+        let uid = std::fs::metadata(base.path()).expect("the base metadata").uid();
+        let tasks =
+            base.path().join(format!("claude-{uid}")).join(slug).join("sess-run").join("tasks");
+        std::fs::create_dir_all(&tasks).expect("create the planted tasks tree");
+        std::fs::write(tasks.join("t-run.output"), "one\n").expect("plant the output file");
+        let started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-run",
+            "description": "watch",
+            "uuid": "u-run",
+            "session_id": "sess-run",
+            "tool_use_id": "tu-run",
+        }))
+        .expect("a task_started frame");
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(vec![started], 0, 0));
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the subscribe read reached its hold");
+        let pushed_lines = |written: &Arc<Mutex<Vec<ServerMessage>>>| -> Vec<Vec<String>> {
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::Update { update, .. } => match &**update {
+                        SessionUpdate::CallOutput {
+                            key,
+                            call_id,
+                            output: forge_primitives::CallOutput::Lines(lines),
+                        } if key == &seat && call_id == "tu-run" => Some(lines.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+        for n in 0..=MAX_CALL_OUTPUT_WATCHES {
+            to_server
+                .send(Message::Text(
+                    serde_json::to_string(&ClientMessage::CallOutputWatch {
+                        session: seat.clone(),
+                        call_id: format!("ignored-{n}"),
+                        watch: true,
+                    })
+                    .expect("the watch encodes")
+                    .into(),
+                ))
+                .expect("the watch goes");
+        }
+        // The ping fence confirms every ignored watch was handled before the
+        // snapshot is written.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the connection processed the ignored watches",
+        )
+        .await;
+        assert!(
+            pushed_lines(&written).is_empty(),
+            "a watch before the first snapshot pushes nothing",
+        );
+        assert_eq!(
+            records(&captured, "call_output_watch_unwatched").len(),
+            MAX_CALL_OUTPUT_WATCHES + 1,
+            "each pre-snapshot watch is logged unwatched",
+        );
+        assert!(
+            records(&captured, "call_output_watch_capped").is_empty(),
+            "a pre-snapshot watch never reached the cap",
+        );
+        hold.release.add_permits(1);
+        until(|| seat_snapshot_in(&written, &seat), "the seat's snapshot crossed").await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::CallOutputWatch {
+                    session: seat.clone(),
+                    call_id: "tu-run".to_owned(),
+                    watch: true,
+                })
+                .expect("the watch encodes")
+                .into(),
+            ))
+            .expect("the valid watch goes");
+        until(
+            || pushed_lines(&written) == vec![vec!["one".to_owned()]],
+            "the valid watch pushed the tail",
+        )
+        .await;
+        assert!(
+            records(&captured, "call_output_watch_capped").is_empty(),
+            "the ignored watches took no slot against the cap",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
     /// **Two settling subscribes carrying the same client ask id each answer
     /// their own seat.** Pending waits must be routed by their own identity,
     /// not the client-minted ask id: a wake for the second seat must not be
