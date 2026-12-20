@@ -432,15 +432,19 @@ function consumeScanUrlToken(
 }
 
 /**
- * Builds the decoded scan view of raw CSS: comments are deleted (matching
- * the CSS tokenizer, which emits nothing for a comment), quoted strings are
- * blanked to spaces using CSS string rules (a raw LF, CR or FF ends the
- * string before the newline; a backslash consumes one full escape), an
- * unquoted `url(...)` token is consumed with url-token rules so a raw quote
- * in it is a bad-url rather than a string opener, and escapes outside strings
- * are decoded. Policy checks read this decoded view while the returned author
- * CSS stays the author's own raw text, so the browser tokenizes exactly what
- * the scan tokenized.
+ * Builds the decoded scan view used by the at-rule and host-selector checks:
+ * comments are deleted (the CSS tokenizer emits nothing for a comment),
+ * quoted strings are blanked to spaces under CSS string rules (a raw LF, CR
+ * or FF ends the string as a bad-string before the newline; a backslash
+ * consumes one full CSS escape), an unquoted `url(...)` token is consumed
+ * with url-token rules so a raw quote in it is a bad-url rather than a string
+ * opener, and escapes outside strings are decoded. The view also yields the
+ * string/escape reasons: an escape in a quoted string that decodes to LF, CR
+ * or FF, a decoded literal backslash, and a comment delimiter left in the
+ * scan text (decoded from an escape, since raw comments are deleted, or
+ * carried inside an unquoted url token). It is a policy view only: the URL
+ * check tokenizes the raw CSS itself (`scanUrlFunctions`), and clean author
+ * CSS is returned to the browser as the authored text, not as this view.
  */
 function decodedCssScan(css: string): CssScanView {
   let out = '';
@@ -746,14 +750,24 @@ const CSS_AT_RULES: Array<{ pattern: RegExp; reason: string }> = [
 const HOST_SELECTOR_PATTERN = /(?:^|[^\w-])::?(?:host-context|host|part|slotted)(?![\w-])/i;
 
 /**
- * Drops the whole author style block when the decoded scan view carries a
- * construct that fetches or runs active content: `@import`, `@font-face`,
- * `@namespace`, a host/overlay selector (`:host`, `:host-context`, `::part`,
- * `::slotted`), any image/font/url function whose target is not a `data:`
- * URI or a `#fragment`, a decoded comment delimiter or literal backslash, or
- * a quoted string whose decoded value contains LF, CR or FF. The scan reads
- * a decoded view of the raw CSS while clean CSS comes back as the author's
- * own raw text unchanged, so the browser tokenizes exactly what the scan did.
+ * Drops the whole author style block when it carries a construct that
+ * fetches or runs active content, returning clean author CSS as the raw
+ * authored text unchanged and '' whenever any reason fires. Two scans feed
+ * the decision:
+ *
+ * - The decoded scan view (`decodedCssScan`) feeds the at-rule checks
+ *   (`@import` and `@namespace` are `active content removed`; `@font-face`
+ *   is dropped unconditionally as `remote fetch blocked`), the host/overlay
+ *   selector check (`:host`, `:host-context`, `::part`, `::slotted` -
+ *   `active content removed`), and the string/escape triggers: a quoted
+ *   string whose escape decodes to LF, CR or FF, a decoded literal
+ *   backslash, and a comment delimiter remaining in the scan text are each
+ *   `active content removed`.
+ * - The raw-CSS URL scan (`scanUrlFunctions`) tokenizes the authored text
+ *   itself: a `url(` whose target is not a `data:` URI or a `#fragment` is
+ *   `remote fetch blocked`, and every `image-set(`, `-webkit-image-set(`,
+ *   `image(` and `src(` function is dropped whatever its target with
+ *   `remote fetch blocked`.
  */
 function styleSafe(css: string): CssOutcome {
   const scan = decodedCssScan(css);
