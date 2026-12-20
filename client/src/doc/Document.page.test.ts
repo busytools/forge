@@ -3124,6 +3124,40 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  it('moves focus into the narrow panel, contains Tab, and returns focus on close', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    control?.click();
+    flushSync();
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(panel?.getAttribute('role')).toBe('dialog');
+    expect(panel?.getAttribute('aria-modal'), 'the bottom sheet declares itself modal').toBe('true');
+    expect(
+      document.activeElement === panel || (panel?.contains(document.activeElement) ?? false),
+      'opening the dialog moves focus into it',
+    ).toBe(true);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    flushSync();
+    expect(document.activeElement, 'the first Tab stop is the close button').toBe(
+      panel?.querySelector('.doc-html-panel-close'),
+    );
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+    flushSync();
+    const buttons = [...(panel?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
+    expect(document.activeElement, 'Shift+Tab wraps to the last control in the dialog').toBe(
+      buttons.at(-1),
+    );
+    expect(panel?.contains(document.activeElement), 'focus stays inside the dialog').toBe(true);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'Escape closes the dialog').toBeNull();
+    expect(document.activeElement, 'and returns focus to its opener').toBe(control);
+  });
+
   it('closes the narrow panel on a hardware Back popstate', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });

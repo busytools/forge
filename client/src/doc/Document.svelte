@@ -207,6 +207,7 @@
   let composingAnchor = $state.raw<HtmlAnchor | null>(null);
   let panelOpen = $state(false);
   let panelOrdinal = $state<number | null>(null);
+  let panelEl = $state<HTMLElement | null>(null);
   let panelOpener: HTMLElement | null = null;
   let layoutWide = $state(true);
   /** The body's content-box width, read by the ResizeObserver. */
@@ -465,6 +466,14 @@
     };
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
+  });
+
+  /** The narrow dialog takes the keyboard when it opens, or when it moves
+   *  to another target's cards. */
+  $effect(() => {
+    if (!panelOpen) return;
+    void panelOrdinal;
+    if (panelEl !== null) panelEl.focus();
   });
 
   /**
@@ -850,6 +859,33 @@
    */
   $effect(() => {
     const onDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Tab' && panelOpen) {
+        if (panelEl === null) return;
+        const focusable = [
+          ...panelEl.querySelectorAll<HTMLElement>(
+            'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+          ),
+        ].filter((element) => !element.hasAttribute('disabled'));
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (first === undefined || last === undefined) {
+          event.preventDefault();
+          panelEl.focus();
+          return;
+        }
+        const at = document.activeElement;
+        const outside = !(at instanceof Node) || !panelEl.contains(at);
+        const atStart = outside || at === panelEl || at === first;
+        const atEnd = outside || at === panelEl || at === last;
+        if (event.shiftKey && atStart) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && atEnd) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (event.key !== 'Escape') return;
       if (dictate.take !== null || dictate.opening || dictate.held) {
         event.preventDefault();
@@ -1860,7 +1896,14 @@
           >
         {/if}
         {#if panelOpen}
-          <div class="doc-html-panel" role="dialog" aria-label="document comments">
+          <div
+            class="doc-html-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label="document comments"
+            tabindex="-1"
+            bind:this={panelEl}
+          >
             <button class="doc-cancel-btn doc-html-panel-close" type="button" onclick={closePanel}
               >close</button
             >
