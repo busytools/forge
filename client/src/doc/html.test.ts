@@ -10,6 +10,7 @@ import {
   captureAnchor,
   collectTargets,
   placeHtmlThreads,
+  resolveHtmlTarget,
   sanitizeDocument,
   wideBlockCandidates,
 } from './html';
@@ -1931,6 +1932,43 @@ describe('placing HTML threads', () => {
       movedFrom: null,
       stale: true,
       why: 'matches 2 places',
+    });
+  });
+
+  it('matches a unique highest score and reports tied candidates as tied', () => {
+    const targets = targetsOf(DUPLICATE_HTML);
+    const candidates = targets.filter((target) => target.quote === 'Same text.');
+    const one = targets[1];
+    if (one === undefined) throw new Error('expected the first duplicate target');
+    const captured = captureAnchor(one, targets);
+    const uniqueAnchor: HtmlAnchor = { ...captured, key: null };
+    expect(resolveHtmlTarget(targets, candidates, uniqueAnchor)).toEqual({
+      kind: 'matched',
+      target: one,
+    });
+
+    const tiedAnchor: HtmlAnchor = {
+      key: null,
+      quote: 'Same text.',
+      prefix: '',
+      suffix: '',
+      occurrence: 99,
+      label: 'Document · p',
+      path: 'p:nth-of-type(1)',
+    };
+    const tie = resolveHtmlTarget(targets, candidates, tiedAnchor);
+    expect(tie.kind, 'equal highest scores are tied, not resolved to the first').toBe('tied');
+    if (tie.kind === 'tied') {
+      expect(tie.targets.map((target) => target.ordinal)).toEqual([2, 4]);
+    }
+    expect(resolveHtmlTarget(targets, [], tiedAnchor)).toEqual({ kind: 'missing' });
+    expect(resolveHtmlTarget(targets, [one], tiedAnchor)).toEqual({
+      kind: 'matched',
+      target: one,
+    });
+    expect(resolveHtmlTarget(targets, candidates, null)).toEqual({
+      kind: 'matched',
+      target: candidates[0],
     });
   });
 

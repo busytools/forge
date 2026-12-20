@@ -3529,6 +3529,59 @@ describe('the HTML and SVG document viewer', () => {
     });
   });
 
+  it('keeps a composer open on its target when duplicate keys leave no unique match', () => {
+    const page = mountHtml(
+      '<article><p data-anchor="dup">Same words.</p>' +
+        '<p data-anchor="dup">Same words.</p></article>',
+    );
+    const second = [...shadowRoot().querySelectorAll('p')][1];
+    if (second === undefined) throw new Error('the duplicate anchors did not render');
+    second.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose textarea'),
+      'the composer opens on the second duplicate anchor',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><p data-anchor="dup">Other words.</p>' +
+          '<p data-anchor="dup">Changed words.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    expect(
+      box,
+      'a tied match keeps the composer open instead of picking the first candidate',
+    ).not.toBeNull();
+    if (box !== null) {
+      box.value = 'written on the second duplicate';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    }
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined);
+    const anchor = thread?.['anchor'] as Record<string, unknown> | undefined;
+    expect(anchor?.['line'], 'the draft keeps the target it was opened on').toBe(2);
+    expect(anchor?.['html'], 'and the anchor it captured there').toMatchObject({
+      key: 'dup',
+      quote: 'Same words.',
+      occurrence: 2,
+    });
+  });
+
   it('remaps the active and panel target across a content revision', () => {
     const model = anchorFor('model', 'The model bills per seat.', 'Model · p');
     const support = anchorFor('support', 'Support is extra.', 'Support · p');

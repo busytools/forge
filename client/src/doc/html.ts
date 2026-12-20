@@ -1408,6 +1408,48 @@ function candidateScore(
   return score;
 }
 
+export type HtmlTargetResolution =
+  | { kind: 'matched'; target: HtmlTarget }
+  | { kind: 'tied'; targets: readonly HtmlTarget[] }
+  | { kind: 'missing' };
+
+/**
+ * Resolves an anchor against candidates a caller already narrowed by key or
+ * quote. One candidate matches outright; several are scored by the shared
+ * three-signal scorer (prefix, suffix and occurrence against the whole
+ * target stream, each cut to PREFIX_CHARS) and only a unique highest score
+ * wins. Equal highest scores report every tied candidate as `tied` rather
+ * than picking the first: placement marks the thread stale, while an open
+ * composer keeps its current target instead of closing or moving to an
+ * arbitrary candidate. A null anchor has no context to score, so the first
+ * candidate matches.
+ */
+export function resolveHtmlTarget(
+  targets: readonly HtmlTarget[],
+  candidates: readonly HtmlTarget[],
+  anchor: HtmlAnchor | null,
+): HtmlTargetResolution {
+  const first = candidates[0];
+  if (first === undefined) return { kind: 'missing' };
+  if (candidates.length === 1 || anchor === null) return { kind: 'matched', target: first };
+  let highest = -1;
+  let best: HtmlTarget | null = null;
+  let top: HtmlTarget[] = [];
+  for (const candidate of candidates) {
+    const score = candidateScore(targets, candidate, anchor);
+    if (score > highest) {
+      highest = score;
+      best = candidate;
+      top = [candidate];
+    } else if (score === highest) {
+      best = null;
+      top.push(candidate);
+    }
+  }
+  if (best !== null) return { kind: 'matched', target: best };
+  return { kind: 'tied', targets: top };
+}
+
 /**
  * Places each HTML thread against the rendered targets: a non-null stored
  * key matches only an equal non-null key; otherwise quote candidates are
@@ -1427,26 +1469,9 @@ export function placeHtmlThreads(
       if (keyed !== undefined) return placedAt(thread, keyed.ordinal);
     }
     const candidates = targets.filter((target) => target.quote === html.quote);
-    if (candidates.length === 0) return staleAt(thread, 'text not found');
-    if (candidates.length === 1) {
-      const only = candidates[0];
-      if (only !== undefined) return placedAt(thread, only.ordinal);
-    }
-    let highest = -1;
-    let highestCount = 0;
-    let best: HtmlTarget | null = null;
-    for (const candidate of candidates) {
-      const score = candidateScore(targets, candidate, html);
-      if (score > highest) {
-        highest = score;
-        highestCount = 1;
-        best = candidate;
-      } else if (score === highest) {
-        highestCount += 1;
-        best = null;
-      }
-    }
-    if (highestCount === 1 && best !== null) return placedAt(thread, best.ordinal);
+    const resolution = resolveHtmlTarget(targets, candidates, html);
+    if (resolution.kind === 'matched') return placedAt(thread, resolution.target.ordinal);
+    if (resolution.kind === 'missing') return staleAt(thread, 'text not found');
     return staleAt(thread, `matches ${candidates.length} places`);
   });
 }

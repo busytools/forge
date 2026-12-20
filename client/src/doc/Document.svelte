@@ -90,8 +90,10 @@
     captureAnchor,
     collectTargets,
     placeHtmlThreads,
+    resolveHtmlTarget,
     sanitizeDocument,
     wideBlockCandidates,
+    type HtmlTargetResolution,
   } from './html';
   import type { HtmlAnchor, HtmlTarget } from './html-types';
   import { placeHtmlDrafts, type DocDraftPlacement } from './draft-placement';
@@ -484,95 +486,34 @@
     measureAll(targets);
   });
 
-  /** The targets' text stream, as anchor capture and placement read it. */
-  function targetStream(targets: readonly HtmlTarget[]): string {
-    return targets.map((target) => target.quote).join(' ');
-  }
-
-  function targetOffset(targets: readonly HtmlTarget[], target: HtmlTarget): number {
-    let sum = 0;
-    for (const other of targets) {
-      if (other.ordinal < target.ordinal) sum += other.quote.length;
-    }
-    return sum + (target.ordinal - 1);
-  }
-
-  function targetOccurrence(targets: readonly HtmlTarget[], target: HtmlTarget): number {
-    let occurrence = 1;
-    for (const other of targets) {
-      if (other.ordinal < target.ordinal && other.quote === target.quote) occurrence += 1;
-    }
-    return occurrence;
-  }
-
-  /** The placement scorer's three signals: context before, context after,
-   *  and the quote's occurrence among its repeats. */
-  function anchorScore(
-    targets: readonly HtmlTarget[],
-    candidate: HtmlTarget,
-    anchor: HtmlAnchor,
-  ): number {
-    const stream = targetStream(targets);
-    const offset = targetOffset(targets, candidate);
-    const before = stream.slice(Math.max(0, offset - anchor.prefix.length), offset);
-    const after = stream.slice(
-      offset + candidate.quote.length,
-      offset + candidate.quote.length + anchor.suffix.length,
-    );
-    let score = 0;
-    if (before.endsWith(anchor.prefix)) score += 1;
-    if (after.startsWith(anchor.suffix)) score += 1;
-    if (targetOccurrence(targets, candidate) === anchor.occurrence) score += 1;
-    return score;
-  }
-
-  /** The best-scoring candidate; a match keeps the composer open even when a
-   *  repeated quote leaves placement ambiguous. */
-  function bestCandidate(
-    targets: readonly HtmlTarget[],
-    candidates: readonly HtmlTarget[],
-    anchor: HtmlAnchor | null,
-  ): HtmlTarget | undefined {
-    const first = candidates[0];
-    if (first === undefined || anchor === null || candidates.length === 1) return first;
-    let best = first;
-    let highest = anchorScore(targets, first, anchor);
-    for (const candidate of candidates.slice(1)) {
-      const score = anchorScore(targets, candidate, anchor);
-      if (score > highest) {
-        highest = score;
-        best = candidate;
-      }
-    }
-    return best;
-  }
-
   /** Resolve a composer's target against the current target list: identity
-   *  first, then its key, then the scored quote - never requiring a unique
-   *  quote, so a keyless target whose text repeats keeps its composer open. */
+   *  first, then its key (preferring a quote match among duplicate keys),
+   *  then its quote, each through the shared resolver so composer and
+   *  placement use one scorer and one tie policy. */
   function resolveComposingTarget(
     at: HtmlTarget,
     anchor: HtmlAnchor | null,
     targets: readonly HtmlTarget[],
-  ): HtmlTarget | undefined {
+  ): HtmlTargetResolution {
     const same = targets.find((target) => target === at);
-    if (same !== undefined) return same;
+    if (same !== undefined) return { kind: 'matched', target: same };
     const quote = anchor?.quote ?? at.quote;
     if (at.key !== null) {
       const keyed = targets.filter((target) => target.key !== null && target.key === at.key);
       if (keyed.length > 0) {
         const matching = keyed.filter((target) => target.quote === quote);
-        return bestCandidate(targets, matching.length > 0 ? matching : keyed, anchor);
+        return resolveHtmlTarget(targets, matching.length > 0 ? matching : keyed, anchor);
       }
     }
-    const candidates = targets.filter((target) => target.quote === quote);
-    if (candidates.length === 0) return undefined;
-    if (candidates.length === 1) return candidates[0];
-    return bestCandidate(targets, candidates, anchor);
+    return resolveHtmlTarget(
+      targets,
+      targets.filter((target) => target.quote === quote),
+      anchor,
+    );
   }
 
   /** Carry an active or panel ordinal across a content revision by its
-   *  target's anchor, clearing it when the target is gone. */
+   *  target's anchor, clearing it when the target is gone or ambiguous. */
   function remapSelected(
     ordinal: number | null,
     previous: readonly HtmlTarget[],
@@ -583,14 +524,17 @@
     if (old === undefined) return null;
     const anchor = captureAnchor(old, previous);
     const found = resolveComposingTarget(old, anchor, next);
-    return found === undefined ? null : found.ordinal;
+    return found.kind === 'matched' ? found.target.ordinal : null;
   }
 
   /** **The composer's anchor belongs to the revision it was captured on.**
    *  A content revision re-adopts the document and rebuilds its targets; the
    *  open composer re-resolves its target by identity, then by key, then by
    *  its scored quote, recaptures the anchor, and closes only when no
-   *  candidate matches. */
+   *  candidate matches. A tie between duplicate candidates keeps the box
+   *  open on the target it was opened on - placement refuses to choose among
+   *  tied candidates, and the composer keeps the reader's draft rather than
+   *  closing or moving it to an arbitrary match. */
   $effect(() => {
     const at = composingHtml;
     const result = htmlResult;
@@ -598,15 +542,14 @@
     const targets = htmlTargets;
     const anchor = composingAnchor;
     const found = resolveComposingTarget(at, anchor, targets);
-    if (found === undefined) {
+    if (found.kind === 'missing') {
       closeComposer();
       return;
     }
-    if (found !== at) {
-      composingHtml = found;
-      composing = { row: found.ordinal, line: found.ordinal, target: 'block' };
-      composingAnchor = captureAnchor(found, targets);
-    }
+    if (found.kind === 'tied' || found.target === at) return;
+    composingHtml = found.target;
+    composing = { row: found.target.ordinal, line: found.target.ordinal, target: 'block' };
+    composingAnchor = captureAnchor(found.target, targets);
   });
 
   /** The hover or focus band inside the shadow root: one attribute per target. */
