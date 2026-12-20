@@ -266,12 +266,10 @@ pub fn fleet_news(update: &SessionUpdate) -> FleetNews<'_> {
         | SessionUpdate::Connected { key, .. }
         | SessionUpdate::SessionReplaced { key, .. } => FleetNews::Occupant(key),
         // Everything else that changes what a row or a card says. The
-        // catalog, the dictation snapshot and the claude version all arrive
-        // after the listener binds: a page opened in those first seconds
-        // would otherwise keep the empty answer it painted until the next
-        // tick.
+        // catalog and the dictation snapshot arrive after the listener
+        // binds: a page opened in those first seconds would otherwise keep
+        // the empty answer it painted until the next tick.
         SessionUpdate::CatalogLoaded
-        | SessionUpdate::CliVersionChanged
         // The account pool, which the band's own card draws and no row does.
         // A page that read it once drew `0 ready, probing` until the next
         // unrelated redraw.
@@ -808,9 +806,8 @@ mod tests {
 
     /// The updates that land after the listener binds, and that a page
     /// opened in that window has already painted an answer for: the
-    /// catalog scan, the dictation snapshot, the claude version probe and
-    /// the account pool settling. Catches a page that keeps the empty
-    /// answer until the next tick.
+    /// catalog scan, the dictation snapshot and the account pool settling.
+    /// Catches a page that keeps the empty answer until the next tick.
     ///
     /// The pool is the one that bites hardest, because nothing else in the
     /// stream mentions it: a quiet forge emits no other update, so a card
@@ -818,12 +815,9 @@ mod tests {
     /// the connection.
     #[test]
     fn the_late_boot_updates_redraw_the_page() {
-        for update in [
-            SessionUpdate::CatalogLoaded,
-            SessionUpdate::DictateAvailability,
-            SessionUpdate::CliVersionChanged,
-            accounts_changed(),
-        ] {
+        for update in
+            [SessionUpdate::CatalogLoaded, SessionUpdate::DictateAvailability, accounts_changed()]
+        {
             assert!(fleet_news(&update).any(), "{update:?} is exactly a render wake-up");
         }
     }

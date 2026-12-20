@@ -211,9 +211,6 @@ pub use forge_agent::transcript_rows;
 // network fetchers that genuinely live in those three crates.
 pub use config::{BrowserSettings, ConfigReload};
 pub mod env {
-    pub mod cli_version {
-        pub use forge_env::cli_version::*;
-    }
     pub mod config_watch {
         pub use forge_env::config_watch::*;
     }

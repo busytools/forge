@@ -1,17 +1,16 @@
-//! Test-time guard: the boot probes' production wiring.
+//! Test-time guard: the boot probe's production wiring.
 //!
-//! `Workspace::new` is the only place the real probers enter a real run.
+//! `Workspace::new` is the only place the real prober enters a real run.
 //! Handing the constructor `None` instead, and deleting the helper that
 //! leaves orphaned, compiles cleanly - the compiler names the helper and
 //! nothing else - and every test stays green with the feature dead in
 //! production. No check in the suite holds it, so this one does.
 //!
-//! The statuspage probe is why the guard covers both. It was wired
-//! unconditionally rather than through a parameter, so a test workspace ran a
-//! live fetch, and the answer it announced was a slot-less update landing in
-//! the middle of whatever a test was reading. Wiring it like the version probe
-//! is what removed that, and the same edit that could silently undo it is the
-//! one this reads for.
+//! The statuspage probe was once wired unconditionally rather than through a
+//! parameter, so a test workspace ran a live fetch, and the answer it
+//! announced was a slot-less update landing in the middle of whatever a test
+//! was reading. Passing it through the constructor removed that, and the same
+//! edit that could silently undo it is the one this reads for.
 //!
 //! Both ends of the lock, because either alone is half a guard: a production
 //! constructor that stopped handing the real prober on, and a test constructor
@@ -61,23 +60,17 @@ fn the_production_constructor_wires_the_real_probes() {
     // The control: a path typo or an empty read reports the same clean
     // verdict as a scan of the module itself.
     assert!(
-        source.contains("fn real_cli_version_prober() -> CliVersionProber"),
+        source.contains("fn real_service_status_prober() -> ServiceStatusProber"),
         "the scan did not read the module that defines the real probe, so its verdict means nothing",
     );
 
     let wired = the_production_constructor(&source);
-    for prober in ["Some(real_cli_version_prober())", "Some(real_service_status_prober())"] {
-        assert!(
-            wired.contains(prober),
-            "the production constructor does not hand `{prober}` on, so that probe is dead in \
-             every real run. Constructor as scanned: {wired}",
-        );
-    }
-
     assert!(
-        source.contains("Box::pin(forge_env::cli_version::fetch_info())"),
-        "and the real prober no longer reads the CLI and npm, so `real` is a name rather than a fact",
+        wired.contains("Some(real_service_status_prober())"),
+        "the production constructor does not hand `Some(real_service_status_prober())` on, so that \
+         probe is dead in every real run. Constructor as scanned: {wired}",
     );
+
     assert!(
         source.contains("Box::pin(forge_agent::cloud::service_status::fetch_service_status())"),
         "and the statuspage prober no longer reads the statuspage, so `real` is a name rather than a fact",
@@ -95,17 +88,15 @@ fn the_test_constructor_wires_no_real_prober() {
     // The control: the scan reached the call's own arguments, so a clean
     // verdict is not an empty slice agreeing with everything.
     assert!(
-        fixture.contains("cli_version_prober"),
+        fixture.contains("Some(app_support)"),
         "the scan did not reach the test constructor's arguments, so its verdict means nothing: \
          {fixture}",
     );
 
-    for prober in ["real_cli_version_prober", "real_service_status_prober"] {
-        assert!(
-            !fixture.contains(prober),
-            "a test constructor hands on `{prober}`, so a fixture reaches the network and every \
-             test that reads the core's own stream is exposed to a remote service's health. Call \
-             as scanned: {fixture}",
-        );
-    }
+    assert!(
+        !fixture.contains("real_service_status_prober"),
+        "a test constructor hands on `real_service_status_prober`, so a fixture reaches the \
+         network and every test that reads the core's own stream is exposed to a remote service's \
+         health. Call as scanned: {fixture}",
+    );
 }

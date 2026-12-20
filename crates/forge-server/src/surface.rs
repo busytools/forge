@@ -34,7 +34,6 @@ pub use forge_primitives::document::DocumentRead;
 // too - re-exported here rather than reached for in the crates below, which
 // a view does not name.
 pub use forge_primitives::ConversationHistory;
-pub use forge_workspace::env::cli_version::CliVersionInfo;
 pub use forge_workspace::protocol::PendingAsk;
 pub use forge_workspace::{DictateFailure, DictateModelState, DictateOutcome, LoadingState};
 pub use roster::Roster;
@@ -373,14 +372,6 @@ impl ViewSurface {
         Threads::collect(Arc::clone(&self.workspace))
     }
 
-    /// The installed and npm-published `claude` CLI versions. The same
-    /// answer for every viewer, so the core holds it and a change arrives
-    /// as `SessionUpdate::CliVersionChanged`; `None` until the boot probe
-    /// lands.
-    pub fn cli_version(&self) -> Option<CliVersionInfo> {
-        self.workspace.cli_version()
-    }
-
     /// The live `[server]` snapshot, read by the socket's origin gate on
     /// every upgrade so a reload's new allowances apply to the next
     /// connection without a restart.
@@ -558,27 +549,6 @@ mod tests {
 
     use super::ViewSurface;
     use crate::test_support::{SESSION_A, SESSION_B, logged, seed_transcript};
-
-    /// The claude versions are facts about the world rather than about a
-    /// viewer, so a view reads the core's answer instead of probing for
-    /// itself: nothing probed yet reads as nothing.
-    #[tokio::test]
-    async fn the_surface_reads_the_claude_version_the_core_holds() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let surface = ViewSurface::new(Arc::clone(&workspace));
-
-        assert!(surface.cli_version().is_none(), "nothing probed yet reads as nothing");
-
-        workspace.seed_test_cli_version(Some("2.1.156"), Some("2.1.201"));
-        let held = surface.cli_version().expect("the core's snapshot reaches the view");
-
-        assert_eq!(
-            held.installed.as_deref(),
-            Some("2.1.156"),
-            "the verb carries the installed version the core holds",
-        );
-        assert_eq!(held.latest.as_deref(), Some("2.1.201"), "and the published one beside it");
-    }
 
     /// The mirror is the call site, not the fanout. Both verbs sit on one
     /// `UpdateFanout`, whose own test pins its two halves; what this pins

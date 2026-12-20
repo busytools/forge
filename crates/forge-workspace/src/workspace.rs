@@ -8,7 +8,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use forge_agent::AgentHandle;
 use forge_agent::client::SessionLaunchSettings;
-use forge_env::cli_version::CliVersionInfo;
 use forge_primitives::cloud::service_status::ServiceIssue;
 use forge_primitives::settings::{SettingsEditOp, SettingsEditRequest};
 use forge_primitives::tasks::TaskId;
@@ -330,11 +329,6 @@ use crate::views::{AccountLoadingRow, ProjectView, SessionView};
 mod dictate_tests;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) mod testing;
-
-/// How often the claude version probe re-runs after the boot fetch.
-/// Versions change rarely, so a few minutes is ample - the point is only
-/// to recover a transient boot failure, not to track releases tightly.
-const CLI_VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 
 /// The CLI's model-slot variables: the project's `model` key is
 /// stamped into all of them at spawn, so one model serves the main
@@ -1165,11 +1159,6 @@ pub struct Workspace {
     pricing_fetcher: PricingFetcher,
     /// Idempotence guard for [`Workspace::start_catalog_scan`].
     catalog_scan_started: std::sync::atomic::AtomicBool,
-    /// The installed and npm-published `claude` CLI versions, merged from
-    /// every probe so far. One answer for every viewer, so it lives here
-    /// rather than in the view that happened to probe first; `None` until
-    /// the boot probe lands.
-    cli_version: Arc<Mutex<Option<CliVersionInfo>>>,
     /// The statuspage's last answer, held so a view that attached after the
     /// probe landed can read it rather than having missed the one update
     /// that carried it. `None` until the probe answers.
@@ -1424,23 +1413,8 @@ fn spawn_background_catalog_scan(
     }
 }
 
-/// One probe call, boxed so the task that runs it is not generic over the
-/// future's type.
-type CliVersionProbe = std::pin::Pin<Box<dyn std::future::Future<Output = CliVersionInfo> + Send>>;
-
-/// How the probe task gets a snapshot. [`Workspace::new`] passes the real
-/// probe; every test constructor passes a script, so the scheduling around
-/// the probe is drivable without spawning `claude --version` or reaching
-/// npm.
-type CliVersionProber = Box<dyn Fn() -> CliVersionProbe + Send + Sync>;
-
-/// The real probe: `claude --version` and npm's `latest` dist-tag.
-fn real_cli_version_prober() -> CliVersionProber {
-    Box::new(|| Box::pin(forge_env::cli_version::fetch_info()))
-}
-
-/// One service-status probe call, boxed for the same reason the version
-/// probe's is.
+/// One service-status probe call, boxed so the task that runs it is not
+/// generic over the future's type.
 type ServiceStatusProbe =
     std::pin::Pin<Box<dyn std::future::Future<Output = Option<ServiceIssue>> + Send>>;
 
@@ -1535,62 +1509,6 @@ async fn run_service_status_probe(
         SessionUpdate::ServiceStatus { severity: issue.severity, message: issue.message.clone() };
     *service_status.lock() = Some(issue);
     let _ = update_tx.send(update);
-}
-
-/// The claude version probe, off the boot path. Each result is merged into
-/// the store, which wakes the views when it changed what they draw.
-async fn run_cli_version_probe(
-    cli_version: Arc<Mutex<Option<CliVersionInfo>>>,
-    update_tx: UpdateFanout,
-    prober: Arc<CliVersionProber>,
-) {
-    let mut interval = tokio::time::interval(CLI_VERSION_REFRESH_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        // The first tick completes immediately, so this is the boot fetch;
-        // later ticks only recover a transient miss.
-        interval.tick().await;
-        let snapshot = prober().await;
-        store_cli_version(&cli_version, &update_tx, snapshot);
-    }
-}
-
-/// Merge one probe result into the store and wake the views when it moved
-/// what they draw.
-fn store_cli_version(
-    store: &Mutex<Option<CliVersionInfo>>,
-    update_tx: &UpdateFanout,
-    next: CliVersionInfo,
-) {
-    let changed = {
-        let mut held = store.lock();
-        let merged = merge_cli_version(held.as_ref(), next);
-        // A view draws the two versions, not the snapshot's presence: the
-        // first probe that resolves nothing holds a snapshot and changes
-        // nothing on screen, so it wakes nobody.
-        let held_draws = match held.as_ref() {
-            Some(held) => (held.installed.as_deref(), held.latest.as_deref()),
-            None => (None, None),
-        };
-        let merged_draws = (merged.installed.as_deref(), merged.latest.as_deref());
-        let changed = held_draws != merged_draws;
-        *held = Some(merged);
-        changed
-    };
-    if changed {
-        let _ = update_tx.send(SessionUpdate::CliVersionChanged);
-    }
-}
-
-/// Merge a freshly-probed snapshot over the held one, keeping a
-/// previously-resolved field when the new probe came back `None` for it: a
-/// failed network probe must not wipe a `latest` an earlier one found.
-fn merge_cli_version(prev: Option<&CliVersionInfo>, next: CliVersionInfo) -> CliVersionInfo {
-    let Some(prev) = prev else { return next };
-    CliVersionInfo {
-        installed: next.installed.or_else(|| prev.installed.clone()),
-        latest: next.latest.or_else(|| prev.latest.clone()),
-    }
 }
 
 /// The boot catalog scan, off the boot path. Reads the workspace's own
@@ -2250,8 +2168,8 @@ impl Workspace {
         seats_resolving_forge_from(&config, rows)
     }
 
-    /// Builds a Workspace, kicks off the background catalog scan and the
-    /// claude version probe, and loads `<config_dir>/forge.toml`. Errors if
+    /// Builds a Workspace, kicks off the background catalog scan and
+    /// loads `<config_dir>/forge.toml`. Errors if
     /// `forge.toml` is missing or malformed (e.g. no `[[orgs]]` entries, no
     /// `[[orgs.projects]]` entries, unknown account references). No
     /// Agents are spawned on success. The session catalog starts empty
@@ -2261,7 +2179,6 @@ impl Workspace {
             config_dir,
             None,
             true,
-            Some(real_cli_version_prober()),
             Some(real_service_status_prober()),
             Some(real_pricing_fetcher()),
         )?;
@@ -2275,11 +2192,12 @@ impl Workspace {
     /// `app_support_dir`, so tests never touch the user's durable store
     /// or contend for their live lock. The catalog scan does NOT
     /// auto-start; tests opt in via [`Workspace::start_catalog_scan`]
-    /// so the catalog stays empty until a fixture asks for it. Neither
-    /// boot probe starts either: a test workspace reaches no network.
+    /// so the catalog stays empty until a fixture asks for it. The
+    /// statuspage probe does not start either: a test workspace reaches
+    /// no network.
     #[cfg(any(test, feature = "testing"))]
     pub fn new_for_test(config_dir: PathBuf) -> Result<Self, WorkspaceError> {
-        Self::new_for_test_impl(config_dir, None, None)
+        Self::new_for_test_impl(config_dir, None)
     }
 
     /// [`Workspace::new_for_test`] with the pricing refill driven by
@@ -2290,35 +2208,17 @@ impl Workspace {
         config_dir: PathBuf,
         fetcher: PricingFetcher,
     ) -> Result<Self, WorkspaceError> {
-        Self::new_for_test_impl(config_dir, None, Some(fetcher))
-    }
-
-    /// [`Workspace::new_for_test`] with `prober` driving the claude version
-    /// probe in place of the real one, so a test drives the constructor's
-    /// own launch without spawning `claude --version` or reaching npm.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn new_for_test_with_cli_version_prober(
-        config_dir: PathBuf,
-        prober: CliVersionProber,
-    ) -> Result<Self, WorkspaceError> {
-        Self::new_for_test_impl(config_dir, Some(prober), None)
+        Self::new_for_test_impl(config_dir, Some(fetcher))
     }
 
     #[cfg(any(test, feature = "testing"))]
     fn new_for_test_impl(
         config_dir: PathBuf,
-        cli_version_prober: Option<CliVersionProber>,
         pricing_fetcher: Option<PricingFetcher>,
     ) -> Result<Self, WorkspaceError> {
         let app_support = config_dir.join("app-support");
-        let workspace = Self::new_impl(
-            config_dir,
-            Some(app_support),
-            false,
-            cli_version_prober,
-            None,
-            pricing_fetcher,
-        )?;
+        let workspace =
+            Self::new_impl(config_dir, Some(app_support), false, None, pricing_fetcher)?;
         // Tests never start the listener; the boot gate reads open so
         // spawn paths are exercisable, and the I2 test flips it back to
         // closed explicitly when it needs the refusal.
@@ -2361,60 +2261,20 @@ impl Workspace {
         &self.supervisor
     }
 
-    /// Kick off the claude version probe on the tokio runtime: one fetch at
-    /// boot, then a re-probe every [`CLI_VERSION_REFRESH_INTERVAL`]. The
-    /// constructor is the only production caller, and the prober it takes
-    /// is what lets a test drive this same launch. Idempotent - a second
-    /// call is a no-op.
-    fn start_cli_version_probe(&self, prober: CliVersionProber) {
-        // **No runtime means no probe this run.** The registry would defer
-        // the member until a runtime appeared, but a workspace built outside
-        // one is a test's or a caller's construction, not a boot: say so
-        // once and hold no version rather than start a task nobody would
-        // run.
-        if tokio::runtime::Handle::try_current().is_err() {
-            tracing::warn!(
-                target: "forge_workspace::workspace",
-                event_name = "cli_version_probe_skipped",
-                "no tokio runtime at construction; the claude version probe is skipped and the views show no claude version this run",
-            );
-            return;
-        }
-        let cli_version = Arc::clone(&self.cli_version);
-        let update_tx = self.update_tx.clone();
-        let prober = Arc::new(prober);
-        self.supervisor.spawn("cli_version_probe", forge_supervise::Policy::backoff(), move || {
-            let cli_version = Arc::clone(&cli_version);
-            let update_tx = update_tx.clone();
-            let prober = Arc::clone(&prober);
-            async move { run_cli_version_probe(cli_version, update_tx, prober).await }
-        });
-    }
-
-    /// The `claude` CLI versions the core holds: what is installed on this
-    /// machine and what npm publishes, both `None` until the boot probe
-    /// resolves them. The same answer for every viewer, so a view reads it
-    /// here rather than probing for itself. A change arrives as
-    /// [`SessionUpdate::CliVersionChanged`].
-    pub fn cli_version(&self) -> Option<CliVersionInfo> {
-        self.cli_version.lock().clone()
-    }
-
     /// Shared constructor body. `app_support` supplies the app-support
     /// base dir; `None` resolves the real machine `app_support_dir` and
     /// degrades to no lock and no durable store on failure (hard rule
     /// #14: no cwd fallback).
     ///
-    /// `cli_version_prober` and `service_status_prober` are `None` for a
-    /// workspace built by a test. Both probes fetch over the network at boot
-    /// and announce the answer on the core's own stream, so a test workspace
-    /// that ran them would both depend on a remote service's health and hand
-    /// every test a slot-less update it never emitted.
+    /// `service_status_prober` is `None` for a workspace built by a test.
+    /// The probe fetches over the network at boot and announces the answer
+    /// on the core's own stream, so a test workspace that ran it would both
+    /// depend on a remote service's health and hand every test a slot-less
+    /// update it never emitted.
     fn new_impl(
         config_dir: PathBuf,
         app_support: Option<PathBuf>,
         catalog_scan: bool,
-        cli_version_prober: Option<CliVersionProber>,
         service_status_prober: Option<ServiceStatusProber>,
         pricing_fetcher: Option<PricingFetcher>,
     ) -> Result<Self, WorkspaceError> {
@@ -2904,9 +2764,6 @@ impl Workspace {
                 &catalog_scan_started,
             );
         }
-        // The version facts are the same for every viewer, so the core
-        // probes them once and both views read one answer.
-        let cli_version = Arc::new(Mutex::new(None));
         // The statuspage answer is the same for every viewer too, and it
         // has to outlive the view that used to fetch it.
         let service_status: Arc<Mutex<Option<ServiceIssue>>> = Arc::new(Mutex::new(None));
@@ -3035,7 +2892,6 @@ impl Workspace {
             db,
             catalog_loaded,
             catalog_scan_started,
-            cli_version,
             service_status,
             service_status_probe_started: std::sync::atomic::AtomicBool::new(false),
             gotify_connected: Mutex::new(false),
@@ -3067,9 +2923,6 @@ impl Workspace {
             #[cfg(any(test, feature = "testing"))]
             test_scan_gate: Mutex::new(None),
         };
-        if let Some(prober) = cli_version_prober {
-            workspace.start_cli_version_probe(prober);
-        }
         if let Some(prober) = service_status_prober {
             workspace.start_service_status_probe(prober);
         }
@@ -13161,219 +13014,6 @@ mod tests {
         (workspace, logged)
     }
 
-    /// A probe the test steers: a fixed snapshot, and a count of the calls
-    /// it answered, so the scheduling around the probe is observable
-    /// without a real `claude --version` or a network call.
-    fn scripted_prober(
-        calls: &Arc<std::sync::atomic::AtomicUsize>,
-        snapshot: CliVersionInfo,
-    ) -> CliVersionProber {
-        let calls = Arc::clone(calls);
-        Box::new(move || {
-            calls.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            Box::pin(std::future::ready(snapshot.clone()))
-        })
-    }
-
-    /// The constructor's own launch is what starts the probe. Delete it and
-    /// the core reads no version for the life of the process while every
-    /// other test stays green, so nothing else notices that the feature's
-    /// only production write is gone.
-    #[tokio::test]
-    async fn the_boot_construction_starts_the_probe_and_stores_what_it_reads() {
-        let dir = make_workspace_dir();
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let probed = CliVersionInfo {
-            installed: Some("2.1.156".to_owned()),
-            latest: Some("2.1.201".to_owned()),
-        };
-        let workspace = Workspace::new_for_test_with_cli_version_prober(
-            dir.path().to_owned(),
-            scripted_prober(&calls, probed.clone()),
-        )
-        .expect("new");
-        let mut woken = workspace.subscribe_answerer();
-
-        let event = tokio::time::timeout(Duration::from_secs(5), woken.recv()).await;
-
-        assert!(
-            matches!(
-                event,
-                Ok(Some(frame)) if matches!(&*frame.update, SessionUpdate::CliVersionChanged)
-            ),
-            "the constructor's launch probed and woke the views; without that launch the core reads no version for the life of the process",
-        );
-        assert_eq!(
-            calls.load(std::sync::atomic::Ordering::Acquire),
-            1,
-            "the boot launch probed exactly once",
-        );
-        assert_eq!(
-            workspace.cli_version(),
-            Some(probed),
-            "and the store holds what the probe returned, not a snapshot that resolved nothing",
-        );
-    }
-
-    /// A second start is a no-op. Two loops would each spawn
-    /// `claude --version` and reach npm every five minutes, and each would
-    /// write into the store the other one reads.
-    #[tokio::test]
-    async fn a_second_cli_version_probe_start_is_a_no_op() {
-        let dir = make_workspace_dir();
-        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let first = CliVersionInfo { installed: Some("2.1.156".to_owned()), latest: None };
-        let second = CliVersionInfo { installed: Some("2.1.100".to_owned()), latest: None };
-
-        workspace.start_cli_version_probe(scripted_prober(&calls, first.clone()));
-        workspace.start_cli_version_probe(scripted_prober(&calls, second));
-        let mut woken = workspace.subscribe_answerer();
-        let event = tokio::time::timeout(Duration::from_secs(5), woken.recv()).await;
-        assert!(
-            matches!(
-                event,
-                Ok(Some(frame)) if matches!(&*frame.update, SessionUpdate::CliVersionChanged)
-            ),
-            "the first start probed and woke the views",
-        );
-
-        // The second loop's first tick is immediate too, so an unguarded
-        // start lands a second snapshot and a second event within
-        // microseconds of the first.
-        let again = tokio::time::timeout(Duration::from_millis(100), woken.recv()).await;
-        assert!(
-            again.is_err(),
-            "the second start was a no-op; two loops would each spawn `claude --version` and reach npm",
-        );
-        assert_eq!(
-            calls.load(std::sync::atomic::Ordering::Acquire),
-            1,
-            "and only one probe call happened at all",
-        );
-        assert_eq!(
-            workspace.cli_version(),
-            Some(first),
-            "the store holds the first probe's answer, which is what says the second never ran after it",
-        );
-    }
-
-    /// A probe that came back empty on one side keeps the value an earlier
-    /// probe resolved: a transient failure must not blank a version the
-    /// views were already showing.
-    #[test]
-    fn an_empty_cli_version_probe_keeps_the_resolved_field() {
-        let held = CliVersionInfo {
-            installed: Some("2.1.156".to_owned()),
-            latest: Some("2.1.201".to_owned()),
-        };
-
-        let merged = merge_cli_version(
-            Some(&held),
-            CliVersionInfo { installed: Some("2.1.156".to_owned()), latest: None },
-        );
-        assert_eq!(
-            merged.latest.as_deref(),
-            Some("2.1.201"),
-            "a latest probe that failed must not wipe the latest an earlier probe found",
-        );
-
-        let merged = merge_cli_version(
-            Some(&held),
-            CliVersionInfo { installed: None, latest: Some("2.1.201".to_owned()) },
-        );
-        assert_eq!(
-            merged.installed.as_deref(),
-            Some("2.1.156"),
-            "an installed probe that failed must not wipe the version already read",
-        );
-    }
-
-    /// And a probe that did resolve a side replaces what was held, so the
-    /// keep-the-old-value rule cannot pin the views to a stale answer.
-    #[test]
-    fn a_resolved_cli_version_probe_replaces_the_held_value() {
-        let held = CliVersionInfo {
-            installed: Some("2.1.156".to_owned()),
-            latest: Some("2.1.201".to_owned()),
-        };
-        let next = CliVersionInfo {
-            installed: Some("2.1.160".to_owned()),
-            latest: Some("2.1.210".to_owned()),
-        };
-
-        assert_eq!(
-            merge_cli_version(Some(&held), next.clone()),
-            next,
-            "a probe that resolved both sides replaces both, rather than pinning the held ones",
-        );
-    }
-
-    /// Only a change wakes the views. The probe re-runs on a timer, so a
-    /// re-probe landing the same snapshot must not wake them - both views
-    /// would redraw for nothing every few minutes.
-    #[test]
-    fn only_a_changed_cli_version_wakes_the_views() {
-        let store = Mutex::new(None);
-        let update_tx = UpdateFanout::default();
-        let mut woken = update_tx.subscribe(SubscriberRole::Answering);
-        let first = CliVersionInfo { installed: Some("2.1.156".to_owned()), latest: None };
-
-        store_cli_version(&store, &update_tx, first.clone());
-        assert!(
-            matches!(
-                woken.try_recv(),
-                Ok(frame) if matches!(&*frame.update, SessionUpdate::CliVersionChanged)
-            ),
-            "the first probe is a change from none",
-        );
-
-        store_cli_version(&store, &update_tx, first);
-        assert!(woken.try_recv().is_err(), "an identical re-probe is not news");
-
-        store_cli_version(
-            &store,
-            &update_tx,
-            CliVersionInfo {
-                installed: Some("2.1.156".to_owned()),
-                latest: Some("2.1.201".to_owned()),
-            },
-        );
-        assert!(
-            matches!(
-                woken.try_recv(),
-                Ok(frame) if matches!(&*frame.update, SessionUpdate::CliVersionChanged)
-            ),
-            "a latest that appears where there was none is news",
-        );
-        assert_eq!(
-            store.lock().as_ref().and_then(|held| held.latest.as_deref()),
-            Some("2.1.201"),
-            "and the store holds what the last merge resolved",
-        );
-
-        // A first probe that resolved nothing holds a snapshot and draws
-        // what the views already had, so it is not news either.
-        let unresolved = Mutex::new(None);
-        store_cli_version(
-            &unresolved,
-            &update_tx,
-            CliVersionInfo { installed: None, latest: None },
-        );
-        assert!(
-            woken.try_recv().is_err(),
-            "a first probe that resolved nothing draws what the views already had",
-        );
-        assert_eq!(
-            unresolved
-                .lock()
-                .as_ref()
-                .map(|held| (held.installed.as_deref(), held.latest.as_deref())),
-            Some((None, None)),
-            "the store holds what the probe read, and both sides are still empty",
-        );
-    }
-
     /// Every auth class logs the repair line that can actually repair
     /// it. The base-url class is load-bearing: a global `[env]` setup
     /// token reaches base-url accounts too, and a token-first mapping
@@ -23047,7 +22687,7 @@ provider = "anthropic"
             classify_oauth_usage_error(&fetch(OauthUsageError::Decode("bad json".to_owned()))),
             UsageFetchStatus::Other,
         );
-        // A failed `claude --version` shell-out is a local exec problem,
+        // A host that could not produce the User-Agent is a local problem,
         // not a reachability verdict, so it must not land in
         // NetworkFailed.
         assert_eq!(
