@@ -1101,9 +1101,10 @@ mod tests {
 
     /// A binary that exists but cannot be executed still reports as the
     /// binary that failed to start, not a bare OS error: the name is what
-    /// lets the caller say which engine binary to fix.
-    #[test]
-    fn a_binary_that_cannot_start_names_the_binary() {
+    /// lets the caller say which engine binary to fix. Needs a runtime for
+    /// the same reason the successful spawn does.
+    #[tokio::test]
+    async fn a_binary_that_cannot_start_names_the_binary() {
         let dir = tempfile::tempdir().expect("tempdir");
         let stub = dir.path().join("engine-stub");
         std::fs::write(&stub, "#!/bin/sh\nexit 0\n").expect("write the stub");
