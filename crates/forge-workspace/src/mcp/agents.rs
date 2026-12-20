@@ -724,11 +724,12 @@ impl Tool for Spawn {
          anchor and `forge-land` for the land: the thread owns the design \
          and the code, and you never code, \
          never decide the design, never test. A reviewable spec, plan, report or \
-         design a THREAD writes lives under the project documents directory (the \
-         resolved path is in its session context) at \
-         `<kind>/YYYY-MM-DD-<slug>.html`, placed there by the THREAD by relative \
-         path and handed off by the thread itself with `documents__hand_off` \
-         `reviewable: true`; a document under a configured `document_roots` \
+         design a THREAD writes lives under the project documents directory the \
+         system prompt names: the THREAD writes it at its absolute path under \
+         that directory as `<kind>/YYYY-MM-DD-<slug>.html` and hands it off \
+         itself with `documents__hand_off` `reviewable: true` using the path \
+         relative to that directory (the hand-off resolves cwd first, then the \
+         documents root); a document under a configured `document_roots` \
          entry is equally accepted; where a project wants an extra root, a \
          missing root is added to the project's `document_roots` through the \
          settings tools; you present a thread's document only when the thread \
@@ -905,10 +906,11 @@ impl Tool for Spawn {
          and the code, and you never code, \
                     never decide the design, never test. A reviewable spec, plan, report \
                     or design a THREAD writes lives under the project documents directory \
-                    (the resolved path is in its session context) at \
-                    `<kind>/YYYY-MM-DD-<slug>.html`, placed there by the THREAD by relative \
-                    path and handed off by the thread itself with `documents__hand_off` \
-                    `reviewable: true`; a document under a configured `document_roots` entry \
+                    the system prompt names: the THREAD writes it at its absolute path \
+                    under that directory as `<kind>/YYYY-MM-DD-<slug>.html` and hands it \
+                    off itself with `documents__hand_off` `reviewable: true` using the path \
+                    relative to that directory (the hand-off resolves cwd first, then the \
+                    documents root); a document under a configured `document_roots` entry \
                     is equally accepted; where a project wants an extra root, a missing root \
                     is added to the project's `document_roots` through the settings tools; \
                     you present a thread's document only when the thread genuinely cannot \
@@ -2016,10 +2018,11 @@ mod tests {
              to the user",
             "`forge-anchor` for the anchor and `forge-land` for the land",
             "A reviewable spec, plan, report or design a THREAD writes lives under the project \
-             documents directory (the resolved path is in its session context) at \
-             `<kind>/YYYY-MM-DD-<slug>.html`",
-            "placed there by the THREAD by relative path and handed off by the thread itself \
-             with `documents__hand_off` `reviewable: true`",
+             documents directory the system prompt names: the THREAD writes it at its \
+             absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
+            "hands it off itself with `documents__hand_off` `reviewable: true` using the path \
+             relative to that directory (the hand-off resolves cwd first, then the documents \
+             root)",
             "a document under a configured `document_roots` entry is equally accepted",
             "a missing root is added to the project's `document_roots` through the settings \
              tools",
