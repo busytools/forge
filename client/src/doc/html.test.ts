@@ -1123,6 +1123,38 @@ describe('the SVG parse and refusals', () => {
     expect(body.firstElementChild?.localName).toBe('svg');
   });
 
+  it('normalizes prefixed SVG elements so the tree draws cleanly', () => {
+    const result = sanitizeDocument(
+      '<svg:svg xmlns:svg="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+        '<svg:defs><svg:linearGradient id="g" xlink:href="#h" xmlns:xlink="http://www.w3.org/1999/xlink"/></svg:defs>' +
+        '<svg:g fill="#f00"><svg:rect width="4" height="4"/><svg:circle cx="5" cy="5" r="2"/></svg:g></svg:svg>',
+      'svg',
+    );
+    expectClean(result);
+    const body = bodyOf(result);
+    expect(body.querySelector('svg rect')?.getAttribute('width')).toBe('4');
+    expect(body.querySelector('svg g')?.getAttribute('fill')).toBe('#f00');
+    expect(body.querySelector('circle')?.getAttribute('r')).toBe('2');
+    expect(body.querySelector('linearGradient')?.getAttribute('xlink:href')).toBe('#h');
+  });
+
+  it('keeps the allowlist for foreign prefixed elements inside a prefixed root', () => {
+    const result = sanitizeDocument(
+      '<svg:svg xmlns:svg="http://www.w3.org/2000/svg" xmlns:x="urn:x">' +
+        '<x:script>alert(1)</x:script><x:iframe src="http://x"></x:iframe>' +
+        '<svg:rect width="4" height="4"/></svg:svg>',
+      'svg',
+    );
+    expect(result.refused).toBeNull();
+    const body = bodyOf(result);
+    expect(body.querySelector('script')).toBeNull();
+    expect(body.querySelector('iframe')).toBeNull();
+    expect(body.querySelector('svg rect')).not.toBeNull();
+    expect(result.stripped).toBe(true);
+    expect(result.reasons).toContain('scripts removed');
+    expect(result.reasons).toContain('active content removed');
+  });
+
   it('keeps a standalone SVG namespace declaration without a notice', () => {
     const result = sanitizeDocument(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4"></rect></svg>',

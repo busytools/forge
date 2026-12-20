@@ -1020,6 +1020,45 @@ function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
   }
 }
 
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+
+function hasPrefixedElement(root: Element): boolean {
+  if (root.prefix !== null) return true;
+  for (const el of Array.from(root.getElementsByTagName('*'))) {
+    if (el.prefix !== null) return true;
+  }
+  return false;
+}
+
+/**
+ * Rebuilds an SVG tree with every element in the SVG namespace under its
+ * local name, dropping prefix and namespace declarations so the allowlist
+ * matches local names (`svg:rect` becomes `rect`) and the browser still
+ * draws the tree. XLink attributes keep their canonical `xlink:href` name on
+ * the XLink namespace so local fragment references survive; other attribute
+ * prefixes drop to their local names, putting prefixed handlers through the
+ * same allowlist and classifier as unprefixed ones.
+ */
+function normalizeSvgPrefixes(doc: Document, root: Element): Element {
+  const rebuild = (el: Element): Element => {
+    const copy = doc.createElementNS(SVG_NS, el.localName);
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.name === 'xmlns' || attr.name.startsWith('xmlns:')) continue;
+      if (attr.namespaceURI === XLINK_NS) {
+        copy.setAttributeNS(XLINK_NS, `xlink:${attr.localName}`, attr.value);
+        continue;
+      }
+      copy.setAttribute(attr.localName, attr.value);
+    }
+    for (const child of Array.from(el.childNodes)) {
+      if (child instanceof Element) copy.appendChild(rebuild(child));
+      else copy.appendChild(child.cloneNode(true));
+    }
+    return copy;
+  };
+  return rebuild(root);
+}
+
 /**
  * Parses, sanitizes and wraps one document. A refusal returns `doc: null`
  * before any node is drawn; malformed HTML still parses best-effort.
@@ -1033,7 +1072,7 @@ export function sanitizeDocument(source: string, kind: HtmlDocKind): SanitizeRes
     if (parsed.getElementsByTagName('parsererror').length > 0) {
       return refusedResult(REFUSED_SVG_PARSE);
     }
-    let root = parsed.documentElement;
+    let root: Element = parsed.documentElement;
     if (root.localName !== 'svg') return refusedResult(REFUSED_NO_SVG_ROOT);
     if (root.namespaceURI === null) {
       // An XML parse without a default namespace leaves every element in no
@@ -1048,6 +1087,11 @@ export function sanitizeDocument(source: string, kind: HtmlDocKind): SanitizeRes
       }
       root = parsed.documentElement;
       if (root.localName !== 'svg') return refusedResult(REFUSED_NO_SVG_ROOT);
+    }
+    if (hasPrefixedElement(root)) {
+      const normalized = normalizeSvgPrefixes(parsed, root);
+      parsed.replaceChild(normalized, root);
+      root = normalized;
     }
     node = root;
   } else {
