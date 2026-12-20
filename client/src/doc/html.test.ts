@@ -651,6 +651,120 @@ describe('the SVG parse and refusals', () => {
   });
 });
 
+interface SvgAttackCase {
+  name: string;
+  source: string;
+  selector: string;
+  attr?: string;
+  reason: string;
+  css?: (css: string) => void;
+}
+
+const SVG_ATTACKS: SvgAttackCase[] = [
+  {
+    name: 'svg script with xmlns',
+    source: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    selector: 'script',
+    reason: 'scripts removed',
+  },
+  {
+    name: 'svg script without xmlns',
+    source: '<svg><script>alert(1)</script></svg>',
+    selector: 'script',
+    reason: 'scripts removed',
+  },
+  {
+    name: 'svg onload handler',
+    source:
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rect width="1" height="1"/></svg>',
+    selector: 'svg',
+    attr: 'onload',
+    reason: 'scripts removed',
+  },
+  {
+    name: 'svg foreignObject',
+    source:
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>x</div></foreignObject></svg>',
+    selector: 'foreignObject',
+    reason: 'active content removed',
+  },
+  {
+    name: 'svg image href',
+    source:
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="http://example.com/a.png"/></svg>',
+    selector: 'image',
+    reason: 'active content removed',
+  },
+  {
+    name: 'svg use href',
+    source:
+      '<svg xmlns="http://www.w3.org/2000/svg"><use href="http://example.com/x.svg#id"/></svg>',
+    selector: 'use',
+    reason: 'active content removed',
+  },
+  {
+    name: 'svg style remote url',
+    source:
+      '<svg xmlns="http://www.w3.org/2000/svg"><style>.a{fill:url(http://x)}</style><rect class="a"/></svg>',
+    selector: 'style',
+    reason: 'remote fetch blocked',
+    css: (css) => {
+      expect(css).toBe('');
+    },
+  },
+  {
+    name: 'svg escaped fill url',
+    source: '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="u\\72l(http://x)"/></svg>',
+    selector: 'rect',
+    attr: 'fill',
+    reason: 'remote fetch blocked',
+  },
+];
+
+function rawSvgHasBanned(source: string, c: SvgAttackCase): boolean {
+  const raw = new DOMParser().parseFromString(source, 'image/svg+xml');
+  if (raw.getElementsByTagName('parsererror').length > 0) return false;
+  const el = raw.querySelector(c.selector);
+  if (el === null) return false;
+  if (c.attr !== undefined) return el.getAttribute(c.attr) !== null;
+  return true;
+}
+
+describe('the SVG sanitizer corpus', () => {
+  it('strips every SVG attack with a reason', () => {
+    for (const c of SVG_ATTACKS) {
+      const result = sanitizeDocument(c.source, 'svg');
+      expect(result.refused, c.name).toBeNull();
+      const doc = docOf(result);
+      const el = doc.querySelector(c.selector);
+      if (c.attr === undefined) {
+        expect(el, c.name).toBeNull();
+      } else {
+        expect(el, c.name).not.toBeNull();
+        expect(el?.getAttribute(c.attr), c.name).toBeNull();
+      }
+      expect(result.stripped, c.name).toBe(true);
+      expect(result.reasons, c.name).toContain(c.reason);
+      c.css?.(result.css);
+    }
+  });
+
+  it('the SVG corpus fails with a bare DOMParser', () => {
+    for (const c of SVG_ATTACKS) {
+      expect(rawSvgHasBanned(c.source, c), c.name).toBe(true);
+    }
+  });
+
+  it('keeps benign SVG content clean', () => {
+    const result = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><linearGradient id="g"></linearGradient></defs><rect width="4" height="4" fill="url(#g)"/><text x="1" y="5">Hi</text></svg>',
+      'svg',
+    );
+    expectClean(result);
+    expect(bodyOf(result).querySelector('svg rect')?.getAttribute('fill')).toBe('url(#g)');
+  });
+});
+
 describe('adopting into a shadow host', () => {
   afterEach(() => {
     document.body.replaceChildren();
