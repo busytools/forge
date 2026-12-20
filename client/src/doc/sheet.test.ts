@@ -297,6 +297,43 @@ describe('the document sheet', () => {
     expect(coarse, 'the door is 44px square').toMatch(
       /\.doc-html-scroll[^{}]*\{[^{}]*width:\s*44px;[^{}]*height:\s*44px/,
     );
-    expect(coarse, 'the + door is drawn always for a finger').toMatch(/opacity:\s*1/);
+    const rules = [...coarse.matchAll(/([^{}]*)\{([^{}]*)\}/g)].map((hit) => ({
+      selector: hit[1] ?? '',
+      body: hit[2] ?? '',
+    }));
+    const floor = rules.find(
+      (rule) =>
+        rule.selector.includes('.doc-html-add') &&
+        rule.selector.includes('.doc-html-comments') &&
+        /min-height:\s*44px/.test(rule.body) &&
+        /min-width:\s*44px/.test(rule.body),
+    );
+    expect(floor, 'the + door and narrow comments control take the 44px floor').toBeDefined();
+    const drawn = rules.find(
+      (rule) =>
+        rule.selector.includes('.doc-html-add') &&
+        /width:\s*44px/.test(rule.body) &&
+        /height:\s*44px/.test(rule.body) &&
+        /opacity:\s*1/.test(rule.body),
+    );
+    expect(drawn, 'the + door is 44px square and drawn always for a finger').toBeDefined();
+    expect(drawn?.selector, 'the always-drawn rule names the + door').toContain('.doc-html-add');
+  });
+
+  /** Fine pointers still meet the 24px WCAG target floor, and the badge and
+   *  `+` door centers sit far enough apart not to overlap. */
+  it('gives the HTML badge and + door 24px hit boxes on fine pointers', () => {
+    const badge = rulesFor('.doc-html-badge').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-badge',
+    );
+    expect(badge, 'the badge rule exists').toBeDefined();
+    expect(badge?.body, 'the badge is at least 24px wide').toMatch(/min-width:\s*24px/);
+    expect(badge?.body, 'and at least 24px tall').toMatch(/min-height:\s*24px/);
+    const add = rulesFor('.doc-html-add').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-add',
+    );
+    expect(add, 'the + door rule exists').toBeDefined();
+    expect(add?.body, 'the + door is 24px wide').toMatch(/width:\s*24px/);
+    expect(add?.body, 'and 24px tall').toMatch(/height:\s*24px/);
   });
 });

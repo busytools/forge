@@ -3243,6 +3243,19 @@ describe('the HTML and SVG document viewer', () => {
     expect(para?.hasAttribute('data-forge-active'), 'focus marks it too').toBe(true);
   });
 
+  it('separates the HTML + door and badge centers by at least 24px', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const door = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[aria-label="comment on Pricing · p"]',
+    );
+    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
+    expect(door, 'the + door draws').not.toBeNull();
+    expect(badge, 'the badge draws').not.toBeNull();
+    expect(door?.style.top, 'the door centers on the target top').toBe('0px');
+    expect(badge?.style.top, 'the badge sits 28px below the door center').toBe('28px');
+  });
+
   it('opens the composer from the + door of a target', () => {
     mountHtml(SAMPLE_HTML);
 

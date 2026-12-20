@@ -1946,7 +1946,7 @@
                 class:is-active={activeOrdinal === badge.ordinal}
                 type="button"
                 aria-label={badge.name}
-                style:top={rect === undefined ? null : `${rect.top + 22}px`}
+                style:top={rect === undefined ? null : `${rect.top + 28}px`}
                 style:left={rect === undefined ? null : `${rect.left + rect.width}px`}
                 onclick={(event) => pressBadge(badge.ordinal, event.currentTarget)}
                 onkeydown={(event) => {
