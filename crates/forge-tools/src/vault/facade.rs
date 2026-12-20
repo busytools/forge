@@ -23298,18 +23298,16 @@ mod tests {
     /// A server that handles connections concurrently and holds one write:
     /// `GET /api/ciphers/item-1` returns `cipher`, `GET /api/sync` returns
     /// `sync`, and `PUT /api/ciphers/item-1` signals `put_seen`, waits for
-    /// `put_release`, then answers `{}`. Every request path is recorded.
+    /// `put_release`, then answers `{}`.
     async fn serve_concurrent_update(
         cipher: String,
         sync: String,
         put_seen: tokio::sync::oneshot::Sender<()>,
         put_release: tokio::sync::oneshot::Receiver<()>,
-    ) -> (std::net::SocketAddr, Arc<parking_lot::Mutex<Vec<String>>>) {
+    ) -> std::net::SocketAddr {
         use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("addr");
-        let recorded = Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let paths = Arc::clone(&recorded);
         let cipher = Arc::new(cipher);
         let sync = Arc::new(sync);
         let put_seen = Arc::new(parking_lot::Mutex::new(Some(put_seen)));
@@ -23319,7 +23317,6 @@ mod tests {
                 let (mut socket, _) = listener.accept().await.expect("accept");
                 let cipher = Arc::clone(&cipher);
                 let sync = Arc::clone(&sync);
-                let paths = Arc::clone(&paths);
                 let put_seen = Arc::clone(&put_seen);
                 let put_release = Arc::clone(&put_release);
                 tokio::spawn(async move {
@@ -23327,7 +23324,6 @@ mod tests {
                     let mut parts = request.split_whitespace();
                     let method = parts.next().unwrap_or_default();
                     let path = parts.next().unwrap_or_default();
-                    paths.lock().push(path.to_owned());
                     let body = match (method, path) {
                         ("GET", "/api/ciphers/item-1") => cipher.as_ref().clone(),
                         ("GET", "/api/sync") => sync.as_ref().clone(),
@@ -23351,7 +23347,7 @@ mod tests {
                 });
             }
         });
-        (address, recorded)
+        address
     }
 
     /// Serve recorded steps in order, then one `/dl` download whose response
@@ -26232,7 +26228,7 @@ mod tests {
         let sync = sync_json(Some("unlocked-key"), Vec::new(), vec![rev1.clone()]);
         let (put_seen_tx, put_seen_rx) = tokio::sync::oneshot::channel();
         let (put_release_tx, put_release_rx) = tokio::sync::oneshot::channel();
-        let (address, _paths) =
+        let address =
             serve_concurrent_update(rev1.to_string(), sync, put_seen_tx, put_release_rx).await;
         let (workspace, facade, caller, _dir, mut rx, session) =
             unlocked_worker_workspace(address, keys.user_key.clone(), sha256_hex(b"unlocked-key"));
