@@ -350,6 +350,443 @@
         font-size: var(--fs-label);
       }
 
+      /* ---------- an HTML/SVG document: the sanitized shadow host ----------
+         The document renders sanitized inside a shadow root: a quiet notice
+         above when active content or a remote asset was removed, the host in
+         the main column, the comment rail beside it when the body is wide
+         enough, and the badges and doors overlaid in the body's coordinates.
+         The host block below copies the app style the shadow root carries
+         (`--doc-*` mapped to the app tokens), followed by the template's own
+         CSS, so this file draws the same document the viewer draws. */
+      .doc-html-body {
+        position: relative;
+      }
+      .doc-html-notice {
+        margin: 0 0 14px;
+        padding: 6px 10px;
+        border-left: 2px solid var(--warn);
+        background: var(--s2);
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: var(--fs-label);
+      }
+      .doc-html-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 20px;
+        align-items: start;
+      }
+      .doc-html-main {
+        min-width: 0;
+      }
+      .doc-html-host {
+        display: block;
+        min-width: 0;
+        background: var(--s1);
+        color: var(--text);
+        --doc-text: var(--text);
+        --doc-muted: var(--muted);
+        --doc-line: var(--line);
+        --doc-accent: var(--accent);
+        --doc-bg: var(--s1);
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 15px;
+        line-height: 1.55;
+        overflow-wrap: anywhere;
+      }
+      .doc-html-host *,
+      .doc-html-host *::before,
+      .doc-html-host *::after {
+        box-sizing: border-box;
+      }
+      .doc-html-host svg,
+      .doc-html-host img,
+      .doc-html-host pre,
+      .doc-html-host table {
+        max-width: 100%;
+      }
+      .doc-html-host [data-forge-active] {
+        outline: 2px solid var(--doc-accent);
+        outline-offset: 2px;
+      }
+      .doc-html-host .doc {
+        max-width: 860px;
+        margin: 0 auto;
+        padding: 28px 24px 48px;
+        color: var(--doc-text);
+        background: var(--doc-bg);
+      }
+      .doc-html-host .doc-head {
+        margin-bottom: 24px;
+      }
+      .doc-html-host .meta {
+        margin: 0 0 6px;
+        color: var(--doc-muted);
+        font-size: 13px;
+      }
+      .doc-html-host .doc h1 {
+        margin: 0 0 8px;
+        font-size: 28px;
+        line-height: 1.2;
+        font-weight: 650;
+      }
+      .doc-html-host .doc h2 {
+        margin: 0 0 10px;
+        padding-top: 0;
+        border-top: 0;
+        font-size: 19px;
+        line-height: 1.3;
+        font-weight: 620;
+        letter-spacing: 0;
+      }
+      .doc-html-host .doc p {
+        margin: 0 0 10px;
+        font-size: 15px;
+        line-height: 1.55;
+      }
+      .doc-html-host .lede {
+        margin: 0;
+        color: var(--doc-muted);
+      }
+      .doc-html-host .doc section {
+        margin-top: 28px;
+      }
+      .doc-html-host .tldr {
+        padding: 16px 18px;
+        border: 1px solid var(--doc-line);
+        border-left: 4px solid var(--doc-accent);
+        border-radius: 8px;
+        background: var(--doc-bg);
+      }
+      .doc-html-host .tldr h2 {
+        margin-bottom: 8px;
+        font-size: 14px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--doc-accent);
+      }
+      .doc-html-host .tldr p {
+        margin: 0 0 6px;
+      }
+      .doc-html-host .tldr table {
+        margin-top: 12px;
+      }
+      .doc-html-host table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+      .doc-html-host th,
+      .doc-html-host td {
+        padding: 8px 10px;
+        border: 1px solid var(--doc-line);
+        text-align: left;
+        vertical-align: top;
+      }
+      .doc-html-host thead th {
+        background: var(--doc-line);
+        color: var(--doc-text);
+        font-weight: 620;
+      }
+      .doc-html-host tbody th {
+        font-weight: 600;
+      }
+      .doc-html-host figure {
+        margin: 16px 0 0;
+      }
+      .doc-html-host .diagram {
+        padding: 14px;
+        border: 1px solid var(--doc-line);
+        border-radius: 8px;
+        background: var(--doc-bg);
+      }
+      .doc-html-host .diagram svg {
+        display: block;
+        width: 100%;
+        height: auto;
+        max-width: 100%;
+      }
+      .doc-html-host .diagram text {
+        fill: var(--doc-text);
+        font-size: 13px;
+      }
+      .doc-html-host .diagram .node {
+        fill: var(--doc-bg);
+        stroke: var(--doc-line);
+        stroke-width: 1.5;
+      }
+      .doc-html-host .diagram .node-accent {
+        fill: var(--doc-bg);
+        stroke: var(--doc-accent);
+        stroke-width: 1.5;
+      }
+      .doc-html-host .diagram .arrow {
+        fill: none;
+        stroke: var(--doc-muted);
+        stroke-width: 1.5;
+      }
+      .doc-html-host figcaption {
+        margin: 8px 0;
+        color: var(--doc-muted);
+        font-size: 13px;
+      }
+      .doc-html-rail {
+        display: none;
+      }
+      .doc-html-overlay {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        z-index: 5;
+      }
+      .doc-html-badge {
+        position: absolute;
+        pointer-events: auto;
+        transform: translate(-50%, -50%);
+        min-width: 22px;
+        height: 22px;
+        padding: 0 5px;
+        display: inline-grid;
+        place-items: center;
+        border: 1px solid var(--accent);
+        border-radius: 999px;
+        background: var(--s1);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: var(--fs-label);
+        line-height: 1;
+        cursor: pointer;
+      }
+      .doc-html-badge.is-active {
+        background: var(--accent);
+        color: var(--s1);
+      }
+      .doc-html-add {
+        position: absolute;
+        pointer-events: auto;
+        transform: translate(-50%, -50%);
+        width: 1.4rem;
+        height: 1.4rem;
+        display: grid;
+        place-items: center;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 16px;
+        line-height: 1;
+        cursor: pointer;
+        opacity: 0;
+      }
+      .doc-html-add.is-active,
+      .doc-html-add:hover,
+      .doc-html-add:focus-visible {
+        opacity: 1;
+      }
+      .doc-html-add:hover,
+      .doc-html-add:focus-visible {
+        color: var(--text);
+      }
+      .doc-html-scroll {
+        position: absolute;
+        pointer-events: auto;
+        transform: translateY(-50%);
+        padding: 4px 8px;
+        border: 1px solid var(--ctl);
+        border-radius: 999px;
+        background: var(--s1);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: var(--fs-label);
+        cursor: pointer;
+      }
+      .doc-html-comments {
+        position: fixed;
+        right: 16px;
+        bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+        z-index: 39;
+        padding: 8px 14px;
+        border: 1px solid var(--ctl);
+        border-radius: 999px;
+        background: var(--s1);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: var(--fs-label);
+        cursor: pointer;
+      }
+      .doc-html-panel {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 40;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-height: 70dvh;
+        overflow-y: auto;
+        padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+        background: var(--s1);
+        border-top: 1px solid var(--line);
+        border-radius: 14px 14px 0 0;
+        box-shadow: 0 -8px 30px rgb(0 0 0 / 0.3);
+      }
+      .doc-html-panel .doc-note,
+      .doc-html-rail .doc-note {
+        margin-left: 0;
+      }
+      .doc-html-card {
+        cursor: pointer;
+      }
+      .doc-html-card.is-active {
+        border-left-color: var(--accent);
+        background: var(--s2);
+      }
+      .doc-html-main .doc-html-compose {
+        margin: 12px 0 0;
+      }
+      .doc-html-compose {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .doc-html-compose .box {
+        width: 100%;
+        min-height: 44px;
+        background: var(--bg);
+        color: var(--muted);
+        border: 1px solid var(--ctl);
+        border-radius: var(--r);
+        padding: 8px 10px;
+        font-family: var(--ui);
+        font-size: var(--fs-base);
+      }
+      .doc-html-compose .doc-compose-acts {
+        display: flex;
+        gap: 8px;
+        justify-content: flex-end;
+        align-items: center;
+      }
+      .doc-who {
+        color: var(--muted);
+        font-size: var(--fs-label);
+      }
+      .doc-where {
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: var(--fs-label);
+      }
+      .doc-comment-btn,
+      .doc-cancel-btn,
+      .doc-finish-btn {
+        font-family: var(--mono);
+        font-size: var(--fs-label);
+        border-radius: 9px;
+        padding: 6px 12px;
+        border: 1px solid var(--ctl);
+        background: var(--s1);
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .doc-comment-btn {
+        color: var(--text);
+        border-color: var(--text);
+      }
+      /* The wide sheet state this drawing holds: a two-column layout with the
+         sticky rail beside the shadow host. In the live page the same rules
+         sit behind the body's `@container (min-width: 1100px)` query. */
+      .doc-html-body.wide-sheet .doc-html-layout {
+        grid-template-columns: minmax(0, 1fr) 320px;
+      }
+      .doc-html-body.wide-sheet .doc-html-rail {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        position: sticky;
+        top: 16px;
+        max-height: calc(100dvh - 32px);
+        overflow-y: auto;
+      }
+      .doc-html-body.wide-sheet .doc-html-comments {
+        display: none;
+      }
+      /* The states strip draws the same pieces as specimens. */
+      .strip .doc-html-panel {
+        position: relative;
+        left: auto;
+        right: auto;
+        bottom: auto;
+        max-height: none;
+        border-radius: var(--r);
+        margin-top: 10px;
+        box-shadow: none;
+      }
+      .strip .doc-html-comments {
+        position: static;
+        display: block;
+        margin: 8px 0 0 auto;
+      }
+      .strip .doc-html-overlay {
+        position: static;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .strip .doc-html-badge,
+      .strip .doc-html-add,
+      .strip .doc-html-scroll {
+        position: static;
+        transform: none;
+      }
+      .strip .doc-html-add {
+        opacity: 1;
+      }
+      .strip .doc-html-rail {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        position: static;
+        max-height: none;
+        overflow: visible;
+      }
+      .strip .doc-html-panel .doc-note,
+      .strip .doc-html-rail .doc-note {
+        margin-left: 0;
+      }
+      .strip .doc-html-host .doc {
+        padding: 12px 4px;
+      }
+      .narrow-demo {
+        max-width: 430px;
+        margin: 0 auto;
+        padding: 10px;
+        border: 1px solid var(--line);
+        border-radius: var(--r);
+        background: var(--bg);
+      }
+      .doc-stale {
+        margin: 24px 0 8px;
+        border-top: 1px solid var(--line);
+        padding-top: 14px;
+      }
+      .doc-stale h2 {
+        margin-bottom: 10px;
+        font-size: var(--fs-label);
+        font-weight: 400;
+        color: var(--dim);
+        font-family: var(--mono);
+      }
+      .doc-demo-head {
+        max-width: 1400px;
+        margin: 40px auto 14px;
+        font-size: var(--fs-label);
+        font-weight: 400;
+        color: var(--dim);
+        font-family: var(--mono);
+      }
+
       /* prose, as web-session.html draws it */
       .prose p + p {
         margin-top: 20px;
@@ -882,6 +1319,166 @@ max_size_mib = 10</pre>
         </div>
       </div>
 
+      <h2 class="doc-demo-head">
+        an HTML document - sanitized in a shadow host, badge-numbered and commented
+      </h2>
+      <article class="doc-body doc-html-body wide-sheet">
+        <p class="doc-html-notice">
+          viewed as a static document; scripts removed, relative asset blocked
+        </p>
+        <div class="doc-html-layout">
+          <div class="doc-html-main">
+            <div class="doc-html-host">
+              <div class="doc">
+                <header class="doc-head" data-anchor="header">
+                  <p class="meta" data-anchor="meta">2026-12-20 | pricing hand-off | ved</p>
+                  <h1 data-anchor="title">Pricing hand-off &middot; the spec</h1>
+                  <p class="lede" data-anchor="lede">
+                    One sentence saying what this document is and what it settles.
+                  </p>
+                </header>
+                <section class="tldr" data-anchor="tldr">
+                  <h2 data-anchor="tldr-title">TLDR</h2>
+                  <p data-anchor="tldr-line-1">Line one: what this is and why it exists.</p>
+                  <table data-anchor="tldr-table">
+                    <thead>
+                      <tr>
+                        <th>What this is</th>
+                        <th>What changes</th>
+                        <th>What the reader decides</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>The pricing hand-off</td>
+                        <td>Metering moves from users to seats</td>
+                        <td>Approve, or send it back to revise</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </section>
+                <section data-anchor="overview">
+                  <h2 data-anchor="overview-title">Overview</h2>
+                  <p data-anchor="overview-p" data-forge-active>
+                    The model bills per seat, and the change moves the meter from users to seats.
+                  </p>
+                  <figure class="diagram" data-anchor="diagram">
+                    <svg viewBox="0 0 720 110" role="img" aria-label="Before, change and after">
+                      <rect class="node" x="30" y="25" width="160" height="60" rx="8" />
+                      <rect class="node-accent" x="280" y="25" width="160" height="60" rx="8" />
+                      <rect class="node" x="530" y="25" width="160" height="60" rx="8" />
+                      <path class="arrow" d="M190 55 H280 M440 55 H530" />
+                      <text x="110" y="60" text-anchor="middle">Before</text>
+                      <text x="360" y="60" text-anchor="middle">Change</text>
+                      <text x="610" y="60" text-anchor="middle">After</text>
+                    </svg>
+                    <figcaption data-anchor="diagram-caption">
+                      Figure 1. The flow the document is about.
+                    </figcaption>
+                  </figure>
+                </section>
+                <section data-anchor="details">
+                  <h2 data-anchor="details-title">Details</h2>
+                  <p data-anchor="details-p">Each row states the choice and its consequence.</p>
+                  <table data-anchor="data-figure">
+                    <tbody>
+                      <tr>
+                        <th>Seats</th>
+                        <td>Billed per active seat</td>
+                      </tr>
+                      <tr>
+                        <th>Overage</th>
+                        <td>Priced at the public rate</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </section>
+              </div>
+            </div>
+            <div class="doc-compose doc-html-compose">
+              <div class="line"><div class="box">comment on this part...</div></div>
+              <div class="doc-compose-acts">
+                <button class="doc-comment-btn">comment</button>
+                <button class="doc-cancel-btn">cancel</button>
+                <span class="mic" title="dictation"
+                  ><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span
+                >
+              </div>
+            </div>
+          </div>
+          <aside class="doc-html-rail" aria-label="document comments">
+            <div class="doc-note doc-html-card is-active" data-ordinal="11">
+              <div class="doc-notehead">
+                <span class="doc-movedfrom">moved from 1</span>
+                <div class="rv-acts">
+                  <span class="rv-a">resolve</span>
+                  <span class="rv-a">delete</span>
+                </div>
+              </div>
+              <div class="rv-who">
+                <span class="rv-nm">you</span><span class="rv-at">R1</span
+                ><span class="rv-a">edit</span>
+              </div>
+              <div class="prose"><p>The model bills per seat, not per user.</p></div>
+              <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">4m</span></div>
+              <div class="prose">
+                <p>Reworded the paragraph; the kept key placed the thread here.</p>
+              </div>
+            </div>
+            <div class="doc-note doc-draft doc-html-card" data-ordinal="16">
+              <span class="doc-who">you</span>
+              <span class="doc-where">Details &middot; p</span>
+              <div class="prose"><p>Show the seat count in the table too.</p></div>
+              <span class="doc-cc">drafted</span>
+              <div class="rv-acts">
+                <span class="rv-a">edit</span>
+                <span class="rv-a">delete</span>
+              </div>
+            </div>
+          </aside>
+        </div>
+        <div class="doc-html-overlay">
+          <button
+            class="doc-html-add is-active"
+            type="button"
+            aria-label="comment on Overview &middot; p"
+            style="top: 41.4%; left: 68.5%"
+          >
+            +
+          </button>
+          <button
+            class="doc-html-badge is-active"
+            type="button"
+            aria-label="Comment on Overview &middot; p"
+            style="top: 43.3%; left: 68.5%"
+          >
+            1
+          </button>
+          <button
+            class="doc-html-badge"
+            type="button"
+            aria-label="Comment on Details &middot; p"
+            style="top: 67.7%; left: 68.5%"
+          >
+            2
+          </button>
+        </div>
+      </article>
+
+      <div class="doc-exit">
+        <div class="doc-wordline">
+          <div class="doc-exitbox">feedback on the document...</div>
+        </div>
+        <p class="doc-hint">approve may carry this empty; send feedback needs words</p>
+        <div class="rv-finishacts">
+          <button class="doc-answer-btn">approve</button>
+          <button class="doc-answer-btn">send feedback</button>
+          <span class="mic" title="dictation"
+            ><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span
+          >
+        </div>
+      </div>
+
       <section class="strip">
         <h2>the states, each drawn as its own line</h2>
         <div class="state">
@@ -895,7 +1492,11 @@ max_size_mib = 10</pre>
         <div class="state">
           <div class="cap">a kind the viewer does not draw - as itself</div>
           <p class="doc-said">
-            This is a .rs document; the viewer draws markdown, PDFs and text.
+            This is a .rs document; the viewer draws HTML, SVG, markdown, PDFs and text.
+          </p>
+          <p class="doc-said">
+            This document has no extension, and the viewer draws HTML, SVG, markdown, PDFs
+            and text.
           </p>
         </div>
         <div class="state">
@@ -994,6 +1595,183 @@ max_size_mib = 10</pre>
             approved: one line, and the agent has it
           </div>
           <p class="doc-left">approved - review left (R4) - the agent has it.</p>
+        </div>
+        <div class="state">
+          <div class="cap">
+            read-only HTML - sanitized in the shadow host, no comment chrome; clean
+            HTML draws no notice
+          </div>
+          <div class="doc-html-host">
+            <div class="doc">
+              <header class="doc-head" data-anchor="header">
+                <p class="meta" data-anchor="meta">2026-12-20 | pricing hand-off | ved</p>
+                <h1 data-anchor="title">Pricing hand-off</h1>
+                <p class="lede" data-anchor="lede">
+                  One sentence saying what this document is and what it settles.
+                </p>
+              </header>
+            </div>
+          </div>
+        </div>
+        <div class="state">
+          <div class="cap">
+            a sanitized notice and a relative-asset notice - the notice sits above
+            the host whenever anything was removed
+          </div>
+          <p class="doc-html-notice">viewed as a static document; scripts removed</p>
+          <p class="doc-html-notice">
+            viewed as a static document; relative asset blocked
+          </p>
+        </div>
+        <div class="state">
+          <div class="cap">
+            reviewable SVG - one svg root drawn; SVG text and anchored groups are
+            comment targets with badges and + doors
+          </div>
+          <div class="doc-html-host">
+            <div class="diagram">
+              <svg viewBox="0 0 360 100" role="img" aria-label="Flow diagram">
+                <rect class="node" x="20" y="25" width="110" height="50" rx="8" />
+                <rect class="node-accent" x="210" y="25" width="130" height="50" rx="8" />
+                <path class="arrow" d="M130 50 H210" />
+                <text data-anchor="before" x="75" y="55" text-anchor="middle">Before</text>
+                <text data-anchor="after" x="275" y="55" text-anchor="middle">After</text>
+              </svg>
+            </div>
+          </div>
+          <div class="doc-html-overlay">
+            <button class="doc-html-add is-active" type="button" aria-label="comment on Document &middot; text">
+              +
+            </button>
+            <button class="doc-html-badge is-active" type="button" aria-label="Comment on Document &middot; text">
+              1
+            </button>
+          </div>
+        </div>
+        <div class="state">
+          <div class="cap">
+            an SVG refusal - a rootless or malformed standalone .svg draws its own
+            line and attaches no host
+          </div>
+          <p class="doc-said">
+            This .svg document has no &lt;svg&gt; root, so it cannot be drawn.
+          </p>
+          <p class="doc-said">
+            This .svg document could not be parsed, so it cannot be drawn.
+          </p>
+        </div>
+        <div class="state">
+          <div class="cap">
+            moved, outdated and unplaceable HTML threads - never dropped; an
+            unplaced thread keeps its quote and reason in the end section
+          </div>
+          <div class="doc-html-rail">
+            <div class="doc-note doc-html-card">
+              <div class="doc-notehead">
+                <span class="doc-movedfrom">moved from 1</span>
+                <div class="rv-acts">
+                  <span class="rv-a">resolve</span>
+                  <span class="rv-a">delete</span>
+                </div>
+              </div>
+              <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
+              <div class="prose"><p>a kept key placed this thread at its new target</p></div>
+            </div>
+          </div>
+          <section class="doc-stale">
+            <h2>cannot be placed in this version of the document</h2>
+            <div class="doc-note doc-quoted">
+              <div class="doc-quote">The model bills per seat.</div>
+              <p class="doc-why">text not found</p>
+              <div class="doc-notehead">
+                <span class="doc-cc">outdated</span>
+                <div class="rv-acts">
+                  <span class="rv-a">resolve</span>
+                  <span class="rv-a">delete</span>
+                </div>
+              </div>
+              <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
+              <div class="prose"><p>state the seat count here</p></div>
+            </div>
+            <div class="doc-note doc-quoted">
+              <div class="doc-quote">Same words.</div>
+              <p class="doc-why">matches 2 places</p>
+              <div class="doc-notehead">
+                <span class="doc-cc">outdated</span>
+                <div class="rv-acts">
+                  <span class="rv-a">resolve</span>
+                  <span class="rv-a">delete</span>
+                </div>
+              </div>
+              <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
+              <div class="prose"><p>which of the two did I mean</p></div>
+            </div>
+          </section>
+        </div>
+        <div class="state">
+          <div class="cap">
+            the narrow sheet at 430: the rail collapses to a fixed bottom panel
+            opened from the N comments control or a badge; close, Escape and
+            hardware Back close it and return focus to the opener
+          </div>
+          <div class="narrow-demo">
+            <div class="doc-html-host">
+              <div class="doc">
+                <h1 data-anchor="title">Pricing hand-off</h1>
+                <p data-anchor="overview-p">
+                  The model bills per seat, and the change moves the meter from
+                  users to seats.
+                </p>
+              </div>
+            </div>
+            <button class="doc-html-comments" type="button">3 comments</button>
+            <div class="doc-html-panel" role="dialog" aria-label="document comments">
+              <button class="doc-cancel-btn doc-html-panel-close" type="button">
+                close
+              </button>
+              <div class="doc-note doc-html-card">
+                <div class="doc-notehead">
+                  <span class="doc-movedfrom">moved from 1</span>
+                  <div class="rv-acts">
+                    <span class="rv-a">resolve</span>
+                    <span class="rv-a">delete</span>
+                  </div>
+                </div>
+                <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
+                <div class="prose"><p>The model bills per seat, not per user.</p></div>
+              </div>
+              <div class="doc-note doc-draft doc-html-card">
+                <span class="doc-who">you</span>
+                <span class="doc-where">Details &middot; p</span>
+                <div class="prose"><p>Show the seat count in the table too.</p></div>
+                <span class="doc-cc">drafted</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="state">
+          <div class="cap">
+            a wide block - a table, pre or svg that outgrows its column gets a
+            scroll door named Scroll &lt;label&gt; sideways; the press scrolls that
+            block alone
+          </div>
+          <div class="doc-html-host">
+            <div class="doc">
+              <pre>seat_id    plan     billed
+0          pro      yes
+1          pro      yes
+2          team     no</pre>
+            </div>
+          </div>
+          <div class="doc-html-overlay">
+            <button
+              class="doc-html-scroll"
+              type="button"
+              aria-label="Scroll Details &middot; pre sideways"
+            >
+              scroll
+            </button>
+          </div>
         </div>
       </section>
     </main>

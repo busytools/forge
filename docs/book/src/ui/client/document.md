@@ -1,8 +1,9 @@
 # A document
 
-The viewer a handed document opens on: markdown, a PDF or plain text, drawn
-in the client's own viewer rather than in the conversation. An agent hands a
-document with `documents__hand_off` and the hand-off arrives as an **ask** in
+The viewer a handed document opens on: markdown, HTML, SVG, a PDF or plain
+text, drawn in the client's own viewer rather than in the conversation. An
+agent hands a document with `documents__hand_off` and the hand-off arrives
+as an **ask** in
 the composer's dock - the document's resolved path, and two verbs, **Open**
 and **Not now**. Open lands on the viewer's own address; a link back to the
 document - a review thread's deep link, an address kept - reopens it exactly
@@ -20,29 +21,43 @@ open draws the same body a hand-off's Open does, and the parked call is the
 only thing the hand-off adds. The page draws no header: the tab names the
 file, and the document is the whole of what is on screen.
 
-A readable markdown or text document draws as its rendered targets and can
-carry comments, whoever opened it. A PDF and any other kind open read-only,
-with no comment affordance anywhere.
+A readable markdown, text, HTML or SVG document draws as its rendered
+targets and can carry comments, whoever opened it. HTML and SVG documents
+draw sanitized in a shadow host and are reviewable like Markdown; an HTML
+document never goes through the Markdown renderer. A PDF opens read-only,
+with no comment affordance anywhere. Any other kind opens read-only with the
+refusing line - `This is a .rs document; the viewer draws HTML, SVG,
+markdown, PDFs and text.` (the path's own extension in place of `.rs`), or
+`This document has no extension, and the viewer draws HTML, SVG, markdown,
+PDFs and text.` when the path carries no extension.
 
 ## What it draws
 
 | Region                | Shows                                                                                                                                                                                                                                                       | Read from                                                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | The ask               | the dock's card: `document hand-off`, the resolved path, **Open** and **Not now**                                                                                                                                                                           | the `document_hand_off_pending` update (and the seat's `pending_asks` read, for a client that attached while the ask waited) |
-| The document          | markdown rendered by the chat's own renderer; plain text as text; a PDF in the surface's own viewer; any other kind named as itself                                                                                                                         | the `document_read` answer: `document_kind` and the bytes                                                                    |
+| The document          | markdown rendered by the chat's own renderer; plain text as text; HTML and SVG sanitized into an open shadow host; a PDF in the surface's own viewer; any other kind named as itself                                                                        | the `document_read` answer: `document_kind` and the bytes                                                                    |
 | A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` on its own line revealed on hover or focus                                                    | the answer's `threads` and the page's own drafts                                                                             |
+| An HTML document | one self-contained static file, parsed and sanitized, drawn inside an open shadow root in `.doc-body`: `<style>` blocks and inline SVG kept, scripts and active content removed; a reviewable one adds the targets, badges, doors and rail or panel, and a read-only one draws the same body with no comment chrome | the `document_read` answer: `document_kind` `html`, the bytes and the `threads` |
+| An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
+| An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) unless inside a `[data-anchor]` ancestor; hover or focus draws the `data-forge-active` outline and the `+` door, and a press on the target or its `+` opens the composer under the host, anchored to that element | the rendered shadow DOM and the target's captured anchor |
+| Numbered badges | one button per target holding at least one thread or draft, numbered in document order; named `Comment on <label>` or `<N> comments on <label>`, the active one accent-filled; a wide press highlights the target and scrolls its rail card, a narrow press opens the panel on that target | the answer's `threads`, the page's own drafts and the target index |
+| The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide: thread cards and drafts in target order, a thread before a draft at the same target, each with its turns, `moved from N`, `outdated` and the usual resolve, edit and delete acts; a resolved thread collapses to its marker | the placed threads, the drafts and the page's own opened set |
+| The narrow panel | below 1100px the rail collapses to a fixed bottom sheet opened by the fixed `N comments` control or a badge; `close`, Escape and hardware Back close it and return focus to the opener | the placed threads, the drafts and the page's own panel state |
+| A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
+| A sideways door | a `table`, `pre` or `svg` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the sheet stays vertical | the measured `scrollWidth` against `clientWidth` |
 | A comment on a line   | the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context                                                                                                       | the target's own source line                                                                                                 |
 | A comment on a section | a press on the target (outside its `+`) opens the composer anchored at the target's first line, its whole span captured                                                                                                                                     | the target's own source span                                                                                                 |
 | Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in; a draft-held echo draws neither, its draft row standing in | each thread's anchor and the answer's `resolution` |
-| A moved thread        | the thread at the line its first captured line was re-found on, with `moved from N` naming where it was written                                                                                                                                            | the landing's `line` and `moved_from`                                                                                        |
-| An outdated thread    | the thread at its captured line, marked `outdated` and drawn inline - never collected below the body                                                                                                                                                        | the landing's `outdated` state                                                                                               |
-| Could not be placed   | only a thread whose captured line is past this version's last line: its captured lines, the thread's turns, and the sentence saying why                                                                                                                     | the anchor's line against the document's line count                                                                          |
+| A moved thread        | the thread at the line or target its anchor was re-found on, with `moved from N` naming where it was written                                                                                                                                               | the landing's `line` and `moved_from`, or for HTML/SVG the placed ordinal against the stored line                            |
+| An outdated thread    | for markdown and text, the thread at its captured line, marked `outdated` and drawn inline; for HTML and SVG, an unplaced thread is marked `outdated` in the end section with its quote and reason                                                           | the landing's `outdated` state, or the client's failed placement                                                            |
+| Could not be placed   | for markdown and text, only a thread whose captured line is past this version's last line; for HTML and SVG, every thread the client could not place - its quote or captured lines, the thread's turns, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the anchor's line against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
 | The answer            | **approve** and **send feedback**, with one feedback box above them. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and the review's description; either answer files the drafts as one round and answers the parked call | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
 | The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts, pushes the review-ready line and returns                                                                                                                               | `submit_review`'s reply                                                                                                      |
 | The chat line         | `Review #N ready on the document - scope doc:<path>. Read it back under that scope`, the page's own nudge                                                                               | the page's own dispatch after the round is filed                                                                             |
-| A refusal             | the server's sentence as its own line - missing, unreadable, over the ceiling, outside the session's tree, a text kind that is not UTF-8 - and the two answers still draw for a parked call                                                                | the `error` naming `document_read`                                                                                           |
+| A refusal             | the server's sentence as its own line - missing, unreadable, over the ceiling, outside the session's tree, a text kind that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the two answers still draw for a parked call | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
 | Opening               | `Opening <path>...` while the read is out                                                                                                                                                                                                                   | the page's own state                                                                                                         |
 | Empty                 | its own line, before any kind is drawn                                                                                                                                                                                                                      | an answer with zero bytes                                                                                                    |
 
@@ -94,10 +109,17 @@ Android WebView is the one surface with no PDF viewer of its own, where
 pdf.js draws the pages from the same bytes the read answered with. Safari
 is the same WebKit engine that was measured; Firefox ships its own pdf.js.
 
-**A comment anchors to a source line, or to a target's span.** A reviewable
-document draws as its rendered targets: a paragraph or heading, one item of a
-list, one paragraph of a quote (a table stays one target). Each carries the
-source span it came from and owns the blank lines up to the next target.
+**Markdown keeps raw HTML off (`html: false`).** The chat's `markdown-it`
+configuration is unchanged, so markup inside a `.md` document never reaches
+the page, and an HTML document never goes through the Markdown renderer at
+all - it is parsed and sanitized by the client's own sanitizer and drawn in
+a shadow host.
+
+**A markdown or text comment anchors to a source line, or to a target's
+span.** A reviewable markdown or text document draws as its rendered
+targets: a paragraph or heading, one item of a list, one paragraph of a quote
+(a table stays one target). Each carries the source span it came from and
+owns the blank lines up to the next target.
 There is no always-visible numbering: the target is the section target, and a
 `+` on its own line is the line target, drawn on hover or focus (and drawn
 always on a finger-driven surface). A press on the target anchors at its
@@ -110,8 +132,126 @@ neutral ground, never an accent bar, and the `+` is a plain mark in the
 margin rather than a chip. A plain-text document has no blocks, so its rows
 are its own lines, drawn as the text they are, each with its own `+`.
 
-**A thread re-anchors across a revision the way a code thread does.** The
-server resolves each doc thread against the document it is read with: the
+**An HTML or SVG document is one self-contained static file, drawn
+sanitized.** The viewer's own pipeline parses the source, pulls out every
+`<style>` block, and runs a client-side DOMPurify allow-list over the body
+(or the SVG root) before any node is drawn: scripts, `on*` handlers,
+iframes, objects, embeds, forms and their controls, `link`, `base`, `meta`
+refresh, `template`, `noscript` and SVG `foreignObject`, `use` and `image`
+do not survive; `javascript:`, `vbscript:` and `data:text/html` URLs fail
+the allow-list; CSS `@import` and any `url(...)` that is not `data:` are
+stripped; images keep only base64 `data:` sources; absolute `http(s)` links
+are kept and open in a new tab with `target="_blank" rel="noopener
+noreferrer"`, while relative, fragment and `data:` links lose their `href`
+silently. Inline SVG and `data:` images survive, and an SVG `<title>` is
+kept. In the HTML head, `charset`, `viewport` and `title` go silently;
+active `link`, `base`, `meta http-equiv="refresh"`, `template` and
+`noscript` go as active content. Every removal except the extracted
+`<style>` block, namespace declarations, the silent head chrome and an inert
+link sets a quiet notice above the host - `viewed as a static document;`
+followed by the deduplicated reasons `scripts removed`,
+`active content removed`, `remote fetch blocked` and
+`relative asset blocked`, joined with `, ` - and clean HTML or SVG draws no
+notice. Author CSS travels in `<style>` blocks: they are extracted, cleaned
+of the same hazards and injected after the app style, while the allow-list
+carries no `style` attribute, so inline style attributes are removed. An
+interactive page stays a browser hand-off, not a document.
+
+**The shadow host carries the app's tokens.** The host is a plain `div` with
+an open shadow root, reused on every re-read: the root is adopted with
+`attachShadow` when absent and its children are replaced, so a reply or edit
+never throws on the same host. The app style comes first and maps the
+document's tokens - `--doc-text` to `--text`, `--doc-muted` to `--muted`,
+`--doc-line` to `--line`, `--doc-accent` to `--accent` and `--doc-bg` to
+`--s1`. It starts from `all: initial` and sets the base type,
+`overflow-wrap: anywhere`, `max-width: 100%` on `svg`, `img`, `pre` and
+`table`, and the `[data-forge-active]` outline (2px solid `--doc-accent`,
+2px offset). Author CSS follows, so its equal-specificity rules win. Both
+styles are `<style>` elements built in the client, so a future web CSP needs
+`style-src 'unsafe-inline'` for this surface.
+
+**An HTML or SVG comment anchors to an element, by a stable key and a quote
+fallback.** Every section, paragraph, list item, figure, table and SVG `<g>`
+or `<text>` a reader may comment on carries `data-anchor="<stable-slug>"`,
+kept stable across revisions; an element's `id` works as a key when there is
+no `data-anchor`:
+
+```html
+<section data-anchor="pricing">
+  <h2 data-anchor="pricing-title">Pricing</h2>
+  <p data-anchor="pricing-model">The model bills per seat.</p>
+</section>
+```
+
+Targets are collected from the rendered DOM in document order: every
+`[data-anchor]` and every element with an `id`, plus the auto leaves
+(headings, paragraphs, list items, blockquotes, `pre`, `figcaption`,
+`dt`/`dd`, table cells and captions, links and SVG `text`), unless they sit
+inside a `[data-anchor]` ancestor without their own. Capturing a press
+stores `key` (`data-anchor` else `id`), the normalized element text as
+`quote`, a `prefix` and `suffix` of up to 32 characters cut from the stream
+of target quotes around it, the 1-based `occurrence` among same-quote
+targets, the
+display `label` (the preceding heading, else an anchored ancestor, else
+`Document`, then ` · ` and the tag, e.g. `Pricing · p`), and a display-only
+`path` from the host to the element (e.g. `article:nth-of-type(1) >
+p[data-anchor="pricing-model"]`). The thread's `line` is the target ordinal
+and `content_hash` keys the normalized key else the quote with the same
+FNV-1a `anchorHash` a code anchor uses; the wire's `html` anchor carries the
+rest, survives reply, edit and serialization, and is what the client places
+the next revision against.
+
+**For HTML and SVG the client places every thread against the rendered DOM.**
+The server skips line placement for these kinds and returns `resolution:
+null`; the viewer resolves each thread's stored `html` anchor itself. A
+non-null stored key matches only an equal non-null key on a target, so a
+kept key re-attaches even when the element's words changed. With no key
+match the viewer falls back to the stored quote: one match places it,
+several candidates are scored +1 each on prefix, suffix and occurrence and
+only a unique highest score places it, and anything else goes stale with
+its reason - `text not found`, `matches N places`, or `no HTML anchor on
+this thread` for a thread carrying none. A thread placed at a different
+ordinal than its stored line draws as moved, `moved from N` naming the
+ordinal it was written at; a stale thread collects in the end section
+`cannot be placed in this version of the document`, keeping its quote and
+reason, its turns, its resolve and delete acts, marked `outdated` - never
+dropped. Stale open or addressed threads age to `Outdated` through the same
+status command a code thread rides; a draft's pending echo is neither drawn
+beside its draft row nor aged.
+
+**Numbered badges, a rail and a panel are the HTML comment chrome.** One
+numbered badge sits on every target holding at least one thread or draft,
+numbered in document order from 1; its name is `Comment on <label>` for one
+or `<N> comments on <label>` for several. Hover or focus draws the accent
+outline inside the shadow root (`data-forge-active`), the `+` door overlays
+the target's right edge, and a press on the target or on `+` opens the composer
+under the host - a press on a link with an `href` is the link's, not a
+comment open. The composer is the Markdown composer's: `comment on this
+part...`, `comment`, `cancel` and the mic, and a written comment is stored
+at once and drawn as a draft until the answer files it. At a wide sheet a
+sticky rail shows the cards in target order - a thread before a draft at the
+same target - each with its turns, `moved from N`, `outdated` and the usual
+`resolve`, `edit` and `delete` acts; a resolved thread collapses to its
+marker and `reopen`/`collapse`. Pressing a badge highlights the target and
+scrolls its rail card; pressing a card highlights the target in the body.
+Below the wide breakpoint the rail collapses behind the fixed `N comments`
+control: a badge press opens the panel on that target, the same badge press
+toggles it closed, and the panel lists the cards in a fixed bottom sheet
+with `close`, Escape and hardware Back all closing it and returning focus to
+the control or badge that opened it.
+
+**A wide block earns its own sideways door, not a sideways sheet.** The sheet
+and page stay vertical: `svg`, `img`, `pre` and `table` cap at
+`max-width: 100%`, and any `table`, `pre` or `svg` whose `scrollWidth`
+exceeds its `clientWidth` by more than a pixel is marked `data-forge-wide`
+and gets a `scroll` button at its top-left corner, named `Scroll <label>
+sideways` (the target's label, else the element's tag). A press scrolls that
+block alone (`overflow-x: auto`); nothing else moves and the page's own
+scroller never gains a horizontal axis.
+
+**A markdown or text thread re-anchors across a revision the way a code
+thread does.** The server resolves each markdown or text doc thread against
+the document it is read with: the
 first captured line's content is looked for - in place at the recorded line,
 otherwise one unique match moves it - and the landing crosses on the read.
 A moved thread draws at its new line with `moved from N`; a thread the
@@ -177,12 +317,14 @@ the page draws.
   ("a document hand-off is waiting"), and the seat's activity mark is
   Attention while it waits, exactly like a permission or a question.
 - **Markdown**: rendered with the chat's renderer - raw HTML never reaches
-  the page - as its rendered targets, on the sheet below.
+  the page, and HTML documents never go through this renderer - as its
+  rendered targets, on the sheet below.
 - **The sheet**: the document rests on the app like a page on a desk - one
   wide centred panel that uses the window's width, a hairline over every
   section, the reading scale the drawing beside this page carries. The page
   background stays the window's width. A PDF is the exception: it takes the
-  window.
+  window. An HTML or SVG document sits on the same sheet, its shadow host in
+  the main column, with the rail beside it when the sheet is wide.
 - **A readable markdown or text document**: its rendered targets, each one a
   comment target with a `+` on its own line shown on hover or focus, its
   comments placed under their targets and its drafts under theirs, a
@@ -217,9 +359,59 @@ the page draws.
   page. On the phone, pdf.js renders each page to a canvas at the column's
   width; a failure in that render draws its own line rather than an empty
   page.
+- **Reviewable HTML**: the sanitized document inside the open shadow host,
+  its targets carrying the hover/focus band and `+` doors, numbered badges
+  on every target holding a thread or draft, the sticky rail at wide or the
+  `N comments` control and fixed panel at narrow; a press on a target or its
+  `+` opens the composer under the host; a thread that moves draws at its
+  new target with `moved from N`, and a resolved one collapses to its
+  marker. A clean document draws no notice.
+- **Reviewable SVG**: the same sanitized shadow render with one `<svg>` root
+  drawn; SVG `text` and anchored groups are comment targets, badges and the
+  rail or panel draw the same, and the viewport and shapes keep their
+  attributes.
+- **Read-only HTML or SVG**: the sanitized body inside the host with no
+  badges, `+` doors, rail, panel or composer; the stripped notice still sits
+  above it when anything was removed.
+- **A sanitized notice**: `viewed as a static document; scripts removed`
+  above the host - or the reasons the sanitizer recorded, joined with `, `
+  (`scripts removed`, `active content removed`, `remote fetch blocked`,
+  `relative asset blocked`); clean HTML and SVG draw no notice.
+- **A relative-asset notice**: a sibling image or other relative asset is
+  blocked: `viewed as a static document; relative asset blocked`, and the
+  image's `src` is gone while its alt text stays.
+- **An SVG refusal**: a standalone `.svg` with no `<svg>` root draws `This
+  .svg document has no <svg> root, so it cannot be drawn.` and one whose
+  markup does not parse draws `This .svg document could not be parsed, so it
+  cannot be drawn.`; no host is attached, nothing paints, and the answer row
+  still draws.
+- **The rail at a wide sheet**: a sticky 320px rail beside the host lists
+  the cards in target order; a badge press highlights the target and scrolls
+  its card, a card press highlights the target in the body, and no panel
+  opens.
+- **The 430 panel**: below 1100px the `N comments` control (or a badge
+  press) opens a fixed bottom panel - the selected target's cards or every
+  card; `close`, Escape and hardware Back close it and return focus to the
+  opener.
+- **A moved HTML or SVG thread**: drawn in the rail or panel with `moved
+  from N` when its key or quote placed at a different ordinal, its turns
+  intact and its badge at the new target.
+- **An outdated HTML or SVG thread**: an unplaced thread draws in the
+  `cannot be placed in this version of the document` end section, marked
+  `outdated`, keeping its quote and the reason (`text not found`, `matches 2
+  places`, `no HTML anchor on this thread`); it is never dropped and ages
+  `Outdated` in the store unless a draft row covers it.
+- **A wide block**: a `table`, `pre` or `svg` wider than its column draws
+  the `scroll` button named `Scroll <label> sideways`; a press scrolls that
+  block alone.
+- **An HTML composer**: under the host, `comment on this part...` with
+  `comment`, `cancel` and the mic; a written comment draws as `drafted` in
+  the rail or panel until an answer files it, and a press on a link inside
+  the document is the link's and opens no composer.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
-  draws markdown, PDFs and text.` - and a name with no extension says that
-  instead.
+  draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
+  says `This document has no extension, and the viewer draws HTML, SVG,
+  markdown, PDFs and text.` instead.
 - **No bytes**: `The document is empty.`, before any kind is drawn.
 - **A refusal**: each its own line, straight from the server's sentence -
   and the answer row still draws for a parked call, so a refused read
@@ -236,6 +428,10 @@ the page draws.
   markdown upstream (`markdown-it`, raw HTML off), one set of `.prose`
   rules, so a document and a quote from one render alike - and the targets a
   comment anchors to are rendered by the same instance the body is.
+- The HTML and SVG path is the viewer's own: `client/src/doc/html.ts` holds
+  the DOMPurify sanitizer, the shadow-host adoption, the target index, anchor
+  capture, client placement and the wide-block candidates; the drawing is a
+  plain open `ShadowRoot`, not a Svelte component.
 - The comment path is the review page's own: `upsertCommand`,
   `submitCommand` and `statusCommand` from `review/write`, and `ThreadTurn`
   for every turn - one writer, one vocabulary, so a doc comment and a code
@@ -250,9 +446,9 @@ the page draws.
 - The call's own chat row draws under the **documents** family - the name's
   first segment is the family, so `mcp__forge__documents__hand_off` gets
   its glyph and its row line like every other forge tool.
-- The page's own classes are `doc-*` under a `.doc-page` scope - a new component
-  takes its own stem rather than reusing a bare name the sheet already
-  styles.
+- The page's own classes are `doc-*` under a `.doc-page` scope - the HTML and
+  SVG path adds `doc-html-*` - a new component takes its own stem rather than
+  reusing a bare name the sheet already styles.
 
 ## The widths
 
@@ -266,9 +462,21 @@ chat's own table rule stacks a table when its column is narrower than 760px;
 above that a table draws as a table, and the phone's sheet keeps the stack.
 The document route is its own scroller and wears the theme's one scrollbar
 skin, its corner included, so the platform's white block no longer shows at
-the bottom-right. At 430 the sheet takes the page's padding, the table stacks
-at its container width, and long tokens wrap (`anywhere`) - the sheet has no
-sideways scroller and this page brings none.
+the bottom-right. At 430 the sheet takes the page's padding, a Markdown
+table stacks at its container width, and long tokens wrap (`anywhere`) - the
+sheet has no sideways scroller and this page brings none.
+
+**The HTML layout breaks on the sheet's container, not the window.**
+`.doc-html-layout` is one column until `@container (min-width: 1100px)`,
+where it becomes `minmax(0, 1fr) 320px`: the shadow host takes the main
+column and the rail is sticky beside it, max-height `calc(100dvh - 32px)`
+with its own scroll. Below the breakpoint the rail is hidden and the fixed
+`N comments` control and bottom panel stand in; the panel is capped at
+`70dvh` and scrolls itself. The notice sits above the host; the overlay
+spans the body (`inset: 0`) so badges, `+` doors and the sideways door land
+in the body's own coordinates. Inside the shadow host, `svg`, `img`, `pre`
+and `table` cap at `100%`, and a block that still outgrows its column takes
+the `scroll` door rather than widening the page.
 
 ## Touch
 
@@ -278,6 +486,17 @@ the `+` on its own line (the line comment target), the composer's comment
 and cancel pair, the answer buttons and the one done. Nothing lives on hover
 alone: the `+` is drawn always on a finger-driven surface, the target's own
 press opens the section composer, the `+`'s press comments on
-that line, and the keyboard reaches both with a focus and Enter. The
-read-only states carry only the answer row (the platform PDF viewer's own
-chrome is the viewer's).
+that line, and the keyboard reaches both with a focus and Enter. On an HTML
+or SVG document the numbered badges, the `+` doors, the sideways `scroll`
+door and the narrow `N comments` control join the 44px floor (`min-height`
+and `min-width` 44px; the `+` and `scroll` doors 44x44 and drawn always for
+a finger), and the composer's `comment` and `cancel` pair, the answer and
+done buttons, and the panel's `close` control carry the same floor. The
+narrow panel is pushed onto history so
+hardware Back closes it; the close button and Escape do too, and focus
+returns to the control or badge that opened it. Badges are buttons named
+for their target, reached in the tab order, with Enter or Space highlighting
+the target and scrolling its rail card at wide and opening the panel at
+narrow. The read-only states carry only the answer row (the platform PDF
+viewer's own chrome is the viewer's); a read-only HTML or SVG document draws
+no comment doors at all.
