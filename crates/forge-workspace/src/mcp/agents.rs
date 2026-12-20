@@ -701,9 +701,9 @@ impl Tool for Spawn {
          or behaviour change \
          runs `forge-brainstorming` (grill the user: concrete options, \
          recommendations, edge cases, UX) -> `forge-spec` (numbered \
-         acceptance criteria, the test that proves each, non-goals) -> \
+         acceptance criteria, the check that proves each, non-goals) -> \
          `forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's implementation plan IN THE THREAD \
-         -> `forge-build` (TDD, file-disjoint subagents, targeted checks, \
+         -> `forge-build` (TDD where a test earns its place, file-disjoint subagents, targeted checks, \
          GPG commits) -> `forge-review` (fresh adversarial lenses + judge) \
          -> the reviewed head handed back. A bugfix runs the same chain: \
          the reproduction is the brainstorm input and the failing test is \
@@ -880,9 +880,9 @@ impl Tool for Spawn {
                     or behaviour change \
                     runs `forge-brainstorming` (grill the user: concrete options, \
                     recommendations, edge cases, UX) -> `forge-spec` (numbered \
-                    acceptance criteria, the test that proves each, non-goals) -> \
+                    acceptance criteria, the check that proves each, non-goals) -> \
                     `forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's implementation plan IN THE THREAD \
-                    -> `forge-build` (TDD, file-disjoint subagents, targeted checks, \
+                    -> `forge-build` (TDD where a test earns its place, file-disjoint subagents, targeted checks, \
                     GPG commits) -> `forge-review` (fresh adversarial lenses + judge) \
                     -> the reviewed head handed back. A bugfix runs the same chain: \
                     the reproduction is the brainstorm input and the failing test is \
@@ -1995,8 +1995,8 @@ mod tests {
              implementation plan IN THE THREAD",
             "`forge-brainstorming` (grill the user: concrete options, recommendations, edge \
              cases, UX)",
-            "`forge-spec` (numbered acceptance criteria, the test that proves each, non-goals)",
-            "`forge-build` (TDD, file-disjoint subagents, targeted checks, GPG commits)",
+            "`forge-spec` (numbered acceptance criteria, the check that proves each, non-goals)",
+            "`forge-build` (TDD where a test earns its place, file-disjoint subagents, targeted checks, GPG commits)",
             "`forge-review` (fresh adversarial lenses + judge)",
             "A bugfix runs the same chain: the reproduction is the brainstorm input and the \
              failing test is the spec's first criterion",

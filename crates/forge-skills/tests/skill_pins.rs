@@ -220,10 +220,10 @@ fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
 /// The `forge-*` compounds the shipped-surface guard allows, because they
 /// name the project rather than an agent type. **Every skill asset that
 /// ships in the tree is a `forge-*` name too** - the three pre-existing
-/// bodies and the ninety-seven assets the portfolio registers - and a
+/// bodies and the ninety-eight assets the portfolio registers - and a
 /// shipped skill may name its neighbours; a skill token is not an agent
 /// type, so the surface guard allows the set.
-const GUIDANCE_COMPOUNDS: [&str; 104] = [
+const GUIDANCE_COMPOUNDS: [&str; 105] = [
     "forge-driven",
     "forge-reserved",
     "forge-sdk",
@@ -328,10 +328,11 @@ const GUIDANCE_COMPOUNDS: [&str; 104] = [
     "forge-pdf",
     "forge-pptx",
     "forge-xlsx",
+    "forge-test-cleanup",
 ];
 
 /// The commands forge ships, so a slash reference to one is not foreign.
-const SHIPPED_COMMANDS: [&str; 100] = [
+const SHIPPED_COMMANDS: [&str; 101] = [
     "forge-handoff",
     "forge-wizard",
     "forge-review-loop",
@@ -432,6 +433,7 @@ const SHIPPED_COMMANDS: [&str; 100] = [
     "forge-pdf",
     "forge-pptx",
     "forge-xlsx",
+    "forge-test-cleanup",
 ];
 
 /// The first path segments a shipped skill may name. Without these a
@@ -780,7 +782,7 @@ fn every_shipped_agent_passes_the_surface_rules_and_installs_safely() {
 /// tests that own each: `forge-handoff` is pinned by the judgment-prompt
 /// tests, `forge-wizard` whole by `the_wizard_asset_is_whole`, and
 /// `forge-review-loop` clause by clause by the review-loop tests. The
-/// contract below covers the ninety-seven registered assets.
+/// contract below covers the ninety-eight registered assets.
 const PRE_EXISTING_SKILLS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
 
 /// The user-scope skill names a shipped asset may not carry, bare or
@@ -903,10 +905,10 @@ fn every_new_shipped_skill_has_a_description_and_neighbours() {
         let references = banned_user_scope_references(body);
         assert!(references.is_empty(), "{} names a user-scope skill: {references:?}", skill.name);
     }
-    assert_eq!(checked, 97, "the ninety-seven registered assets are all checked");
+    assert_eq!(checked, 98, "the ninety-eight registered assets are all checked");
 }
 
-/// The ninety-seven registered skill assets that ship in the source tree.
+/// The ninety-eight registered skill assets that ship in the source tree.
 /// A neighbour may name any of them.
 fn skill_asset_names() -> std::io::Result<Vec<String>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skills");
@@ -939,7 +941,7 @@ fn unresolved_forge_tokens(text: &str, skills: &[String], agents: &[&str]) -> Ve
 }
 
 /// **A neighbour a shipped skill names must exist.** Across all
-/// one hundred shipped assets, every `forge-*` token resolves to a
+/// one hundred and one shipped assets, every `forge-*` token resolves to a
 /// shipped skill, a skill asset in the tree, or a shipped agent; a
 /// typo'd neighbour is otherwise invisible until a session reaches for
 /// it. The control proves the rule can fire.
@@ -973,7 +975,7 @@ fn every_skill_neighbour_resolves() {
 /// **The workflow composition is checked statically, with no live
 /// dispatch and no CLI.** Every `forge-*` token the five composition
 /// assets name resolves to a shipped skill or agent; a directed graph
-/// from those five over every skill body reaches all one hundred
+/// from those five over every skill body reaches all one hundred and one
 /// shipped skills; and no shipped asset names a user-scope skill. Both
 /// controls trip before the clean answer is believed: a name no asset
 /// defines fails resolution, and removing every mention of one leaf
@@ -1994,6 +1996,45 @@ fn folded_leaf_checks_live_in_the_agent_contracts() {
             assert!(text.contains(clause), "{agent} drops the folded check '{clause}'");
         }
     }
+}
+
+/// **The shipped test bar is load-bearing text.** A few clauses carry the bar
+/// across the skills that plan, write and review tests; a reword that drops
+/// them silently is caught here.
+#[test]
+fn the_test_skills_carry_the_test_bar() {
+    let tdd = body("forge-test-driven-development").expect("the TDD skill ships SKILL.md");
+    for clause in [
+        "A test earns its place only when you can name the production change that would break it",
+        "One test per behaviour or decision, never one per config item",
+        "A literal source-text pin is not a behaviour test",
+    ] {
+        assert!(tdd.contains(clause), "forge-test-driven-development drops '{clause}'");
+    }
+    let cleanup = body("forge-test-cleanup").expect("the cleanup skill ships SKILL.md");
+    for clause in [
+        "KEEP - names a behaviour a plausible production change would break",
+        "a deletion that leaves behaviour uncovered is not TRIM",
+    ] {
+        assert!(cleanup.contains(clause), "forge-test-cleanup drops '{clause}'");
+    }
+    let reviewer = agent_contents("forge-test-reviewer").expect("the test reviewer ships");
+    for clause in
+        ["names the test or tests to delete or merge", "one test may prove several criteria"]
+    {
+        assert!(reviewer.contains(clause), "forge-test-reviewer drops '{clause}'");
+    }
+    assert!(
+        reviewer.lines().any(|line| line.starts_with("12. ") && line.contains("Over-testing")),
+        "forge-test-reviewer drops the over-testing check 12",
+    );
+    let review_loop = body("forge-review-loop").expect("the review loop ships SKILL.md");
+    assert!(
+        review_loop.contains(
+            "KEEP only when the test pins a behaviour a plausible production change would break"
+        ),
+        "forge-review-loop drops the KEEP rule",
+    );
 }
 
 /// **The D2 adaptation pins.** The registered portfolio carries no

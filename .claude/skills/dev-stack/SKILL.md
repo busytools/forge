@@ -49,7 +49,8 @@ history is the record.
    **the `Platform` seam** (`client/src/platform/`, with the thin Tauri shell
    under `client/src-tauri/` as the OS host beside the web platform) for any
    capability that differs by client, **and every transition the cut touches**
-   (seat switch, Home, unmount, resume), with a test listed for each.
+   (seat switch, Home, unmount, resume), with the check that proves each - a
+   behaviour test only where one earns its place.
 2. **Spawn the thread with worktree isolation** (the recipe builds and boots
    from that worktree, never the main checkout). Its charter is this skill's
    loop; kick it. **The

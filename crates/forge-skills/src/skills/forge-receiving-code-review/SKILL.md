@@ -23,7 +23,7 @@ writes: the reply.
 
 ## Step 3
 
-Fix in one commit per finding, naming the finding in the subject; order blocking issues first, then simple, then complex, and test each fix with no regression.
+Fix in one commit per finding, naming the finding in the subject; order blocking issues first, then simple, then complex; a fix gets a test only when the defect can recur, and the suite stays green.
 
 writes: the fix commits.
 
