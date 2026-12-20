@@ -10,7 +10,8 @@
 //! lexical collapse. A root that is not absolute names no root and is
 //! skipped. When the cwd itself cannot be canonicalized, a request that
 //! does not depend on it still resolves: an absolute path under an admitted
-//! root, or a relative path under the documents root when one is given;
+//! root, or a relative path under the documents root when one is given; an
+//! absolute path outside every root is refused as outside the tree, and
 //! every other request reports the cwd unreadable. The read is bounded by a
 //! ceiling and detects the kind by extension. Every refusal is a sentence
 //! naming its reason, because the reason is what a viewer draws and what a
@@ -44,8 +45,9 @@ pub enum DocumentRefusal {
 ///
 /// `path` resolves against `cwd`; this is [`read_with_documents_root`] with
 /// no documents root. When `cwd` cannot be canonicalized, an absolute path
-/// under one of `document_roots` still resolves, while a relative path (and
-/// an absolute path outside every root) reports the cwd unreadable.
+/// under one of `document_roots` still resolves, an absolute path outside
+/// every root refuses as outside the tree, and a relative path reports the
+/// cwd unreadable.
 ///
 /// The read answers whether the DOCUMENT is
 /// reviewable - the commentable set the hand-off has always offered, by
@@ -89,12 +91,13 @@ pub fn read(
 /// non-absolute configured root.
 ///
 /// When the cwd cannot be canonicalized, an absolute path under an admitted
-/// root still resolves on its own, and with `documents_root` set a relative
-/// path resolves under it (an unreadable candidate keeps its own refusal; a
-/// miss there reports the cwd unreadable); every other request reports the
-/// cwd unreadable. `read` is this function with `documents_root` `None`, so
-/// it keeps that absolute-under-configured-root fallback and has no
-/// documents root to fall through to.
+/// root still resolves on its own, and an absolute path outside every root
+/// refuses as outside the tree; with `documents_root` set a relative path
+/// resolves under it (an unreadable candidate keeps its own refusal; a miss
+/// there reports the cwd unreadable); every other request reports the cwd
+/// unreadable. `read` is this function with `documents_root` `None`, so it
+/// keeps that absolute-under-configured-root fallback and has no documents
+/// root to fall through to.
 pub fn read_with_documents_root(
     cwd: &Path,
     document_roots: &[PathBuf],
@@ -256,11 +259,11 @@ fn resolve_relative_with_cwd(
 }
 
 /// Resolve `path` when `cwd` could not be canonicalized. An absolute path
-/// under an admitted root resolves on its own; a relative path resolves
-/// under the documents root when it is there, a miss there falling through
-/// to the cwd sentence while an escape or an unreadable candidate keeps its
-/// own refusal; every other request depends on the cwd and names it as
-/// unreadable.
+/// under an admitted root resolves on its own and one outside every root
+/// refuses as outside the tree; a relative path resolves under the documents
+/// root when it is there, a miss there falling through to the cwd sentence
+/// while an escape or an unreadable candidate keeps its own refusal; every
+/// other request depends on the cwd and names it as unreadable.
 fn resolve_without_cwd(
     cwd: &Path,
     err: &std::io::Error,
@@ -276,7 +279,7 @@ fn resolve_without_cwd(
             Landed::Collapsed(resolved) => (resolved, false),
         };
         if !under_any_root(document_roots, documents_root, &resolved) {
-            return Err(cwd_unreadable());
+            return Err(DocumentRefusal::OutsideTheTree { path: path.to_owned() });
         }
         if !walked {
             return Err(DocumentRefusal::Missing { path: path.to_owned() });
@@ -1333,6 +1336,22 @@ mod tests {
         assert!(
             matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == &missing_cwd.display().to_string()),
             "{refusal:?}",
+        );
+
+        // An absolute path outside every admitted root refuses as outside
+        // the tree even with a missing cwd, the same classification the
+        // readable-cwd arm gives it, rather than blaming the cwd.
+        let outside = base.join("elsewhere.md");
+        let outside = outside.to_str().expect("utf8");
+        let refusal = read_with_documents_root(&missing_cwd, &roots, None, outside, false, CEILING)
+            .expect_err("an absolute path outside every root is outside the tree");
+        assert!(
+            matches!(&refusal, DocumentRefusal::OutsideTheTree { path } if path == outside),
+            "{refusal:?}",
+        );
+        assert!(
+            refusal.to_string().contains(outside),
+            "the refusal names the path: {refusal}",
         );
     }
 
