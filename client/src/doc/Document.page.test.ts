@@ -2884,6 +2884,26 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe('comment on Pricing · p');
   });
 
+  it('draws the narrow control and panel outside the container-type document body', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    expect(control, 'the narrow control draws').not.toBeNull();
+    expect(
+      control?.closest('.doc-body'),
+      'a fixed control outside the body is positioned against the viewport',
+    ).toBeNull();
+    control?.click();
+    flushSync();
+    const panel = document.querySelector('.doc-html-panel');
+    expect(panel, 'the panel opens').not.toBeNull();
+    expect(
+      panel?.closest('.doc-body'),
+      'the fixed panel is not a descendant of the container-type body',
+    ).toBeNull();
+  });
+
   it('closes the narrow panel on a hardware Back popstate', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });

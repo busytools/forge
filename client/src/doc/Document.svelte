@@ -1751,136 +1751,6 @@
               >
             {/each}
           </div>
-          {#if !layoutWide && htmlCommentCount > 0}
-            <button
-              class="doc-html-comments"
-              type="button"
-              onclick={(event) => openPanel(null, event.currentTarget)}
-              >{htmlCommentCount} comments</button
-            >
-          {/if}
-          {#if panelOpen}
-            <div class="doc-html-panel" role="dialog" aria-label="document comments">
-              <button class="doc-cancel-btn doc-html-panel-close" type="button" onclick={closePanel}
-                >close</button
-              >
-              {#each panelCards as card (card.key)}
-                {#if card.kind === 'thread'}
-                  {@const spot = card.placement}
-                  {@const thread = spot.thread}
-                  {#if statusName(thread.status) === 'resolved' && !opened.has(thread.id)}
-                    <ResolvedMarker
-                      first={thread.comments[0]?.text ?? ''}
-                      where={targetLabel(card.ordinal)}
-                      onopen={() => opened.add(thread.id)}
-                    />
-                  {:else}
-                    <!-- The card carries its acts as buttons; its own press highlights the
-                         target, and the badge is the keyboard's door to it. -->
-                    <!-- svelte-ignore a11y_click_events_have_key_events -->
-                    <!-- svelte-ignore a11y_no_static_element_interactions -->
-                    <div
-                      class="doc-note doc-html-card"
-                      class:doc-outdated={spot.stale}
-                      class:is-active={activeOrdinal === card.ordinal}
-                      data-ordinal={card.ordinal}
-                      onclick={() => selectOrdinal(card.ordinal)}
-                    >
-                      <div class="doc-notehead">
-                        {#if spot.movedFrom !== null}
-                          <span class="doc-movedfrom">moved from {spot.movedFrom}</span>
-                        {/if}
-                        {#if spot.stale}
-                          <span class="doc-cc">outdated</span>
-                        {/if}
-                        <div class="rv-acts">
-                          {#if statusName(thread.status) === 'resolved'}
-                            <button
-                              class="rv-a"
-                              type="button"
-                              onclick={() => void reopenedThread(thread.id)}>reopen</button
-                            >
-                            <button
-                              class="rv-a"
-                              type="button"
-                              onclick={() => opened.delete(thread.id)}>collapse</button
-                            >
-                          {:else}
-                            <button
-                              class="rv-a"
-                              type="button"
-                              onclick={() => void resolvedThread(thread.id)}>resolve</button
-                            >
-                          {/if}
-                          <ThreadDelete ondelete={() => void deletedThread(thread.id)} />
-                        </div>
-                      </div>
-                      {#each thread.comments as turn, index (index)}
-                        <ThreadTurn
-                          {turn}
-                          rounds={held.reviews}
-                          {index}
-                          {now}
-                          thread={thread.id}
-                          editor={turnEditor}
-                        />
-                      {/each}
-                    </div>
-                  {/if}
-                {:else if card.kind === 'draft'}
-                  {@const draft = card.draft}
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <div
-                    class="doc-note doc-draft doc-html-card"
-                    class:is-active={activeOrdinal === card.ordinal}
-                    data-ordinal={card.ordinal}
-                    onclick={() => selectOrdinal(card.ordinal)}
-                  >
-                    <span class="doc-who">you</span>
-                    <span class="doc-where">{draft.html?.label ?? targetLabel(card.ordinal)}</span>
-                    <Prose text={draft.text} preserveLines />
-                    <span class="doc-cc">drafted</span>
-                    <div class="rv-acts">
-                      <button
-                        class="rv-a"
-                        type="button"
-                        onclick={() => {
-                          edit.draftId = draft.id;
-                          edit.thread = null;
-                          edit.index = null;
-                          edit.draft = draft.text;
-                        }}>edit</button
-                      >
-                      <ThreadDelete ondelete={() => deletedDraft(draft.id)} />
-                    </div>
-                  </div>
-                  {#if edit.draftId === draft.id}
-                    <WordsBox
-                      class="doc-note doc-editbox"
-                      rows={2}
-                      placeholder="the comment's words..."
-                      label="edit this comment"
-                      sendLabel="save"
-                      box={edit}
-                      {voice}
-                      onsend={sendEdit}
-                      oncancel={() => {
-                        edit.draftId = null;
-                        edit.draft = '';
-                      }}
-                      onpress={() => (pressedEdit = true)}
-                      onhold={() => (pressedEdit = true)}
-                      field={(el: HTMLElement | null) => {
-                        editField = el;
-                        el?.focus();
-                      }}
-                    />
-                  {/if}
-                {/if}
-              {/each}
-            </div>
-          {/if}
           {#if unplaceable.length > 0}
             <section class="doc-stale">
               <h2>cannot be placed in this version of the document</h2>
@@ -1929,6 +1799,140 @@
             </section>
           {/if}
         </article>
+        <!-- The narrow comments control and panel sit outside the document
+             body: the body is a container-type query container, and a fixed
+             descendant of one is positioned against the container's box
+             rather than the viewport. -->
+        {#if !layoutWide && htmlCommentCount > 0}
+          <button
+            class="doc-html-comments"
+            type="button"
+            onclick={(event) => openPanel(null, event.currentTarget)}
+            >{htmlCommentCount} comments</button
+          >
+        {/if}
+        {#if panelOpen}
+          <div class="doc-html-panel" role="dialog" aria-label="document comments">
+            <button class="doc-cancel-btn doc-html-panel-close" type="button" onclick={closePanel}
+              >close</button
+            >
+            {#each panelCards as card (card.key)}
+              {#if card.kind === 'thread'}
+                {@const spot = card.placement}
+                {@const thread = spot.thread}
+                {#if statusName(thread.status) === 'resolved' && !opened.has(thread.id)}
+                  <ResolvedMarker
+                    first={thread.comments[0]?.text ?? ''}
+                    where={targetLabel(card.ordinal)}
+                    onopen={() => opened.add(thread.id)}
+                  />
+                {:else}
+                  <!-- The card carries its acts as buttons; its own press highlights the
+                       target, and the badge is the keyboard's door to it. -->
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <div
+                    class="doc-note doc-html-card"
+                    class:doc-outdated={spot.stale}
+                    class:is-active={activeOrdinal === card.ordinal}
+                    data-ordinal={card.ordinal}
+                    onclick={() => selectOrdinal(card.ordinal)}
+                  >
+                    <div class="doc-notehead">
+                      {#if spot.movedFrom !== null}
+                        <span class="doc-movedfrom">moved from {spot.movedFrom}</span>
+                      {/if}
+                      {#if spot.stale}
+                        <span class="doc-cc">outdated</span>
+                      {/if}
+                      <div class="rv-acts">
+                        {#if statusName(thread.status) === 'resolved'}
+                          <button
+                            class="rv-a"
+                            type="button"
+                            onclick={() => void reopenedThread(thread.id)}>reopen</button
+                          >
+                          <button
+                            class="rv-a"
+                            type="button"
+                            onclick={() => opened.delete(thread.id)}>collapse</button
+                          >
+                        {:else}
+                          <button
+                            class="rv-a"
+                            type="button"
+                            onclick={() => void resolvedThread(thread.id)}>resolve</button
+                          >
+                        {/if}
+                        <ThreadDelete ondelete={() => void deletedThread(thread.id)} />
+                      </div>
+                    </div>
+                    {#each thread.comments as turn, index (index)}
+                      <ThreadTurn
+                        {turn}
+                        rounds={held.reviews}
+                        {index}
+                        {now}
+                        thread={thread.id}
+                        editor={turnEditor}
+                      />
+                    {/each}
+                  </div>
+                {/if}
+              {:else if card.kind === 'draft'}
+                {@const draft = card.draft}
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <div
+                  class="doc-note doc-draft doc-html-card"
+                  class:is-active={activeOrdinal === card.ordinal}
+                  data-ordinal={card.ordinal}
+                  onclick={() => selectOrdinal(card.ordinal)}
+                >
+                  <span class="doc-who">you</span>
+                  <span class="doc-where">{draft.html?.label ?? targetLabel(card.ordinal)}</span>
+                  <Prose text={draft.text} preserveLines />
+                  <span class="doc-cc">drafted</span>
+                  <div class="rv-acts">
+                    <button
+                      class="rv-a"
+                      type="button"
+                      onclick={() => {
+                        edit.draftId = draft.id;
+                        edit.thread = null;
+                        edit.index = null;
+                        edit.draft = draft.text;
+                      }}>edit</button
+                    >
+                    <ThreadDelete ondelete={() => deletedDraft(draft.id)} />
+                  </div>
+                </div>
+                {#if edit.draftId === draft.id}
+                  <WordsBox
+                    class="doc-note doc-editbox"
+                    rows={2}
+                    placeholder="the comment's words..."
+                    label="edit this comment"
+                    sendLabel="save"
+                    box={edit}
+                    {voice}
+                    onsend={sendEdit}
+                    oncancel={() => {
+                      edit.draftId = null;
+                      edit.draft = '';
+                    }}
+                    onpress={() => (pressedEdit = true)}
+                    onhold={() => (pressedEdit = true)}
+                    field={(el: HTMLElement | null) => {
+                      editField = el;
+                      el?.focus();
+                    }}
+                  />
+                {/if}
+              {/if}
+            {/each}
+          </div>
+        {/if}
       {/if}
     {/if}
   {:else if held.kind === 'markdown' || held.kind === 'text'}
