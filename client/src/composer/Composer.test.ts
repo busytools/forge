@@ -987,6 +987,13 @@ describe('the box', () => {
     expect(document.activeElement, 'ArrowDown hands the keyboard back to the box').toBe(field());
   });
 
+  it('returns to the box on Escape from the ending-only pile focus stop', () => {
+    const ends = endingOnlyStop();
+    ends.focus();
+    press('Escape');
+    expect(document.activeElement, 'Escape hands the keyboard back to the box').toBe(field());
+  });
+
   const refusedRetryStop = (): HTMLButtonElement => {
     const shell = document.createElement('div');
     shell.className = 'session-page';
