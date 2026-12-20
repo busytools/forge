@@ -27,6 +27,7 @@
    * one feedback box, which is also the review's description - so the agent
    * hears the reading's result and never reads a bare done as approval.
    */
+  import { onDestroy } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
 
   import { report, type Connection } from '../socket';
@@ -229,6 +230,7 @@
   let composingHtml = $state.raw<HtmlTarget | null>(null);
   let composingAnchor = $state.raw<HtmlAnchor | null>(null);
   let panelOpen = $state(false);
+  let panelClosing = $state(false);
   let panelOrdinal = $state<number | null>(null);
   let panelEl = $state<HTMLElement | null>(null);
   let panelOpener: HTMLElement | null = null;
@@ -515,9 +517,27 @@
   $effect(() => {
     const restore = (): void => {
       if (panelOpen) dropPanel();
+      panelClosing = false;
     };
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
+  });
+
+  // **A remount strands nothing.** Leaving the viewer with the panel open
+  // would leave its history entry behind to swallow the next Back. Pop it
+  // on the way out, or drop it on the pop that reaches it when buried.
+  onDestroy(() => {
+    if (!panelOpen || panelClosing) return;
+    if (historyHoldsPanel()) {
+      history.back();
+      return;
+    }
+    const drop = (): void => {
+      if (!historyHoldsPanel()) return;
+      window.removeEventListener('popstate', drop);
+      history.back();
+    };
+    window.addEventListener('popstate', drop);
   });
 
   /** The narrow dialog takes the keyboard when it opens, or when it moves
@@ -1271,6 +1291,7 @@
       trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     if (!panelOpen) {
       history.pushState({ ...historyState(), docPanel: true }, '', location.href);
+      panelClosing = false;
     }
     panelOpen = true;
     panelOrdinal = ordinal;
@@ -1303,7 +1324,10 @@
   /** Close the panel and step back over its history entry, when it has one. */
   function closePanel(): void {
     dropPanel();
-    if (historyHoldsPanel()) history.back();
+    if (historyHoldsPanel()) {
+      panelClosing = true;
+      history.back();
+    }
   }
 
   /** The sideways door: this block alone scrolls, the sheet stays vertical. */

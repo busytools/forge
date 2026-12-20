@@ -3229,6 +3229,21 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.activeElement, 'and returns focus to its opener').toBe(control);
   });
 
+  it('drops the narrow panel history entry when the viewer unmounts while it is open', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel')).not.toBeNull();
+    expect((window.history.state as Record<string, unknown> | null)?.['docPanel']).toBe(true);
+    expect(back, 'opening alone does not step back').not.toHaveBeenCalled();
+
+    if (app !== null) await unmount(app);
+    app = null;
+    expect(back, 'the panel entry is popped on unmount').toHaveBeenCalledTimes(1);
+  });
+
   it('closes the narrow panel on a hardware Back popstate', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
