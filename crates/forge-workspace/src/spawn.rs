@@ -12972,10 +12972,15 @@ provider = "anthropic"
             expected.to_str(),
             "a Session launch stamps the settled documents root over the caller's stale one",
         );
+        // With this static fixture the live config and the settled snapshot
+        // resolve the same project path, so this assertion only proves the
+        // launch uses the project's path rather than a stale or empty cwd;
+        // the snapshot divergence itself is covered by the settled-config
+        // resolution structure, not this fixture.
         assert_eq!(
             cwd,
             project_path.to_string_lossy(),
-            "a Session launch resumes at the settled project's path from the same snapshot",
+            "a Session launch resumes at the project's path, not a stale or empty cwd",
         );
     }
 
