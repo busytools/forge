@@ -2988,6 +2988,37 @@ mod tests {
             );
         }
 
+        /// **A bounded take's press line names the session it serves.** The
+        /// production path opens the take through `start_within`, so the
+        /// session rides that path into the press line too.
+        #[test]
+        fn a_bounded_press_line_names_the_session_it_serves() {
+            let _kept = crate::log_capture::capture();
+            let rig = Open::new();
+            let seat = SessionSlot::orchestrator("Busytools", "forge");
+            runtime()
+                .block_on(rig.mic.start_within(
+                    Some("seat-press".to_owned()),
+                    "page",
+                    "take-1",
+                    Some(seat),
+                    SETTLE,
+                ))
+                .expect("a press with no hold opens the device");
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"seat-press\")")
+                })
+                .expect("the press logs a line");
+            assert!(
+                line.message.contains("session Busytools/forge/orchestrator"),
+                "the bounded press line names the session it serves: {}",
+                line.message,
+            );
+        }
+
         #[test]
         fn a_device_that_will_not_open_keeps_its_own_words() {
             let rig = Open::refusing("no input device named \"gone\"");
