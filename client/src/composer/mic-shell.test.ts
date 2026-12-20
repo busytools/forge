@@ -58,8 +58,12 @@ vi.mock('@tauri-apps/api/core', () => ({
   isTauri: shell.isTauri,
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: shell.listen }));
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
+  writeText: vi.fn((): Promise<void> => Promise.resolve()),
+}));
 
 import { holdShellMic, onShellMicAwake, setShellMicHidden, ShellMic } from '../platform/mic-tauri';
+import { tauriPlatform } from '../platform/tauri';
 
 /** The live `client://mic` handler, or a failure if none is registered. */
 function handler(): (event: { payload: number[] }) => void {
@@ -89,6 +93,30 @@ describe('the shell capture', () => {
     const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     await ShellMic.open('coreaudio:one', seat);
     expect(shell.invoked).toMatchObject([{ command: 'client_mic_start', args: { session: seat } }]);
+  });
+
+  it('passes the seat through the platform openMic to client_mic_start', async () => {
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+    shell.opens.resolved = { id: 'coreaudio:one', label: 'One' };
+    await tauriPlatform.openMic('coreaudio:one', seat);
+    expect(shell.invoked, 'the platform openMic made another shell call').toHaveLength(1);
+    expect(shell.invoked[0]?.command, 'the platform openMic did not ask the shell to start').toBe(
+      'client_mic_start',
+    );
+    const args = shell.invoked[0]?.args as Record<string, unknown>;
+    expect(args['device'], 'the start lost the picked input').toBe('coreaudio:one');
+    expect(
+      args['session'],
+      'the platform openMic did not pass the seat to the shell start',
+    ).toEqual(seat);
+    expect(args['page'], 'the start lost the page load id').toEqual(expect.any(String));
+    expect(args['take'], 'the start lost the take token').toEqual(expect.any(String));
+    expect(Object.keys(args).sort(), 'the start carries every mic argument and no more').toEqual([
+      'device',
+      'page',
+      'session',
+      'take',
+    ]);
   });
 
   it('states the same page id on the hold and the press', async () => {
