@@ -103,6 +103,9 @@ impl Capture {
 
 /// A subscribe this connection admitted that cannot answer yet.
 struct Pending {
+    /// The connection-minted internal id a settling waiter names; distinct
+    /// from the client-minted `ask`, which duplicate subscribes may repeat.
+    id: u64,
     /// The client-minted ask id the eventual answer or release echoes.
     ask: u64,
     /// The seat subject the subscribe named.
@@ -219,6 +222,9 @@ struct Watching {
     /// The last seed epoch minted. Starts at 0 (nothing seeded); every
     /// [`Self::seed`] takes the next value.
     next_epoch: u64,
+    /// The last internal pending id minted. Starts at 0; every settling wait
+    /// takes the next value so duplicate client ask ids never collide.
+    next_pending: u64,
     /// Automatic retries spent on each subject since its last successful patch
     /// read, capped by [`MAX_PATCH_RETRIES`].
     ///
@@ -355,6 +361,12 @@ const PATCH_COALESCE: Duration = Duration::from_millis(150);
 const MAX_PATCH_RETRIES: u32 = 1;
 
 impl Watching {
+    /// Mint the next internal id for an admitted pending subscribe.
+    fn mint_pending_id(&mut self) -> u64 {
+        self.next_pending = self.next_pending.saturating_add(1);
+        self.next_pending
+    }
+
     /// Note that this subject's record may have moved.
     ///
     /// **A subject with a base is marked, and a subject with a read in flight
@@ -1827,7 +1839,7 @@ enum Answer {
     Push(Box<PushAnswer>),
     /// A settling subscribe's copy waiter woke: ready to re-read, or out of
     /// time.
-    CopyWait { ask: u64, ready: bool },
+    CopyWait { id: u64, ready: bool },
     /// One call-output watch's tail, ready to push.
     WatchOutput {
         key: SessionSlot,
@@ -3057,13 +3069,13 @@ where
 fn spawn_copy_waiter(
     state: Arc<TransportState>,
     slot: SessionSlot,
-    ask: u64,
+    id: u64,
     deadline: tokio::time::Instant,
     reply: mpsc::UnboundedSender<Answer>,
 ) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(async move {
         let ready = wait_for_copy_current(&state, &slot, deadline).await;
-        let _ = reply.send(Answer::CopyWait { ask, ready });
+        let _ = reply.send(Answer::CopyWait { id, ready });
     }))
 }
 
@@ -3089,12 +3101,14 @@ fn begin_settling(
     hold_ms: f64,
     deadline: tokio::time::Instant,
 ) -> anyhow::Result<()> {
+    let id = watching.mint_pending_id();
     let waiter =
-        spawn_copy_waiter(Arc::clone(state), slot.clone(), ask, deadline, reads.reply.clone());
+        spawn_copy_waiter(Arc::clone(state), slot.clone(), id, deadline, reads.reply.clone());
     admit_pending(
         watching,
         &reads.who,
         Pending {
+            id,
             ask,
             subject,
             slot,
@@ -3692,7 +3706,7 @@ where
                             }
                         }
                     }
-                    Answer::CopyWait { ask, ready } => {
+                    Answer::CopyWait { id, ready } => {
                         handle_copy_wake(
                             socket,
                             state,
@@ -3703,7 +3717,7 @@ where
                             &mut held,
                             &mut seal_pending,
                             &mut settles,
-                            ask,
+                            id,
                             ready,
                         )
                         .await?;
@@ -4900,19 +4914,20 @@ async fn handle_copy_wake<S>(
     held: &mut Batch,
     seal_pending: &mut Option<oneshot::Receiver<()>>,
     settles: &mut Settles,
-    ask: u64,
+    id: u64,
     copy_ready: bool,
 ) -> anyhow::Result<()>
 where
     S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
 {
-    let Some(pending) = watching.pending.iter().find(|pending| pending.ask == ask) else {
+    let Some(pending) = watching.pending.iter().find(|pending| pending.id == id) else {
         return Ok(());
     };
     let PendingState::Settling { deadline, .. } = &pending.state else {
         return Ok(());
     };
     let deadline = *deadline;
+    let client_ask = pending.ask;
     let subject = pending.subject.clone();
     let slot = pending.slot.clone();
     let review = pending.review;
@@ -4922,14 +4937,14 @@ where
     let stream_queued_ms = pending.queued_ms;
     let hold_ms = pending.hold_ms;
     // The waiter task finished by answering this wake.
-    if let Some(pending) = watching.pending.iter_mut().find(|pending| pending.ask == ask)
+    if let Some(pending) = watching.pending.iter_mut().find(|pending| pending.id == id)
         && let PendingState::Settling { task, .. } = &mut pending.state
     {
         task.take();
     }
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
     if !copy_ready || left.is_zero() {
-        if let Some(at) = watching.pending.iter().position(|pending| pending.ask == ask) {
+        if let Some(at) = watching.pending.iter().position(|pending| pending.id == id) {
             watching.pending.remove(at);
         }
         release_admitted(watching, holds, &subject);
@@ -4944,7 +4959,7 @@ where
                 why: "the record read did not finish inside its bound".to_owned(),
                 seat: Some(slot),
                 dispatch_id: None,
-                ask: Some(ask),
+                ask: Some(client_ask),
                 epoch: None,
             },
         )?;
@@ -4962,7 +4977,7 @@ where
             reply: reads.reply.clone(),
             generation,
             subject: subject.clone(),
-            ask,
+            ask: client_ask,
             seat: Some(slot),
             peer: reads.who.peer,
             open_at,
@@ -4976,7 +4991,7 @@ where
         left,
         async move { encode_subject_timed(&encode_state, &encode_subject, review).await },
     );
-    if let Some(pending) = watching.pending.iter_mut().find(|pending| pending.ask == ask)
+    if let Some(pending) = watching.pending.iter_mut().find(|pending| pending.id == id)
         && let PendingState::Settling { inflight, task: held_task, .. } = &mut pending.state
     {
         *inflight = Some(generation);
@@ -5176,6 +5191,7 @@ where
                         watching,
                         &reads.who,
                         Pending {
+                            id: 0,
                             ask: done.ask,
                             subject: done.subject.clone(),
                             slot: slot.clone(),
@@ -7145,17 +7161,19 @@ where
         // **A call-output watch is a state assertion; nothing answers it.**
         ClientMessage::CallOutputWatch { session, call_id, watch } => {
             if watch {
-                // **A watch rides a subscription this connection holds**: the
-                // tail is resolved from that seat's held copy and its ending
-                // frame settles the watch, so a seat this connection does not
-                // watch has nothing to tail. Ignored, with a line.
+                // **A watch rides a subscription whose first snapshot has been
+                // written**: `streams` is seeded by the answer or push and
+                // cleared on the last release, so a seat whose subscribe is
+                // queued, encoding its first answer, or waiting in the
+                // settling wait has nothing to tail. Ignored, with a line.
                 let subject = Subject::Session(session.clone());
-                if !watching.subjects.iter().any(|held| held == &subject) {
+                if !watching.streams.contains_key(&subject) {
                     tracing::debug!(
                         event_name = "call_output_watch_unwatched",
                         slot = %session.display(),
                         call_id = %call_id,
-                        "a call-output watch named a seat this connection does not watch",
+                        "a call-output watch named a seat whose first snapshot this connection \
+                         has not written",
                     );
                     return Ok(());
                 }
@@ -15657,7 +15675,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let seal_at = frames
+            let record_at = frames
                 .iter()
                 .position(|frame| {
                     matches!(
@@ -15692,7 +15710,7 @@ mod tests {
                     )
                 })
                 .expect("the later frame crossed");
-            assert!(seal_at < push_at, "the trigger frame crossed before the push");
+            assert!(record_at < push_at, "the trigger frame crossed before the push");
             assert!(push_at < later_at, "later numbered frames wait for the push");
             assert_eq!(
                 frames
@@ -16226,6 +16244,7 @@ mod tests {
         for n in 0..MAX_WAITING_SUBSCRIBES {
             let slot = SessionSlot::thread("TestOrg", "proj", format!("w{n}"));
             let pending = Pending {
+                id: 0,
                 ask: n as u64 + 1,
                 subject: Subject::Session(slot.clone()),
                 slot,
@@ -16241,6 +16260,7 @@ mod tests {
         }
         let slot = SessionSlot::thread("TestOrg", "proj", "one-more");
         let pending = Pending {
+            id: 0,
             ask: 999,
             subject: Subject::Session(slot.clone()),
             slot,
@@ -16563,14 +16583,15 @@ mod tests {
         let _ = driven.await;
     }
 
-    /// **A call-output watch armed while a subscribe is admitted is dropped
-    /// when the waiting subscribe times out.** The watch is tied to the seat
-    /// hold the subscription gave back, so a later output change pushes
-    /// nothing.
+    /// **A call-output watch sent while a subscribe is waiting is ignored,
+    /// and stays unarmed after the subscribe times out.** The watch is logged
+    /// as unwatched and pushes nothing; a second watch after the timeout is
+    /// logged too, and a later output change still pushes nothing.
     #[tokio::test(start_paused = true)]
     async fn a_waiting_subscribe_timeout_stops_its_call_output_watch() {
         use std::os::unix::fs::MetadataExt as _;
 
+        let (captured, _guard) = catch_records();
         let dir = tempfile::tempdir().expect("tempdir");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
@@ -16653,10 +16674,14 @@ mod tests {
             ))
             .expect("the watch goes");
         until(
-            || pushed_lines(&written) == vec![vec!["one".to_owned()]],
-            "the initial tail pushed while the subscribe waited",
+            || !records(&captured, "call_output_watch_unwatched").is_empty(),
+            "the watch sent while the subscribe waited is logged unwatched",
         )
         .await;
+        assert!(
+            pushed_lines(&written).is_empty(),
+            "a watch before the first snapshot is ignored, not armed",
+        );
 
         // Two hops with a ping between: the wedge watchdog ends a connection
         // silent for the full bound; the wait runs past its own bound.
@@ -16694,6 +16719,32 @@ mod tests {
         )
         .await;
 
+        // A second watch after the timeout is logged and still pushes nothing.
+        let logged_before = records(&captured, "call_output_watch_unwatched").len();
+        assert_eq!(logged_before, 1, "the first watch logged once as unwatched");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::CallOutputWatch {
+                    session: seat.clone(),
+                    call_id: "tu-run".to_owned(),
+                    watch: true,
+                })
+                .expect("the second watch encodes")
+                .into(),
+            ))
+            .expect("the second watch goes");
+        until(
+            || records(&captured, "call_output_watch_unwatched").len() > logged_before,
+            "the second watch after the timeout is logged unwatched",
+        )
+        .await;
+        let logged = records(&captured, "call_output_watch_unwatched");
+        assert_eq!(logged.len(), logged_before + 1, "the second watch logged once as unwatched");
+        assert!(
+            logged.iter().all(|line| line["call_id"] == "tu-run"),
+            "both ignored watches name the call: {logged:?}",
+        );
+
         // A later output change and fold wake must reach no watch.
         std::fs::write(&output_file, "one\ntwo\n").expect("append the output");
         state.conversations.consumed(&seat, 2);
@@ -16704,22 +16755,24 @@ mod tests {
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(
-            pushed_lines(&written).len(),
-            1,
-            "the timed-out subscription's call-output watch was dropped",
+        assert!(
+            pushed_lines(&written).is_empty(),
+            "the timed-out subscription's ignored call-output watch stayed unarmed",
         );
         drop(to_server);
         let _ = driven.await;
     }
 
-    /// **A subscribe refused past its bound stops the call-output watch armed
-    /// while it was admitted.** The refusal releases the last entry and hold,
-    /// and no watch outlives them.
+    /// **A call-output watch sent while a subscribe is encoding its first
+    /// answer is ignored, and stays unarmed after the subscribe is refused.**
+    /// The watch is logged as unwatched and pushes nothing; a second watch
+    /// after the refusal is logged too, and a later output change still pushes
+    /// nothing.
     #[tokio::test(start_paused = true)]
     async fn a_refused_subscribe_stops_its_call_output_watch() {
         use std::os::unix::fs::MetadataExt as _;
 
+        let (captured, _guard) = catch_records();
         let dir = tempfile::tempdir().expect("tempdir");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
@@ -16793,10 +16846,14 @@ mod tests {
             ))
             .expect("the watch goes");
         until(
-            || pushed_lines(&written) == vec![vec!["one".to_owned()]],
-            "the initial tail pushed while the subscribe encoded",
+            || !records(&captured, "call_output_watch_unwatched").is_empty(),
+            "the watch sent while the subscribe encoded is logged unwatched",
         )
         .await;
+        assert!(
+            pushed_lines(&written).is_empty(),
+            "a watch before the first snapshot is ignored, not armed",
+        );
 
         advance_and_settle(READ_BOUND / 2).await;
         to_server
@@ -16832,6 +16889,32 @@ mod tests {
         )
         .await;
 
+        // A second watch after the refusal is logged and still pushes nothing.
+        let logged_before = records(&captured, "call_output_watch_unwatched").len();
+        assert_eq!(logged_before, 1, "the first watch logged once as unwatched");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::CallOutputWatch {
+                    session: seat.clone(),
+                    call_id: "tu-run".to_owned(),
+                    watch: true,
+                })
+                .expect("the second watch encodes")
+                .into(),
+            ))
+            .expect("the second watch goes");
+        until(
+            || records(&captured, "call_output_watch_unwatched").len() > logged_before,
+            "the second watch after the refusal is logged unwatched",
+        )
+        .await;
+        let logged = records(&captured, "call_output_watch_unwatched");
+        assert_eq!(logged.len(), logged_before + 1, "the second watch logged once as unwatched");
+        assert!(
+            logged.iter().all(|line| line["call_id"] == "tu-run"),
+            "both ignored watches name the call: {logged:?}",
+        );
+
         std::fs::write(&output_file, "one\ntwo\n").expect("append the output");
         state.conversations.consumed(&seat, 2);
         for _ in 0..50 {
@@ -16841,12 +16924,415 @@ mod tests {
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(
-            pushed_lines(&written).len(),
-            1,
-            "the refused subscription's call-output watch was dropped",
+        assert!(
+            pushed_lines(&written).is_empty(),
+            "the refused subscription's ignored call-output watch stayed unarmed",
         );
         hold.release.add_permits(1);
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A call-output watch for a seat whose subscribe is still settling is
+    /// ignored.** A subscription is admitted into the connection's watch set
+    /// before its first snapshot is encoded, but `call_output_watch` accepts
+    /// only a seat this connection holds a settled subscription for - not one
+    /// pending in the settling wait or queued behind another read. The watch
+    /// is logged as unwatched and pushes nothing; the client re-arms on the
+    /// seat's snapshot.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_output_watch_for_a_subscribe_still_settling_is_ignored() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let (captured, _guard) = catch_records();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        fleet.workspace().set_session_id_in_domain(
+            &seat,
+            Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
+        );
+        let base = tempfile::tempdir().expect("the task output base");
+        forge_workspace::output_tail::set_task_output_base(Some(base.path().to_path_buf()));
+        let _base_reset = TaskOutputBaseReset;
+        let cwd = state.surface.cwd_for_session(&seat).expect("the seat's cwd resolves");
+        let slug = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(
+            &cwd.to_string_lossy(),
+        ));
+        let uid = std::fs::metadata(base.path()).expect("the base metadata").uid();
+        let tasks =
+            base.path().join(format!("claude-{uid}")).join(slug).join("sess-run").join("tasks");
+        std::fs::create_dir_all(&tasks).expect("create the planted tasks tree");
+        let output_file = tasks.join("t-run.output");
+        std::fs::write(&output_file, "one\n").expect("plant the output file");
+        let started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-run",
+            "description": "watch",
+            "uuid": "u-run",
+            "session_id": "sess-run",
+            "tool_use_id": "tu-run",
+        }))
+        .expect("a task_started frame");
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(vec![started], 0, 0));
+        fleet.emit(connected_seal(
+            &seat,
+            "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
+            vec![a_said_row("u1", "hello")],
+        ));
+        fleet.emit(a_chat_update(&seat, a_said_row("u2", "after the seal")));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        advance_and_settle(wire::CATCH_UP_WAIT + wire::SEAL_WAIT + Duration::from_millis(10)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        // A home subscribe queued behind the pending read answers only after
+        // the read has left the lane and the settling wait is in place.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the home subscribe encodes")
+                .into(),
+            ))
+            .expect("the home subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot { subject: Subject::Home, ask: Some(2), .. }
+                    )
+                })
+            },
+            "the seat's subscribe left the lane and admitted its settling wait",
+        )
+        .await;
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Snapshot { subject: Subject::Session(slot), .. } if slot == &seat
+            )),
+            "precondition: the seat's subscribe is still settling",
+        );
+        let pushed_lines = |written: &Arc<Mutex<Vec<ServerMessage>>>| -> Vec<Vec<String>> {
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::Update { update, .. } => match &**update {
+                        SessionUpdate::CallOutput {
+                            key,
+                            call_id,
+                            output: forge_primitives::CallOutput::Lines(lines),
+                        } if key == &seat && call_id == "tu-run" => Some(lines.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::CallOutputWatch {
+                    session: seat.clone(),
+                    call_id: "tu-run".to_owned(),
+                    watch: true,
+                })
+                .expect("the watch encodes")
+                .into(),
+            ))
+            .expect("the watch goes");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the connection processed the watch",
+        )
+        .await;
+        // Head accepts the watch and pushes the tail; the contract ignores
+        // it and logs the unwatched event. Wait for either outcome rather
+        // than racing the watch's own task.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline
+            && pushed_lines(&written).is_empty()
+            && records(&captured, "call_output_watch_unwatched").is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            pushed_lines(&written).is_empty(),
+            "a watch for a seat whose subscribe is still settling must be ignored; it pushed {:?}",
+            pushed_lines(&written),
+        );
+        let logged = records(&captured, "call_output_watch_unwatched");
+        assert!(
+            logged.iter().any(|line| line["call_id"] == "tu-run"),
+            "the ignored watch is logged: {logged:?}",
+        );
+        // Not armed: a later output change pushes nothing.
+        std::fs::write(&output_file, "one\ntwo\n").expect("append the output");
+        state.conversations.consumed(&seat, 2);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(CALL_OUTPUT_WATCH_COALESCE + Duration::from_millis(50)).await;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            pushed_lines(&written).is_empty(),
+            "the ignored watch stayed unarmed across a later output change",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **Two settling subscribes carrying the same client ask id each answer
+    /// their own seat.** Pending waits must be routed by their own identity,
+    /// not the client-minted ask id: a wake for the second seat must not be
+    /// misdelivered to the first seat's pending wait, aborting its encode and
+    /// stranding the second seat's snapshot and its later patches.
+    #[tokio::test(start_paused = true)]
+    async fn two_settling_subscribes_with_the_same_ask_each_answer_their_own_seat() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        let seat_a = orchestrator();
+        let seat_b = SessionSlot::thread("TestOrg", "proj", "w-same-ask");
+        fleet.workspace().register_domain_session(seat_a.clone(), None);
+        fleet.add_worker("TestOrg", "proj", "w-same-ask").expect("the second seat registers");
+        let occupant = "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45";
+        for seat in [&seat_a, &seat_b] {
+            fleet
+                .workspace()
+                .set_session_id_in_domain(seat, Some(forge_primitives::SessionId::from(occupant)));
+            state.conversations.insert(seat, crate::transport::conversation::Conversation::empty());
+        }
+        let record_a = connected_seal(&seat_a, occupant, vec![a_said_row("a1", "hello a")]);
+        let record_b = connected_seal(&seat_b, occupant, vec![a_said_row("b1", "hello b")]);
+        fleet.emit(record_a.clone());
+        fleet.emit(a_chat_update(&seat_a, a_said_row("a2", "after the seal a")));
+        fleet.emit(record_b.clone());
+        fleet.emit(a_chat_update(&seat_b, a_said_row("b2", "after the seal b")));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        let send = |to: &mpsc::UnboundedSender<Message>, message: ClientMessage| {
+            to.send(Message::Text(serde_json::to_string(&message).expect("encodes").into()))
+                .expect("the frame goes");
+        };
+        let home_snapshot = |written: &Arc<Mutex<Vec<ServerMessage>>>, ask: u64| -> bool {
+            written.lock().expect("the frame log").iter().any(|frame| {
+                matches!(
+                    frame,
+                    ServerMessage::Snapshot { subject: Subject::Home, ask: Some(got), .. }
+                        if *got == ask
+                )
+            })
+        };
+        let answered = |written: &Arc<Mutex<Vec<ServerMessage>>>, seat: &SessionSlot| -> usize {
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: Some(1),
+                            push: None,
+                            ..
+                        } if slot == seat
+                    )
+                })
+                .count()
+        };
+
+        // Seat A's ask 1 enters its settling wait; a home subscribe queued
+        // behind its read answers once the read left the lane and the wait
+        // was admitted.
+        send(
+            &to_server,
+            ClientMessage::Subscribe {
+                what: Subject::Session(seat_a.clone()),
+                answering: false,
+                review: false,
+                ask: 1,
+            },
+        );
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        advance_and_settle(wire::CATCH_UP_WAIT + wire::SEAL_WAIT + Duration::from_millis(10)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        send(
+            &to_server,
+            ClientMessage::Subscribe {
+                what: Subject::Home,
+                answering: false,
+                review: false,
+                ask: 2,
+            },
+        );
+        until(|| home_snapshot(&written, 2), "seat A's settling wait is in place").await;
+        // Seat B's subscribe carries the same ask 1 and enters its own wait.
+        send(
+            &to_server,
+            ClientMessage::Subscribe {
+                what: Subject::Session(seat_b.clone()),
+                answering: false,
+                review: false,
+                ask: 1,
+            },
+        );
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        advance_and_settle(wire::CATCH_UP_WAIT + wire::SEAL_WAIT + Duration::from_millis(10)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        send(
+            &to_server,
+            ClientMessage::Subscribe {
+                what: Subject::Home,
+                answering: false,
+                review: false,
+                ask: 3,
+            },
+        );
+        until(|| home_snapshot(&written, 3), "seat B's settling wait is in place").await;
+        assert_eq!(
+            answered(&written, &seat_a) + answered(&written, &seat_b),
+            0,
+            "precondition: both pending subscribes are still settling",
+        );
+
+        // Hold the first re-read so a misrouted second wake cannot race it to
+        // an answer before the second wake is handled.
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        // Seat A's copy becomes current and its waiter wakes.
+        state.conversations.apply_at(&record_a, Some(1), Some(1));
+        state.conversations.consumed(&seat_a, 1);
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("seat A's settling re-read parked at the read hold");
+        // Seat B's copy becomes current; its wake carries the same ask 1.
+        state.conversations.apply_at(&record_b, Some(1), Some(1));
+        state.conversations.consumed(&seat_b, 1);
+        // The second wake's re-read runs off the consumed hold (the hold is
+        // one-shot): at head the wake lands on seat A's pending entry, aborts
+        // the parked read and re-encodes seat A; with per-pending identity it
+        // reads seat B. Either way one snapshot answers here.
+        until(
+            || answered(&written, &seat_a) + answered(&written, &seat_b) >= 1,
+            "the second settling wake's re-read answered",
+        )
+        .await;
+        // Let the parked first read go; a correctly routed pair answers both.
+        hold.release.add_permits(2);
+        until(
+            || answered(&written, &seat_a) == 1,
+            "seat A's pending subscribe answered with its own snapshot",
+        )
+        .await;
+        until(
+            || answered(&written, &seat_b) == 1,
+            "seat B's pending subscribe answered with its own snapshot once both copies were current",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            for seat in [&seat_a, &seat_b] {
+                let snapshots = frames
+                    .iter()
+                    .filter(|frame| {
+                        matches!(
+                            frame,
+                            ServerMessage::Snapshot {
+                                subject: Subject::Session(slot),
+                                ask: Some(1),
+                                push: None,
+                                ..
+                            } if slot == seat
+                        )
+                    })
+                    .count();
+                assert_eq!(
+                    snapshots,
+                    1,
+                    "seat {} answered once with its own snapshot",
+                    seat.display(),
+                );
+                assert!(
+                    !frames.iter().any(|frame| matches!(
+                        frame,
+                        ServerMessage::Error { what, seat: Some(failed), .. }
+                            if what == "subscribe" && failed == seat
+                    )),
+                    "seat {} was not refused",
+                    seat.display(),
+                );
+            }
+        }
+        // A seat whose settling encode was aborted and re-run at head leaks
+        // its encode depth, deferring its patches forever; a correctly routed
+        // pair leaves seat A patchable. The record moves (a compaction the CLI
+        // announced) so the diff is observable.
+        apply_compacting(&state, &seat_a);
+        fleet.emit(SessionUpdate::MachineTurn {
+            key: seat_a.clone(),
+            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+        });
+        let seat_patch = |written: &Arc<Mutex<Vec<ServerMessage>>>| -> Option<serde_json::Value> {
+            written.lock().expect("the frame log").iter().rev().find_map(|frame| match frame {
+                ServerMessage::Patch { subject: Subject::Session(slot), data, .. }
+                    if slot == &seat_a =>
+                {
+                    Some(data.clone())
+                }
+                _ => None,
+            })
+        };
+        advance_until(
+            || seat_patch(&written).is_some(),
+            "seat A's patch after its settling answer",
+        )
+        .await;
+        let patch = seat_patch(&written).expect("seat A's patch crossed");
+        assert_eq!(
+            patch["composer"]["machine"], "compacting",
+            "the patch diffs against the seat's settled base: {patch}",
+        );
         drop(to_server);
         let _ = driven.await;
     }
@@ -16903,7 +17389,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let seal_at = frames
+            let record_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -16934,7 +17420,7 @@ mod tests {
                             if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "later-one"))
                 ))
                 .expect("the later frame crossed");
-            assert!(seal_at < push_at, "the trigger seal crossed before the push");
+            assert!(record_at < push_at, "the trigger seal crossed before the push");
             assert!(push_at < later_at, "later numbered frames wait for the push");
             assert_eq!(
                 frames
@@ -17116,7 +17602,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let seal_at = frames
+            let record_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -17140,7 +17626,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(push_positions.len(), 1, "exactly one replacement push");
-            assert!(seal_at < push_positions[0], "the seal crosses before the push");
+            assert!(record_at < push_positions[0], "the seal crosses before the push");
         }
         drop(to_server);
         let _ = driven.await;
@@ -19721,7 +20207,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let seal_at = frames
+            let record_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -19755,7 +20241,7 @@ mod tests {
                             if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "later-after-push"))
                 ))
                 .expect("the later frame crossed");
-            assert!(seal_at < push_at, "the trigger seal crosses before the push");
+            assert!(record_at < push_at, "the trigger seal crosses before the push");
             assert!(push_at < later_at, "later frames wait behind the push");
         }
         drop(to_server);
@@ -20002,7 +20488,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let seal_at = frames
+            let record_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -20032,7 +20518,7 @@ mod tests {
                             if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "held-behind-push"))
                 ))
                 .expect("the captured frame crossed");
-            assert!(seal_at < push_at, "the seal crosses before the push");
+            assert!(record_at < push_at, "the seal crosses before the push");
             assert!(push_at < held_at, "the captured frame waits behind the push");
         }
         drop(to_server);
@@ -20044,7 +20530,7 @@ mod tests {
     /// subscription for the same seat stays watched; the release drops only
     /// the read, so the seal crosses first and the push follows.
     #[tokio::test]
-    async fn releasing_an_in_flight_subscribe_replays_its_seal_and_starts_the_push() {
+    async fn releasing_an_in_flight_subscribe_replays_its_record_and_starts_the_push() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
@@ -20119,7 +20605,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let seal_at = frames
+            let record_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -20141,7 +20627,7 @@ mod tests {
                     )
                 })
                 .expect("the replacement push crossed");
-            assert!(seal_at < push_at, "the replayed seal crosses before the push");
+            assert!(record_at < push_at, "the replayed seal crosses before the push");
         }
         hold.release.add_permits(1);
         drop(to_server);
@@ -20208,7 +20694,7 @@ mod tests {
                         if slot == &seat
                 ))
                 .expect("the answer crossed");
-            let seal_at = frames
+            let record_at = frames
                 .iter()
                 .position(|frame| matches!(
                     frame,
@@ -20230,8 +20716,8 @@ mod tests {
                     )
                 })
                 .expect("the push crossed");
-            assert!(answer_at < seal_at, "the seal replay follows the subscribe answer");
-            assert!(seal_at < push_at, "the replacement push follows the replayed seal");
+            assert!(answer_at < record_at, "the seal replay follows the subscribe answer");
+            assert!(record_at < push_at, "the replacement push follows the replayed seal");
         }
         drop(to_server);
         let _ = driven.await;
@@ -31116,7 +31602,7 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let seal_at = frames
+            let record_at = frames
                 .iter()
                 .position(|frame| {
                     matches!(
@@ -31127,7 +31613,7 @@ mod tests {
                 })
                 .expect("the reseed seal crossed");
             let delta_at = settled_turns_positions(&frames)[0];
-            assert!(seal_at < delta_at, "the new epoch's delta follows the reseed seal");
+            assert!(record_at < delta_at, "the new epoch's delta follows the reseed seal");
             assert_eq!(
                 settled_frame_uuids(&frames[delta_at]),
                 vec!["u7".to_owned(), "new-1".to_owned(), "r7".to_owned()],
@@ -32447,13 +32933,13 @@ mod tests {
         .await;
         {
             let frames = written.lock().expect("the frame log");
-            let seal_at = seat_update_at(&frames, &seat_a, |update| {
+            let record_at = seat_update_at(&frames, &seat_a, |update| {
                 matches!(update, SessionUpdate::SessionReplaced { .. })
             })
             .expect("the seal crossed");
             let newest_at = chat_update_at(&frames, &seat_a, &newest)
                 .expect("the newest new-epoch frame crossed");
-            assert!(seal_at < newest_at, "the seal crossed before the new epoch's frames");
+            assert!(record_at < newest_at, "the seal crossed before the new epoch's frames");
             assert!(
                 chat_update_at(&frames, &seat_a, "n0").is_none(),
                 "the oldest ringed update was dropped instead of the seal",
@@ -32531,14 +33017,14 @@ mod tests {
         {
             let frames = written.lock().expect("the frame log");
             let snapshot_at = seat_snapshot_positions(&frames, &seat_a)[0];
-            let seal_at = seat_update_at(&frames, &seat_a, |update| {
+            let record_at = seat_update_at(&frames, &seat_a, |update| {
                 matches!(update, SessionUpdate::SessionReplaced { .. })
             })
             .expect("the seal crossed");
             let newest_at =
                 chat_update_at(&frames, &seat_a, &newest).expect("the newest held row crossed");
-            assert!(snapshot_at < seal_at, "the snapshot crossed before the replayed seal");
-            assert!(seal_at < newest_at, "the seal replayed before the new epoch's rows");
+            assert!(snapshot_at < record_at, "the snapshot crossed before the replayed seal");
+            assert!(record_at < newest_at, "the seal replayed before the new epoch's rows");
             assert!(
                 chat_update_at(&frames, &seat_a, "h0").is_none(),
                 "the oldest ringed frame was dropped instead of the seal",
@@ -33978,7 +34464,7 @@ mod tests {
     /// seal rows answers a reread cue**, logging copy-behind with the
     /// awaits-seal reason.
     #[tokio::test(start_paused = true)]
-    async fn a_copy_behind_awaits_seal_answers_a_reread_cue() {
+    async fn a_copy_behind_awaits_record_answers_a_reread_cue() {
         let (captured, _guard) = catch_records();
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");

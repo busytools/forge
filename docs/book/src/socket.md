@@ -1562,11 +1562,11 @@ answers file-gone. **A running row watches instead of polling.**
 `call_output_watch {session, call_id, watch}` starts or stops a tail watch on
 the connection, with no reply; `call_id` is the call's `tool_use_id` - the id
 `read_call_output` takes and the task's `task_started` and
-`task_notification` frames carry. `watch: true` is accepted only for a seat
-subject this connection holds an admitted subscription for - admitted means
-accepted into the connection's watch set, not still pending in the settling
-wait or queued behind another read; a watch naming a seat it does not watch
-is silently ignored - the server logs `call_output_watch_unwatched` and sends
+`task_notification` frames carry. `watch: true` is accepted only once the
+seat's first snapshot has been written on this connection - not while the
+subscribe is queued, encoding its first answer, or waiting in the settling
+wait; a watch naming a seat whose first snapshot has not been written is
+silently ignored - the server logs `call_output_watch_unwatched` and sends
 nothing. An accepted `watch: true`
 pushes the current tail promptly (or no-path while the file has not appeared),
 then each change, then one final tail when the call's ending frame is folded,
