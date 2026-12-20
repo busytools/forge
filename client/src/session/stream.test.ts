@@ -611,6 +611,20 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(12)), 'a hole above the push is held').toHaveLength(0);
   });
 
+  it('a snapshot with an unknown push marker is not adopted as a pushed record', () => {
+    const { gate } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(snap('occ', 5, { push: 'session' }));
+    const before = gate.generation(ORCHESTRATOR);
+    for (const push of ['bogus', null]) {
+      gate.inbound(snap('occ', 1, { push: push as unknown as SnapshotPush }));
+      expect(gate.generation(ORCHESTRATOR), `push ${String(push)} reset the run`).toBe(before);
+    }
+    expect(gate.inbound(update(5)), 'the pushed successor applies').toHaveLength(1);
+    expect(gate.inbound(update(7)), 'a hole above the pushed count is held').toHaveLength(0);
+  });
+
   it('a pushed snapshot resets the run and consumes no mark', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('A', 1));

@@ -441,6 +441,56 @@ describe('the connection', () => {
   });
 
   /**
+   * **A wire snapshot's push marker is one of the two sources this client
+   * knows.** A frame carrying an unknown value or a null push is reported and
+   * dropped: it seeds nothing and reaches no listener.
+   */
+  it('reports and drops a snapshot with an unknown or null push marker', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const store = conn.subscribe(HOME); // ask 2
+      await until(() => server.received.length === 1, 'the subscribe');
+      const seen: ServerMessage[] = [];
+      conn.onMessage((message) => seen.push(message));
+
+      server.send({
+        kind: 'snapshot',
+        subject: HOME,
+        push: 'bogus',
+        data: { projects: ['bogus'] },
+      } as unknown as ServerMessage);
+      server.send({
+        kind: 'snapshot',
+        subject: HOME,
+        push: null,
+        data: { projects: ['null'] },
+      } as unknown as ServerMessage);
+      await until(
+        () =>
+          warned.mock.calls.length >= 2 ||
+          seen.some((message) => message.kind === 'snapshot') ||
+          store.state().kind === 'ready',
+        'the invalid pushes to be handled',
+      );
+
+      expect(
+        warned.mock.calls.filter((call) => /snapshot|push/i.test(String(call[0]))).length,
+        'both invalid pushes were reported',
+      ).toBe(2);
+      expect(
+        seen.filter((message) => message.kind === 'snapshot'),
+        'a snapshot with an invalid push reached a listener',
+      ).toEqual([]);
+      expect(store.state(), 'the store was seeded by a snapshot with an invalid push').toEqual({
+        kind: 'loading',
+      });
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
    * **A compressed frame is inflated in the inbound queue, and the frames
    * behind it keep the socket's order** (#2560). A frame over the server's
    * threshold crosses as binary kind 3 carrying a gzipped JSON body; the page

@@ -19,6 +19,7 @@ import {
   MORE_TURNS,
   RELEASED_BEFORE_ANSWER,
   VAULT_ENROLMENT_CLAIM_PROTOCOL,
+  isSnapshotPush,
   seatOfSubject,
   skewOf,
   slotOf,
@@ -1780,6 +1781,14 @@ export function connect(
                 : 'a snapshot carried neither an ask nor a push',
               { subject: message.subject, ask: message.ask, push: message.push },
             );
+            return;
+          }
+          if (hasPush && !isSnapshotPush(message.push)) {
+            report('a snapshot carried an unknown push marker', {
+              subject: message.subject,
+              ask: message.ask,
+              push: message.push,
+            });
             return;
           }
           // **The parse's own mark (#2513).** A large snapshot's parse is a

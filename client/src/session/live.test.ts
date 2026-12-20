@@ -3307,6 +3307,40 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
+   * **A snapshot with an unknown or null push marker is not a pushed record.**
+   * Only `session` and `replacement` are push sources this client knows; any
+   * other value is ignored rather than adopting a whole record as pushed.
+   */
+  it('ignores a snapshot carrying an unknown push marker instead of adopting it', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    const before = page.read().wire;
+    for (const push of ['bogus', null]) {
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: String(push) } },
+          { epoch: 'B', seq: 1 },
+          { push: push as unknown as SnapshotPush },
+        ),
+      );
+      paint();
+      expect(
+        page.read().wire,
+        `a snapshot with push ${String(push)} was adopted as a pushed record`,
+      ).toEqual(before);
+    }
+    page.stop();
+  });
+
+  /**
    * **A push fault draws on the seat and clears on the next push.** The server
    * names the seat on `snapshot_push`; the seat shows those words until the
    * next pushed record or fresh answer lands.
@@ -3337,6 +3371,74 @@ describe('the record a page holds over an update stream', () => {
     paint();
     expect(page.read().refused, 'the next push did not clear the fault').toBeNull();
     expect(page.read().wire?.work.branch, 'the next push did not land').toBe('B');
+    page.stop();
+  });
+
+  /**
+   * **A snapshot_push fault asks for a fresh seat read.** The refusal is the
+   * seat's own state and clears on a fresh answer; without a read requested
+   * no path asks the server for the whole record again, so the seat stays
+   * refused until some later push happens to arrive.
+   */
+  it('a snapshot_push fault requests a fresh seat read and clears on its answer', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    const before = connection.refreshes.length;
+    const why = 'the pushed record could not be built in time';
+    page.land({ kind: 'error', what: 'snapshot_push', why, seat: ORCHESTRATOR });
+    paint();
+    expect(page.read().refused, 'the push fault did not draw on the seat').toBe(why);
+    expect(
+      connection.refreshes.length,
+      'the faulted push did not ask the server for a fresh seat read',
+    ).toBe(before + 1);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'A', seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().refused, 'the fresh seat answer did not clear the fault').toBeNull();
+    expect(page.read().wire?.work.branch, 'the fresh seat answer did not land').toBe('B');
+    page.stop();
+  });
+
+  /**
+   * **A push fault on a hidden page defers its read to the return.** The
+   * fault still draws on the seat, but a hidden page sends no refresh; the
+   * return asks the one deferred read.
+   */
+  it('a snapshot_push fault on a hidden page sends no refresh until the return', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    const before = connection.refreshes.length;
+    const why = 'the pushed record could not be built in time';
+    hidePage();
+    page.land({ kind: 'error', what: 'snapshot_push', why, seat: ORCHESTRATOR });
+    expect(page.read().refused, 'the fault did not draw on the hidden seat').toBe(why);
+    expect(connection.refreshes, 'a hidden page refreshed on a push fault').toHaveLength(before);
+    delete (document as { hidden?: boolean }).hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(connection.refreshes, 'the return did not ask the deferred read').toHaveLength(
+      before + 1,
+    );
     page.stop();
   });
 
@@ -11978,6 +12080,33 @@ describe('an occupant change settles a saved place with no live Chat', () => {
 
     connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
 
+    expect(retireFor(connection, pageOf()), 'the superseded tombstone is forgotten').toEqual({
+      token: superseded,
+      state: 'forgotten',
+      meta: null,
+    });
+    expect(retireFor(connection, pageOf()), 'the live ask is forgotten too').toEqual({
+      token: live,
+      state: 'forgotten',
+      meta: null,
+    });
+    seat.stop();
+  });
+
+  it('settles a saved place and abandons asks when a pushed snapshot moves the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    places.keep(key, 'first', anchor);
+    const superseded = noteAsk(connection, key);
+    forgetAsk(connection, key, superseded, { direction: 'older', before: 'c0' });
+    const live = noteAsk(connection, key);
+
+    connection.land(
+      snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }, { push: 'replacement' }),
+    );
+
+    expect(places.of(key), 'the pushed occupant is another conversation').toBeUndefined();
     expect(retireFor(connection, pageOf()), 'the superseded tombstone is forgotten').toEqual({
       token: superseded,
       state: 'forgotten',

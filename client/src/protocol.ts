@@ -266,6 +266,11 @@ export interface SeatFrame {
  */
 export type SnapshotPush = 'session' | 'replacement';
 
+/** Whether a snapshot's push marker is one of the two sources this client knows. */
+export function isSnapshotPush(value: unknown): value is SnapshotPush {
+  return value === 'session' || value === 'replacement';
+}
+
 /**
  * One subscribe or seat_range ask's lifecycle, reported by a transport to the
  * ordering layers: `sent` when its wire frame is written, `lost` when the ask

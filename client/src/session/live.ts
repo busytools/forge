@@ -41,6 +41,7 @@ import { git, vcsLine } from '../chat/git.svelte';
 import { forgetRun } from '../composer/landing';
 import { cannotPaint } from '../paint';
 import {
+  isSnapshotPush,
   seatOfSubject,
   slotOf,
   subjectKey,
@@ -2194,6 +2195,14 @@ function createSeat(
           }
           seat.held?.refuse(message.why);
           read();
+          if (cannotPaint()) {
+            // **A hidden page defers the read to its return, like the
+            // seat_range refusal branch.** `wake` serves it on either
+            // transport.
+            deferredReread = true;
+          } else {
+            reread();
+          }
           return;
         }
         // **A refused subscribe is this seat's own answer only when the socket
@@ -2315,7 +2324,7 @@ function createSeat(
         // **A wire snapshot carries exactly one of `ask` and `push`.** The
         // socket reports and drops a both/neither frame; a page listening
         // beside it ignores one too.
-        const pushed = message.push !== undefined;
+        const pushed = isSnapshotPush(message.push);
         if (pushed === (message.ask !== undefined)) return;
         if (pushed) {
           // **A pushed record is the server's current full record.** It resets
@@ -2328,6 +2337,15 @@ function createSeat(
           // replays onto the pushed record.
           const firstRecord = seat.wire === null;
           const preRecordPatches = firstRecord ? seat.heldPatches.splice(0) : [];
+          // **An epoch move is an occupant change on the push path too.** A
+          // pushed record moving between two known occupants settles the place
+          // and abandons the evicted seat's asks, matching the answer path.
+          const previous = seat.epoch;
+          const next = reach.epoch;
+          if (previous !== null && next !== null && next !== previous) {
+            places.settle(key, next);
+            if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
+          }
           // **Holds tagged with the pushed epoch survive the reset.** A seal
           // opens a new run and the pushed record seeds it; takes, moments and
           // patches buffered for that occupant wait for this record and replay
