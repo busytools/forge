@@ -2605,6 +2605,58 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelector('.doc-html-card'), 'neither draws in the rail').toBeNull();
   });
 
+  it('draws the HTML anchor quote for an unplaceable thread with empty context', () => {
+    const gone = anchorFor('gone-key', 'Not in document.', 'Document · p');
+    const thread = htmlThread('gone', gone);
+    const anchor = thread['anchor'] as Record<string, unknown>;
+    anchor['context'] = [];
+    mountHtml('<p>Other words.</p>', { threads: [thread] });
+
+    const quote = document.querySelector('.doc-stale .doc-quote');
+    expect(quote?.textContent, 'the anchor html quote stands in for missing context').toContain(
+      'Not in document.',
+    );
+  });
+
+  it('orders rail cards by ordinal then creation and highlights a target on card press', () => {
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const support = anchorFor('support', 'Support is extra.', 'Pricing · p');
+    const later = {
+      ...htmlThread('t-model-2', model, { line: 2, text: 'model later' }),
+      created_at: '2026-01-02',
+    };
+    const earlier = {
+      ...htmlThread('t-model-1', model, { line: 2, text: 'model earlier' }),
+      created_at: '2026-01-01',
+    };
+    const other = {
+      ...htmlThread('t-support', support, { line: 3, text: 'support note' }),
+      created_at: '2026-01-01',
+    };
+    mountHtml(
+      '<h2 data-anchor="pricing">Pricing</h2>' +
+        '<p data-anchor="pricing-model">The model bills per seat.</p>' +
+        '<p data-anchor="support">Support is extra.</p>',
+      { threads: [other, later, earlier] },
+    );
+
+    const cards = [...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card')];
+    expect(cards.map((card) => card.textContent ?? '')).toEqual([
+      expect.stringContaining('model earlier'),
+      expect.stringContaining('model later'),
+      expect.stringContaining('support note'),
+    ]);
+    const supportCard = cards[2];
+    supportCard?.click();
+    flushSync();
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Support is extra.',
+    );
+    expect(target?.hasAttribute('data-forge-active'), 'the pressed card marks its target').toBe(
+      true,
+    );
+  });
+
   it('names badges for their targets and opens the panel on Enter, Escape closes to the badge', () => {
     const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     const support = anchorFor('support', 'Support is extra.', 'Pricing · p');
