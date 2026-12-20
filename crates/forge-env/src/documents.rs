@@ -137,10 +137,16 @@ fn resolve_with_documents_root(
     path: &str,
 ) -> Result<PathBuf, DocumentRefusal> {
     let documents_root = admitted_documents_root(documents_root);
-    let root = cwd.canonicalize().map_err(|err| DocumentRefusal::Unreadable {
-        path: cwd.display().to_string(),
-        why: err.to_string(),
-    })?;
+    let root = match cwd.canonicalize() {
+        Ok(root) => root,
+        Err(err) => {
+            // Best effort: a request that does not depend on the cwd - an
+            // absolute path under an admitted root, or a relative path under
+            // the documents root - still resolves; only one that needs the
+            // cwd's tree reports the cwd as unreadable.
+            return resolve_without_cwd(cwd, &err, document_roots, documents_root, path);
+        }
+    };
     if !Path::new(path).is_absolute() {
         // A relative path that exists under the cwd is resolved there and
         // judged as it always was; an existing candidate outside the tree
@@ -170,6 +176,42 @@ fn resolve_with_documents_root(
         return Err(DocumentRefusal::Missing { path: path.to_owned() });
     }
     Ok(resolved)
+}
+
+/// Resolve `path` when `cwd` could not be canonicalized. An absolute path
+/// under an admitted root resolves on its own; a relative path resolves
+/// under the documents root when it is there; every other request depends
+/// on the cwd and names it as unreadable.
+fn resolve_without_cwd(
+    cwd: &Path,
+    err: &std::io::Error,
+    document_roots: &[PathBuf],
+    documents_root: Option<&Path>,
+    path: &str,
+) -> Result<PathBuf, DocumentRefusal> {
+    let cwd_unreadable =
+        || DocumentRefusal::Unreadable { path: cwd.display().to_string(), why: err.to_string() };
+    if Path::new(path).is_absolute() {
+        let (resolved, walked) = match resolve(Path::new(""), path) {
+            Landed::Walked(resolved) => (resolved, true),
+            Landed::Collapsed(resolved) => (resolved, false),
+        };
+        if !under_any_root(document_roots, documents_root, &resolved) {
+            return Err(cwd_unreadable());
+        }
+        if !walked {
+            return Err(DocumentRefusal::Missing { path: path.to_owned() });
+        }
+        return Ok(resolved);
+    }
+    if let Some(documents) = documents_root {
+        match resolve_under_documents_root(path, documents) {
+            Ok(resolved) => return Ok(resolved),
+            Err(refusal @ DocumentRefusal::OutsideTheTree { .. }) => return Err(refusal),
+            Err(_) => {}
+        }
+    }
+    Err(cwd_unreadable())
 }
 
 /// Resolve a relative `path` that missed under the cwd against
@@ -947,6 +989,64 @@ mod tests {
             assert!(matches!(refusal, DocumentRefusal::Missing { .. }), "{refusal:?}");
             assert_eq!(refusal.to_string(), "no document at specs/x.html");
         }
+    }
+
+    /// A missing cwd does not refuse a request that does not depend on it:
+    /// an absolute path under the documents root or a configured root, and
+    /// a relative path under the documents root, still resolve. A relative
+    /// path with no admitted root names the unreadable cwd.
+    #[test]
+    fn a_missing_cwd_still_resolves_paths_under_the_admitted_roots() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let missing_cwd = base.join("no-such-tree");
+        let documents = base.join("documents");
+        write(&base, "documents/specs/x.html", b"<p>x</p>");
+        write(&base, "vault/notes.md", b"# vault\n");
+
+        let absolute = documents.join("specs/x.html");
+        let document = read_with_documents_root(
+            &missing_cwd,
+            &[],
+            Some(documents.as_path()),
+            absolute.to_str().expect("utf8"),
+            false,
+            CEILING,
+        )
+        .expect("an absolute path under the documents root resolves without a cwd");
+        assert_eq!(document.path, base.join("documents/specs/x.html"));
+
+        let document = read_with_documents_root(
+            &missing_cwd,
+            &[],
+            Some(documents.as_path()),
+            "specs/x.html",
+            false,
+            CEILING,
+        )
+        .expect("a relative path under the documents root resolves without a cwd");
+        assert_eq!(document.path, base.join("documents/specs/x.html"));
+
+        let roots = vec![base.join("vault")];
+        let absolute_root = base.join("vault/notes.md");
+        let document = read_with_documents_root(
+            &missing_cwd,
+            &roots,
+            None,
+            absolute_root.to_str().expect("utf8"),
+            false,
+            CEILING,
+        )
+        .expect("an absolute path under a configured root resolves without a cwd");
+        assert_eq!(document.path, base.join("vault/notes.md"));
+
+        let refusal =
+            read_with_documents_root(&missing_cwd, &roots, None, "in-tree.md", false, CEILING)
+                .expect_err("a relative path depends on the cwd");
+        assert!(
+            matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == &missing_cwd.display().to_string()),
+            "{refusal:?}",
+        );
     }
 
     /// An empty or relative documents root names no root: it is treated as
