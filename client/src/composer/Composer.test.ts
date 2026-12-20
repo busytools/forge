@@ -987,6 +987,71 @@ describe('the box', () => {
     expect(document.activeElement, 'ArrowDown hands the keyboard back to the box').toBe(field());
   });
 
+  const refusedRetryStop = (): HTMLButtonElement => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    const conv = document.createElement('div');
+    conv.className = 'conv';
+    const hold = document.createElement('p');
+    hold.className = 'hold off';
+    const chip = document.createElement('button');
+    chip.className = 'chip';
+    chip.type = 'button';
+    chip.textContent = 'Retry';
+    hold.append(chip);
+    conv.append(hold);
+    column.append(conv);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    shell.append(column);
+    document.body.append(shell);
+
+    app = mount(Harness, {
+      target,
+      props: { wire: wire(), initial: {}, dictation: false },
+    });
+    flushSync();
+    return chip;
+  };
+
+  it('hands an empty box to the refused conversation retry chip and lets Tab leave it', () => {
+    const chip = refusedRetryStop();
+    field().focus();
+    press('ArrowUp');
+    expect(
+      document.activeElement,
+      'the empty box hands the keyboard to the refused conversation retry chip',
+    ).toBe(chip);
+
+    // jsdom measures no layout, so every element's offsetParent is null: the
+    // shim is what lets the visibility filter see the box's controls, making
+    // the field Tab control prove the trap is active before the chip's Tab.
+    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.parentElement;
+      },
+    });
+    try {
+      field().focus();
+      const inBox = pressWith('Tab', {});
+      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
+        true,
+      );
+      chip.focus();
+      const tab = pressWith('Tab', {});
+      expect(tab.defaultPrevented, 'the box trap took Tab from the retry chip').toBe(false);
+    } finally {
+      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
+    }
+  });
+
   it('sends on a plain-http origin, where randomUUID does not exist', () => {
     // This client is reached over a LAN, and `crypto.randomUUID` is
     // secure-context-only: the send has to leave under a real id anyway, which
