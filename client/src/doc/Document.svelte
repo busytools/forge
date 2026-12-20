@@ -1906,6 +1906,92 @@
   />
 {/snippet}
 
+<!-- **One composer snippet for both HTML/SVG targets and markdown/text
+     blocks**: the box, its take bar, the comment and cancel acts, the mic
+     and its panel are shared; only the place it draws under and what its
+     submit does differ. -->
+{#snippet docComposer(html: boolean, submit: () => void, label: string)}
+  <div class="doc-compose" class:doc-html-compose={html}>
+    <div class="line" class:takeline={rowPhase !== null}>
+      {#if rowPhase !== null}
+        <TakeCard
+          take={composer.take}
+          wire={rowWire}
+          phase={rowPhase}
+          oncancel={() => {
+            landing.drop();
+            dictate.act('cancel');
+          }}
+          spread
+          silent={rowSilent}
+        />
+      {:else}
+        <Field
+          editor="nowhere"
+          placeholder="comment on this part..."
+          aria={{ label }}
+          bind:value={commentText}
+          onkeydown={(event: KeyboardEvent) => {
+            // **Enter comments**, as the button does, with the button's
+            // own guard: the same key sends in every box (the maintainer,
+            // 2026-10-15).
+            if (event.key !== 'Enter' || event.shiftKey) return;
+            event.preventDefault();
+            if (commentText.trim() !== '') submit();
+          }}
+          field={(el: HTMLElement | null) => {
+            field = el;
+            // Clicking the target opens a box that is already ready to
+            // type: the reader types and presses Enter (the maintainer,
+            // 2026-11-05).
+            el?.focus();
+          }}
+        />
+      {/if}
+    </div>
+    <div class="doc-compose-acts">
+      <button class="doc-comment-btn" disabled={commentText.trim() === ''} onclick={() => submit()}
+        >comment</button
+      >
+      <button class="doc-cancel-btn" onclick={closeComposer}>cancel</button>
+      {#if dictation}
+        <DictateControl
+          {dictate}
+          onpress={() => {
+            pressedFeedback = false;
+            pressedEdit = false;
+          }}
+          onhold={() => {
+            pressedFeedback = false;
+            pressedEdit = false;
+          }}
+        />
+      {/if}
+    </div>
+    {#if blockLine !== null}
+      <div class="doc-dictateline {blockLine.tone}">{blockLine.text}</div>
+    {/if}
+    {#if dictate.panel && !pressedFeedback && !pressedEdit}
+      <DictationPanel
+        {connection}
+        {axes}
+        {defaults}
+        bind={composer.bind}
+        mode={composer.mode}
+        {device}
+        onaxes={setAxes}
+        ondevice={setDevice}
+        onclose={() => {
+          dictate.panel = false;
+          // The keyboard goes back where Escape puts it, so closing by the
+          // button is not a dead end for a keyboard reader.
+          field?.focus();
+        }}
+      />
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet htmlCard(card: HtmlCard)}
   {#if card.kind === 'thread'}
     {@const spot = card.placement}
@@ -2064,79 +2150,7 @@
             <div class="doc-html-main">
               <div class="doc-html-host" bind:this={htmlHost}></div>
               {#if composing !== null && composingHtml !== null}
-                <div class="doc-compose doc-html-compose">
-                  <div class="line" class:takeline={rowPhase !== null}>
-                    {#if rowPhase !== null}
-                      <TakeCard
-                        take={composer.take}
-                        wire={rowWire}
-                        phase={rowPhase}
-                        oncancel={() => {
-                          landing.drop();
-                          dictate.act('cancel');
-                        }}
-                        spread
-                        silent={rowSilent}
-                      />
-                    {:else}
-                      <Field
-                        editor="nowhere"
-                        placeholder="comment on this part..."
-                        aria={{ label: `comment on ${composingHtml.label}` }}
-                        bind:value={commentText}
-                        onkeydown={(event: KeyboardEvent) => {
-                          if (event.key !== 'Enter' || event.shiftKey) return;
-                          event.preventDefault();
-                          if (commentText.trim() !== '') writeHtmlComment();
-                        }}
-                        field={(el: HTMLElement | null) => {
-                          field = el;
-                          el?.focus();
-                        }}
-                      />
-                    {/if}
-                  </div>
-                  <div class="doc-compose-acts">
-                    <button
-                      class="doc-comment-btn"
-                      disabled={commentText.trim() === ''}
-                      onclick={() => writeHtmlComment()}>comment</button
-                    >
-                    <button class="doc-cancel-btn" onclick={closeComposer}>cancel</button>
-                    {#if dictation}
-                      <DictateControl
-                        {dictate}
-                        onpress={() => {
-                          pressedFeedback = false;
-                          pressedEdit = false;
-                        }}
-                        onhold={() => {
-                          pressedFeedback = false;
-                          pressedEdit = false;
-                        }}
-                      />
-                    {/if}
-                  </div>
-                  {#if blockLine !== null}
-                    <div class="doc-dictateline {blockLine.tone}">{blockLine.text}</div>
-                  {/if}
-                  {#if dictate.panel && !pressedFeedback && !pressedEdit}
-                    <DictationPanel
-                      {connection}
-                      {axes}
-                      {defaults}
-                      bind={composer.bind}
-                      mode={composer.mode}
-                      {device}
-                      onaxes={setAxes}
-                      ondevice={setDevice}
-                      onclose={() => {
-                        dictate.panel = false;
-                        field?.focus();
-                      }}
-                    />
-                  {/if}
-                </div>
+                {@render docComposer(true, writeHtmlComment, `comment on ${composingHtml.label}`)}
               {/if}
             </div>
             {#if htmlCards.length > 0}
@@ -2438,118 +2452,17 @@
             </div>
           </div>
           {#if edit.draftId === draft.id}
-            <WordsBox
-              class="doc-note doc-editbox"
-              rows={2}
-              placeholder="the comment's words..."
-              label="edit this comment"
-              sendLabel="save"
-              box={edit}
-              {voice}
-              onsend={sendEdit}
-              oncancel={() => {
-                edit.draftId = null;
-                edit.draft = '';
-              }}
-              onpress={() => (pressedEdit = true)}
-              onhold={() => (pressedEdit = true)}
-              field={(el: HTMLElement | null) => {
-                editField = el;
-                el?.focus();
-              }}
-            />
+            {@render draftEditor()}
           {/if}
         {/each}
         {#if composing?.row === row.line}
-          <div class="doc-compose">
-            <!-- **The block's box takes a take the way the composer's does**:
-                 the bar takes the field's own line while a take runs, so
-                 nothing is added and nothing moves as one starts or ends. -->
-            <div class="line" class:takeline={rowPhase !== null}>
-              {#if rowPhase !== null}
-                <TakeCard
-                  take={composer.take}
-                  wire={rowWire}
-                  phase={rowPhase}
-                  oncancel={() => {
-                    landing.drop();
-                    dictate.act('cancel');
-                  }}
-                  spread
-                  silent={rowSilent}
-                />
-              {:else}
-                <Field
-                  editor="nowhere"
-                  placeholder="comment on this part..."
-                  aria={{
-                    label:
-                      composing?.target === 'line'
-                        ? `comment on line ${composing.line}`
-                        : 'comment on this part of the document',
-                  }}
-                  bind:value={commentText}
-                  onkeydown={(event: KeyboardEvent) => {
-                    // **Enter comments**, as the button does, with the button's
-                    // own guard: the same key sends in every box (the maintainer,
-                    // 2026-10-15).
-                    if (event.key !== 'Enter' || event.shiftKey) return;
-                    event.preventDefault();
-                    if (commentText.trim() !== '') writeComment(row);
-                  }}
-                  field={(el: HTMLElement | null) => {
-                    field = el;
-                    // Clicking the target opens a box that is already ready
-                    // to type: the reader types and presses Enter (the maintainer,
-                    // 2026-11-05).
-                    el?.focus();
-                  }}
-                />
-              {/if}
-            </div>
-            <div class="doc-compose-acts">
-              <button
-                class="doc-comment-btn"
-                disabled={commentText.trim() === ''}
-                onclick={() => writeComment(row)}>comment</button
-              >
-              <button class="doc-cancel-btn" onclick={closeComposer}>cancel</button>
-              {#if dictation}
-                <DictateControl
-                  {dictate}
-                  onpress={() => {
-                    pressedFeedback = false;
-                    pressedEdit = false;
-                  }}
-                  onhold={() => {
-                    pressedFeedback = false;
-                    pressedEdit = false;
-                  }}
-                />
-              {/if}
-            </div>
-            {#if blockLine !== null}
-              <div class="doc-dictateline {blockLine.tone}">{blockLine.text}</div>
-            {/if}
-            {#if dictate.panel && !pressedFeedback && !pressedEdit}
-              <DictationPanel
-                {connection}
-                {axes}
-                {defaults}
-                bind={composer.bind}
-                mode={composer.mode}
-                {device}
-                onaxes={setAxes}
-                ondevice={setDevice}
-                onclose={() => {
-                  dictate.panel = false;
-                  // The keyboard goes back where Escape puts it, so closing by
-                  // the button is not a dead end for a keyboard reader.
-                  field?.focus();
-                }}
-              />
-            {/if}
-          </div>
+          {@render docComposer(
+            false,
+            () => writeComment(row),
+            composing?.target === 'line'
+              ? `comment on line ${composing.line}`
+              : 'comment on this part of the document',
+          )}
         {/if}
       {/each}
 
