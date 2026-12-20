@@ -3383,7 +3383,8 @@ describe('one turn folded into the units a view draws', () => {
     // reader's own rather than a row dropped. **Its payload is not kept**: a
     // document's row draws its name, and nothing opens onto its bytes - so
     // even a block that carried one leaves `data` null. The fixture carries a
-    // placeholder where the payload was, so only the name is asserted.
+    // placeholder (`<redacted>`) where the payload was, so `bytes: 7` below is
+    // that placeholder's computed length, not a real document size.
     const pdf = fold([
       heard([
         {
@@ -3734,12 +3735,13 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('ends a backgrounded call on the update alone, on the call it belongs to', () => {
-    // **The frame the commit names as the ending, alone.** On the wire a
-    // `task_notification` carries the same tool_use_id as the `task_updated`
-    // before it, so a fold that resolved only the notification would pass
-    // every other test here - and a task ending on a bare update would draw as
-    // running forever. `task_started` is the only frame that names the call a
-    // task id belongs to, which is what the update resolves through.
+    // **The update alone ends the call.** On the wire a `task_notification`
+    // shares its `task_id` with the `task_updated` before it and carries the
+    // `tool_use_id` named by the earlier `task_started`, so a fold that
+    // resolved only the notification would pass every other test here - and a
+    // task ending on a bare update would draw as running forever.
+    // `task_started` is the only frame that names the call a task id belongs
+    // to, which is what the update resolves through.
     const launch = said([
       {
         type: 'tool_use',
