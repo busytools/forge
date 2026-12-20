@@ -15,9 +15,9 @@ default:
 fmt-check:
     cargo fmt --check
 
-# Ellipsis U+2026 is allowed. Test baselines are excluded. See the script
-# for the full rationale + the `\u{2014}` escape recipe when a codepoint is
-# functionally required (render glyph).
+# Ellipsis U+2026 is allowed. The feed's doc fixtures are excluded. See the
+# script for the full rationale + the `\u{2014}` escape recipe when a codepoint
+# is functionally required (render glyph).
 #
 # Forbid em-dash / en-dash / horizontal-bar / curly quotes in forge-authored source.
 unicode-punct-check:

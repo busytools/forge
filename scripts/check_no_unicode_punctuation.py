@@ -2,13 +2,13 @@
 """
 Forbid em-dash / en-dash / horizontal-bar / curly quotes in
 forge-authored source, docs and config. Ellipsis U+2026 is ALLOWED
-(a legitimate truncation glyph a view draws). The generated socket records
-under `crates/forge-test-harness/baselines` are excluded - they mirror wire
-payloads and may legitimately carry Unicode prose from the CLI's own logs.
-Nothing else is: forge-authored prose that happens to sit beside such data
-is still scanned. Files git ignores (.gitignore / .git/info/exclude,
-e.g. local audit scratch) are skipped too: the gate polices committable
-forge files, not whatever scratch happens to sit in the working tree.
+(a legitimate truncation glyph a view draws). The feed's own per-model doc
+fixtures are excluded - they are upstream's bytes kept verbatim, and the
+parser tests are about their punctuation. Nothing else is: forge-authored
+prose that happens to sit beside those fixtures is still scanned. Files git
+ignores (.gitignore / .git/info/exclude, e.g. local audit scratch) are
+skipped too: the gate polices committable forge files, not whatever scratch
+happens to sit in the working tree.
 
 When a banned codepoint is functionally required (render glyph,
 ASCII-art element, legitimate punctuation in test fixtures), use an
@@ -77,10 +77,8 @@ EXCLUDE_DIRS_ANY_DEPTH = {
 #
 # Repo-relative, and matched as a path prefix rather than a substring: these
 # entries began with a leading `/` and were tested with `in`, so neither half
-# could ever match what `git ls-files` returns and the baselines directory was
-# scanned while the failure message claimed to exclude it.
+# could ever match what `git ls-files` returns.
 EXCLUDE_PATH_PREFIXES = (
-    "crates/forge-test-harness/baselines",
     # The feed's own per-model docs, kept verbatim as fixtures: upstream's
     # bytes, which this repo cannot fix and whose punctuation the parser
     # tests are about. Editing one would make it not the document it stands
@@ -198,7 +196,7 @@ def main(argv):
     )
     print("  - Ellipsis U+2026 is ALLOWED (truncation glyph).", file=sys.stderr)
     print(
-        "  - Excluded: the captured test baselines and the feed's own doc fixtures.",
+        "  - Excluded: the feed's own doc fixtures.",
         file=sys.stderr,
     )
     print(
