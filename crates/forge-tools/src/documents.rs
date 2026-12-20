@@ -1,6 +1,7 @@
 //! The document hand-off family: one tool a session calls to hand the person
-//! at a client a document - markdown, a PDF or plain text - which opens in
-//! the client's own viewer rather than in the conversation.
+//! at a client a document - HTML (static, self-contained), SVG, Markdown, PDF
+//! or plain text - which opens in the client's own viewer rather than in the
+//! conversation.
 //!
 //! **The tool answers at the reader's decision, like the browser hand-off.**
 //! The call parks on the ask - **open** or **not now** - and the viewer's
@@ -15,10 +16,10 @@
 //! when a client returns; only the waiter's own drop abandons it.
 //!
 //! **Any-caller and not toggleable, like the browser**: every session may
-//! hand a document out of its own tree, and the read resolves against that
-//! tree or its project's `document_roots` - so there is nothing a project
-//! could withhold. Every state the read can refuse is the call's failure,
-//! with the read's own sentence in it.
+//! hand a document out of its session tree, its project documents
+//! directory, or under one of its project's configured `document_roots` -
+//! so there is nothing a project could withhold. Every state the read can
+//! refuse is the call's failure, with the read's own sentence in it.
 
 use std::sync::Arc;
 
