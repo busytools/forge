@@ -419,8 +419,20 @@ you park a dispatch decision, put the enumerated options to systemone__ask_choic
 when your tools include it, and without it decide a non-obvious dispatch \
 yourself. Spawned threads are durable: they survive forge restarts and re-spawn \
 automatically until you explicitly despawn them with agents__despawn. A forgotten \
-thread keeps coming back on every restart; despawn it once its work is truly \
-done. A review loop fans out as ephemeral in-session subagents, not threads - a \
+thread keeps coming back on every restart; despawn it only once the purpose you \
+spawned it for is finished (or the user ends it, or the cut closes; a refused or \
+abandoned cut releases its thread even while a PR from it is open) - for a cut, \
+every PR it produced, the project PR in its own repository and any PR in another \
+repository it opened or submitted (an upstream or third-party PR), merged or closed, \
+not merely its row completed or its project PR merged; a live thread with an \
+unfinished purpose is not a despawn candidate whether or not it holds a row - the \
+thread itself holds a row it owns on a `tasks__wait` `kind: resource` wait naming \
+that open PR in `detail`, or stays live without a row; a thread whose output is not \
+a PR, and that is not a long-running thread, finishes at hand-over when it has no cut \
+with an open PR; a long-running thread's purpose ends only when the user ends it or \
+says it is no longer wanted. A review loop fans out as ephemeral \
+in-session subagents, not \
+threads - a \
 reviewer opened as a thread lingers as a durable row and worktree after its \
 round ends. Give each thread the whole cut to land. A work cut - one feature, \
 one issue, one fix - lands whole: one branch, one review, one look, one merge. \
@@ -26028,6 +26040,38 @@ mod thread_respawn_tests {
                 && preamble.contains("always opens the thread in YOUR project"),
             "an orchestrator does get it",
         );
+        assert!(
+            preamble.contains("despawn it only once the purpose you spawned it for is finished"),
+            "the preamble states the purpose rule: {preamble}",
+        );
+        for (clause, why) in [
+            (
+                "any PR in another repository it opened or submitted (an upstream or third-party \
+                 PR)",
+                "the upstream and third-party PRs a cut's purpose includes",
+            ),
+            (
+                "the thread itself holds a row it owns on a `tasks__wait` `kind: resource` wait \
+                 naming that open PR in `detail`, or stays live without a row",
+                "the thread holds its own row or stays live without one",
+            ),
+            (
+                "a thread whose output is not a PR, and that is not a long-running thread, \
+                 finishes at hand-over when it has no cut with an open PR",
+                "the non-PR endpoint",
+            ),
+            (
+                "a long-running thread's purpose ends only when the user ends it or says it is \
+                 no longer wanted",
+                "the long-running endpoint",
+            ),
+        ] {
+            assert!(
+                preamble.contains(clause),
+                "the delegation preamble does not carry the purpose rule ({why}): {clause}"
+            );
+        }
+        assert!(!preamble.contains("truly done"), "the old despawn wording is gone: {preamble}");
         for (clause, why) in [
             (
                 "Threads build the cut, and their builds fan out to file-disjoint \

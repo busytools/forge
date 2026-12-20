@@ -763,16 +763,29 @@ impl Tool for Spawn {
          never show or merge an intermediate step on the way. The look \
          is the one that cut is owed: a feature waits for the user's own \
          look before merge; a fix merges after the review loop as usual. \
-         So spawn one per distinct piece of work, and despawn once the \
-         thread has handed over what you spawned it to produce: a \
-         merged PR, or equally a reviewed local head (the thread lives until the \
-         PR that carries the reviewed head merges, or the cut closes; for a cut \
-         not yet pushed in a project with no override, the push itself waits on \
-         the user's word, and a refusal closes the cut; for a PR already in hand \
-         under no override, the user's word gates the merge; a refusal closes the cut), a \
-         written report, an answered \
-         question, a finished sweep - a thread whose output is not a PR has \
-         no merge to wait for and still needs closing. A forgotten thread keeps \
+         So spawn one per distinct piece of work, and despawn only once the \
+         purpose you spawned it for is finished (or the user ends it, or the \
+         cut closes; a refused or abandoned cut releases its thread even while \
+         a PR from it is open): for a cut, its purpose includes every PR it \
+         produced - the project PR in its own repository that carries the \
+         reviewed head and any PR in another repository it opened or submitted \
+         (an upstream or third-party PR) - merged or closed. Completing its row \
+         or merging its project PR is not the purpose finishing, and a live \
+         thread with an unfinished purpose is not a despawn candidate whether \
+         or not it holds a row: the thread itself holds a row it owns on a \
+         `tasks__wait` `kind: resource` wait naming that open PR in `detail`, \
+         or stays live without a row. The thread lives until that purpose is \
+         finished, or the cut closes; for a cut not yet pushed in a project \
+         with no override, the push itself waits on the user's word, and a \
+         refusal closes the cut; for a PR already in hand under no override, \
+         the user's word gates the merge; a refusal closes the cut. For a \
+         long-running thread - a loop, watcher, steward or long-lived reviewer \
+         - the purpose ends only when the user ends it or says it is no longer \
+         wanted. A thread whose output is not a PR - a written report, an \
+         answered question or a finished sweep - and that is not a \
+         long-running thread, with no cut that has an open PR, has no merge to \
+         wait for and has finished its purpose at hand-over. \
+         A forgotten thread keeps \
          coming back on every restart. At most one live thread per \
          label - if one already exists, this errors and you should \
          message it with agents__send_message instead of spawning \
@@ -1094,16 +1107,29 @@ impl Tool for Despawn {
          stop firing and do not reload; a forge restart keeps them. \
          Closing a live thread's row in the Projects pane deletes them too \
          and removes the thread; closing a failed thread's row keeps them \
-         and keeps the row. Despawn once a thread has handed \
-         over what it was spawned to produce: a thread whose output is a \
-         PR lives until that PR merges; one whose output is a reviewed \
-         local head lives until the PR that carries the reviewed head \
-         merges, or the cut closes; for a cut not yet pushed in a project with \
-         no override, the push itself waits on the user's word, and a refusal \
-         closes the cut; for a PR already in hand under no override, the \
-         user's word gates the merge; a refusal closes the cut; one \
-         whose output is not a PR - a written report, an answered question - \
-         has no merge to wait for and is done when it hands over. Errors if called from \
+         and keeps the row. Despawn only once the purpose you spawned it for is \
+         finished (or the user ends it, or the cut closes; a refused or \
+         abandoned cut releases its thread even while a PR from it is open): \
+         for a cut, its purpose includes every PR it produced - the project PR \
+         in its own repository and any PR in another repository it opened or \
+         submitted (an upstream or third-party PR) - merged or closed, and the \
+         thread lives until that purpose is finished or the cut closes; for a \
+         cut not yet pushed in a project with no override, the push itself \
+         waits on the user's word, and a refusal closes the cut; for a PR \
+         already in hand under no override, the user's word gates the merge; a \
+         refusal closes the cut. Completing its row or merging its project PR \
+         is not the purpose finishing, and a live thread with an unfinished \
+         purpose is not a despawn candidate whether or not it holds a row: the \
+         thread itself holds a row it owns on a `tasks__wait` `kind: resource` \
+         wait naming that open PR in `detail`, or stays live without a row. For \
+         a long-running thread - a loop, watcher, steward or long-lived \
+         reviewer - the purpose ends only when the user ends it or says it is \
+         no longer wanted. A thread whose output is not a PR - a written \
+         report, an answered question - and that is not a long-running thread \
+         is done when it hands over if it has no cut with an open PR; a PR its \
+         cut opened that is still open keeps it live until it merges or closes. \
+         Errors \
+         if called from \
          a thread session; only the project orchestrator may despawn."
     }
 
@@ -1596,9 +1622,10 @@ mod tests {
     /// The despawn trigger is shipped text a session reads at the moment it
     /// decides whether to despawn, and this description plus
     /// [`Despawn::description`] are two of its three homes (the third is
-    /// `orchestrator_charter.md`). Both cases have to survive an edit here: a thread
-    /// whose output is a PR lives until that PR merges, and one whose output
-    /// is not a PR closes at handover.
+    /// `orchestrator_charter.md`). The trigger is the purpose the thread was
+    /// spawned for being finished - for a cut, every PR it produced merged or
+    /// closed, including an upstream or third-party PR in another repository -
+    /// while a thread whose cut produced no PR closes at handover.
     #[test]
     fn spawn_metadata_shape() {
         let host = host();
@@ -1607,24 +1634,81 @@ mod tests {
         assert_eq!(tool.name(), "agents__spawn");
         assert!(
             tool.description().contains("no merge to wait for"),
-            "the two-case despawn trigger stays: {}",
+            "the purpose rule states a non-PR thread finishes at hand-over: {}",
             tool.description()
         );
         assert!(
             tool.description().contains("a finished sweep"),
-            "non-PR outputs stay named as despawn triggers: {}",
+            "the purpose rule names non-PR outputs: {}",
             tool.description()
         );
         assert!(
             tool.description().contains(
-                "a merged PR, or equally a reviewed local head (the thread lives until the PR \
-                 that carries the reviewed head merges, or the cut closes; for a cut not yet \
-                 pushed in a project with no override, the push itself waits on the user's \
-                 word, and a refusal closes the cut; for a PR already in hand under no \
-                 override, the user's word gates the merge; a refusal closes the cut)"
+                "A thread whose output is not a PR - a written report, an answered question \
+                 or a finished sweep - and that is not a long-running thread, with no cut that \
+                 has an open PR, has no merge to wait for and has finished its purpose at \
+                 hand-over."
             ),
-            "the local-head hand-over waits for the PR that carries the reviewed head, or the \
-             cut's close: {}",
+            "the purpose rule states a non-PR thread finishes at hand-over: {}",
+            tool.description()
+        );
+        for stale in [
+            "a merged PR, or equally a reviewed local head",
+            "lives until the PR that carries the reviewed head merges",
+        ] {
+            assert!(
+                !tool.description().contains(stale),
+                "the spawn no longer carries the old merge endpoint ({stale}): {}",
+                tool.description()
+            );
+        }
+        assert!(
+            tool.description().contains(
+                "for a cut, its purpose includes every PR it produced - the project PR in its \
+                 own repository that carries the reviewed head and any PR in another \
+                 repository it opened or submitted (an upstream or third-party PR) - merged \
+                 or closed. Completing its row or merging its project PR is not the purpose \
+                 finishing, and a live thread with an unfinished purpose is not a despawn \
+                 candidate whether or not it holds a row: the thread itself holds a row it owns \
+                 on a `tasks__wait` `kind: resource` wait naming that open PR in `detail`, or \
+                 stays live without a row. The thread lives until that purpose is finished, or \
+                 the cut closes; for a cut not yet pushed in a project with no override, the \
+                 push itself waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut"
+            ),
+            "a cut's purpose includes every PR it produced (the project PR in its own \
+             repository that carries the reviewed head and any PR in another repository it \
+             opened or submitted, an upstream or third-party PR) merged or closed, the thread \
+             itself holds a row it owns on a `tasks__wait` `kind: resource` wait naming that \
+             open PR in detail or stays live without a row, and the thread lives until that \
+             purpose is finished or the cut closes: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "despawn only once the purpose you spawned it for is finished (or the user \
+                 ends it, or the cut closes"
+            ),
+            "the spawn states the purpose endpoint and the cut's close: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "For a long-running thread - a loop, watcher, steward or long-lived reviewer - \
+                 the purpose ends only when the user ends it or says it is no longer wanted."
+            ),
+            "the spawn states the long-running endpoint: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains("with no cut that has an open PR"),
+            "a non-PR thread with no open cut has finished at hand-over: {}",
+            tool.description()
+        );
+        assert!(
+            !tool.description().contains("handed over what you spawned it to produce"),
+            "the old hand-over trigger wording is gone: {}",
             tool.description()
         );
         assert!(
@@ -2112,25 +2196,74 @@ mod tests {
             Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         assert_eq!(tool.name(), "agents__despawn");
         assert!(
-            tool.description().contains("lives until that PR merges"),
-            "the PR case waits for the merge: {}",
+            tool.description()
+                .contains("Despawn only once the purpose you spawned it for is finished"),
+            "the despawn waits for the purpose it was spawned for to be finished: {}",
             tool.description()
         );
         assert!(
             tool.description().contains(
-                "one whose output is a reviewed local head lives until the PR that carries \
-                 the reviewed head merges, or the cut closes; for a cut not yet pushed in a \
-                 project with no override, the push itself waits on the user's word, and a \
-                 refusal closes the cut; for a PR already in hand under no override, the \
-                 user's word gates the merge; a refusal closes the cut"
+                "Completing its row or merging its project PR is not the purpose finishing, \
+                 and a live thread with an unfinished purpose is not a despawn candidate \
+                 whether or not it holds a row"
             ),
-            "a reviewed local head lives until the PR that carries it merges, or the cut \
-             closes; without an override its push waits on the user's word: {}",
+            "the despawn states the purpose is unfinished despite the row or project PR: {}",
+            tool.description()
+        );
+        for stale in [
+            "a merged PR, or equally a reviewed local head",
+            "lives until the PR that carries the reviewed head merges",
+        ] {
+            assert!(
+                !tool.description().contains(stale),
+                "the despawn no longer carries the old merge endpoint ({stale}): {}",
+                tool.description()
+            );
+        }
+        assert!(
+            tool.description().contains(
+                "the thread lives until that purpose is finished or the cut closes; for a cut \
+                 not yet pushed in a project with no override, the push itself waits on the \
+                 user's word, and a refusal closes the cut; for a PR already in hand under no \
+                 override, the user's word gates the merge; a refusal closes the cut"
+            ),
+            "the thread lives until that purpose is finished or the cut closes; without an \
+             override its push waits on the user's word: {}",
             tool.description()
         );
         assert!(
             tool.description().contains("done when it hands over"),
             "the non-PR case closes at handover: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "any PR in another repository it opened or submitted (an upstream or \
+                 third-party PR)"
+            ),
+            "the despawn names upstream and third-party PRs: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "the thread itself holds a row it owns on a `tasks__wait` `kind: resource` wait \
+                 naming that open PR in `detail`, or stays live without a row"
+            ),
+            "the despawn names the hold actor: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "For a long-running thread - a loop, watcher, steward or long-lived reviewer - \
+                 the purpose ends only when the user ends it or says it is no longer wanted."
+            ),
+            "the despawn states the long-running endpoint: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description()
+                .contains("is done when it hands over if it has no cut with an open PR"),
+            "a non-PR thread is done at hand-over when no cut has an open PR: {}",
             tool.description()
         );
         assert!(

@@ -115,11 +115,12 @@ fn the_charter_reviews_before_the_push() {
              override",
         ),
         (
-            "(the thread lives until the PR that carries the reviewed head merges, or the \
-             cut closes; for a cut not yet pushed in a project with no override, the push \
-             itself waits on the user's word, and a refusal closes the cut; for a PR \
-             already in hand under no override, the user's word gates the merge; a refusal \
-             closes the cut)",
+            "(the thread lives until that purpose is finished, or the cut closes; a cut that \
+             closes - refused or abandoned - releases its thread even while one of its PRs is \
+             still open; for a cut not yet pushed in a project with no override, the push \
+             itself waits on the user's word, and a refusal closes the cut; for a PR already \
+             in hand under no override, the user's word gates the merge; a refusal closes the \
+             cut)",
             "the despawn home carries the endpoint, its no-override classes and the refusals",
         ),
         (
@@ -148,12 +149,14 @@ fn the_charter_reviews_before_the_push() {
             "a change after the push re-runs the loop",
         ),
         (
-            "The thread lives until the PR that carries the reviewed head merges, or the \
-             cut closes. For a cut not yet pushed in a project with no override, the push \
-             itself waits on the user's word, and a refusal closes the cut; for a PR \
-             already in hand under no override, the user's word gates the merge; a refusal \
-             closes the cut",
-            "one endpoint and its refusal: the carrying PR's merge or the cut's close",
+            "The thread lives until the purpose it was spawned for is finished, or the cut \
+             closes. For a cut, that purpose includes every PR it produced - the project PR \
+             in its own repository that carries the reviewed head, and any PR in another \
+             repository it opened or submitted (an upstream or third-party PR) - merged or \
+             closed. For a cut not yet pushed in a project with no override, the push itself \
+             waits on the user's word, and a refusal closes the cut; for a PR already in hand \
+             under no override, the user's word gates the merge; a refusal closes the cut",
+            "the purpose endpoint and its refusal: the purpose finished or the cut's close",
         ),
         (
             "report only a failure to converge at the cap or a failed check",
@@ -225,9 +228,11 @@ fn orchestrator_charter_hands_the_users_review_a_document() {
 /// justfile, and `team` is not a `forge.toml` key. Most entries got
 /// here by being copied from an on-disk
 /// charter; the two path entries are pre-emptive, since prose about
-/// where a charter lives is the obvious place to write one.
+/// where a charter lives is the obvious place to write one. The
+/// worked-example thread is the one deliberate exception: the charter
+/// names its project once, there and nowhere else.
 ///
-/// Every assertion below is a `!contains`, so all of them hold
+/// Every absence assertion below is a `!contains`, so all of them hold
 /// against an empty string - the first check is what makes the rest
 /// mean anything if the `include_str!` ever resolves somewhere else.
 #[test]
@@ -241,7 +246,6 @@ fn bundled_orchestrator_charter_assumes_no_local_environment() {
         ("superpowers", "plugin, absent on a fresh install"),
         ("commit-commands", "plugin, absent on a fresh install"),
         ("`just ", "project justfile, not every project has one"),
-        ("hub-modules", "one user's project name"),
         ("team = ", "not a forge.toml key"),
         ("static_workers", "no longer a forge.toml key either"),
         ("~/.claude", "the charter must not pin a path in the user's home"),
@@ -252,6 +256,18 @@ fn bundled_orchestrator_charter_assumes_no_local_environment() {
             "bundled orchestrator charter names '{token}' ({why})"
         );
     }
+    // Ved's 2026-12-20 direction requires the worked example to name this
+    // project once, and it is the charter's only mention of it.
+    assert_eq!(
+        DEFAULT_ORCHESTRATOR_CHARTER.matches("hub-modules").count(),
+        1,
+        "bundled orchestrator charter names hub-modules only in the worked example",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("The worked example is the hub-modules thread rclone-sftp-options:"),
+        "the single project mention is bound to the worked-example sentence",
+    );
 }
 
 /// `review` cannot be withheld any more, so the charter must not talk
@@ -853,7 +869,10 @@ fn the_orchestrator_charter_names_no_blocked_cli_tool() {
 }
 
 /// The token test above checks absence only; these pin the decided
-/// despawn wording against silent softening in either direction.
+/// purpose-based despawn wording against silent softening in either
+/// direction: a thread stays live until every PR its cut produced merges
+/// or closes, and a stage thread closes at absorption only when it produced
+/// no PR still open.
 #[test]
 fn orchestrator_charter_carries_the_despawn_trigger() {
     assert!(
@@ -868,6 +887,149 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
         DEFAULT_ORCHESTRATOR_CHARTER.contains("only when the next stage needs the context back"),
         "chain despawn closes at absorption; re-spawn waits for the next stage: {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("only once the purpose you spawned it for is finished"),
+        "the despawn waits for the purpose it was spawned for to be finished: {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "The worked example is the hub-modules thread rclone-sftp-options: a thread \
+             working in one project that also opened a PR in another repository - its project \
+             PR #470 merged and its rows were completed while its upstream rclone PR #10683 \
+             stayed open, and the thread should have stayed live until that PR merged or \
+             closed."
+        ),
+        "the full worked-example sentence names the project, its merged PR and its open upstream \
+         PR: {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "A live thread with an unfinished purpose is not a despawn candidate whether or not it holds a row"
+        ),
+        "an unfinished-purpose thread is never a despawn candidate, row or no row: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    for (clause, why) in [
+        (
+            "A stage thread's purpose is the stage: it is finished at absorption when the \
+             thread produced no PR still open",
+            "the stage thread's purpose and its absorption endpoint",
+        ),
+        (
+            "get despawned only once the purpose they were spawned for is finished",
+            "task-scoped threads are despawned only once their purpose is finished",
+        ),
+        (
+            "a thread with an unfinished purpose (for example, a PR from its cut still open, \
+             or a long-running thread) is expected to stay live",
+            "an unfinished-purpose thread stays live in the board section",
+        ),
+        (
+            "if its purpose is finished, despawn it; unless the cut closes, while its purpose \
+             is unfinished, never read that mark as a despawn signal",
+            "the unaccounted mark is not a despawn signal while purpose is unfinished",
+        ),
+        (
+            "while a thread that itself opened or submitted a PR stays live until every PR it \
+             produced is merged or closed, unless the cut closes - refused or abandoned, which \
+             releases its thread even while a PR is open.",
+            "the stage thread's live period carries the cut-close carve-out",
+        ),
+        (
+            "On success, despawn the ad-hoc thread via the handshake above only once the \
+             purpose it was spawned for is finished",
+            "the merge gate repeats the purpose endpoint",
+        ),
+        (
+            "the thread itself holds a row it owns on a `tasks__wait` `kind: resource` wait \
+             naming that open PR in `detail`, or stays live without a row",
+            "the thread itself holds the row, or stays live without one",
+        ),
+        (
+            "A resource wait on a PR in another repository is a hold, not a stall",
+            "a resource wait on another repository's PR is a hold, not a stall",
+        ),
+        (
+            "whenever a thread's hand-over did not name its existing PRs, ask it for that \
+             list before you despawn it",
+            "the hand-over's PR list is asked for before despawn",
+        ),
+        (
+            "For a long-running thread - a loop, watcher, steward or long-lived reviewer - \
+             the purpose ends only when the user ends it or says it is no longer wanted.",
+            "the long-running list names the long-lived reviewer and its end",
+        ),
+        (
+            "and that is not a long-running thread has finished its purpose at hand-over when \
+             it has no cut with an open PR",
+            "a non-PR, non-long-running thread finishes at hand-over with no open PR",
+        ),
+        (
+            "a cut that closes - refused or abandoned - releases its thread even while one of \
+             its PRs is still open",
+            "a cut's close releases its thread even while a PR is still open",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter drops the purpose rule ({why}): {clause}",
+        );
+    }
+    for retired in ["despawned or fed", "get despawned once they have delivered"] {
+        assert!(
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains(retired),
+            "the old despawn wording must not come back: {retired}",
+        );
+    }
+    for (clause, why) in [
+        (
+            "not when its row completes or its project PR merges while another PR from the \
+             same cut is still open",
+            "the despawn waits for every PR the cut produced, not its first merge",
+        ),
+        (
+            "For a cut, its purpose includes every PR it produced - the project PR (the hub \
+             PR, the PR in this project's own repository) and any PR in another repository it \
+             opened or submitted (an upstream or third-party PR) - merged or closed",
+            "the despawn step names the project and another-repository PRs",
+        ),
+        (
+            "The thread's hand-over names every PR its cut produced that already exists and which are still open;",
+            "the hand-over's PR list is named at the despawn step",
+        ),
+        (
+            "when the orchestrator opens the project PR after hand-over, it names that PR on the row and to the thread",
+            "the orchestrator names the project PR it opens after hand-over",
+        ),
+        (
+            "Closing a cut closes no PR: any open PR it produced stays open.",
+            "closing a cut closes no PR",
+        ),
+        (
+            "a thread waiting on an open PR holds a row it owns on a `tasks__wait` `kind: \
+             resource` wait naming that PR in `detail` (which accounts for it) or stays live \
+             without a row",
+            "the invariant names the hold shapes for a thread waiting on an open PR",
+        ),
+        (
+            "**The invariant that makes it worth reading: a live thread has a purpose still \
+             unfinished, and a thread whose purpose is finished is despawned.** A live thread \
+             with an unfinished purpose is not a despawn candidate whether or not it holds a \
+             row, unless the cut closes",
+            "the invariant's headline and its cut-close carve-out",
+        ),
+        (
+            "unless the cut closes - refused or abandoned, which releases its thread even \
+             while a PR is open",
+            "the cut-close carve-out names the refusals and the release",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter drops the purpose rule ({why}): {clause}",
+        );
+    }
 }
 
 /// The wind-down used to tell orchestrators to have the thread reset its

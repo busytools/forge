@@ -1254,9 +1254,11 @@ fn the_review_loop_skill_reviews_before_the_push() {
             "a change after the push re-runs the loop",
         ),
         (
-            "The thread lives until the PR that carries the reviewed head merges, or the \
-             cut closes",
-            "one endpoint: the carrying PR's merge or the cut's close",
+            "The thread lives until the purpose it was spawned for is finished - for a cut, \
+             every PR it produced, the project PR in its own repository and any PR in \
+             another repository it opened or submitted (an upstream or third-party PR), \
+             merged or closed - or the cut closes",
+            "the purpose endpoint: the purpose finished or the cut's close",
         ),
         (
             "The thread reproduces every finding its reviewers file, naming the file and \
@@ -2169,6 +2171,72 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
     assert!(
         !thread.contains("the lite track (a small fix"),
         "the lite track must not come back: {thread}",
+    );
+}
+
+/// The lifecycle skills carry the purpose rule where they live: a thread
+/// stays live until every PR its cut produced merges or closes, and the
+/// land skill does not despawn on the project PR merge while another PR
+/// from the cut is still open.
+#[test]
+fn the_lifecycle_skills_carry_the_purpose_rule() {
+    let land = body("forge-land").expect("forge-land ships SKILL.md");
+    assert!(
+        land.contains(
+            "the purpose is unfinished: keep the thread live until that PR merges or closes"
+        ),
+        "forge-land drops the purpose rule: {land}",
+    );
+    assert!(
+        land.contains("despawn the thread only once the purpose it was spawned for is finished"),
+        "forge-land despawns on merge: {land}",
+    );
+    assert!(
+        land.contains("despawns the thread once the purpose it was spawned for is finished"),
+        "forge-land's description carries the purpose endpoint: {land}",
+    );
+    assert!(
+        land.contains(
+            "If the cut opened another PR beyond the one just merged - an upstream or \
+             third-party PR in another repository it opened or submitted - the purpose is \
+             unfinished"
+        ),
+        "forge-land names the another-repository PR that keeps the purpose unfinished: {land}",
+    );
+    assert!(
+        land.contains(
+            "the thread may hold a row it owns (created with `tasks__create` if the cut row is \
+             closed) on a `tasks__wait` `kind: resource` wait naming that PR in `detail`, or \
+             live without a row"
+        ),
+        "forge-land drops the hold shape: {land}",
+    );
+    let lifecycle = body("forge-thread-lifecycle").expect("forge-thread-lifecycle ships SKILL.md");
+    assert!(
+        lifecycle.contains("only once the purpose it was spawned for is finished"),
+        "forge-thread-lifecycle drops the purpose rule: {lifecycle}",
+    );
+    assert!(
+        lifecycle.contains(
+            "holds a row it owns on a `tasks__wait` `kind: resource` wait naming the open PR in \
+             `detail`"
+        ),
+        "forge-thread-lifecycle drops the hold shape: {lifecycle}",
+    );
+    let thread = body("forge-thread").expect("forge-thread ships SKILL.md");
+    assert!(
+        thread.contains("Name every PR the cut produced that already exists"),
+        "forge-thread hand-over does not name the cut's existing PRs: {thread}",
+    );
+    assert!(
+        thread.contains("and which are still open"),
+        "forge-thread hand-over does not name open PRs: {thread}",
+    );
+    assert!(
+        thread.contains(
+            "the orchestrator names the project PR it opens after hand-over, on the row and to the thread"
+        ),
+        "forge-thread hand-over leaves the project PR's naming to the orchestrator: {thread}",
     );
 }
 

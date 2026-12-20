@@ -357,12 +357,27 @@ one, and reads CI at that SHA; without one the user's word gates the \
 merge, not a push; a refusal closes the cut. The push carries exactly \
 the reviewed SHA, so the approval stays anchored to the commit it read. \
 Anything that changes after the push makes that head unreviewed, and \
-the loop re-runs before merge. The thread lives until the PR that \
-carries the reviewed head merges, or the cut closes. For a cut not yet \
-pushed in a project with no override, the push itself waits on the \
-user's word, and a refusal closes the cut; for a PR already in hand \
-under no override, the user's word gates the merge; a refusal closes \
-the cut. A child of an epic completes when its deliverable is out - for \
+the loop re-runs before merge. The thread lives until the purpose it \
+was spawned for is finished, or the cut closes (a refused or \
+abandoned cut releases its thread even while a PR from it is open). \
+For a cut that purpose includes every PR it produced - the project \
+PR in its own repository that carries the reviewed head and any PR \
+in another repository it opened or submitted (an upstream or \
+third-party PR) - merged or closed; completing its row or merging \
+the project PR is not the purpose finishing, and a live thread with \
+an unfinished purpose is not a despawn candidate whether or not it \
+holds a row: the thread itself holds a row it owns on a `tasks__wait` \
+`kind: resource` wait naming that open PR in `detail`, or stays live \
+without a row. A thread whose output is not a PR, and that is not a \
+long-running thread, finishes its purpose at hand-over when it has \
+no cut with an open PR. For a long-running thread - a loop, watcher, \
+steward or long-lived reviewer - the purpose ends only when the user \
+ends it or says it is no longer wanted. For a cut not yet pushed in \
+a project with no override, the push itself waits on the user's \
+word, and a refusal closes the cut; for a PR already in hand under \
+no override, the user's word gates the merge; a refusal closes the \
+cut. A child of an epic completes when its \
+deliverable is out - for \
 a change, the thread's hand-over is the reviewed head with its ledger; \
 a verify=user child is completed by the user's approve, before the \
 merge, and a child whose cut carries no look gate completes at the \
@@ -5654,13 +5669,27 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "The thread lives until the PR that carries the reviewed head merges, or the \
-                 cut closes. For a cut not yet pushed in a project with no override, the push \
-                 itself waits on the user's word, and a refusal closes the cut; for a PR \
-                 already in hand under no override, the user's word gates the merge; a refusal \
-                 closes the cut"
+                "The thread lives until the purpose it was spawned for is finished, or \
+                 the cut closes (a refused or abandoned cut releases its thread even \
+                 while a PR from it is open). For a cut that purpose includes every PR \
+                 it produced - the project PR in its own repository that carries the \
+                 reviewed head and any PR in another repository it opened or submitted \
+                 (an upstream or third-party PR) - merged or closed; completing its row \
+                 or merging the project PR is not the purpose finishing, and a live \
+                 thread with an unfinished purpose is not a despawn candidate whether \
+                 or not it holds a row: the thread itself holds a row it owns on a \
+                 `tasks__wait` `kind: resource` wait naming that open PR in `detail`, \
+                 or stays live without a row. A thread whose output is not a PR, and \
+                 that is not a long-running thread, finishes its purpose at hand-over \
+                 when it has no cut with an open PR. For a long-running thread - a \
+                 loop, watcher, steward or long-lived reviewer - the purpose ends only \
+                 when the user ends it or says it is no longer wanted. For a cut not \
+                 yet pushed in a project with no override, the push itself waits on \
+                 the user's word, and a refusal closes the cut; for a PR already in \
+                 hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut."
             ),
-            "one endpoint and its refusal: the carrying PR's merge or the cut's close",
+            "the purpose endpoint and its refusal: the purpose finished or the cut's close",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(

@@ -693,7 +693,14 @@ pub(crate) fn crossings(
                 task_id: None,
                 subject: Some(label.clone()),
                 seat: Some(orchestrator.clone()),
-                text: format!("task board: thread {label} holds no row - feed it or despawn it."),
+                text: format!(
+                    "task board: thread {label} holds no row - message it or assign it a row, \
+                     or despawn it only once the purpose it was spawned for is finished; a \
+                     thread waiting on an open PR from its cut (an upstream or third-party PR \
+                     it opened or submitted included) stays live, holding a row it owns on a \
+                     resource wait naming that PR in `detail` or without a row, unless the \
+                     cut closes - refused or abandoned."
+                ),
             });
         }
     }
@@ -1597,6 +1604,32 @@ mod tests {
         assert_eq!(sweep(&ws, &deliver, 100 + CHASE_CADENCE_SECS), 1, "named again at it");
         assert_eq!(sweep(&ws, &deliver, 200 + CHASE_CADENCE_SECS), 0, "quiet again");
         assert_eq!(sweep(&ws, &deliver, 100 + 2 * CHASE_CADENCE_SECS), 1, "and at the next one");
+    }
+
+    /// The unaccounted naming states the purpose condition: message the
+    /// thread or assign it a row, or despawn it only once the purpose it was
+    /// spawned for is finished; a thread waiting on an open PR stays live,
+    /// holding a row it owns on a resource wait naming that PR in `detail`
+    /// or without a row.
+    #[test]
+    fn the_unaccounted_naming_states_the_purpose_condition() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        thread_holding_no_row(&ws, PROJECT, "w-1");
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, 100), 1, "the thread is named");
+        let seen = deliver.seen.lock();
+        let expected = format!(
+            "task board: thread w-1 holds no row - message it or assign it a row, or despawn \
+             it only once the purpose it was spawned for is finished; a thread waiting on an \
+             open PR from its cut (an upstream or third-party PR it opened or submitted \
+             included) stays live, holding a row it owns on a resource wait naming that PR \
+             in `detail` or without a row, unless the cut closes - refused or abandoned.\
+             {BOARD_SKILL_SUFFIX}"
+        );
+        assert_eq!(seen[0].1, expected, "the unaccounted naming states the full purpose condition");
     }
 
     /// A thread that accounts resets its slate, durably: the naming goes
@@ -4418,7 +4451,12 @@ mod tests {
         ws.enable_test_dispatch_intercept();
         let deliver = PromptDeliver { workspace: Arc::clone(&ws) };
 
-        let text = "task board: thread w-1 holds no row - feed it or despawn it.";
+        let text = "task board: thread w-1 holds no row - message it or assign it a row, or \
+                    despawn it only once the purpose it was spawned for is finished; a thread \
+                    waiting on an open PR from its cut (an upstream or third-party PR it opened \
+                    or submitted included) stays live, holding a row it owns on a resource wait \
+                    naming that PR in `detail` or without a row, unless the cut closes - \
+                    refused or abandoned.";
         assert_eq!(deliver.to_seat(&key, text), Delivery::Delivered);
 
         match ws.drain_test_dispatch_buffer().as_slice() {

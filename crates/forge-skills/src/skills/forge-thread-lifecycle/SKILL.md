@@ -35,6 +35,6 @@ writes: the thread's confirm.
 
 ## Step 5
 
-Despawn with agents__despawn; a dirty tree blocks.
+Despawn with agents__despawn, only once the purpose it was spawned for is finished (or the user ends it, or the cut closes) - for a cut, every PR it produced, the project PR in its own repository and any PR in another repository it opened or submitted (an upstream or third-party PR), merged or closed; a live thread with an unfinished purpose is not a despawn candidate, row or no row - the thread itself holds a row it owns on a `tasks__wait` `kind: resource` wait naming the open PR in `detail`, or stays live without a row. A dirty tree blocks.
 
 writes: the despawn result and the closed row.

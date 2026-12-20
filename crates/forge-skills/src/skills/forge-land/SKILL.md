@@ -1,6 +1,6 @@
 ---
 name: forge-land
-description: "Puts the deferred findings to the user and merges the anchored cut when the user presses (or under the push-and-merge override the user granted), then closes the row and despawns the thread. Use when the anchor is clean and a feature's look is recorded. Not for the push or the anchor (forge-anchor), not for opening the thread (forge-thread-lifecycle)."
+description: "Puts the deferred findings to the user and merges the anchored cut when the user presses (or under the push-and-merge override the user granted), then closes the row and despawns the thread once the purpose it was spawned for is finished (or the cut closes - refused or abandoned, which releases its thread even while a PR is open). Use when the anchor is clean and a feature's look is recorded. Not for the push or the anchor (forge-anchor), not for opening the thread (forge-thread-lifecycle)."
 ---
 
 # forge-land
@@ -23,6 +23,6 @@ writes: the merge SHA.
 
 ## Step 3
 
-Close the row and despawn the thread.
+Close the row; despawn the thread only once the purpose it was spawned for is finished. If the cut opened another PR beyond the one just merged - an upstream or third-party PR in another repository it opened or submitted - the purpose is unfinished: keep the thread live until that PR merges or closes, unless the cut closes - refused or abandoned, which releases its thread even while that PR is open; the thread may hold a row it owns (created with `tasks__create` if the cut row is closed) on a `tasks__wait` `kind: resource` wait naming that PR in `detail`, or live without a row.
 
 writes: the close record.

@@ -178,7 +178,7 @@ pub struct DeltaItem {
 pub enum Miss {
     /// Ready rows and a free thread slot: dispatch is the orchestrator's job.
     StalledQueue,
-    /// A live thread holding no row; it should be fed or despawned.
+    /// A live thread holding no row; message it or assign it a row, or despawn it only once the purpose it was spawned for is finished, unless the cut closes - refused or abandoned, which releases its thread even while a PR is open.
     UnaccountedThread(String),
 }
 

@@ -18,7 +18,7 @@
 //!   holder);
 //! - an in-flight row has not moved and no one will move it (its thread is
 //!   failed or absent, or nobody owns it);
-//! - a live thread holds no row (feed it or despawn it);
+//! - a live thread holds no row (message it or assign it a row, or despawn it only once the purpose it was spawned for is finished; a thread with an unfinished purpose is not a despawn candidate, row or no row, unless the cut closes);
 //! - a live thread's turn ended with a row it owns not moving (name the
 //!   stall).
 //!
@@ -517,7 +517,8 @@ impl Claims {
             let rest = self.stopped_threads.len().saturating_sub(DRIVE_NAMES);
             let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
             facts.push(format!(
-                "{} live thread{} holding no row ({}{more})",
+                "{} live thread{} holding no row ({}{more}) - not a despawn candidate while the \
+                 purpose it was spawned for is unfinished, unless the cut closes",
                 self.stopped_threads.len(),
                 if self.stopped_threads.len() == 1 { "" } else { "s" },
                 labels.join(", "),
@@ -556,7 +557,9 @@ impl Claims {
         }
         format!(
             "task board: \"{project}\" is stopped with work on the board. Facts: {}. One ask: \
-             move every one of these now - continue it, hand it to a thread, answer an \
+             move every one of these now - continue it, hand it to a thread, message a live \
+             thread without a row or assign it a row, or despawn it only once the purpose it \
+             was spawned for is finished or the cut closes, answer an \
              orchestrator wait, advance a dependency or resource wait, re-raise a user wait \
              with `tasks__raise`, withdraw or park it, or mint a user wait on a blocked row \
              with `tasks__wait` `kind: user` - and say why for any that stays. Every \
@@ -1881,7 +1884,7 @@ mod tests {
         assert!(text.contains("\"subject t-waiter\" on \"subject t-blocker\""), "{text}");
     }
 
-    /// A live thread holding nothing is the fourth: feed it or despawn it.
+    /// A live thread holding nothing is the fourth: message it or assign it a row, or despawn it only once the purpose it was spawned for is finished; a thread waiting on an open PR stays live, holding a row it owns on a resource wait naming that PR in `detail` or without a row, unless the cut closes.
     #[test]
     fn a_stopped_orchestrator_with_an_idle_thread_is_nudged() {
         let dir = tempdir().expect("tempdir");
@@ -1893,6 +1896,20 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_000), 1);
         let text = &deliver.seen.lock()[0].1;
         assert!(text.contains("1 live thread holding no row (w-1)"), "{text}");
+        assert!(
+            text.contains(
+                " - not a despawn candidate while the purpose it was spawned for is unfinished, \
+                 unless the cut closes"
+            ),
+            "the fact keeps the purpose condition: {text}",
+        );
+        assert!(
+            text.contains(
+                "message a live thread without a row or assign it a row, or despawn it only \
+                 once the purpose it was spawned for is finished or the cut closes"
+            ),
+            "the one ask states the purpose condition: {text}",
+        );
     }
 
     /// **A live thread whose row has not moved is named**, even though it
