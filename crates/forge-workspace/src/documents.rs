@@ -10,6 +10,8 @@
 //! attaches later reads it from the seat's `pending_asks`, and the call
 //! waits for its answer.
 
+use std::collections::HashMap;
+
 use forge_primitives::document::{DocumentHandOffAsk, DocumentHandOffEnding};
 use tokio::sync::oneshot;
 
@@ -25,7 +27,27 @@ pub(crate) struct ParkedDocument {
     sender: oneshot::Sender<DocumentHandOffEnding>,
 }
 
+/// The document hand-off registry: the parked calls under their ids, plus a
+/// per-seat epoch bumped whenever the seat's parked calls are swept.
+///
+/// Both share one lock because a hand-off registers after an awaiting read:
+/// its seat's epoch is captured before the await, and registration inserts
+/// only while the epoch is unchanged under this same lock, so a teardown
+/// sweep during the read leaves nothing parked for a later occupant to
+/// inherit.
+#[derive(Default)]
+pub(crate) struct DocumentHandOffRegistry {
+    pub(crate) parked: HashMap<uuid::Uuid, ParkedDocument>,
+    epochs: HashMap<SessionSlot, u64>,
+}
+
 impl Workspace {
+    /// The seat's current hand-off epoch, captured before a read that
+    /// awaits so registration can tell whether the seat was swept meanwhile.
+    fn document_handoff_epoch(&self, seat: &SessionSlot) -> u64 {
+        self.document_handoffs.lock().epochs.get(seat).copied().unwrap_or(0)
+    }
+
     /// Hold a document hand-off for the reader, and hand back its id plus
     /// the receiver the caller awaits.
     ///
@@ -38,12 +60,57 @@ impl Workspace {
         path: &str,
         reviewable: bool,
     ) -> (uuid::Uuid, oneshot::Receiver<DocumentHandOffEnding>) {
-        let id = uuid::Uuid::new_v4();
-        let (sender, receiver) = oneshot::channel();
-        let ask = DocumentHandOffAsk { id, path: path.to_owned(), reviewable };
-        self.document_handoffs
-            .lock()
-            .insert(id, ParkedDocument { seat: seat.clone(), ask, sender });
+        let (id, receiver) = {
+            let id = uuid::Uuid::new_v4();
+            let (sender, receiver) = oneshot::channel();
+            let ask = DocumentHandOffAsk { id, path: path.to_owned(), reviewable };
+            let mut registry = self.document_handoffs.lock();
+            registry.parked.insert(id, ParkedDocument { seat: seat.clone(), ask, sender });
+            self.announce_document_hand_off(seat, id, path, reviewable);
+            (id, receiver)
+        };
+        self.note_ask(seat);
+        (id, receiver)
+    }
+
+    /// [`Self::register_document_hand_off`], but only while `epoch` is still
+    /// the seat's current epoch: `None` when the seat's asks were abandoned
+    /// since `epoch` was captured (a teardown while the document was being
+    /// read), so the caller parks nothing and no later occupant inherits an
+    /// ask it never raised.
+    pub(crate) fn register_document_hand_off_at_epoch(
+        &self,
+        seat: &SessionSlot,
+        path: &str,
+        reviewable: bool,
+        epoch: u64,
+    ) -> Option<(uuid::Uuid, oneshot::Receiver<DocumentHandOffEnding>)> {
+        let (id, receiver) = {
+            let id = uuid::Uuid::new_v4();
+            let (sender, receiver) = oneshot::channel();
+            let ask = DocumentHandOffAsk { id, path: path.to_owned(), reviewable };
+            let mut registry = self.document_handoffs.lock();
+            if registry.epochs.get(seat).copied().unwrap_or(0) != epoch {
+                return None;
+            }
+            registry.parked.insert(id, ParkedDocument { seat: seat.clone(), ask, sender });
+            self.announce_document_hand_off(seat, id, path, reviewable);
+            (id, receiver)
+        };
+        self.note_ask(seat);
+        Some((id, receiver))
+    }
+
+    /// Tell attached views the ask is parked. The caller holds the registry
+    /// lock so the pending frame is queued before any sweep's resolved frame
+    /// for the same ask.
+    fn announce_document_hand_off(
+        &self,
+        seat: &SessionSlot,
+        id: uuid::Uuid,
+        path: &str,
+        reviewable: bool,
+    ) {
         // Delivered to whoever is attached; the send's report on whether an
         // answering subscriber took it no longer decides the hand-off.
         let _ = self.update_sender().send_answering(SessionUpdate::DocumentHandOffPending {
@@ -52,15 +119,13 @@ impl Workspace {
             path: path.to_owned(),
             reviewable,
         });
-        self.note_ask(seat);
-        (id, receiver)
     }
 
     /// Whether a hand-off with this id is still registered to `seat`,
     /// without removing it - the read the dispatch guard makes before an
     /// answer.
     pub(crate) fn document_handoff_waiting(&self, id: uuid::Uuid, seat: &SessionSlot) -> bool {
-        self.document_handoffs.lock().get(&id).is_some_and(|held| &held.seat == seat)
+        self.document_handoffs.lock().parked.get(&id).is_some_and(|held| &held.seat == seat)
     }
 
     /// Remove a parked hand-off, answer its waiter, and tell every view it
@@ -71,12 +136,12 @@ impl Workspace {
         seat: &SessionSlot,
         ending: DocumentHandOffEnding,
     ) -> bool {
-        let mut parked = self.document_handoffs.lock();
-        if !parked.get(&id).is_some_and(|held| &held.seat == seat) {
+        let mut registry = self.document_handoffs.lock();
+        if !registry.parked.get(&id).is_some_and(|held| &held.seat == seat) {
             return false;
         }
-        let Some(held) = parked.remove(&id) else { return false };
-        drop(parked);
+        let Some(held) = registry.parked.remove(&id) else { return false };
+        drop(registry);
         let _ = held.sender.send(ending.clone());
         let _ = self.update_sender().send(SessionUpdate::DocumentHandOffResolved {
             key: held.seat,
@@ -86,7 +151,9 @@ impl Workspace {
         true
     }
 
-    /// End every document hand-off `seat` still holds as abandoned.
+    /// End every document hand-off `seat` still holds as abandoned, and
+    /// bump the seat's epoch so a hand-off still reading its document
+    /// cannot register for the gone seat afterwards.
     ///
     /// **A parked hand-off outlives the session that raised it.** The blocked
     /// tool handler is a detached control task, so its future is not dropped
@@ -94,13 +161,17 @@ impl Workspace {
     /// sweep answers it, tells every view the card is over, and keeps a later
     /// occupant of the slot from inheriting a hand-off it never raised.
     pub(crate) fn abandon_document_handoffs(&self, seat: &SessionSlot) {
-        let ids: Vec<uuid::Uuid> = self
-            .document_handoffs
-            .lock()
-            .iter()
-            .filter(|(_, held)| &held.seat == seat)
-            .map(|(id, _)| *id)
-            .collect();
+        let ids: Vec<uuid::Uuid> = {
+            let mut registry = self.document_handoffs.lock();
+            let epoch = registry.epochs.entry(seat.clone()).or_insert(0);
+            *epoch = epoch.saturating_add(1);
+            registry
+                .parked
+                .iter()
+                .filter(|(_, held)| &held.seat == seat)
+                .map(|(id, _)| *id)
+                .collect()
+        };
         for id in ids {
             self.resolve_document_hand_off(id, seat, DocumentHandOffEnding::Abandoned);
         }
@@ -123,6 +194,10 @@ impl Workspace {
         path: &str,
         reviewable: bool,
     ) -> Result<(String, DocumentHandOffEnding), String> {
+        // Captured before the read's await: a teardown while the read is in
+        // flight bumps the seat's epoch, so the registration below refuses
+        // rather than parking an ask no occupant will own.
+        let epoch = self.document_handoff_epoch(seat);
         let access = self.document_access_for_session(seat);
         let roots = access.admitted_roots();
         let Some(cwd) = access.cwd else {
@@ -151,7 +226,15 @@ impl Workspace {
         // reviewability: a reader can comment on any document a client can
         // read, so the flag is the hand-off's own fact and nothing gates on
         // the read's answer.
-        let (id, ending) = self.register_document_hand_off(seat, &resolved, reviewable);
+        let Some((id, ending)) =
+            self.register_document_hand_off_at_epoch(seat, &resolved, reviewable, epoch)
+        else {
+            return Err(format!(
+                "the session {} ended while the document was being read; the hand-off was not \
+                 offered",
+                seat.display()
+            ));
+        };
         // A waiter that goes away releases the park. Resolving an id the
         // normal path already removed is a no-op, so the guard needs no
         // arming flag: it only ever fires on the drop.
@@ -284,7 +367,7 @@ mod tests {
             vec![DocumentHandOffEnding::Abandoned],
             "a dropped waiter says which ending took the ask",
         );
-        assert!(ws.document_handoffs.lock().is_empty(), "and leaves nothing registered");
+        assert!(ws.document_handoffs.lock().parked.is_empty(), "and leaves nothing registered");
     }
 
     /// The hand-off consults the seat's PROJECT's document_roots: a file
@@ -311,7 +394,7 @@ mod tests {
         };
         let mut parked = false;
         for _ in 0..400 {
-            if !ws.document_handoffs.lock().is_empty() {
+            if !ws.document_handoffs.lock().parked.is_empty() {
                 parked = true;
                 break;
             }
@@ -416,6 +499,61 @@ mod tests {
             "the existing outside-tree sentence: {refusal}",
         );
         assert!(refusal.contains("../escape.html"), "naming the path as given: {refusal}");
-        assert!(ws.document_handoffs.lock().is_empty(), "and nothing parks");
+        assert!(ws.document_handoffs.lock().parked.is_empty(), "and nothing parks");
+    }
+
+    /// A hand-off that captured its seat's epoch before awaiting its read
+    /// and finds the seat's asks abandoned meanwhile (a teardown sweep during
+    /// the read) refuses at registration and parks nothing, so no later
+    /// occupant inherits an ask it never raised.
+    #[tokio::test]
+    async fn a_hand_off_abandoned_during_the_read_registers_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical");
+        std::fs::create_dir_all(base.join("tree")).expect("the tree");
+        let (ws, seat) = ws_with_project(&base.join("tree").to_string_lossy(), Vec::new());
+
+        let epoch = ws.document_handoff_epoch(&seat);
+        // The teardown sweep that can land while the read is in flight.
+        ws.abandon_document_handoffs(&seat);
+        let refused =
+            ws.register_document_hand_off_at_epoch(&seat, "docs/readme.md", false, epoch);
+        assert!(refused.is_none(), "the epoch moved, so registration refuses the stale hand-off");
+        assert!(ws.document_handoffs.lock().parked.is_empty(), "and parks nothing");
+        assert!(ws.pending_asks(&seat).is_empty(), "no ask is raised for the gone seat");
+    }
+
+    /// The control: when the seat's epoch has not moved, a hand-off
+    /// registers against its captured epoch, parks, and resolves normally.
+    #[tokio::test]
+    async fn a_hand_off_registers_when_the_seat_epoch_is_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical");
+        std::fs::create_dir_all(base.join("tree/docs")).expect("the tree");
+        std::fs::write(base.join("tree/docs/readme.md"), b"# hi\n").expect("the document");
+        let (ws, seat) = ws_with_project(&base.join("tree").to_string_lossy(), Vec::new());
+
+        let epoch = ws.document_handoff_epoch(&seat);
+        let (id, ending) = ws
+            .register_document_hand_off_at_epoch(&seat, "docs/readme.md", true, epoch)
+            .expect("an unchanged epoch registers");
+        assert_eq!(
+            ws.pending_asks(&seat).into_iter().filter_map(|ask| match ask {
+                crate::protocol::PendingAsk::DocumentHandOff(held) => Some(held.id),
+                _ => None,
+            }).collect::<Vec<_>>(),
+            vec![id],
+            "the hand-off parked on the seat",
+        );
+        assert!(ws.resolve_document_hand_off(
+            id,
+            &seat,
+            DocumentHandOffEnding::Approve { review_id: None, note: None },
+        ));
+        assert_eq!(
+            ending.await.expect("the waiter is answered"),
+            DocumentHandOffEnding::Approve { review_id: None, note: None },
+        );
+        assert!(ws.document_handoffs.lock().parked.is_empty(), "and the park released");
     }
 }

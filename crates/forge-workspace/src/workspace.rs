@@ -856,10 +856,11 @@ pub struct Workspace {
     /// capture can be opened across a seat change. Test-only.
     #[cfg(any(test, feature = "testing"))]
     live_seats_gate: Mutex<Option<LiveSeatsGate>>,
-    /// The parked document hand-offs, under their ids: each holds the
+    /// The parked document hand-offs under their ids, plus the per-seat
+    /// hand-off epochs a teardown sweep bumps: each parked entry holds the
     /// awaiting tool's sender until the reader's answer releases it.
     pub(crate) document_handoffs:
-        Arc<parking_lot::Mutex<HashMap<uuid::Uuid, crate::documents::ParkedDocument>>>,
+        Arc<parking_lot::Mutex<crate::documents::DocumentHandOffRegistry>>,
     /// The model catalogue: the last fetched feed and what the last check
     /// did. Loaded from its cache at boot, refreshed by
     /// `start_dictate_catalogue` and `Command::DictateCatalogueCheck`, and
@@ -2818,7 +2819,8 @@ impl Workspace {
             Arc::new(forge_tools::vault::VaultAsks::new(Arc::clone(&vault), emit, sink));
         let browser_handoffs = Arc::new(Mutex::new(HashMap::new()));
         let terminal_handoffs = Arc::new(Mutex::new(crate::terminal::TerminalHandOffs::default()));
-        let document_handoffs = Arc::new(parking_lot::Mutex::new(HashMap::new()));
+        let document_handoffs =
+            Arc::new(parking_lot::Mutex::new(crate::documents::DocumentHandOffRegistry::default()));
         let settings_writes = Arc::new(Mutex::new(HashMap::new()));
 
         // Catalog scan reads against the workspace's canonical
