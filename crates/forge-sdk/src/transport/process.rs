@@ -38,21 +38,29 @@ use crate::options::{Options, WireTee};
 /// budget rather than guess.
 pub const CLOSE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Name what actually failed. A spawn that cannot find the program and
-/// one that cannot enter `current_dir` both surface as `ENOENT`, and a
-/// directory that cannot be entered, names a file or loops fails there
-/// rather than at the binary; the cwd is probed here because this is the
-/// only point that holds it.
+/// Name what actually failed. A missing program and an unenterable
+/// `current_dir` both surface as `ENOENT`, and a directory that cannot
+/// be entered, names a file or loops fails there rather than at the
+/// binary. The cwd is probed here because this is the only point that
+/// holds it; the `/.` suffix makes the directory itself be stat'ed,
+/// because a bare `metadata(cwd)` succeeds on a regular file while
+/// `metadata(cwd/.)` reports `ENOTDIR` for a file and `ELOOP` for a
+/// symlink loop.
 fn spawn_error(err: std::io::Error, options: &Options) -> Error {
-    if let Some(cwd) = options.cwd.as_deref()
-        && let Err(cwd_err) = std::fs::metadata(std::path::Path::new(cwd).join("."))
-    {
-        let path = cwd.to_string_lossy().into_owned();
-        return if cwd_err.kind() == std::io::ErrorKind::NotFound {
-            Error::CwdNotFound { path }
-        } else {
-            Error::CwdInaccessible { path, source: cwd_err }
-        };
+    if let Some(cwd) = options.cwd.as_deref() {
+        if cwd.is_empty() {
+            // `cwd/.` on an empty path would stat the process's own `.`,
+            // so name the empty path as the missing directory it is.
+            return Error::CwdNotFound { path: String::new() };
+        }
+        if let Err(cwd_err) = std::fs::metadata(std::path::Path::new(cwd).join(".")) {
+            let path = cwd.to_string_lossy().into_owned();
+            return if cwd_err.kind() == std::io::ErrorKind::NotFound {
+                Error::CwdNotFound { path }
+            } else {
+                Error::CwdInaccessible { path, source: cwd_err }
+            };
+        }
     }
     if err.kind() == std::io::ErrorKind::NotFound {
         return Error::CliNotFound { binary: options.binary.clone() };
@@ -1183,6 +1191,7 @@ mod tests {
 
     /// A cwd that names a regular file fails `chdir` with `ENOTDIR`; the
     /// error names the directory path, not the binary.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_cwd_that_is_a_file_is_reported_as_the_working_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1226,15 +1235,36 @@ mod tests {
         };
         let err = Subprocess::spawn(&options).expect_err("a cwd symlink loop must fail");
         match &err {
-            Error::CwdInaccessible { path, .. } => {
+            Error::CwdInaccessible { path, source } => {
                 assert_eq!(
                     path,
                     &looped.to_string_lossy().into_owned(),
                     "the error names the cwd: {err}"
                 );
+                assert_eq!(
+                    source.raw_os_error(),
+                    Some(rustix::io::Errno::LOOP.raw_os_error()),
+                    "the error keeps the ELOOP reason: {err}"
+                );
             }
             other => panic!("expected CwdInaccessible, got {other:?}"),
         }
+    }
+
+    /// An empty cwd path is no working directory: it reports as missing
+    /// rather than letting the `/.` probe stat the process's own `.`.
+    #[tokio::test]
+    async fn an_empty_cwd_is_reported_as_missing() {
+        let options = Options {
+            binary: "/bin/sh".to_owned(),
+            cwd: Some(std::path::PathBuf::from("")),
+            ..Options::default()
+        };
+        let err = Subprocess::spawn(&options).expect_err("an empty cwd must fail");
+        assert!(
+            matches!(&err, Error::CwdNotFound { path } if path.is_empty()),
+            "an empty cwd reports as CwdNotFound, not the binary: {err:?}"
+        );
     }
 
     /// The spawn record must not render a credential. Two carriers
