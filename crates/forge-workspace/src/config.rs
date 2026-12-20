@@ -1822,15 +1822,12 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                 .map(|root| {
                     // A bare `~` is home, the same intent as `~/`; anything
                     // else that does not come out absolute is refused.
-                    let expanded = if root == "~" {
-                        dirs::home_dir()
-                    } else {
-                        Some(expand_home(root)).filter(|path| path.is_absolute())
-                    };
-                    expanded.ok_or_else(|| WorkspaceError::ProjectDocumentRootRelative {
-                        path: path.clone(),
-                        name: project_entry.name.clone(),
-                        root: root.clone(),
+                    expand_document_root(root, dirs::home_dir()).ok_or_else(|| {
+                        WorkspaceError::ProjectDocumentRootRelative {
+                            path: path.clone(),
+                            name: project_entry.name.clone(),
+                            root: root.clone(),
+                        }
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2197,6 +2194,22 @@ fn read_env_file(project: &str, raw_path: &str) -> HashMap<String, String> {
         }
     }
     env
+}
+
+/// Expands a `document_roots` entry to an absolute path: a bare `~` is
+/// home, `~/...` is home joined, and anything else is taken as given.
+/// Every branch must end absolute, so a relative `$HOME` or a relative
+/// entry yields `None` rather than a root that would resolve against some
+/// working directory later.
+fn expand_document_root(root: &str, home: Option<PathBuf>) -> Option<PathBuf> {
+    let expanded = if root == "~" {
+        home
+    } else if let Some(rest) = root.strip_prefix("~/") {
+        home.map(|home| home.join(rest))
+    } else {
+        Some(PathBuf::from(root))
+    };
+    expanded.filter(|path| path.is_absolute())
 }
 
 pub(crate) fn expand_home(path: &str) -> PathBuf {
@@ -6838,5 +6851,22 @@ provider = "anthropic"
             vec![home.join("Madness"), PathBuf::from("/opt/vault"), home],
             "entries expand ~ and ~/, and keep absolutes as themselves",
         );
+    }
+
+    /// Both `~` branches resolve against the supplied home and every
+    /// result must be absolute: a relative home is refused like a relative
+    /// entry rather than passing through as a relative root.
+    #[test]
+    fn expand_document_root_refuses_relative_home_and_entry() {
+        let relative_home = Some(PathBuf::from("relative-home"));
+        assert_eq!(expand_document_root("~", relative_home.clone()), None);
+        assert_eq!(expand_document_root("~/x", relative_home), None);
+
+        let home = Some(PathBuf::from("/home/ved"));
+        assert_eq!(expand_document_root("~", home.clone()), Some(PathBuf::from("/home/ved")));
+        assert_eq!(expand_document_root("~/x", home), Some(PathBuf::from("/home/ved/x")));
+        assert_eq!(expand_document_root("/opt/vault", None), Some(PathBuf::from("/opt/vault")));
+        assert_eq!(expand_document_root("Madness", None), None);
+        assert_eq!(expand_document_root("~user/Madness", None), None);
     }
 }
