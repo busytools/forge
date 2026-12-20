@@ -1803,6 +1803,22 @@ fn the_forge_document_skill_names_its_template_asset() {
     );
 }
 
+/// **Readiness checks the document's opening and its task map.** A plan
+/// missing its TLDR block or its task index table is not ready even when
+/// every step names a file, an action and an acceptance.
+#[test]
+fn the_readiness_reviewer_checks_the_tldr_and_task_index() {
+    let reviewer =
+        agent_contents("forge-readiness-reviewer").expect("the readiness reviewer ships");
+    for clause in [
+        "A missing TLDR block.",
+        "A missing task index table.",
+        "a plan missing either is not Ready to execute",
+    ] {
+        assert!(reviewer.contains(clause), "forge-readiness-reviewer drops '{clause}'");
+    }
+}
+
 /// A trailing colon ends a label or a namespace; the name before it is
 /// still the name.
 #[test]
