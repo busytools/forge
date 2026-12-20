@@ -1929,10 +1929,16 @@
         field?.focus({ preventScroll: true });
         return;
       }
-      // **A keyboard-reached retry control keeps its own keys.** Space activates
-      // a focused button natively, so the printable-key landing leaves it to
-      // the pile's ending stop and the refused conversation's Retry chip.
-      if (active instanceof HTMLButtonElement && active.closest('.pile, .conv .hold') !== null)
+      // **A keyboard-reached retry control keeps its own Space.** Space
+      // activates a focused button natively, so the printable-key landing
+      // leaves that one key to the pile's ending stop and the refused
+      // conversation's Retry chip; every other printable key still lands in
+      // the box.
+      if (
+        active instanceof HTMLButtonElement &&
+        active.closest('.pile, .conv .hold') !== null &&
+        event.key === ' '
+      )
         return;
       if (typing || event.key.length !== 1) return;
       const element = field;

@@ -1177,6 +1177,17 @@ describe('the box', () => {
     expect(field().value, 'no space was typed into the box').toBe('');
   });
 
+  it('types a printable key into the box while the ending-only retry control has focus', () => {
+    const ends = endingOnlyStop();
+    const retry = ends.querySelector<HTMLButtonElement>('button.retry');
+    if (retry === null) throw new Error('the ending-only pile drew no retry control');
+    retry.focus();
+    const key = pressWith('a', {});
+    expect(key.defaultPrevented, 'the printable key is taken for the box').toBe(true);
+    expect(document.activeElement, 'focus moves to the box').toBe(field());
+    expect(field().value, 'the letter landed in the box').toBe('a');
+  });
+
   it('lets Tab leave the ending-only pile focus stop instead of trapping it in the box', () => {
     const ends = endingOnlyStop();
     // jsdom measures no layout, so every element's offsetParent is null: the
@@ -1314,6 +1325,15 @@ describe('the box', () => {
     expect(reached, 'the keydown reached the retry chip').toBe(1);
     expect(document.activeElement, 'focus stayed on the retry chip').toBe(chip);
     expect(field().value, 'no space was typed into the box').toBe('');
+  });
+
+  it('types a printable key into the box while the refused conversation retry chip has focus', () => {
+    const chip = refusedRetryStop();
+    chip.focus();
+    const key = pressWith('a', {});
+    expect(key.defaultPrevented, 'the printable key is taken for the box').toBe(true);
+    expect(document.activeElement, 'focus moves to the box').toBe(field());
+    expect(field().value, 'the letter landed in the box').toBe('a');
   });
 
   it('sends on a plain-http origin, where randomUUID does not exist', () => {
