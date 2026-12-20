@@ -4160,6 +4160,109 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.activeElement, 'and returns focus to its opener').toBe(control);
   });
 
+  it('returns focus to the sheet when deleting the last comment unmounts the panel opener', async () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t-1', anchor, { line: 2 })],
+    });
+    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
+    if (badge === null) throw new Error('no badge');
+    badge.click();
+    flushSync();
+    const card = document.querySelector<HTMLElement>('.doc-html-panel .doc-html-card');
+    if (card === null) throw new Error('no panel card');
+    card.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]')?.click();
+    flushSync();
+    const ask = card.querySelector<HTMLElement>('.rv-delask');
+    [...(ask?.querySelectorAll<HTMLButtonElement>('.rv-a') ?? [])]
+      .find((button) => button.textContent?.trim() === 'delete')
+      ?.click();
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, unknown>[]).some(
+          (command) => 'delete_review_thread' in command,
+        ),
+        'the delete command left',
+      ).toBe(true);
+      expect(page.reads, 'the delete re-read completed').toHaveLength(2);
+    });
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(document.querySelector('.doc-html-badge'), 'the badge unmounted').toBeNull();
+    expect(document.querySelector('.doc-html-comments'), 'the narrow control unmounted').toBeNull();
+
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel')).toBeNull();
+    expect(document.activeElement, 'focus falls back to the focusable sheet').toBe(
+      document.querySelector('.doc-page'),
+    );
+  });
+
+  it('returns focus to the narrow control when another target still holds a comment', async () => {
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Model · p');
+    const support = anchorFor('support', 'Support is extra.', 'Support · p');
+    const page = mountHtml(
+      '<article><p data-anchor="pricing-model">The model bills per seat.</p>' +
+        '<p data-anchor="support">Support is extra.</p></article>',
+      {
+        threads: [
+          htmlThread('t1', model, { line: 1 }),
+          htmlThread('t2', support, { line: 2, text: 'support note' }),
+        ],
+      },
+    );
+    const badges = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
+    badges[0]?.click();
+    flushSync();
+    const card = document.querySelector<HTMLElement>('.doc-html-panel .doc-html-card');
+    if (card === null) throw new Error('no panel card');
+    card.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]')?.click();
+    flushSync();
+    const ask = card.querySelector<HTMLElement>('.rv-delask');
+    [...(ask?.querySelectorAll<HTMLButtonElement>('.rv-a') ?? [])]
+      .find((button) => button.textContent?.trim() === 'delete')
+      ?.click();
+    await vi.waitFor(() => {
+      expect(page.reads, 'the delete re-read completed').toHaveLength(2);
+    });
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><p data-anchor="pricing-model">The model bills per seat.</p>' +
+          '<p data-anchor="support">Support is extra.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '42',
+      threads: [htmlThread('t2', support, { line: 2, text: 'support note' })],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelectorAll('.doc-html-badge'),
+      'the deleted target badge is gone',
+    ).toHaveLength(1);
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    expect(control?.textContent?.trim(), 'one comment remains').toBe('1 comment');
+
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.activeElement, 'focus falls back to the comments control').toBe(control);
+  });
+
   it('drops the narrow panel history entry when the viewer unmounts while it is open', async () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');

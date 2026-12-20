@@ -1505,15 +1505,53 @@
     }
   }
 
+  /** Where focus goes when the panel closes and its opener is gone: the
+   *  narrow comments control while comments remain, else the remaining badge
+   *  nearest the target the panel showed, else the focusable sheet. */
+  function focusAfterPanel(ordinal: number | null): void {
+    const control = document.querySelector<HTMLElement>('.doc-html-comments');
+    if (control !== null) {
+      control.focus();
+      return;
+    }
+    const badgeElements = [...document.querySelectorAll<HTMLElement>('.doc-html-badge')];
+    const firstBadge = badgeElements[0];
+    if (firstBadge !== undefined) {
+      let best = firstBadge;
+      let bestDelta = Infinity;
+      htmlBadges.forEach((badge, index) => {
+        const element = badgeElements[index];
+        if (element === undefined) return;
+        const delta = ordinal === null ? 0 : Math.abs(badge.ordinal - ordinal);
+        if (delta < bestDelta) {
+          bestDelta = delta;
+          best = element;
+        }
+      });
+      best.focus();
+      return;
+    }
+    const sheet = document.querySelector<HTMLElement>('.doc-page');
+    if (sheet !== null) {
+      if (!sheet.hasAttribute('tabindex')) sheet.setAttribute('tabindex', '-1');
+      sheet.focus();
+    }
+  }
+
   /** The close itself: no history, just the state and the keyboard. */
   function dropPanel(): void {
     const wasOpen = panelOpen;
+    const ordinal = panelOrdinal;
     panelOpen = false;
     panelOrdinal = null;
     const opener = panelOpener;
     panelOpener = null;
     if (!wasOpen) return;
-    if (opener !== null && opener.isConnected) opener.focus();
+    if (opener !== null && opener.isConnected) {
+      opener.focus();
+      return;
+    }
+    focusAfterPanel(ordinal);
   }
 
   /** Close the panel and step back over its history entry, when it has one. */
