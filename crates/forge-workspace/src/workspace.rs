@@ -5562,6 +5562,7 @@ impl Workspace {
     pub(crate) fn stamp_engine(
         &self,
         slot: &SessionSlot,
+        project: Option<&LoadedProject>,
         launch_settings: &mut SessionLaunchSettings,
     ) {
         // A thread's own engine outlives the key that did not choose it:
@@ -5575,11 +5576,9 @@ impl Workspace {
             // The project the slot names, by org AND name: a project name is
             // unique across orgs in one config, but the lookup still matches
             // the pair the slot carries, the way the resume path does.
-            self.list_projects()
-                .into_iter()
-                .find(|view| view.org == slot.org() && view.name == slot.project())
-                .and_then(|view| {
-                    self.recorded_thread_engine(&view.key, slot.label()).unwrap_or_else(|error| {
+            project.and_then(|project| {
+                self.recorded_thread_engine_for(&project.org, &project.name, slot.label())
+                    .unwrap_or_else(|error| {
                         tracing::warn!(
                             target: "forge_workspace::workspace",
                             event_name = "thread_row_engine_unreadable",
@@ -5589,13 +5588,13 @@ impl Workspace {
                         );
                         None
                     })
-                })
+            })
         };
         let stored = stored_engine.map(|engine| forge_agent::client::EngineSetting {
             engine,
             scope: forge_agent::client::EngineScope::SpawnArgument,
         });
-        let engine = stored.or_else(|| self.project_for_slot(slot).map(|project| project.engine));
+        let engine = stored.or_else(|| project.map(|project| project.engine.clone()));
         Self::stamp_engine_setting(engine.as_ref(), launch_settings);
     }
 
@@ -5637,16 +5636,21 @@ impl Workspace {
         session_id: &str,
         launch_settings: &mut SessionLaunchSettings,
     ) {
+        // One project snapshot answers the engine fallback and the
+        // documents root, so a reload between them cannot pair a seat's
+        // engine with another generation's directory.
+        let project = self.project_for_slot(slot);
         // `/new`, `/resume` and a handoff re-spawn on a pooled handle,
         // where the cold-spawn stamp never runs, so the engine is stamped
         // here: the thread's own record when it names one, else the config
         // as it stands now.
-        self.stamp_engine(slot, launch_settings);
+        self.stamp_engine(slot, project.as_ref(), launch_settings);
         // The documents directory rides every respawn, not just an
         // orchestrator's, so a thread's `/new` and `/resume` keep the
         // directory its cold spawn named.
-        launch_settings.documents_root =
-            self.documents_root_for_session(slot).map(|root| root.to_string_lossy().into_owned());
+        launch_settings.documents_root = project
+            .as_ref()
+            .map(|project| self.derived_documents_root_for(project).to_string_lossy().into_owned());
         // The seat's record moves with the stamp. The successor's
         // `SessionReplaced` already makes every client re-read the record,
         // so the header redraws the engine from this field with no frame of
@@ -10650,11 +10654,23 @@ impl Workspace {
         let Some((org, project)) = self.project_identity_for_key(project_key) else {
             return Ok(None);
         };
+        self.recorded_thread_engine_for(&org, &project, label)
+    }
+
+    /// The engine the thread's row records under `(org, project, label)`:
+    /// `Ok(None)` when there is no row or its spawn stated none. The project
+    /// identity is already resolved, so the caller reads no config again.
+    fn recorded_thread_engine_for(
+        &self,
+        org: &str,
+        project: &str,
+        label: &str,
+    ) -> anyhow::Result<Option<forge_agent::client::Engine>> {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else {
             anyhow::bail!("the session store is unavailable this session");
         };
-        Ok(crate::store::sessions::get(db, &org, &project, label)?.and_then(|row| row.engine))
+        Ok(crate::store::sessions::get(db, org, project, label)?.and_then(|row| row.engine))
     }
 
     /// Delete a thread's persisted row so it never re-spawns. The row is
