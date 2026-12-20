@@ -1102,11 +1102,16 @@ mod tests {
 
     /// `Subprocess::spawn` starts Tokio tasks and Tokio's process
     /// machinery, so a sync caller outside a runtime gets an error
-    /// instead of a panic from inside the runtime.
+    /// instead of a panic from inside the runtime. The binary does not
+    /// exist, so a regression cannot launch a real process either.
     #[test]
     fn spawn_outside_a_runtime_returns_an_error() {
-        let err = Subprocess::spawn(&Options::default())
-            .expect_err("a caller with no Tokio runtime cannot spawn");
+        let options = Options {
+            binary: "forge-no-such-binary-outside-a-runtime".to_owned(),
+            ..Options::default()
+        };
+        let err =
+            Subprocess::spawn(&options).expect_err("a caller with no Tokio runtime cannot spawn");
         assert!(
             matches!(&err, Error::Io(io) if io.to_string().contains("Tokio runtime")),
             "the error names the missing runtime: {err:?}",
