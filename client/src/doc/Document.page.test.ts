@@ -2463,6 +2463,46 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelector('.doc-html-add')).toBeNull();
   });
 
+  it('draws a read-only SVG document sanitized with no comment chrome', () => {
+    mountHtml(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
+        '<g><text data-anchor="n" x="5" y="20">Flow</text></g></svg>',
+      { kind: 'svg', path: SVG_PATH, reviewable: false },
+    );
+
+    const root = shadowRoot();
+    expect(root.querySelector('svg'), 'the SVG root renders').not.toBeNull();
+    expect(root.querySelector('text')?.textContent).toBe('Flow');
+    expect(document.querySelector('.doc-html-notice'), 'clean SVG has no notice').toBeNull();
+    expect(document.querySelector('.doc-html-badge')).toBeNull();
+    expect(document.querySelector('.doc-html-rail')).toBeNull();
+    expect(document.querySelector('.doc-html-add')).toBeNull();
+    expect(document.querySelector('.doc-html-comments')).toBeNull();
+    expect(document.querySelector('.doc-compose')).toBeNull();
+  });
+
+  it('draws a read-only SVG document with its stripped notice and no chrome', () => {
+    mountHtml(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
+        '<script>alert(1)</script>' +
+        '<text data-anchor="n" x="5" y="20">Flow</text></svg>',
+      { kind: 'svg', path: SVG_PATH, reviewable: false },
+    );
+
+    const notice = document.querySelector('.doc-html-notice');
+    expect(notice?.textContent).toContain('viewed as a static document');
+    expect(notice?.textContent).toContain('scripts removed');
+    const root = shadowRoot();
+    expect(root.querySelector('script')).toBeNull();
+    expect(root.querySelector('svg'), 'the SVG still renders').not.toBeNull();
+    expect(root.querySelector('text')?.textContent).toBe('Flow');
+    expect(document.querySelector('.doc-html-badge')).toBeNull();
+    expect(document.querySelector('.doc-html-rail')).toBeNull();
+    expect(document.querySelector('.doc-html-add')).toBeNull();
+    expect(document.querySelector('.doc-html-comments')).toBeNull();
+    expect(document.querySelector('.doc-compose')).toBeNull();
+  });
+
   it('attaches no highlight or press handling to a read-only HTML document', () => {
     mountHtml(SAMPLE_HTML, { reviewable: false });
     const para = shadowRoot().querySelector('p');
