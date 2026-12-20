@@ -153,7 +153,9 @@ fn resolve_with_documents_root(
         // is refused rather than treated as a miss and retried under the
         // documents root.
         if let Ok(canonical) = root.join(path).canonicalize() {
-            if canonical.starts_with(&root) || under_any_root(document_roots, None, &canonical) {
+            if canonical.starts_with(&root)
+                || under_any_root(document_roots, documents_root, &canonical)
+            {
                 return Ok(canonical);
             }
             return Err(DocumentRefusal::OutsideTheTree { path: path.to_owned() });
@@ -1079,6 +1081,33 @@ mod tests {
                 "{root:?}: the miss names the path as given",
             );
         }
+    }
+
+    /// A relative path that leaves the cwd through a symlink into the
+    /// derived documents root reads as an in-root document: the canonical
+    /// candidate is judged against the derived root as well as the cwd.
+    #[test]
+    fn a_symlinked_cwd_path_into_the_documents_root_is_admitted() {
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let cwd = base.join("tree");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&cwd).expect("the session tree");
+        write(&base, "documents/specs/x.html", b"<p>x</p>");
+        std::os::unix::fs::symlink(&documents, cwd.join("derived")).expect("the symlink");
+
+        let document = read_with_documents_root(
+            &cwd,
+            &[],
+            Some(documents.as_path()),
+            "derived/specs/x.html",
+            false,
+            CEILING,
+        )
+        .expect("the symlinked path into the derived root resolves");
+
+        assert_eq!(document.path, base.join("documents/specs/x.html"));
+        assert_eq!(document.bytes, b"<p>x</p>");
     }
 
     /// A documents root reached through a symlink resolves through its
