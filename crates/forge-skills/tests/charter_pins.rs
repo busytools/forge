@@ -115,10 +115,12 @@ fn the_charter_reviews_before_the_push() {
              override",
         ),
         (
-            "(the thread lives until that purpose is finished, or the cut closes; for a cut \
-             not yet pushed in a project with no override, the push itself waits on the \
-             user's word, and a refusal closes the cut; for a PR already in hand under no \
-             override, the user's word gates the merge; a refusal closes the cut)",
+            "(the thread lives until that purpose is finished, or the cut closes; a cut that \
+             closes - refused or abandoned - releases its thread even while one of its PRs is \
+             still open; for a cut not yet pushed in a project with no override, the push \
+             itself waits on the user's word, and a refusal closes the cut; for a PR already \
+             in hand under no override, the user's word gates the merge; a refusal closes the \
+             cut)",
             "the despawn home carries the endpoint, its no-override classes and the refusals",
         ),
         (
@@ -147,13 +149,13 @@ fn the_charter_reviews_before_the_push() {
             "a change after the push re-runs the loop",
         ),
         (
-            "The thread lives until the purpose it was spawned for is finished - for a cut, \
-             every PR it produced - the project PR in its own repository that carries the \
-             reviewed head, and any PR in another repository it opened or submitted (an \
-             upstream or third-party PR) - merged or closed - or the cut closes. For a cut \
-             not yet pushed in a project with no override, the push itself waits on the \
-             user's word, and a refusal closes the cut; for a PR already in hand under no \
-             override, the user's word gates the merge; a refusal closes the cut",
+            "The thread lives until the purpose it was spawned for is finished, or the cut \
+             closes. For a cut, that purpose includes every PR it produced - the project PR \
+             in its own repository that carries the reviewed head, and any PR in another \
+             repository it opened or submitted (an upstream or third-party PR) - merged or \
+             closed. For a cut not yet pushed in a project with no override, the push itself \
+             waits on the user's word, and a refusal closes the cut; for a PR already in hand \
+             under no override, the user's word gates the merge; a refusal closes the cut",
             "the purpose endpoint and its refusal: the purpose finished or the cut's close",
         ),
         (
@@ -888,8 +890,8 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
             "task-scoped threads are despawned only once their purpose is finished",
         ),
         (
-            "a thread with an unfinished purpose (a PR from its cut still open) is expected \
-             to stay live",
+            "a thread with an unfinished purpose (for example, a PR from its cut still open, \
+             or a long-running thread) is expected to stay live",
             "an unfinished-purpose thread stays live in the board section",
         ),
         (
@@ -901,6 +903,35 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
             "On success, despawn the ad-hoc thread via the handshake above only once the \
              purpose it was spawned for is finished",
             "the merge gate repeats the purpose endpoint",
+        ),
+        (
+            "the thread itself holds a row it owns on a `tasks__wait` `kind: resource` wait \
+             naming that open PR in `detail`, or stays live without a row",
+            "the thread itself holds the row, or stays live without one",
+        ),
+        (
+            "A resource wait on a PR in another repository is a hold, not a stall",
+            "a resource wait on another repository's PR is a hold, not a stall",
+        ),
+        (
+            "whenever a thread's hand-over did not name its PRs, ask it for that list before \
+             you despawn it",
+            "the hand-over's PR list is asked for before despawn",
+        ),
+        (
+            "For a long-running thread - a loop, watcher, steward or long-lived reviewer - \
+             the purpose ends only when the user ends it or says it is no longer wanted.",
+            "the long-running list names the long-lived reviewer and its end",
+        ),
+        (
+            "and that is not a long-running thread has finished its purpose at hand-over when \
+             it has no cut with an open PR",
+            "a non-PR, non-long-running thread finishes at hand-over with no open PR",
+        ),
+        (
+            "a cut that closes - refused or abandoned - releases its thread even while one of \
+             its PRs is still open",
+            "a cut's close releases its thread even while a PR is still open",
         ),
     ] {
         assert!(

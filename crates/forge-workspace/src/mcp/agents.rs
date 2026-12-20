@@ -764,24 +764,27 @@ impl Tool for Spawn {
          is the one that cut is owed: a feature waits for the user's own \
          look before merge; a fix merges after the review loop as usual. \
          So spawn one per distinct piece of work, and despawn only once the \
-         purpose you spawned it for is finished (or the user ends it): for a \
-         cut, its purpose includes every PR it produced - the project PR in its \
-         own repository that carries the reviewed head and any PR in another \
-         repository it opened or submitted (an upstream or third-party PR) - \
-         merged or closed. Completing its row or merging its project PR is not \
-         the purpose finishing, and a live thread with an unfinished purpose is \
-         not a despawn candidate whether or not it holds a row: hold a row it \
-         owns on a resource wait naming that open PR in `detail`, or leave it \
-         live without a row. The thread lives until that purpose is finished, \
-         or the cut closes; for a cut not yet pushed in a project with no \
-         override, the push itself waits on the user's word, and a refusal \
-         closes the cut; for a PR already in hand under no override, the user's \
-         word gates the merge; a refusal closes the cut. For a long-running \
-         thread - a loop, watcher or steward - the purpose ends only when the \
-         user ends it or says it is no longer wanted. A thread whose output is \
-         not a PR - a written report, an answered question or a finished sweep \
-         - and that is not a long-running thread, with no cut that has an open \
-         PR, has no merge to wait for and has finished its purpose at hand-over. \
+         purpose you spawned it for is finished (or the user ends it, or the \
+         cut closes; a refused or abandoned cut releases its thread even while \
+         a PR from it is open): for a cut, its purpose includes every PR it \
+         produced - the project PR in its own repository that carries the \
+         reviewed head and any PR in another repository it opened or submitted \
+         (an upstream or third-party PR) - merged or closed. Completing its row \
+         or merging its project PR is not the purpose finishing, and a live \
+         thread with an unfinished purpose is not a despawn candidate whether \
+         or not it holds a row: the thread itself holds a row it owns on a \
+         `tasks__wait` `kind: resource` wait naming that open PR in `detail`, \
+         or stays live without a row. The thread lives until that purpose is \
+         finished, or the cut closes; for a cut not yet pushed in a project \
+         with no override, the push itself waits on the user's word, and a \
+         refusal closes the cut; for a PR already in hand under no override, \
+         the user's word gates the merge; a refusal closes the cut. For a \
+         long-running thread - a loop, watcher, steward or long-lived reviewer \
+         - the purpose ends only when the user ends it or says it is no longer \
+         wanted. A thread whose output is not a PR - a written report, an \
+         answered question or a finished sweep - and that is not a \
+         long-running thread, with no cut that has an open PR, has no merge to \
+         wait for and has finished its purpose at hand-over. \
          A forgotten thread keeps \
          coming back on every restart. At most one live thread per \
          label - if one already exists, this errors and you should \
@@ -1105,23 +1108,27 @@ impl Tool for Despawn {
          Closing a live thread's row in the Projects pane deletes them too \
          and removes the thread; closing a failed thread's row keeps them \
          and keeps the row. Despawn only once the purpose you spawned it for is \
-         finished (or the user ends it): for a cut, its purpose includes every PR \
-         it produced - the project PR in its own repository and any PR in another \
-         repository it opened or submitted (an upstream or third-party PR) - \
-         merged or closed, and the thread lives until that purpose is finished or \
-         the cut closes; for a cut not yet pushed in a project with no override, \
-         the push itself waits on the user's word, and a refusal closes the cut; \
-         for a PR already in hand under no override, the user's word gates the \
-         merge; a refusal closes the cut. Completing its row or merging its \
-         project PR is not the purpose finishing, and a live thread with an \
-         unfinished purpose is not a despawn candidate whether or not it holds a \
-         row: hold a row it owns on a resource wait naming that open PR in \
-         `detail`, or leave it live without a row. For a long-running thread - a \
-         loop, watcher or steward - the purpose ends only when the user ends it or \
-         says it is no longer wanted. A thread whose output is not a PR - a written \
-         report, an answered question - and that is not a long-running thread is \
-         done when it hands over if it has no cut with an open PR; a PR its cut \
-         opened that is still open keeps it live until it merges or closes. Errors \
+         finished (or the user ends it, or the cut closes; a refused or \
+         abandoned cut releases its thread even while a PR from it is open): \
+         for a cut, its purpose includes every PR it produced - the project PR \
+         in its own repository and any PR in another repository it opened or \
+         submitted (an upstream or third-party PR) - merged or closed, and the \
+         thread lives until that purpose is finished or the cut closes; for a \
+         cut not yet pushed in a project with no override, the push itself \
+         waits on the user's word, and a refusal closes the cut; for a PR \
+         already in hand under no override, the user's word gates the merge; a \
+         refusal closes the cut. Completing its row or merging its project PR \
+         is not the purpose finishing, and a live thread with an unfinished \
+         purpose is not a despawn candidate whether or not it holds a row: the \
+         thread itself holds a row it owns on a `tasks__wait` `kind: resource` \
+         wait naming that open PR in `detail`, or stays live without a row. For \
+         a long-running thread - a loop, watcher, steward or long-lived \
+         reviewer - the purpose ends only when the user ends it or says it is \
+         no longer wanted. A thread whose output is not a PR - a written \
+         report, an answered question - and that is not a long-running thread \
+         is done when it hands over if it has no cut with an open PR; a PR its \
+         cut opened that is still open keeps it live until it merges or closes. \
+         Errors \
          if called from \
          a thread session; only the project orchestrator may despawn."
     }
@@ -1642,19 +1649,46 @@ mod tests {
                  repository it opened or submitted (an upstream or third-party PR) - merged \
                  or closed. Completing its row or merging its project PR is not the purpose \
                  finishing, and a live thread with an unfinished purpose is not a despawn \
-                 candidate whether or not it holds a row: hold a row it owns on a resource \
-                 wait naming that open PR in `detail`, or leave it live without a row. The \
-                 thread lives until that purpose is finished, or the cut closes; for a cut \
-                 not yet pushed in a project with no override, the push itself waits on the \
-                 user's word, and a refusal closes the cut; for a PR already in hand under no \
-                 override, the user's word gates the merge; a refusal closes the cut"
+                 candidate whether or not it holds a row: the thread itself holds a row it owns \
+                 on a `tasks__wait` `kind: resource` wait naming that open PR in `detail`, or \
+                 stays live without a row. The thread lives until that purpose is finished, or \
+                 the cut closes; for a cut not yet pushed in a project with no override, the \
+                 push itself waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut"
             ),
             "a cut's purpose includes every PR it produced (the project PR in its own \
              repository that carries the reviewed head and any PR in another repository it \
-             opened or submitted, an upstream or third-party PR) merged or closed, the live \
-             thread holds a row it owns on a resource wait naming that open PR in detail or \
-             stays live without a row, and the thread lives until that purpose is finished \
-             or the cut closes: {}",
+             opened or submitted, an upstream or third-party PR) merged or closed, the thread \
+             itself holds a row it owns on a `tasks__wait` `kind: resource` wait naming that \
+             open PR in detail or stays live without a row, and the thread lives until that \
+             purpose is finished or the cut closes: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "despawn only once the purpose you spawned it for is finished (or the user \
+                 ends it, or the cut closes"
+            ),
+            "the spawn states the purpose endpoint and the cut's close: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "For a long-running thread - a loop, watcher, steward or long-lived reviewer - \
+                 the purpose ends only when the user ends it or says it is no longer wanted."
+            ),
+            "the spawn states the long-running endpoint: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains("with no cut that has an open PR"),
+            "a non-PR thread with no open cut has finished at hand-over: {}",
+            tool.description()
+        );
+        assert!(
+            !tool.description().contains("handed over what you spawned it to produce"),
+            "the old hand-over trigger wording is gone: {}",
             tool.description()
         );
         assert!(
@@ -2161,6 +2195,36 @@ mod tests {
         assert!(
             tool.description().contains("done when it hands over"),
             "the non-PR case closes at handover: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "any PR in another repository it opened or submitted (an upstream or \
+                 third-party PR)"
+            ),
+            "the despawn names upstream and third-party PRs: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "the thread itself holds a row it owns on a `tasks__wait` `kind: resource` wait \
+                 naming that open PR in `detail`, or stays live without a row"
+            ),
+            "the despawn names the hold actor: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "For a long-running thread - a loop, watcher, steward or long-lived reviewer - \
+                 the purpose ends only when the user ends it or says it is no longer wanted."
+            ),
+            "the despawn states the long-running endpoint: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description()
+                .contains("is done when it hands over if it has no cut with an open PR"),
+            "a non-PR thread is done at hand-over when no cut has an open PR: {}",
             tool.description()
         );
         assert!(

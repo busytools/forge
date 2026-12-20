@@ -23,6 +23,6 @@ writes: the merge SHA.
 
 ## Step 3
 
-Close the row; despawn the thread only once the purpose it was spawned for is finished. If the cut opened another PR beyond the one just merged - an upstream or third-party PR in another repository it opened or submitted - the purpose is unfinished: keep the thread live until that PR merges or closes, with the thread holding a row it owns on a `tasks__wait` `kind: resource` wait naming that PR in `detail`, or living without a row.
+Close the row; despawn the thread only once the purpose it was spawned for is finished. If the cut opened another PR beyond the one just merged - an upstream or third-party PR in another repository it opened or submitted - the purpose is unfinished: keep the thread live until that PR merges or closes; the thread may hold a row it owns (created with `tasks__create` if the cut row is closed) on a `tasks__wait` `kind: resource` wait naming that PR in `detail`, or live without a row.
 
 writes: the close record.

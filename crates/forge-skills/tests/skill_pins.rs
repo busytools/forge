@@ -2047,6 +2047,14 @@ fn the_lifecycle_skills_carry_the_purpose_rule() {
         land.contains("despawn the thread only once the purpose it was spawned for is finished"),
         "forge-land despawns on merge: {land}",
     );
+    assert!(
+        land.contains(
+            "the thread may hold a row it owns (created with `tasks__create` if the cut row is \
+             closed) on a `tasks__wait` `kind: resource` wait naming that PR in `detail`, or \
+             live without a row"
+        ),
+        "forge-land drops the hold shape: {land}",
+    );
     let lifecycle = body("forge-thread-lifecycle").expect("forge-thread-lifecycle ships SKILL.md");
     assert!(
         lifecycle.contains("only once the purpose it was spawned for is finished"),
