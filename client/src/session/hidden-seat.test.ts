@@ -193,7 +193,7 @@ describe('a hidden seat waiting for its first record', () => {
     // The beats land at 5 s, 65 s, 125 s and 185 s on the test clock.
     for (const beat of [5_000, 60_000, 60_000, 60_000]) {
       await vi.advanceTimersByTimeAsync(beat);
-      // A frame-ordered barrier: the server answering this showing proves any
+      // A frame-ordered barrier: the server receiving this showing proves any
       // frame a timer sent earlier already reached it on the same socket.
       const barriers = server.received.filter((message) => message.kind === 'showing').length;
       connection.showing(null);
