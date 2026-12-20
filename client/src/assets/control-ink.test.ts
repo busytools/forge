@@ -19,8 +19,8 @@
  *
  * **What the pin reads.** A rule's boundary is its `border`, or - for a field
  * that draws its edge as an inset shadow - its `box-shadow`, which is the
- * shape `.b-in` and `.ext-add-in` use. The whole value is compared, so a token
- * swapped for another cannot pass by naming something the table pairs.
+ * shape `.b-in` uses. The whole value is compared, so a token swapped for
+ * another cannot pass by naming something the table pairs.
  *
  * **A rule inside a media query is read too.** Two of the controls only get
  * their boundary at a narrow width, and a scanner that skipped every nested
@@ -115,7 +115,7 @@ describe('the controls that draw a boundary nothing else carries', () => {
   /**
    * One assertion per rule, because one can be restyled without the others:
    * the fields, the drawer's buttons and the dock's buttons,
-   * the copy button and its handoff twin, the two page searches, the tab
+   * the copy button and its handoff twin, the models page's search, the tab
    * bar's pick and buttons, a fleet link, a retry, a take, and the header's
    * way back.
    */
@@ -125,12 +125,6 @@ describe('the controls that draw a boundary nothing else carries', () => {
     expect(boundaryOf('.dr-btn', SHEET), "the drawer's buttons").toBe(CONTROL);
     expect(boundaryOf('.dock .btn', SHEET), "the dock's permission buttons").toBe(CONTROL);
     expect(boundaryOf('.cp', SHEET), 'the copy button').toBe(CONTROL);
-    expect(boundaryOf('.extensions-page .ext-add-in', SHEET), 'the extensions add field').toBe(
-      INSET,
-    );
-    expect(boundaryOf('.extensions-page .find', SHEET), "the extensions page's search").toBe(
-      CONTROL,
-    );
     expect(boundaryOf('.models-page .find', SHEET), "the models page's search").toBe(CONTROL);
     expect(boundaryOf('.tb-btn', SHEET), "the tab bar's buttons").toBe(LIFTED);
     expect(boundaryOf('.mine .retry', SHEET), "the refused echo's retry").toBe(CONTROL);
@@ -150,39 +144,9 @@ describe('the controls that draw a boundary nothing else carries', () => {
     expect(boundaryOf('.rv-a', SHEET), "the review's action button").toBe(CONTROL);
     expect(boundaryOf('.rv-txarea', SHEET), "the review's comment box").toBe(CONTROL);
     expect(boundaryOf('.files-sheetbtn', SHEET), "the files rail's sheet button").toBe(CONTROL);
-    expect(boundaryOf('.extensions-page .btn.ghost', SHEET), 'the extensions ghost button').toBe(
-      INSET,
+    expect(boundaryOf('.models-page button.chip', SHEET), 'a chip that is a button').toBe(
+      'var(--ctl)',
     );
-    expect(
-      boundaryOf('.extensions-page .ext-scope', SHEET),
-      "the extensions page's scope row",
-    ).toBe(CONTROL);
-    expect(boundaryOf('.extensions-page .ext-dlg-field select', SHEET), 'the install select').toBe(
-      CONTROL,
-    );
-    expect(
-      boundaryOf('.models-page button.chip, .extensions-page button.chip', SHEET),
-      'a chip that is a button',
-    ).toBe('var(--ctl)');
-    // **A button's state keeps a boundary that holds.** The base rule is
-    // outranked by each state's tint, and the warn tint measures 2.42:1, so
-    // each state that is a BUTTON marks itself in its own solid tone.
-    expect(
-      boundaryOf('.extensions-page button.chip.warn', SHEET),
-      'a warn chip that is a button',
-    ).toBe('var(--warn)');
-    expect(
-      boundaryOf('.extensions-page button.chip.bad', SHEET),
-      'a bad chip that is a button',
-    ).toBe('var(--bad)');
-    expect(
-      boundaryOf('.extensions-page button.chip.blue', SHEET),
-      'a blue chip that is a button',
-    ).toBe('var(--blue)');
-    expect(
-      boundaryOf('.extensions-page button.chip.dim', SHEET),
-      'a dim chip that is a button',
-    ).toBe('var(--ctl)');
     expect(boundaryOf('.doc-page .doc-compose textarea', SHEET), 'the document comment box').toBe(
       CONTROL,
     );

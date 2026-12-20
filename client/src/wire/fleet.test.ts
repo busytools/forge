@@ -168,8 +168,8 @@ function serverVariantNames(): { names: string[]; closed: boolean } {
  * rather than by naming them.
  *
  * A variant belongs here only when the fleet region really does draw nothing
- * of it: the conversation frames, the dictation frames, the account and
- * plugin snapshots. Most of the stream is here.
+ * of it: the conversation frames, the dictation frames and the account
+ * snapshots. Most of the stream is here.
  *
  * It is a list rather than a rule because whether an update is news is a
  * decision about a row and not a property of a name, so a rule that guessed
@@ -221,11 +221,6 @@ const NOT_NEWS: readonly string[] = [
   // and no home row carries a brief or a history.
   'task_detail',
   'service_status',
-  'plugins_inventory_refresh_failed',
-  'plugins_cli_action_succeeded',
-  'plugins_cli_action_failed',
-  'plugins_update_run_progress',
-  'plugins_update_run_finished',
   'peer_envelope_appended',
   'gotify_notification_appended',
   'slack_message_appended',
@@ -381,10 +376,11 @@ describe('what one update asks of the fleet', () => {
     expect(coversHome({ service_status: { state: 'ok' } })).toBe(true);
     expect(coversHome('catalog_loaded')).toBe(true);
     expect(coversHome('accounts_changed')).toBe(true);
-    // **A plugin update is not home news.** The runs are the extensions
-    // subject's read, and no `HomeWire` field carries them; the keyless arm
-    // would otherwise buy a refresh for an answer that could not differ.
-    expect(coversHome({ plugins_update_run_progress: {} })).toBe(false);
+    // **A review store write is not home news.** A review row draws on the
+    // seat record the server patches, and no `HomeWire` field carries one;
+    // the keyless arm would otherwise buy a refresh for an answer that could
+    // not differ.
+    expect(coversHome({ reviews_changed: { project: 'proj', branch: 'main' } })).toBe(false);
     // A turn's own words on a watched seat are neither fleet news nor
     // slot-less, so a home subscriber is never sent them.
     expect(coversHome(appended({ type: 'assistant' }))).toBe(false);
@@ -549,11 +545,11 @@ describe('the variant census', () => {
     ).toBe(true);
     expect(
       names.length,
-      'this count and the enum disagree, and `SessionUpdate` held 80 variants when it was last ' +
+      'this count and the enum disagree, and `SessionUpdate` held 75 variants when it was last ' +
         'set. Raise or lower it in the same edit that adds or removes one - the census below names ' +
         'the bucket an added variant belongs in - and if you moved no variant, the parse read a ' +
         'different set of names than the enum holds',
-    ).toBe(80);
+    ).toBe(75);
     expect(news.size, 'the `fleet_news` arms were not read out of live.rs at all').toBeGreaterThan(
       5,
     );
@@ -612,11 +608,11 @@ describe('the variant census', () => {
  *
  * `coversHome` decides whether one update is answered with a full snapshot
  * encode, and before this census its keyless half was "everything with no
- * seat": a plugin run's progress asked the home for an answer that cannot
- * carry it. The two tables in `fleet.ts` are the decision. This block holds
- * them to the enum and to the predicate, so a variant added, renamed or
- * dropped is a red build that names it rather than a page that quietly stops
- * following something or quietly reads for nothing.
+ * seat": a keyless frame with no home field of its own asked for an answer
+ * that could not differ. The two tables in `fleet.ts` are the decision. This
+ * block holds them to the enum and to the predicate, so a variant added,
+ * renamed or dropped is a red build that names it rather than a page that
+ * quietly stops following something or quietly reads for nothing.
  */
 describe('the home variant census', () => {
   /**
@@ -713,11 +709,6 @@ describe('the home variant census', () => {
       'biometric_enrolments_changed',
       'connector_subscriptions_changed',
       'cron_schedules_changed',
-      'plugins_cli_action_failed',
-      'plugins_cli_action_succeeded',
-      'plugins_inventory_refresh_failed',
-      'plugins_update_run_finished',
-      'plugins_update_run_progress',
       'reviews_changed',
       'vault_lock_changed',
       'vault_rotated',

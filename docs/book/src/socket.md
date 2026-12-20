@@ -154,7 +154,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 59,
+  "version": 60,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -170,9 +170,9 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v59, which
-combines v57 and v58 on one wire. From v57: a `snapshot` carries exactly one
-identity - `ask` answering a `subscribe`, or `push` (`session` or
+`version` is the protocol the server speaks; this revision is v60. v59
+combined v57 and v58 on one wire. From v57: a `snapshot` carries
+exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
 and the `call_output_watch` frame tails a running call's output. From v58: a
 dependency wait's blockers are a set and blocks are derived: `waiting.on` is
@@ -183,7 +183,15 @@ and for a legacy dependency wait stored with no blocker; a pre-cut
 non-dependency record may still carry an id in `on`, which `blocks` and the
 board ignore; sorted and deduplicated at write), and a board row gains
 `blocks`, the ids of the live rows waiting on it directly, sorted and empty
-when none. The shape changes move the number. It is fixed rather than
+when none. From v60: the wire surface the client's removed Extensions page
+used is gone - the `extensions` subject, the six plugin and marketplace
+commands (`plugin_install`, `plugin_update`, `plugin_update_all`,
+`plugin_check_updates`, `marketplace_add`, `marketplace_repair`) and the five
+`Plugins*` updates (`plugins_inventory_refresh_failed`,
+`plugins_cli_action_succeeded`, `plugins_cli_action_failed`,
+`plugins_update_run_progress`, `plugins_update_run_finished`); nothing else
+changes shape.
+The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
 number beside its own, and a difference is a fact the surface draws - the
@@ -701,10 +709,10 @@ what bounds what a claim earns.
 
 ## Subjects
 
-Everything a client reads is addressed by a subject, and there are eight:
+Everything a client reads is addressed by a subject, and there are seven:
 `home`, `board <org>/<project>` (the wire's `{"board": {"org": .., "name": ..}}`),
-`archived`, `session <org>/<project>/<label>`, `usage`, `dictate_models`,
-`extensions` and `dictate`.
+`archived`, `session <org>/<project>/<label>`, `usage`, `dictate_models`
+and `dictate`.
 
 A seat nobody has started is answered at once, not left silent. Subscribing
 to one that is not there comes back as an `error` saying so, so a client
@@ -734,14 +742,13 @@ variant's own name rather than on `kind`:
 }
 ```
 
-A command's variant is its name around its field bag - `Command` has 74
-variants, 67 of them struct variants; the seven unit variants,
+A command's variant is its name around its field bag - `Command` has 68
+variants, 63 of them struct variants; the five unit variants,
 `dictate_catalogue_check`, `dictate_bench_stop`, `voice_bench_start`,
-`voice_bench_stop`, `plugin_update_all`, `plugin_check_updates` and
-`vault_lock`, cross as the name alone. An update is the same
-shape one level in,
+`voice_bench_stop` and `vault_lock`, cross as the name alone. An update is
+the same shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
-and 77 of `SessionUpdate`'s 80 variants are struct variants too. The other
+and 72 of `SessionUpdate`'s 75 variants are struct variants too. The other
 three are why the update payload is not one shape: they are unit variants and
 cross as the name alone - `"catalog_loaded"`, `"cli_version_changed"` and
 `"dictate_availability"`.
@@ -1685,8 +1692,7 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   seat**: it states the `(project, branch)` a review write moved, and its
   reader is the seat record that draws those rows, so a home subscriber
   never hears it. Every other slot-less update is delivered as the
-  arm above says - the plugin family included, which is keyless without being
-  a home field. The account pool is a home field as well, and its
+  arm above says. The account pool is a home field as well, and its
   announcement is also a fleet redraw, so it arrives through the first arm
   too; **the frame carries the pool's own state**, and a move in the loading
   rows, the settled flag, the listener, a probe failure or the selection
@@ -1702,11 +1708,6 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   whenever the CLI or the core emitted one, but the subscription's own
   subject moves by `patch`; nothing on this wire asks a client to re-read a
   subject it holds.
-
-  **The plugin records are keyless without being home fields.** They cross
-  to a home subscriber for the same reason - they name no seat - but nothing
-  in the home's snapshot carries them; their reader is the `extensions`
-  subject, and a client declines the home read for them on purpose.
 
   **`seq` and `span` are the frame's place in its seat's own sequence.**
   Every numbered frame the workspace emits for a seat is numbered on that
@@ -2040,26 +2041,6 @@ finishes loading the models - which it announces with that update alone - the
 record is patched, so a page never draws `pending` chips until the next
 check.
 
-**`extensions`** is the Extensions page's read: the plugin inventory, the
-PATH checks the scan cannot carry, and the last update run. A subject of
-its own rather than a field of `home` for `dictate_models`' reason - only
-that page draws any of it.
-
-| Field        | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `snapshot`   | The disk scan, or `null` when no plugins root resolves (`CLAUDE_CONFIG_DIR` or `HOME`), which is its own state rather than an empty machine. Carries `installed` (the registry entries: id, version, scope, enabled, install path), `marketplace` (the catalog each marketplace offers), `marketplaces` (the configured sources: name, source kind, repo, clone location), `components` (per plugin: its skills, agents, commands, hook trigger events, an mcp flag, its declared lsp servers, its `available_version`, the `auto` dependency mark, and a `load_error` with its reason), `marketplace_health` (per marketplace: plugin count, load error, install-location drift), and `token_costs` (the always-on cost per plugin version, empty until a producer fetches it). |
-| `lsp`        | One row per declared LSP server of an INSTALLED plugin: the plugin, the server, the command its manifest declares, and whether that command resolves on the machine's PATH. Computed here because it is a fact about the machine the socket is on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `update_run` | The last update run or check, in flight or finished: the trigger, whether it has finished, and one row per plugin with its scope, its status (`queued`, `updating`, `updated`, `already_current`, `failed`, `skipped`, `update_available`), the versions on either side, and the failure's own words.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-
-**The read and the frames are one shape.** `plugins_cli_action_succeeded`
-embeds the `snapshot` object and `plugins_update_run_progress` /
-`_finished` embed the run, so a page that took one off the stream and a
-page that read it are drawing the same bytes. The `plugins_*` family
-reaches this subject in full: an action's outcome, a run's rows moving,
-and a failed refresh. `plugins_cli_action_failed` and
-`plugins_inventory_refresh_failed` carry the core's own words for a press
-that ran and failed, which is what a page draws when it has nothing else.
-
 **Two representations of one conversation cross, and they agree.** A
 settled turn arrives by `settled_turns` as the rows added since the previous
 turn end, built as a page's turns are: the same fold, counter folding naming
@@ -2169,13 +2150,6 @@ not involved: a take frame applies on arrival rather than in a seat's stream.
   carried on the record) and one file's whole content at a revision
   (`file_content`, above, for a between-hunk expansion). What is still not
   here is a diff against an arbitrary base.
-- **The rest of the extensions surface.** The inventory, the PATH checks,
-  the last run and six actions cross (`extensions`, above: install, one
-  update, update-all, a check, marketplace add and marketplace repair).
-  What does not is the per-plugin details overlay and the verbs it holds -
-  enable, disable, uninstall, roll back, marketplace remove and update -
-  and the always-on token cost a plugin charges. Filed as its own piece of
-  work (the details overlay and the rest of the plugin verbs).
 - **The emoji set.** Which shortcodes exist is the typeahead's own
   business, so a client carries its own set rather than being handed one.
 - **forge's own command table.** The commands forge handles itself, and

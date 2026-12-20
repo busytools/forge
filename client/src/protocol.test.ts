@@ -2,7 +2,14 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { CLIENT_VERSION, PROTOCOL_VERSION, releaseOf, skewMessage, skewOf } from './protocol';
+import {
+  CLIENT_VERSION,
+  PROTOCOL_VERSION,
+  releaseOf,
+  skewMessage,
+  skewOf,
+  subjectFromKey,
+} from './protocol';
 import type { BrowserDownloadWire, BrowserFileWire, ServerMessage, SnapshotPush } from './protocol';
 import { repoPath } from './repo';
 import { DEFAULT_SETTINGS } from './wire/types';
@@ -53,8 +60,12 @@ describe('the protocol version', () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());
   });
 
-  it('is 59 after the snapshot push, call-output watch, multi-blocker and blocks wire', () => {
-    expect(PROTOCOL_VERSION).toBe(59);
+  it('is 60 after the Extensions removal', () => {
+    expect(PROTOCOL_VERSION).toBe(60);
+  });
+
+  it('does not read the removed extensions subject from a store key', () => {
+    expect(subjectFromKey('extensions')).toBeNull();
   });
 });
 

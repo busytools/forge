@@ -123,13 +123,11 @@ describe('a decision wait from the wire', () => {
     expect(parsed.fleet[0]?.attention, 'the readable item survives').toEqual([wait]);
   });
 });
-import { components, extensionsWire } from '../extensions/testing';
 import {
   artifactLabel,
   availableVersion,
   chipFor,
   elapsedLabel,
-  extensionsCard,
   fleetGroups,
   fleetRows,
   gateLine,
@@ -982,7 +980,7 @@ describe('a row over the fleet', () => {
     const view = homeView(homeWire, 'ws://127.0.0.1:8790/socket');
     // **The server card is a way in** (the maintainer, 2026-10-12): it names the forge
     // this client is on, and the whole card opens the connect screen - the
-    // pattern the dictation and extensions cards share.
+    // pattern the dictation card shares.
     const server = view.band.find((card) => card.title === 'server');
     expect(server?.value).toBe('127.0.0.1:8790');
     expect(server?.detail).toBe('connect elsewhere');
@@ -1834,53 +1832,5 @@ describe('how long ago a row last wrote', () => {
   it('reads a live session with no transcript as now rather than an absence', () => {
     const row: Row = { ...LEAD_ROW, lastActivity: null };
     expect(whenOf(row)).toBe('now');
-  });
-});
-
-describe('the extensions card', () => {
-  it('opens /extensions and reads the counts off the extensions read', () => {
-    const card = extensionsCard(extensionsWire());
-    expect(card.href).toBe('/extensions');
-    expect(card.tone, 'the fixture carries stale plugins').toBe('warn');
-    expect(card.value).toBe('2 plugins');
-    expect(card.detail).toBe('2 updates waiting');
-  });
-
-  it('reads current as ready, naming the marketplaces it draws nothing of', () => {
-    const read = extensionsWire({
-      snapshot: {
-        installed: [],
-        marketplace: [],
-        marketplaces: [
-          { name: 'one', source: 'github', repo: null, install_location: null },
-          { name: 'two', source: 'github', repo: null, install_location: null },
-        ],
-        components: [components({ available_version: '6.4.1' })],
-        marketplace_health: [],
-      },
-    });
-    const card = extensionsCard(read);
-    expect(card.tone).toBe('ready');
-    expect(card.value).toBe('1 plugin');
-    expect(card.detail).toBe('2 marketplaces');
-  });
-
-  it('draws no read yet, a refused read, and an unreadable inventory as their own states', () => {
-    const reading = extensionsCard(null);
-    expect(reading.value, 'before the read lands').toBe('reading');
-    expect(reading.tone, 'and it is quiet rather than a claim').toBe('off');
-    expect(reading.detail).toBe('plugins · marketplaces');
-
-    const refused = extensionsCard(null, true);
-    expect(refused.value, 'a refused subscription').toBe('unread');
-    expect(refused.tone).toBe('off');
-    expect(refused.detail).toBe('open to see why');
-
-    const unreadable = extensionsCard(extensionsWire({ snapshot: null }));
-    expect(unreadable.tone, 'no plugins root').toBe('bad');
-    expect(unreadable.value).toBe('unread');
-    expect(unreadable.detail, 'and it names what is missing, not the page').toBe(
-      'no plugins root resolves',
-    );
   });
 });

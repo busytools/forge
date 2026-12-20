@@ -17,7 +17,7 @@ pub mod git_command;
 pub mod git_diff;
 pub mod git_state;
 pub mod http_trust;
-pub mod lsp_path;
+pub mod path_lookup;
 pub mod processes;
 pub mod timezone;
 pub mod token_usage;
