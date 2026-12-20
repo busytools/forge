@@ -203,6 +203,8 @@
   let panelOrdinal = $state<number | null>(null);
   let panelOpener: HTMLElement | null = null;
   let layoutWide = $state(true);
+  /** The body's content-box width, read by the ResizeObserver. */
+  let layoutContentWidth: number | null = null;
 
   /** The scope this document's comments are stored under. */
   const scope = $derived(docScope(held.path ?? path));
@@ -426,7 +428,13 @@
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && bodyEl !== null) {
       const target = bodyEl;
-      observer = new ResizeObserver(reflow);
+      layoutContentWidth = null;
+      observer = new ResizeObserver((entries) => {
+        const first = entries[0];
+        const width = first?.contentRect?.width;
+        readLayoutWide(width);
+        queueMeasure();
+      });
       observer.observe(target);
     }
     return () => {
@@ -935,9 +943,27 @@
   }
 
   /** Read whether the sheet is wide (the rail) or narrow (the panel). */
-  function readLayoutWide(): void {
-    const measured = bodyEl?.clientWidth ?? 0;
-    const width = measured > 0 ? measured : typeof window === 'undefined' ? 0 : window.innerWidth;
+  function readLayoutWide(observed?: number): void {
+    if (observed !== undefined && observed > 0) layoutContentWidth = observed;
+    let width = layoutContentWidth;
+    if (width === null || width <= 0) {
+      const element = bodyEl;
+      const client = element?.clientWidth ?? 0;
+      if (element !== null && client > 0) {
+        // clientWidth is the padding box; the @container query reads the
+        // content box, so subtract the paddings and borders.
+        const style =
+          typeof getComputedStyle === 'function' ? getComputedStyle(element) : null;
+        const size = (value: string | undefined): number => {
+          const parsed = Number.parseFloat(value ?? '');
+          return Number.isFinite(parsed) ? parsed : 0;
+        };
+        const padding = size(style?.paddingLeft) + size(style?.paddingRight);
+        const border = size(style?.borderLeftWidth) + size(style?.borderRightWidth);
+        width = Math.max(0, client - padding - border);
+      }
+    }
+    if (width === null || width <= 0) width = typeof window === 'undefined' ? 0 : window.innerWidth;
     layoutWide = width >= 1100;
   }
 

@@ -2626,6 +2626,67 @@ describe('the HTML and SVG document viewer', () => {
     ).toHaveLength(1);
   });
 
+  it('measures the wide layout on the content box, not the padded box', () => {
+    const callbacks: ((entries: ResizeObserverEntry[]) => void)[] = [];
+    class StubObserver {
+      constructor(callback: (entries: ResizeObserverEntry[]) => void) {
+        callbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+      unobserve(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', StubObserver);
+    try {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 1600,
+      });
+      const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+      mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+      expect(document.querySelector('.doc-html-comments'), 'the fallback is wide').toBeNull();
+
+      callbacks.at(-1)?.([{ contentRect: { width: 1090 } } as ResizeObserverEntry]);
+      flushSync();
+      expect(
+        document.querySelector('.doc-html-comments'),
+        'a content box under 1100 takes the narrow layout',
+      ).not.toBeNull();
+
+      callbacks.at(-1)?.([{ contentRect: { width: 1100 } } as ResizeObserverEntry]);
+      flushSync();
+      expect(
+        document.querySelector('.doc-html-comments'),
+        'a content box at 1100 takes the wide layout',
+      ).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('subtracts the body padding when no ResizeObserver content width is available', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    if (body === null) throw new Error('no document body');
+    body.style.paddingLeft = '48px';
+    body.style.paddingRight = '48px';
+    Object.defineProperty(body, 'clientWidth', { configurable: true, value: 1180 });
+
+    window.dispatchEvent(new Event('resize'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-comments'),
+      'padding box 1180 minus 96px padding is a 1084px content box',
+    ).not.toBeNull();
+  });
+
   it('acts as a rail on a wide sheet: a badge press highlights its card and opens no panel', () => {
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
