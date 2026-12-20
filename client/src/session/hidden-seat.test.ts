@@ -55,11 +55,6 @@ async function realUntil(ok: () => boolean, what: string): Promise<void> {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-/** Hold a short real window, for an absence that must be observed. */
-async function quiet(ms: number): Promise<void> {
-  await realSleep(ms);
-}
-
 function text(data: RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8');
@@ -198,8 +193,15 @@ describe('a hidden seat waiting for its first record', () => {
     // The beats land at 5 s, 65 s, 125 s and 185 s on the test clock.
     for (const beat of [5_000, 60_000, 60_000, 60_000]) {
       await vi.advanceTimersByTimeAsync(beat);
-      // Any frame a timer sent needs a loopback hop to reach the server.
-      await quiet(150);
+      // A frame-ordered barrier: the server answering this showing proves any
+      // frame a timer sent earlier already reached it on the same socket.
+      const barriers = server.received.filter((message) => message.kind === 'showing').length;
+      connection.showing(null);
+      await realUntil(
+        () =>
+          server.received.filter((message) => message.kind === 'showing').length === barriers + 1,
+        'the barrier frame',
+      );
       expect(seatAsks(), 'a hidden loading seat re-asked the whole seat').toHaveLength(1);
       expect(seatUnsubscribes(), 'a hidden loading seat gave up its subscription').toEqual([]);
       expect(seatMores(), 'a hidden loading seat asked for a page').toEqual([]);
