@@ -3487,6 +3487,67 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
+   * **A snapshot_push fault issues one recovery read beside a live seat and a
+   * Chat on the connection.** The seat watcher owns the fresh seat read, and
+   * its snapshot answer carries the page for both - the Chat issues no
+   * newest-page read of its own.
+   */
+  it('a snapshot_push fault issues one recovery read beside a live seat and a Chat', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    const chat = new Chat(connection, ORCHESTRATOR);
+    const more = vi.spyOn(connection, 'more');
+    const stopChat = chat.start();
+    try {
+      connection.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], cursor: null, compaction_count: 0 } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      expect(get(chat.value).loaded, 'precondition: the seat snapshot loads the chat').toBe(true);
+      connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+      expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
+      const before = connection.refreshes.length;
+      connection.land({
+        kind: 'error',
+        what: 'snapshot_push',
+        why: 'the pushed record could not be built in time',
+        seat: ORCHESTRATOR,
+      });
+
+      expect(connection.refreshes, 'the one recovery read is the seat refresh').toHaveLength(
+        before + 1,
+      );
+      expect(
+        more,
+        'the chat issued a newest-page read beside the seat refresh',
+      ).not.toHaveBeenCalled();
+
+      connection.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'n1', messages: [spoke('next words')] }],
+              cursor: 'c1',
+              compaction_count: 0,
+            },
+          },
+          { epoch: 'next', seq: 2 },
+        ),
+      );
+      expect(get(chat.value).loaded, 'the fresh seat snapshot loads the chat').toBe(true);
+      expect(JSON.stringify(get(chat.value).turns), 'the page draws').toContain('next words');
+      expect(seat.read().wire, 'the seat also has its fresh record').not.toBeNull();
+    } finally {
+      stopChat();
+      seat.stop();
+    }
+  });
+
+  /**
    * **A respawn redraws the engine stamp.** The value is the record's, so the
    * pushed replacement record carries a `/new` from the CLI back to the
    * built-in engine - there is no frame of the engine's own to hear.

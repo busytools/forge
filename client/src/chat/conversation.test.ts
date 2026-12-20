@@ -629,6 +629,7 @@ function fakeConnection(
   const listeners = new Set<(message: ServerMessage) => void>();
   const statuses = new Set<(status: ConnectionStatus) => void>();
   const updates: SessionUpdate[] = [];
+  const held = new Set<string>();
   let refuse = false;
 
   const ask = (conversation: SessionSlot, before: string | null, turns: number): boolean => {
@@ -638,8 +639,17 @@ function fakeConnection(
   };
 
   const connection = {
-    subscribe: () => ({ state: () => ({ kind: 'loading' }) }),
-    unsubscribe: () => undefined,
+    subscribe: (what: Subject) => {
+      held.add(subjectKey(what));
+      return { state: () => ({ kind: 'loading' }) };
+    },
+    unsubscribe: (what: Subject) => {
+      held.delete(subjectKey(what));
+    },
+    holds: (what: Subject) => held.has(subjectKey(what)),
+    release: (what: Subject) => {
+      held.delete(subjectKey(what));
+    },
     refresh: () => undefined,
     dispatch: () => null,
     more: ask,
@@ -3086,6 +3096,31 @@ describe('the conversation the chat draws', () => {
     expect(newestReads(server), 'the return asks the page instead of waiting on the push').toBe(
       before + 1,
     );
+    stop();
+  });
+
+  /**
+   * **A held seat subscription owns the recovery read.** The seat watcher's
+   * fresh read answers the fault, and its snapshot carries the conversation
+   * page the chat takes - so the chat issues no newest-page read of its own.
+   */
+  it('leaves the recovery read to a held seat subscription', () => {
+    const server = fakeConnection();
+    // A held seat subscription, as a live seat watcher keeps on the connection.
+    server.connection.subscribe({ session: ORCHESTRATOR });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('old', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
+    const before = newestReads(server);
+
+    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+
+    expect(newestReads(server), 'the held seat subscription owns the recovery read').toBe(before);
+    server.send(recordOf('next', [turn('n1', 'next words')], 'c1'));
+    expect(words(chat), 'the fresh seat snapshot loads the chat').toContain('next words');
+    expect(get(chat.value).loaded, 'the conversation loaded from the fresh snapshot').toBe(true);
     stop();
   });
 

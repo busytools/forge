@@ -3874,6 +3874,12 @@ export class Chat {
         if (message.what === 'snapshot_push') {
           if (message.seat == null || subjectKey({ session: message.seat }) !== this.key) return;
           this.snapshotExpected = false;
+          // **A held seat subscription owns the recovery read.** Its watcher
+          // re-reads the record on this same fault, and the fresh snapshot
+          // answer carries the conversation page this chat takes in
+          // `case 'snapshot'` - a newest-page read here would duplicate that
+          // whole encode.
+          if (this.connection.holds({ session: this.slot })) return;
           if (!this.shown) {
             this.deferredAsk = true;
             return;
