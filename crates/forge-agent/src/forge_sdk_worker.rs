@@ -82,6 +82,17 @@ user for permission before invoking them - fire them directly when the \
 work calls for it. The runtime suppresses the standard permission prompt \
 for any tool whose name starts with mcp__forge__.";
 
+/// Append-text naming the project's derived documents directory when the
+/// launch stamps one; `{root}` is replaced with that resolved path. Kept
+/// as a template so shipped-text checks scan it and no config-dir path is
+/// spelled here.
+const DOCUMENTS_DIRECTORY_PROMPT: &str = "\
+The project's documents directory is `{root}`. Write project documents under it by kind - \
+briefs/, brainstorms/, specs/, plans/, reports/, decisions/, mockups/ - as \
+`<kind>/YYYY-MM-DD-<slug>.html` (the UI-research prompt alone stays `.md` under reports/), \
+follow `forge-document` for format and skeleton, and hand a reviewable document off with \
+its path relative to that directory or its absolute path under it.";
+
 /// Append-text advertising the durable-cron tools upfront so every
 /// forge session knows it can schedule work rather than discovering the
 /// tools on demand. Any-caller (orchestrator and thread alike), so it rides in
@@ -656,15 +667,8 @@ fn build_forge_system_prompt(
     out.push_str("\n\n");
     out.push_str(FORGE_SESSION_CONDUCT_SYSTEM_PROMPT);
     if let Some(root) = documents_root {
-        out.push_str("\n\nThe project's documents directory is `");
-        out.push_str(root);
-        out.push_str(
-            "`. Write project documents under it by kind - briefs/, brainstorms/, specs/, \
-             plans/, reports/, decisions/, mockups/ - as `<kind>/YYYY-MM-DD-<slug>.html` (the \
-             UI-research prompt alone stays `.md` under reports/), follow `forge-document` for \
-             format and skeleton, and hand a reviewable document off with its path relative to \
-             that directory or its absolute path under it.",
-        );
+        out.push_str("\n\n");
+        out.push_str(&DOCUMENTS_DIRECTORY_PROMPT.replace("{root}", root));
     }
     for section in [preamble, charter] {
         if let Some(text) = section.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2743,7 +2747,7 @@ pub(crate) fn reported_percentage(p: f64) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FORGE_CRON_SYSTEM_PROMPT, FORGE_MCP_TRUST_SYSTEM_PROMPT,
+        DOCUMENTS_DIRECTORY_PROMPT, FORGE_CRON_SYSTEM_PROMPT, FORGE_MCP_TRUST_SYSTEM_PROMPT,
         FORGE_SESSION_CONDUCT_SYSTEM_PROMPT, PendingQuestions, PendingResponses, SessionId,
         build_forge_system_prompt, deliver_permission_response, deliver_question_response,
         frame_session_id, initial_mode_state, log_failed_mcp_servers, reported_percentage,
@@ -4231,6 +4235,23 @@ mod tests {
             !bare.contains("The project's documents directory is"),
             "without a stamped directory the sentence is absent: {bare}",
         );
+    }
+
+    /// The documents-directory template carries a placeholder, not any
+    /// literal config or filesystem path; the resolved root arrives only
+    /// at launch time.
+    #[test]
+    fn the_documents_directory_template_carries_no_literal_path() {
+        assert!(
+            DOCUMENTS_DIRECTORY_PROMPT.contains("{root}"),
+            "the template keeps its placeholder: {DOCUMENTS_DIRECTORY_PROMPT}",
+        );
+        for forbidden in [".claude", "projects/", "/tmp/", "/Users/"] {
+            assert!(
+                !DOCUMENTS_DIRECTORY_PROMPT.contains(forbidden),
+                "the template spells no literal path ({forbidden}): {DOCUMENTS_DIRECTORY_PROMPT}",
+            );
+        }
     }
 
     /// **The terminal, the MCP families and the manual procedure are known
