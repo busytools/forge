@@ -394,7 +394,9 @@ impl ViewSurface {
         self.workspace.client_config()
     }
 
-    /// One document, read out of the seat's own tree for a viewer's route.
+    /// One document for a viewer's route: read out of the seat's own
+    /// working tree, its project's configured `document_roots`, or the
+    /// project's derived documents directory.
     ///
     /// `path` resolves against the session's working directory and
     /// `reviewable` is what the hand-off flagged; both go to the read in
