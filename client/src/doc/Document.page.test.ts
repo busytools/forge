@@ -3329,6 +3329,27 @@ describe('the HTML and SVG document viewer', () => {
     expect(back, 'the panel entry is popped on unmount').toHaveBeenCalledTimes(1);
   });
 
+  it('closes the narrow panel when the layout flips wide on resize', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel')).not.toBeNull();
+
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    window.dispatchEvent(new Event('resize'));
+    flushSync();
+
+    expect(document.querySelector('.doc-html-panel'), 'the narrow panel goes away').toBeNull();
+    expect(document.querySelector('.doc-html-comments'), 'and the narrow control is hidden').toBeNull();
+    expect(back, 'through the panel history entry').toHaveBeenCalledTimes(1);
+  });
+
   it('closes the narrow panel on a hardware Back popstate', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });

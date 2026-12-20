@@ -235,6 +235,7 @@
   let panelEl = $state<HTMLElement | null>(null);
   let panelOpener: HTMLElement | null = null;
   let layoutWide = $state(true);
+  let lastLayoutWide = true;
   /** The body's content-box width, read by the ResizeObserver. */
   let layoutContentWidth: number | null = null;
 
@@ -517,7 +518,8 @@
    *  frame at most. */
   $effect(() => {
     const reflow = (): void => {
-      readLayoutWide();
+      const flipped = readLayoutWide();
+      if (flipped && panelOpen) closePanel();
       queueMeasure();
     };
     window.addEventListener('resize', reflow);
@@ -529,7 +531,8 @@
       observer = new ResizeObserver((entries) => {
         const first = entries[0];
         const width = first?.contentRect?.width;
-        readLayoutWide(width);
+        const flipped = readLayoutWide(width);
+        if (flipped && panelOpen) closePanel();
         queueMeasure();
       });
       observer.observe(target);
@@ -1092,8 +1095,9 @@
     return null;
   }
 
-  /** Read whether the sheet is wide (the rail) or narrow (the panel). */
-  function readLayoutWide(observed?: number): void {
+  /** Read whether the sheet is wide (the rail) or narrow (the panel), and
+   *  whether this call flipped it wide (the narrow panel goes with it). */
+  function readLayoutWide(observed?: number): boolean {
     if (observed !== undefined && observed > 0) layoutContentWidth = observed;
     let width = layoutContentWidth;
     if (width === null || width <= 0) {
@@ -1114,7 +1118,11 @@
       }
     }
     if (width === null || width <= 0) width = typeof window === 'undefined' ? 0 : window.innerWidth;
-    layoutWide = width >= 1100;
+    const wide = width >= 1100;
+    const flippedWide = wide && !lastLayoutWide;
+    lastLayoutWide = wide;
+    layoutWide = wide;
+    return flippedWide;
   }
 
   let measureQueued = false;
