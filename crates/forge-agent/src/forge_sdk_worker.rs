@@ -6627,11 +6627,16 @@ mod tests_reader_terminal {
         forge_sdk::INIT_HANDSHAKE_TIMEOUT + std::time::Duration::from_secs(5)
     }
 
-    /// A stub whose normal argv runs the shared stream-json mock, and whose
-    /// `--version` writes the marker file and exits with the unknown-option
-    /// error the trimmed port answers with. A spawn that probes the version
-    /// therefore fails loudly and leaves the marker behind.
-    fn version_probe_trap(dir: &std::path::Path, marker: &std::path::Path) -> String {
+    /// A stub whose normal argv writes `ran` and runs the shared stream-json
+    /// mock, and whose `--version` writes `marker` and exits with the
+    /// unknown-option error the trimmed port answers with. A spawn that
+    /// probes the version therefore fails loudly and leaves the marker
+    /// behind, and a passing case proves the spawn reached this stub.
+    fn version_probe_trap(
+        dir: &std::path::Path,
+        marker: &std::path::Path,
+        ran: &std::path::Path,
+    ) -> String {
         use std::os::unix::fs::PermissionsExt as _;
         let real = sdk_mock_binary();
         let wrapper = dir.join("version-probe-trap");
@@ -6639,8 +6644,10 @@ mod tests_reader_terminal {
             &wrapper,
             format!(
                 "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  : > '{}'\n  \
-                 echo 'error: unknown option --version' >&2\n  exit 2\nfi\nexec '{}' \"$@\"\n",
+                 echo 'error: unknown option --version' >&2\n  exit 2\nfi\n: > '{}'\n\
+                 exec '{}' \"$@\"\n",
                 marker.display(),
+                ran.display(),
                 real,
             ),
         )
@@ -6670,7 +6677,8 @@ mod tests_reader_terminal {
         for (name, engine) in cases {
             let dir = tempfile::tempdir().expect("tempdir");
             let marker = dir.path().join("version-was-probed");
-            let _slot = BinarySlot::set(Some(version_probe_trap(dir.path(), &marker)));
+            let ran = dir.path().join("normal-argv-ran");
+            let _slot = BinarySlot::set(Some(version_probe_trap(dir.path(), &marker, &ran)));
             let bridge =
                 ForgeSdkBridge::new(dir.path().to_owned(), None, Vec::new(), HashMap::new());
             let mut events = bridge.take_events().expect("fresh bridge yields its events receiver");
@@ -6694,6 +6702,10 @@ mod tests_reader_terminal {
             // Connected event and settles by the time the child is gone.
             let client = bridge.clear_client().expect("the spawn left a client");
             client.disconnect().await.expect("the session disconnects");
+            assert!(
+                ran.exists(),
+                "{name}: the trap stub never ran, so the spawn did not reach the binary under test",
+            );
             assert!(!marker.exists(), "{name}: the spawn invoked --version");
         }
     }
