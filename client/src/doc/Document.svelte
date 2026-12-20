@@ -249,23 +249,11 @@
 
   /** The store echoes a draft back as a thread with the same id. The shelf
    *  row is the one that draws only while a row would hold it; past the last
-   *  row the echo is the only one left. An HTML draft echoes by its target
-   *  ordinal and its anchored quote and key. */
+   *  row the echo is the only one left. HTML and SVG echo by id alone: the
+   *  echo can move or lose its place, and it is still the draft's own. */
   const draftIds = $derived.by(() => {
     if (htmlKind !== null) {
-      const pending = htmlDrafts;
-      return new Set(
-        placements
-          .filter((spot) =>
-            pending.some(
-              (draft) =>
-                spot.line === draft.line &&
-                draft.html?.quote === spot.thread.anchor.html?.quote &&
-                (draft.html?.key ?? null) === (spot.thread.anchor.html?.key ?? null),
-            ),
-          )
-          .map((spot) => spot.thread.id),
-      );
+      return new Set(htmlDrafts.map((draft) => draft.id));
     }
     return new Set(
       drafts.filter((draft) => rows.some((row) => holdsDraft(row, draft))).map((draft) => draft.id),
@@ -274,20 +262,9 @@
   const placed = $derived(
     placements.filter((spot) => spot.line !== null && !draftIds.has(spot.thread.id)),
   );
-  const unplaceable = $derived(placements.filter((spot) => spot.line === null));
-
-  /** A draft row hides once a submitted thread matches its ordinal and quote. */
-  function draftHidden(draft: DocDraft): boolean {
-    const html = draft.html;
-    if (html === undefined) return false;
-    return placed.some(
-      (spot) =>
-        !draftIds.has(spot.thread.id) &&
-        spot.line === draft.line &&
-        spot.thread.anchor.html?.quote === html.quote &&
-        (spot.thread.anchor.html?.key ?? null) === (html.key ?? null),
-    );
-  }
+  const unplaceable = $derived(
+    placements.filter((spot) => spot.line === null && !draftIds.has(spot.thread.id)),
+  );
 
   /** The target label a card names, falling back to its ordinal. */
   function targetLabel(ordinal: number): string {
@@ -304,7 +281,6 @@
       counts[line] = (counts[line] ?? 0) + 1;
     }
     for (const draft of htmlDrafts) {
-      if (draftHidden(draft)) continue;
       counts[draft.line] = (counts[draft.line] ?? 0) + 1;
     }
     const badges: HtmlBadge[] = [];
@@ -340,7 +316,6 @@
       });
     }
     for (const draft of htmlDrafts) {
-      if (draftHidden(draft)) continue;
       cards.push({ kind: 'draft', ordinal: draft.line, draft, key: `d-${draft.id}` });
     }
     return cards.sort(
@@ -355,8 +330,7 @@
 
   /** The N the narrow comments control names. */
   const htmlCommentCount = $derived(
-    placed.filter((spot) => spot.line !== null).length +
-      htmlDrafts.filter((draft) => !draftHidden(draft)).length,
+    placed.filter((spot) => spot.line !== null).length + htmlDrafts.length,
   );
 
   /**

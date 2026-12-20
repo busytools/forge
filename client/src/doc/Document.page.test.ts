@@ -2787,6 +2787,65 @@ describe('the HTML and SVG document viewer', () => {
     expect(aged, 'the pending echo does not age').toHaveLength(0);
   });
 
+  it('keeps a pre-existing thread drawn and counted beside a pending draft on the same target', () => {
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-1',
+      line: 2,
+      text: 'a new note',
+      context: ['The model bills per seat.'],
+      html: anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p'),
+    });
+    const existing = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('existing-1', existing, { line: 2, text: 'from before' })],
+    });
+
+    expect(
+      document.querySelector('.doc-html-card:not(.doc-draft)')?.textContent,
+      'the existing thread is not mistaken for the draft echo',
+    ).toContain('from before');
+    expect(document.querySelectorAll('.doc-html-card')).toHaveLength(2);
+    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
+      '2 comments on Pricing · p',
+    );
+  });
+
+  it('suppresses a stale or moved HTML draft echo without drawing or ageing it', () => {
+    const stale = anchorFor('gone-key', 'Not in document.', 'Document · p');
+    const moved = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'echo-stale',
+      line: 9,
+      text: 'stale words',
+      context: ['Not in document.'],
+      html: stale,
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'echo-moved',
+      line: 1,
+      text: 'moved words',
+      context: ['The model bills per seat.'],
+      html: moved,
+    });
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [
+        htmlThread('echo-stale', stale, { line: 9, text: 'stale words' }),
+        htmlThread('echo-moved', moved, { line: 1, text: 'moved words' }),
+      ],
+    });
+
+    expect(document.querySelector('.doc-stale'), 'the stale echo is not unplaceable').toBeNull();
+    expect(
+      document.querySelectorAll('.doc-html-card:not(.doc-draft)'),
+      'the moved echo does not draw beside its draft',
+    ).toHaveLength(0);
+    expect(document.querySelectorAll('.doc-html-card.doc-draft')).toHaveLength(2);
+    const aged = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+      (command) => 'set_review_thread_status' in command,
+    );
+    expect(aged, 'neither echo ages').toHaveLength(0);
+  });
+
   it('offers a sideways door for a wide block and scrolls only that block', async () => {
     mountHtml(
       '<article><table data-anchor="prices"><tbody><tr><td>Pro</td></tr></tbody></table></article>',
