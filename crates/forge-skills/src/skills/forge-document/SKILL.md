@@ -11,7 +11,7 @@ Board: none.
 
 ## Step 1 - Where it goes
 
-The project's documents directory is the one the system prompt names (its resolved path is in your session context). Create the kind folder if it is missing (`mkdir -p`), write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`, and hand a reviewable document off with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the documents root). Kinds: `briefs/`, `brainstorms/`, `specs/`, `plans/`, `reports/`, `decisions/`, `mockups/`. Two named exceptions: `decisions/YYYY-MM-DD-<slug>-decisions.html` (forge-decision-journal) and `reports/YYYY-MM-DD-<slug>-prompt.md` (forge-ui-research, plain-text prompt).
+The project's documents directory is the one the system prompt names (its resolved path is in your session context). Create the kind folder if it is missing (`mkdir -p`), write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`, and hand a reviewable document off with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the documents root). Kinds: `briefs/`, `brainstorms/`, `specs/`, `plans/`, `reports/`, `decisions/`, `mockups/`. A design doc goes to `brainstorms/`; `mockups/` holds HTML visual specimens - static mockups and visual companions - not design prose. Two named exceptions: `decisions/YYYY-MM-DD-<slug>-decisions.html` (forge-decision-journal) and `reports/YYYY-MM-DD-<slug>-prompt.md` (forge-ui-research, plain-text prompt).
 
 ## Step 2 - Format
 
@@ -28,20 +28,21 @@ Put `data-anchor="<stable-slug>"` on every section, paragraph, list item, figure
 ## Step 5 - Skeletons
 
 - Brief: TLDR table / ASK (the user's words, dated) / What the user gets / Acceptance criteria (outcome level) / Scope boundary / Non-goals / Constraints / Thread owns.
-- Brainstorm or design: TLDR / What the user asked / What happens today (diagram) / Direction (options table, recommendation) / Agreed decisions (dated) / Out of scope / Success criteria.
+- Brainstorm or design (goes to `brainstorms/`): TLDR / What the user asked / What happens today (diagram) / Direction (options table, recommendation) / Agreed decisions (dated) / Out of scope / Success criteria.
 - Spec: TLDR table / Problem / Users and outcome / Agreed direction (dated) / Acceptance criteria (each with its proving test or command) / Non-goals / Target scope and file boundary / Blast radius table (when >3 files or 2 crates) / Risks / Blocking open questions. Split child specs under the main spec as the index when detail does not fit one sitting.
 - Plan: TLDR table / Global constraints (verbatim) / Settled decisions / Task index table (Task | Files | Proves | Commit | Parallel) / Tasks (Task N: Files, Consumes, Produces, steps with code and acceptance) / Risks and rollback / Review focus. No boilerplate, no checkboxes.
 - Report: TLDR / verdict table (What changes | What stays | What I need from you) / Findings ranked with reproduction or evidence / Recommendations table / What I read and skills used / Limits. Retro: Findings then Recommendations.
 - Round hand-off report: a long-running multi-round thread (a trim or port loop) writes one at the end of each round, when it reports back, under `reports/` for the user's review. It is distinct from the forge-handoff note, which stays in the project memory directory in its own shape. Skeleton: TLDR / This round entails / Done / Removed / Decisions settled / Deferred to next rounds / Recommended next round.
 - Decision journal: TLDR table / title + row id, date, base and head / append-only `D1..Dn` (Decision, Alternatives considered, Reason, Reopens if + owner, Status).
 - Plan audit: the reviewer agents' own tables; readiness also checks the TLDR and task index exist.
-- Ledger: the board row detail is canonical; a file ledger only where evidence volume needs one, in `reports/`.
+- Mockup: an HTML visual specimen (a static mockup or a visual companion) goes to `mockups/`; a thread's brainstorm or UI stage writes it, and it carries no design prose - the design doc and its decisions live in `brainstorms/`. Skeleton: the visual itself, with the anchors a viewer comments on.
+- Ledger: the board row detail is canonical; a file ledger only where evidence volume needs one, under `reports/`, with no fixed headings.
 
 ## Step 6 - Visual triggers (automatic, never wait to be asked)
 
-- Brainstorm, design, mockup: HTML with diagrams first (today vs proposed, flow, state); minimal text, never prose in boxes.
+- Brainstorm or design doc (`brainstorms/`) and static mockup (`mockups/`): HTML with diagrams first (today vs proposed, flow, state); minimal text, never prose in boxes.
 - Spec: a diagram for any flow, state machine, schema or architecture change; a before/after structure diagram when crates or ownership move; a blast-radius table when >3 files or 2 crates change; TLDR table always.
 - Plan: a task/commit map when 3+ tasks or parallel slices; TLDR table always; no extra visual for a one-slice plan.
 - Report: verdict table always; a diagram when findings trace a mechanism (race, flow, fan-out); before/after table when comparative; full-structure view for architecture reports.
 - Round hand-off report: a long-running multi-round thread (a trim or port loop) writes it under `reports/` at the end of each round, when it reports back, for the user's review - a small "this round" status table plus Done / Removed / Deferred lists; the forge-handoff note is separate and stays in the project memory directory in its own shape.
-- Brief, decision journal, ledger: structured text under the fixed headings, no diagram needed.
+- Brief and decision journal: structured text under their fixed headings, no diagram needed; a ledger file under `reports/` has no fixed headings and needs no diagram.

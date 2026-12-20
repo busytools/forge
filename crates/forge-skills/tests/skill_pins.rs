@@ -1834,6 +1834,21 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         ui_research.contains("reports/YYYY-MM-DD-<slug>-prompt.md"),
         "forge-ui-research keeps the prompt file path",
     );
+    for clause in [
+        "A design doc goes to `brainstorms/`; `mockups/` holds HTML visual specimens - static mockups and visual companions - not design prose",
+        "Mockup: an HTML visual specimen (a static mockup or a visual companion) goes to `mockups/`",
+        "the board row detail is canonical; a file ledger only where evidence volume needs one, under `reports/`, with no fixed headings",
+        "a ledger file under `reports/` has no fixed headings and needs no diagram",
+    ] {
+        assert!(document.contains(clause), "forge-document drops '{clause}'");
+    }
+    let brainstorming = body("forge-brainstorming").expect("forge-brainstorming ships SKILL.md");
+    assert!(
+        brainstorming.contains(
+            "Write the design doc under `brainstorms/` as static HTML via forge-document (diagrams first)"
+        ),
+        "forge-brainstorming places its design doc under brainstorms/",
+    );
 }
 
 /// **The document template ships beside its skill and the skill names it.**
