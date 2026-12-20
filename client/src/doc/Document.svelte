@@ -27,11 +27,12 @@
    * one feedback box, which is also the review's description - so the agent
    * hears the reading's result and never reads a bare done as approval.
    */
+  import { onDestroy } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
 
   import { report, type Connection } from '../socket';
   import { mintPromptId } from '../wire/ids';
-  import { goTo } from '../routes';
+  import { DOC_PANEL_STATE, goTo, isDocPanelState } from '../routes';
   import Prose from '../chat/Prose.svelte';
   import { echoes } from '../chat/echoes.svelte';
   import { subjectKey, type DocumentKind, type ServerMessage } from '../protocol';
@@ -84,8 +85,51 @@
     type DocRow,
     type DocThreadPlacement,
   } from './comments';
+  import {
+    adoptIntoHost,
+    captureAnchor,
+    collectTargets,
+    placeHtmlThreads,
+    resolveHtmlTarget,
+    sanitizeDocument,
+    wideBlockCandidates,
+    type HtmlTargetResolution,
+  } from './html';
+  import type { HtmlAnchor, HtmlTarget } from './html-types';
+  import { placeHtmlDrafts, type DocDraftPlacement } from './draft-placement';
   import { watchDocument, type DocRead } from './live';
   import Pdf from './Pdf.svelte';
+
+  /** One measured target rect, relative to the document body. */
+  interface HtmlRect {
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+  }
+
+  /** One wide block inside the shadow host that outgrows its column. */
+  interface HtmlWideBlock {
+    id: number;
+    element: Element;
+    label: string;
+    top: number;
+    left: number;
+  }
+
+  /** One numbered badge: the target's ordinal in document order and its name. */
+  interface HtmlBadge {
+    ordinal: number;
+    number: number;
+    label: string;
+    count: number;
+    name: string;
+  }
+
+  /** One card in the HTML rail or panel: a placed thread or a draft. */
+  type HtmlCard =
+    | { kind: 'thread'; ordinal: number; placement: DocThreadPlacement; key: string }
+    | { kind: 'draft'; ordinal: number; placement: DocDraftPlacement; key: string };
 
   /** Why a command was refused, as a sentence: the socket rejects with the
    *  server's own string; anything else is spoken as itself. */
@@ -140,6 +184,63 @@
 
   const text = $derived(held.bytes === null ? '' : new TextDecoder().decode(held.bytes));
 
+  /** Whether this document is HTML or SVG, and what the sanitizer made of it. */
+  const htmlKind = $derived(held.kind === 'html' || held.kind === 'svg' ? held.kind : null);
+
+  /** The document content's identity: its revision when the read named one,
+   *  else its bytes. A thread-only re-read leaves it unchanged, so the
+   *  sanitizer and the shadow root stay put. */
+  function htmlContentKey(): string | null {
+    const kind = htmlKind;
+    if (kind === null || held.state !== 'landed' || held.bytes === null) return null;
+    const revision = held.contentHash !== null && held.contentHash !== '' ? held.contentHash : text;
+    return `${kind}:${revision}`;
+  }
+
+  let sanitizedKey: string | null = null;
+  let sanitizedResult: ReturnType<typeof sanitizeDocument> | null = null;
+  const htmlResult = $derived.by(() => {
+    const kind = htmlKind;
+    const key = htmlContentKey();
+    if (kind === null || key === null) return null;
+    if (sanitizedKey === key && sanitizedResult !== null) return sanitizedResult;
+    sanitizedKey = key;
+    sanitizedResult = sanitizeDocument(text, kind);
+    return sanitizedResult;
+  });
+
+  /** The rendered HTML host, its open shadow root, its targets and overlays. */
+  let bodyEl = $state<HTMLElement | null>(null);
+  let htmlHost = $state<HTMLElement | null>(null);
+  let htmlShadow: ShadowRoot | null = null;
+  let htmlAdopted = $state(false);
+  /** The host and content key the shadow root was last adopted for. */
+  let adoptedHost: HTMLElement | null = null;
+  let adoptedKey: string | null = null;
+  let adoptedReviewable: boolean | null = null;
+  let htmlTargets = $state.raw<HtmlTarget[]>([]);
+  let renderedOrdinals = $state.raw<number[]>([]);
+  /** The targets that draw overlay buttons: rendered ones only, while the
+   *  rest stay in `htmlTargets` for placement and the rail. */
+  const overlayTargets = $derived(
+    htmlTargets.filter((target) => renderedOrdinals.includes(target.ordinal)),
+  );
+  let overlayRects = $state.raw<Record<number, HtmlRect>>({});
+  let wideBlocks = $state.raw<HtmlWideBlock[]>([]);
+  let hoveredOrdinal = $state<number | null>(null);
+  let activeOrdinal = $state<number | null>(null);
+  let composingHtml = $state.raw<HtmlTarget | null>(null);
+  let composingAnchor = $state.raw<HtmlAnchor | null>(null);
+  let panelOpen = $state(false);
+  let panelClosing = $state(false);
+  let panelOrdinal = $state<number | null>(null);
+  let panelEl = $state<HTMLElement | null>(null);
+  let panelOpener: HTMLElement | null = null;
+  let layoutWide = $state(true);
+  let lastLayoutWide = true;
+  /** The body's content-box width, read by the ResizeObserver. */
+  let layoutContentWidth: number | null = null;
+
   /** The scope this document's comments are stored under. */
   const scope = $derived(docScope(held.path ?? path));
 
@@ -159,25 +260,415 @@
    * Every thread where this version lets it draw: a landing the server
    * re-found draws at its line, one the revision left nowhere draws stale
    * at its captured line, and only a line the document no longer reaches
-   * has no place at all.
+   * has no place at all. HTML and SVG threads are placed by the client
+   * against the rendered DOM, key first then the scored quote.
    */
-  const placements = $derived(placeThreads(held.threads, lines.length));
+  const placements = $derived.by((): DocThreadPlacement[] => {
+    if (htmlKind !== null) {
+      return placeHtmlThreads(held.threads, htmlTargets).map((spot) => ({
+        thread: spot.thread,
+        line: spot.ordinal,
+        movedFrom: spot.movedFrom,
+        stale: spot.stale,
+        why: spot.why === '' ? null : spot.why,
+      }));
+    }
+    return placeThreads(held.threads, lines.length);
+  });
 
   /** The comment targets: rendered blocks for markdown, lines for text. */
-  const rows = $derived(held.kind === 'text' ? rowsOf(text, 'text') : rowsOf(text, 'markdown'));
+  const rows = $derived(
+    htmlKind !== null ? [] : held.kind === 'text' ? rowsOf(text, 'text') : rowsOf(text, 'markdown'),
+  );
+
+  /** The HTML/SVG drafts in this scope, drawn as drafted rail rows. */
+  const htmlDrafts = $derived(drafts.filter((draft) => draft.html !== undefined));
+
+  /** Where each HTML/SVG draft currently places against the rendered targets. */
+  const htmlDraftPlacements = $derived(
+    htmlKind !== null
+      ? placeHtmlDrafts(drafts, htmlTargets, held.path ?? path)
+      : ([] as DocDraftPlacement[]),
+  );
+  /** Drafts whose anchor still matches a target in this version. */
+  const placedDrafts = $derived(
+    htmlDraftPlacements.filter(
+      (spot): spot is DocDraftPlacement & { ordinal: number } => spot.ordinal !== null,
+    ),
+  );
+  /** Drafts whose anchor no longer matches any target. */
+  const unplaceableDrafts = $derived(htmlDraftPlacements.filter((spot) => spot.ordinal === null));
 
   /** The store echoes a draft back as a thread with the same id. The shelf
    *  row is the one that draws only while a row would hold it; past the last
-   *  row the echo is the only one left. */
-  const draftIds = $derived(
-    new Set(
+   *  row the echo is the only one left. HTML and SVG echo by id alone: the
+   *  echo can move or lose its place, and it is still the draft's own. */
+  const draftIds = $derived.by(() => {
+    if (htmlKind !== null) {
+      return new Set(htmlDrafts.map((draft) => draft.id));
+    }
+    return new Set(
       drafts.filter((draft) => rows.some((row) => holdsDraft(row, draft))).map((draft) => draft.id),
-    ),
-  );
+    );
+  });
   const placed = $derived(
-    placements.filter((held) => held.line !== null && !draftIds.has(held.thread.id)),
+    placements.filter((spot) => spot.line !== null && !draftIds.has(spot.thread.id)),
   );
-  const unplaceable = $derived(placements.filter((held) => held.line === null));
+  const unplaceable = $derived(
+    placements.filter((spot) => spot.line === null && !draftIds.has(spot.thread.id)),
+  );
+
+  /** The target label a card names, falling back to its ordinal. */
+  function targetLabel(ordinal: number): string {
+    return htmlTargets.find((target) => target.ordinal === ordinal)?.label ?? `line ${ordinal}`;
+  }
+
+  /** The accessible name a rail or panel card carries: a target that draws
+   *  no overlay (closed details or a zero-rect phantom) says so, and its
+   *  press reveals what it can. */
+  function cardLabel(ordinal: number): string {
+    return renderedOrdinals.includes(ordinal)
+      ? `Show ${targetLabel(ordinal)} on the page`
+      : `Show ${targetLabel(ordinal)} on the page (hidden in this view)`;
+  }
+
+  /** Numbered badges: one per target holding at least one thread, in order. */
+  const htmlBadges = $derived.by((): HtmlBadge[] => {
+    if (htmlKind === null || !held.reviewable) return [];
+    const counts: Record<number, number> = {};
+    for (const spot of placed) {
+      const line = spot.line;
+      if (line === null) continue;
+      counts[line] = (counts[line] ?? 0) + 1;
+    }
+    for (const spot of placedDrafts) {
+      counts[spot.ordinal] = (counts[spot.ordinal] ?? 0) + 1;
+    }
+    const badges: HtmlBadge[] = [];
+    let number = 0;
+    for (const target of htmlTargets) {
+      if (!renderedOrdinals.includes(target.ordinal)) continue;
+      const count = counts[target.ordinal] ?? 0;
+      if (count === 0) continue;
+      number += 1;
+      badges.push({
+        ordinal: target.ordinal,
+        number,
+        label: target.label,
+        count,
+        name: count === 1 ? `Comment on ${target.label}` : `${count} comments on ${target.label}`,
+      });
+    }
+    return badges;
+  });
+
+  /** Rail and panel cards: ordered by target ordinal, then creation. */
+  const htmlCards = $derived.by((): HtmlCard[] => {
+    if (htmlKind === null || !held.reviewable) return [];
+    const threads = placed
+      .filter((spot): spot is DocThreadPlacement & { line: number } => spot.line !== null)
+      .sort((a, b) => a.line - b.line || a.thread.created_at.localeCompare(b.thread.created_at));
+    const cards: HtmlCard[] = [];
+    for (const spot of threads) {
+      cards.push({
+        kind: 'thread',
+        ordinal: spot.line,
+        placement: spot,
+        key: `t-${spot.thread.id}`,
+      });
+    }
+    for (const spot of placedDrafts) {
+      cards.push({
+        kind: 'draft',
+        ordinal: spot.ordinal,
+        placement: spot,
+        key: `d-${spot.draft.id}`,
+      });
+    }
+    return cards.sort(
+      (a, b) => a.ordinal - b.ordinal || (a.kind === b.kind ? 0 : a.kind === 'thread' ? -1 : 1),
+    );
+  });
+
+  /** The narrow panel's cards: the chosen target's, or every card. */
+  const panelCards = $derived(
+    panelOrdinal === null ? htmlCards : htmlCards.filter((card) => card.ordinal === panelOrdinal),
+  );
+
+  /** The N the narrow comments control names: every placed comment,
+   *  including one on a target hidden in a closed details (its card press
+   *  reveals it), so the count matches the cards the panel lists. */
+  const htmlCommentCount = $derived(
+    placed.filter((spot) => spot.line !== null).length + placedDrafts.length,
+  );
+
+  /** **A rail appears or leaves with its cards and the wide layout.** The
+   *  body's width does not change when the rail column is added or removed,
+   *  so the body's ResizeObserver stays silent; re-measure from here. */
+  let railShown = false;
+  $effect(() => {
+    const shown = layoutWide && htmlCards.length > 0;
+    if (shown === railShown) return;
+    railShown = shown;
+    queueMeasure();
+  });
+
+  /**
+   * Renders a sanitized document into the host's open shadow root and reads
+   * its targets. The root is reused on every re-read, so a reply, edit or
+   * delete re-adopting the same host replaces the content without throwing.
+   */
+  $effect(() => {
+    const host = htmlHost;
+    const result = htmlResult;
+    const reviewable = held.reviewable;
+    if (host === null || result === null) {
+      htmlShadow = null;
+      htmlAdopted = false;
+      adoptedHost = null;
+      adoptedKey = null;
+      adoptedReviewable = null;
+      htmlTargets = [];
+      renderedOrdinals = [];
+      wideBlocks = [];
+      overlayRects = {};
+      activeOrdinal = null;
+      panelOrdinal = null;
+      hoveredOrdinal = null;
+      return;
+    }
+    const key = htmlContentKey();
+    if (
+      adoptedHost === host &&
+      adoptedKey === key &&
+      adoptedReviewable === reviewable &&
+      htmlShadow !== null
+    ) {
+      return;
+    }
+    const root = adoptIntoHost(host, result);
+    htmlShadow = root;
+    if (root === null) {
+      htmlAdopted = false;
+      adoptedHost = null;
+      adoptedKey = null;
+      adoptedReviewable = null;
+      htmlTargets = [];
+      renderedOrdinals = [];
+      wideBlocks = [];
+      overlayRects = {};
+      activeOrdinal = null;
+      panelOrdinal = null;
+      hoveredOrdinal = null;
+      return;
+    }
+    adoptedHost = host;
+    adoptedKey = key;
+    adoptedReviewable = reviewable;
+    htmlAdopted = true;
+    if (reviewable !== true) {
+      htmlTargets = [];
+      renderedOrdinals = [];
+      wideBlocks = [];
+      overlayRects = {};
+      activeOrdinal = null;
+      panelOrdinal = null;
+      hoveredOrdinal = null;
+      return;
+    }
+    const previous = htmlTargets;
+    const targets = collectTargets(root);
+    htmlTargets = targets;
+    activeOrdinal = remapSelected(activeOrdinal, previous, targets);
+    panelOrdinal = remapSelected(panelOrdinal, previous, targets);
+    hoveredOrdinal = remapSelected(hoveredOrdinal, previous, targets);
+    readLayoutWide();
+    measureAll(targets);
+  });
+
+  /** Resolve a composer's target against the current target list: identity
+   *  first, then its key (preferring a quote match among duplicate keys),
+   *  then its quote, each through the shared resolver so composer and
+   *  placement use one scorer and one tie policy. */
+  function resolveComposingTarget(
+    at: HtmlTarget,
+    anchor: HtmlAnchor | null,
+    targets: readonly HtmlTarget[],
+  ): HtmlTargetResolution {
+    const same = targets.find((target) => target === at);
+    if (same !== undefined) return { kind: 'matched', target: same };
+    const quote = anchor?.quote ?? at.quote;
+    if (at.key !== null) {
+      const keyed = targets.filter((target) => target.key !== null && target.key === at.key);
+      if (keyed.length > 0) {
+        const matching = keyed.filter((target) => target.quote === quote);
+        return resolveHtmlTarget(targets, matching.length > 0 ? matching : keyed, anchor);
+      }
+    }
+    return resolveHtmlTarget(
+      targets,
+      targets.filter((target) => target.quote === quote),
+      anchor,
+    );
+  }
+
+  /** Carry an active or panel ordinal across a content revision by its
+   *  target's anchor, clearing it when the target is gone or ambiguous. */
+  function remapSelected(
+    ordinal: number | null,
+    previous: readonly HtmlTarget[],
+    next: readonly HtmlTarget[],
+  ): number | null {
+    if (ordinal === null) return null;
+    const old = previous.find((target) => target.ordinal === ordinal);
+    if (old === undefined) return null;
+    const anchor = captureAnchor(old, previous);
+    const found = resolveComposingTarget(old, anchor, next);
+    return found.kind === 'matched' ? found.target.ordinal : null;
+  }
+
+  /** **The composer's anchor belongs to the revision it was captured on.**
+   *  A content revision re-adopts the document and rebuilds its targets; the
+   *  open composer re-resolves its target by identity, then by key, then by
+   *  its scored quote, recaptures the anchor, and closes only when no
+   *  candidate matches. A tie between duplicate candidates keeps the box
+   *  open on the target it was opened on - placement refuses to choose among
+   *  tied candidates, and the composer keeps the reader's draft rather than
+   *  closing or moving it to an arbitrary match. */
+  $effect(() => {
+    const at = composingHtml;
+    const result = htmlResult;
+    if (at === null || result === null) return;
+    const targets = htmlTargets;
+    const anchor = composingAnchor;
+    const found = resolveComposingTarget(at, anchor, targets);
+    if (found.kind === 'missing') {
+      closeComposer();
+      return;
+    }
+    if (found.kind === 'tied' || found.target === at) return;
+    composingHtml = found.target;
+    composing = { row: found.target.ordinal, line: found.target.ordinal, target: 'block' };
+    composingAnchor = captureAnchor(found.target, targets);
+  });
+
+  /** The hover or focus band inside the shadow root: one attribute per target. */
+  $effect(() => {
+    if (held.reviewable !== true) return;
+    const targets = htmlTargets;
+    const active = activeOrdinal;
+    const hovered = hoveredOrdinal;
+    for (const target of targets) {
+      if (target.ordinal === active || target.ordinal === hovered) {
+        target.element.setAttribute('data-forge-active', '');
+      } else {
+        target.element.removeAttribute('data-forge-active');
+      }
+    }
+  });
+
+  /** Hover, focus and presses inside the shadow root, resolved by identity. */
+  $effect(() => {
+    const host = htmlHost;
+    if (host === null || held.reviewable !== true) return;
+    const over = (event: Event): void => {
+      const target = targetOfEvent(event);
+      if (target !== null) hoveredOrdinal = target.ordinal;
+    };
+    const out = (event: Event): void => {
+      const target = targetOfEvent(event);
+      if (target !== null && hoveredOrdinal === target.ordinal) hoveredOrdinal = null;
+    };
+    const click = (event: MouseEvent): void => {
+      if (event.defaultPrevented) return;
+      for (const node of event.composedPath()) {
+        if (!(node instanceof Element)) continue;
+        // A link is the link's and a details summary toggles its disclosure:
+        // neither press also opens the target's composer.
+        if (node.localName === 'a' && node.hasAttribute('href')) return;
+        if (node.localName === 'summary') return;
+      }
+      const target = targetOfEvent(event);
+      if (target !== null) openHtmlComposer(target);
+    };
+    host.addEventListener('pointerover', over);
+    host.addEventListener('pointerout', out);
+    host.addEventListener('focusin', over);
+    host.addEventListener('focusout', out);
+    host.addEventListener('click', click);
+    // A details opening or closing inside the shadow root changes which
+    // targets draw overlays; re-measure on its capture-phase toggle.
+    const root = host.shadowRoot;
+    const onToggle = (): void => {
+      queueMeasure();
+    };
+    root?.addEventListener('toggle', onToggle, true);
+    return () => {
+      host.removeEventListener('pointerover', over);
+      host.removeEventListener('pointerout', out);
+      host.removeEventListener('focusin', over);
+      host.removeEventListener('focusout', out);
+      host.removeEventListener('click', click);
+      root?.removeEventListener('toggle', onToggle, true);
+    };
+  });
+
+  /** Resize re-measures the overlay and the wide blocks, once a frame at
+   *  most. The overlay's coordinates are relative to the document body and
+   *  scroll-invariant, so scrolling needs no re-measure. */
+  $effect(() => {
+    const reflow = (): void => {
+      const flipped = readLayoutWide();
+      if (flipped && panelOpen) closePanel();
+      queueMeasure();
+    };
+    window.addEventListener('resize', reflow);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && bodyEl !== null) {
+      const target = bodyEl;
+      layoutContentWidth = null;
+      observer = new ResizeObserver((entries) => {
+        const first = entries[0];
+        const width = first?.contentRect?.width;
+        const flipped = readLayoutWide(width);
+        if (flipped && panelOpen) closePanel();
+        queueMeasure();
+      });
+      observer.observe(target);
+    }
+    return () => {
+      window.removeEventListener('resize', reflow);
+      observer?.disconnect();
+    };
+  });
+
+  /** A hardware Back closes the narrow panel, as it closes every overlay. */
+  $effect(() => {
+    const restore = (): void => {
+      if (panelOpen) dropPanel();
+      panelClosing = false;
+    };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  });
+
+  // **A remount strands nothing.** Leaving the viewer with the panel open
+  // on its own history entry pops it on the way out, so it cannot swallow
+  // the next Back. A buried entry is left to the shell's popstate handler,
+  // which steps over any document-panel state it lands on; no listener is
+  // left behind here for a pop that may never come.
+  onDestroy(() => {
+    if (!panelOpen || panelClosing) return;
+    if (historyHoldsPanel()) history.back();
+  });
+
+  /** The narrow dialog takes the keyboard when it opens, or when it moves
+   *  to another target's cards. */
+  $effect(() => {
+    if (!panelOpen) return;
+    void panelOrdinal;
+    if (panelEl !== null) panelEl.focus();
+  });
 
   /**
    * The drift is written back where it is drawn: a diff's overlay ages a
@@ -185,18 +676,20 @@
    * overlay's counterpart for a document, so the review record reads what
    * the reader sees. A thread the landing MOVED is not drift - it still
    * sits at its line - so only a stale one ages. Resolved and
-   * already-outdated comments are left alone.
+   * already-outdated comments are left alone. For HTML and SVG the server's
+   * resolution is always null, so the client's own placement is the drift.
    */
   $effect(() => {
     if (!held.reviewable || held.path === null) return;
-    for (const held of placements) {
-      if (!held.stale) continue;
-      const thread = held.thread;
+    if (htmlKind !== null && !htmlAdopted) return;
+    for (const spot of placements) {
+      if (!spot.stale) continue;
+      const thread = spot.thread;
       if (draftIds.has(thread.id)) continue;
       // **A read with no landing is an older server, not drift.** Aging every
       // thread on one would write Outdated into the store for a document the
       // server never placed, so only a landing that is present ages.
-      if (thread.resolution === null) continue;
+      if (htmlKind === null && thread.resolution === null) continue;
       if (thread.status !== 'open' && thread.status !== 'addressed') continue;
       void connection
         ?.dispatch(statusCommand(slot, scope, thread.id, 'Outdated'))
@@ -469,7 +962,13 @@
     // and the landing is opened again at the row that began the take, where
     // the reader sees them, rather than the drop being silent.
     if (composing?.row !== takeIn) {
-      composing = { row: takeIn, line: takeLine ?? takeIn, target: takeTarget };
+      const line = takeLine ?? takeIn;
+      composing = { row: takeIn, line, target: takeTarget };
+      if (htmlKind !== null) {
+        const target = htmlTargets.find((candidate) => candidate.ordinal === line) ?? null;
+        composingHtml = target;
+        composingAnchor = target === null ? null : captureAnchor(target, htmlTargets);
+      }
     }
     commentText = joined(commentText, words);
     field?.focus();
@@ -554,6 +1053,33 @@
    */
   $effect(() => {
     const onDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Tab' && panelOpen) {
+        if (panelEl === null) return;
+        const focusable = [
+          ...panelEl.querySelectorAll<HTMLElement>(
+            'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+          ),
+        ].filter((element) => !element.hasAttribute('disabled'));
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (first === undefined || last === undefined) {
+          event.preventDefault();
+          panelEl.focus();
+          return;
+        }
+        const at = document.activeElement;
+        const outside = !(at instanceof Node) || !panelEl.contains(at);
+        const atStart = outside || at === panelEl || at === first;
+        const atEnd = outside || at === panelEl || at === last;
+        if (event.shiftKey && atStart) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && atEnd) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (event.key !== 'Escape') return;
       if (dictate.take !== null || dictate.opening || dictate.held) {
         event.preventDefault();
@@ -568,6 +1094,12 @@
         dictate.panel = false;
         // The box the take's mic belongs to gets the caret back.
         (pressedFeedback ? feedbackField : field)?.focus();
+        return;
+      }
+      if (panelOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        closePanel();
       }
     };
     window.addEventListener('keydown', onDown, true);
@@ -625,6 +1157,8 @@
     const same =
       composing?.row === row.line && composing.line === line && composing.target === target;
     composing = same ? null : { row: row.line, line, target };
+    composingHtml = null;
+    composingAnchor = null;
     commentText = '';
     // The panel was opened off the box that is going; it goes with it.
     dictate.panel = false;
@@ -634,8 +1168,381 @@
    *  press on the block: a line comment must not reopen as a section one. */
   function closeComposer(): void {
     composing = null;
+    composingHtml = null;
+    composingAnchor = null;
     commentText = '';
     dictate.panel = false;
+  }
+
+  /** The comment target nearest an event inside the shadow root, by identity. */
+  function targetOfEvent(event: Event): HtmlTarget | null {
+    const targets = htmlTargets;
+    if (targets.length === 0) return null;
+    for (const node of event.composedPath()) {
+      if (!(node instanceof Element)) continue;
+      const found = targets.find((target) => target.element === node);
+      if (found !== undefined) return found;
+    }
+    return null;
+  }
+
+  /** Read whether the sheet is wide (the rail) or narrow (the panel), and
+   *  whether this call flipped it wide (the narrow panel goes with it). */
+  function readLayoutWide(observed?: number): boolean {
+    if (observed !== undefined && observed > 0) layoutContentWidth = observed;
+    let width = layoutContentWidth;
+    if (width === null || width <= 0) {
+      const element = bodyEl;
+      const client = element?.clientWidth ?? 0;
+      if (element !== null && client > 0) {
+        // clientWidth is the padding box; the @container query reads the
+        // content box, so subtract the paddings and borders.
+        const style = typeof getComputedStyle === 'function' ? getComputedStyle(element) : null;
+        const size = (value: string | undefined): number => {
+          const parsed = Number.parseFloat(value ?? '');
+          return Number.isFinite(parsed) ? parsed : 0;
+        };
+        const padding = size(style?.paddingLeft) + size(style?.paddingRight);
+        const border = size(style?.borderLeftWidth) + size(style?.borderRightWidth);
+        width = Math.max(0, client - padding - border);
+      }
+    }
+    if (width === null || width <= 0) width = typeof window === 'undefined' ? 0 : window.innerWidth;
+    const wide = width >= 1100;
+    const flippedWide = wide && !lastLayoutWide;
+    lastLayoutWide = wide;
+    layoutWide = wide;
+    return flippedWide;
+  }
+
+  let measureQueued = false;
+
+  /** Re-measure the overlay and the wide blocks, once a frame at most. */
+  function queueMeasure(): void {
+    if (measureQueued) return;
+    measureQueued = true;
+    const run = (): void => {
+      measureQueued = false;
+      measureAll();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else run();
+  }
+
+  /** Stable identity for a wide-block door, so a re-measure keeps the DOM
+   *  node attached to its element when the block list shifts. */
+  let nextWideId = 1;
+  const wideIds = new WeakMap<Element, number>();
+  function wideId(element: Element): number {
+    const existing = wideIds.get(element);
+    if (existing !== undefined) return existing;
+    const id = nextWideId;
+    nextWideId += 1;
+    wideIds.set(element, id);
+    return id;
+  }
+
+  /** Whether a target sits inside a closed details (its summary is still
+   *  rendered and stays visible). */
+  function hiddenByClosedDetails(element: Element): boolean {
+    for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
+      if (parent.localName !== 'details' || parent.hasAttribute('open')) continue;
+      const summary = Array.from(parent.children).find((child) => child.localName === 'summary');
+      if (summary !== undefined && summary.contains(element)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /** Open every closed details ancestor hiding the target; answers whether
+   *  the content changed. A summary target is always rendered, so only
+   *  content under a closed fold opens it. */
+  function openClosedDetails(element: Element): boolean {
+    let opened = false;
+    for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
+      if (parent.localName !== 'details' || parent.hasAttribute('open')) continue;
+      const summary = Array.from(parent.children).find((child) => child.localName === 'summary');
+      if (summary !== undefined && summary.contains(element)) continue;
+      parent.setAttribute('open', '');
+      opened = true;
+    }
+    return opened;
+  }
+
+  /** Whether the browser has laid the document out at all (jsdom reports
+   *  every box as zero-sized). */
+  function layoutAvailable(): boolean {
+    const base = bodyEl?.getBoundingClientRect();
+    return base !== undefined && (base.width > 0 || base.height > 0);
+  }
+
+  /** Whether a target draws an overlay button: rendered, not beneath a
+   *  closed details, and not a zero-rect phantom. */
+  function targetRendered(element: Element): boolean {
+    if (hiddenByClosedDetails(element)) return false;
+    if (!layoutAvailable()) return true;
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) return true;
+    return typeof element.getClientRects === 'function' && element.getClientRects().length > 0;
+  }
+
+  /**
+   * Measure every target and wide block relative to the document body: the
+   * overlay buttons sit in the body's coordinates, and only a block that
+   * outgrows its column earns the sideways door. Targets that do not draw
+   * stay in the list for placement and the rail, but earn no overlay.
+   */
+  function measureAll(targets: readonly HtmlTarget[] = htmlTargets): void {
+    const base = bodyEl?.getBoundingClientRect();
+    const originTop = base?.top ?? 0;
+    const originLeft = base?.left ?? 0;
+    const rects: Record<number, HtmlRect> = {};
+    const shown: number[] = [];
+    for (const target of targets) {
+      if (!targetRendered(target.element)) continue;
+      shown.push(target.ordinal);
+      const rect = target.element.getBoundingClientRect();
+      rects[target.ordinal] = {
+        top: rect.top - originTop,
+        left: rect.left - originLeft,
+        width: rect.width,
+        height: rect.height,
+      };
+    }
+    overlayRects = rects;
+    renderedOrdinals = shown;
+    const root = htmlShadow;
+    if (root === null) {
+      wideBlocks = [];
+      return;
+    }
+    const blocks: HtmlWideBlock[] = [];
+    for (const element of wideBlockCandidates(root)) {
+      const wide = element.scrollWidth > element.clientWidth + 1;
+      if (wide) element.setAttribute('data-forge-wide', '');
+      else element.removeAttribute('data-forge-wide');
+      if (!wide) continue;
+      const owner = targets.find((target) => target.element === element);
+      const rect = element.getBoundingClientRect();
+      blocks.push({
+        id: wideId(element),
+        element,
+        label: owner?.label ?? element.localName,
+        top: rect.top - originTop,
+        left: rect.left - originLeft,
+      });
+    }
+    wideBlocks = blocks;
+  }
+
+  /** Open the HTML composer on a target, capturing its anchor at open time. */
+  function openHtmlComposer(target: HtmlTarget): void {
+    const same = composing?.row === target.ordinal && composingHtml?.ordinal === target.ordinal;
+    if (same) {
+      closeComposer();
+      return;
+    }
+    composing = { row: target.ordinal, line: target.ordinal, target: 'block' };
+    composingHtml = target;
+    composingAnchor = captureAnchor(target, htmlTargets);
+    commentText = '';
+    dictate.panel = false;
+  }
+
+  /** Write one HTML comment: a draft carrying its captured hybrid anchor. */
+  function writeHtmlComment(): void {
+    const written = commentText.trim();
+    const at = composingHtml;
+    const html = composingAnchor;
+    if (written === '' || held.path === null || at === null || html === null) return;
+    const draft: DocDraft = {
+      id: mintPromptId(),
+      line: at.ordinal,
+      text: written,
+      context: [html.quote],
+      html,
+    };
+    addDraft(scope, draft);
+    draftsVersion += 1;
+    try {
+      void connection
+        ?.dispatch(upsertCommand(slot, scope, docThread(draft, held.path), written))
+        ?.catch((why: unknown) => {
+          report('a comment could not be stored', why);
+        });
+    } catch (why) {
+      report('a comment could not be sent', why);
+    }
+    composing = null;
+    composingHtml = null;
+    composingAnchor = null;
+    commentText = '';
+  }
+
+  /** **The overlay markers start past the target's right edge**, so a tall
+   *  target - a scaled SVG text box, for one - never lies under the `+` door
+   *  or its numbered badge. The body's right padding reserves the gutter the
+   *  markers sit in, so they stay inside the body and unclipped. */
+  const MARKER_GAP = 4;
+  function markerLeft(rect: HtmlRect): string {
+    return `${rect.left + rect.width + MARKER_GAP}px`;
+  }
+
+  /** Highlight a target's card and bring the target into view, opening any
+   *  closed details hiding it first and scrolling once the reveal lands. */
+  function selectOrdinal(ordinal: number): void {
+    activeOrdinal = ordinal;
+    const target = htmlTargets.find((candidate) => candidate.ordinal === ordinal);
+    if (target === undefined) return;
+    const revealed = openClosedDetails(target.element);
+    if (revealed) queueMeasure();
+    const scroll = (): void => {
+      if (typeof target.element.scrollIntoView === 'function') {
+        target.element.scrollIntoView({ block: 'nearest' });
+      }
+    };
+    if (revealed) queueMicrotask(scroll);
+    else scroll();
+  }
+
+  /** Whether a press on a card landed on one of its inner controls. */
+  function cardControl(event: Event): boolean {
+    const target = event.target;
+    return (
+      target instanceof Element &&
+      target !== event.currentTarget &&
+      target.closest('button, a, input, textarea, select') !== null
+    );
+  }
+
+  /** Enter or Space on the card itself highlights its target; inner controls
+   *  answer their own keys. */
+  function cardKeydown(event: KeyboardEvent, ordinal: number): void {
+    if (event.target !== event.currentTarget) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    selectOrdinal(ordinal);
+  }
+
+  /** A badge's press: wide scrolls its rail card; narrow opens the panel. */
+  function pressBadge(ordinal: number, trigger: HTMLElement | null): void {
+    activeOrdinal = ordinal;
+    if (layoutWide) {
+      const card = document.querySelector<HTMLElement>(
+        `.doc-html-rail [data-ordinal="${ordinal}"]`,
+      );
+      if (card !== null && typeof card.scrollIntoView === 'function') {
+        card.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
+    if (panelOpen && panelOrdinal === ordinal) {
+      closePanel();
+      return;
+    }
+    openPanel(ordinal, trigger);
+  }
+
+  /** The current history entry as a plain record, so a push preserves it. */
+  function historyState(): Record<string, unknown> {
+    const current: unknown = history.state;
+    return current !== null && typeof current === 'object'
+      ? { ...(current as Record<string, unknown>) }
+      : {};
+  }
+
+  /** Whether this history entry is the panel's own. */
+  function historyHoldsPanel(): boolean {
+    return isDocPanelState(history.state);
+  }
+
+  /** Open the narrow panel, taking one history entry so Back closes it. */
+  function openPanel(ordinal: number | null, trigger: HTMLElement | null): void {
+    panelOpener =
+      trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    if (!panelOpen) {
+      history.pushState({ ...historyState(), [DOC_PANEL_STATE]: true }, '', location.href);
+      panelClosing = false;
+    }
+    panelOpen = true;
+    panelOrdinal = ordinal;
+    if (ordinal !== null) {
+      activeOrdinal = ordinal;
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          const card = document.querySelector<HTMLElement>(
+            `.doc-html-panel [data-ordinal="${ordinal}"]`,
+          );
+          if (card !== null && typeof card.scrollIntoView === 'function') {
+            card.scrollIntoView({ block: 'nearest' });
+          }
+        });
+      }
+    }
+  }
+
+  /** Where focus goes when the panel closes and its opener is gone: the
+   *  narrow comments control while comments remain, else the remaining badge
+   *  nearest the target the panel showed, else the focusable sheet. */
+  function focusAfterPanel(ordinal: number | null): void {
+    const control = document.querySelector<HTMLElement>('.doc-html-comments');
+    if (control !== null) {
+      control.focus();
+      return;
+    }
+    const badgeElements = [...document.querySelectorAll<HTMLElement>('.doc-html-badge')];
+    const firstBadge = badgeElements[0];
+    if (firstBadge !== undefined) {
+      let best = firstBadge;
+      let bestDelta = Infinity;
+      htmlBadges.forEach((badge, index) => {
+        const element = badgeElements[index];
+        if (element === undefined) return;
+        const delta = ordinal === null ? 0 : Math.abs(badge.ordinal - ordinal);
+        if (delta < bestDelta) {
+          bestDelta = delta;
+          best = element;
+        }
+      });
+      best.focus();
+      return;
+    }
+    const sheet = document.querySelector<HTMLElement>('.doc-page');
+    if (sheet !== null) {
+      if (!sheet.hasAttribute('tabindex')) sheet.setAttribute('tabindex', '-1');
+      sheet.focus();
+    }
+  }
+
+  /** The close itself: no history, just the state and the keyboard. */
+  function dropPanel(): void {
+    const wasOpen = panelOpen;
+    const ordinal = panelOrdinal;
+    panelOpen = false;
+    panelOrdinal = null;
+    const opener = panelOpener;
+    panelOpener = null;
+    if (!wasOpen) return;
+    if (opener !== null && opener.isConnected) {
+      opener.focus();
+      return;
+    }
+    focusAfterPanel(ordinal);
+  }
+
+  /** Close the panel and step back over its history entry, when it has one. */
+  function closePanel(): void {
+    dropPanel();
+    if (historyHoldsPanel()) {
+      panelClosing = true;
+      history.back();
+    }
+  }
+
+  /** The sideways door: this block alone scrolls, the sheet stays vertical. */
+  function scrollSideways(element: Element): void {
+    const styled = element as Element & { style?: CSSStyleDeclaration };
+    if (styled.style !== undefined) styled.style.overflowX = 'auto';
   }
 
   /** Write one comment: held as a draft here, upserted to the store the
@@ -662,6 +1569,8 @@
       report('a comment could not be sent', why);
     }
     composing = null;
+    composingHtml = null;
+    composingAnchor = null;
     commentText = '';
   }
 
@@ -943,12 +1852,242 @@
   function otherLine(kind: DocumentKind | null): string {
     if (kind !== null && typeof kind === 'object') {
       return kind.other === ''
-        ? 'This document has no extension, and the viewer draws markdown, PDFs and text.'
-        : `This is a .${kind.other} document; the viewer draws markdown, PDFs and text.`;
+        ? 'This document has no extension, and the viewer draws HTML, SVG, markdown, PDFs and text.'
+        : `This is a .${kind.other} document; the viewer draws HTML, SVG, markdown, PDFs and text.`;
     }
     return 'The document is not a kind this viewer draws.';
   }
 </script>
+
+{#snippet draftEditor()}
+  <WordsBox
+    class="doc-note doc-editbox"
+    rows={2}
+    placeholder="the comment's words..."
+    label="edit this comment"
+    sendLabel="save"
+    box={edit}
+    {voice}
+    onsend={sendEdit}
+    oncancel={() => {
+      edit.draftId = null;
+      edit.draft = '';
+    }}
+    onpress={() => (pressedEdit = true)}
+    onhold={() => (pressedEdit = true)}
+    field={(el: HTMLElement | null) => {
+      editField = el;
+      el?.focus();
+    }}
+  />
+{/snippet}
+
+<!-- **One composer snippet for both HTML/SVG targets and markdown/text
+     blocks**: the box, its take bar, the comment and cancel acts, the mic
+     and its panel are shared; only the place it draws under and what its
+     submit does differ. -->
+{#snippet docComposer(html: boolean, submit: () => void, label: string)}
+  <div class="doc-compose" class:doc-html-compose={html}>
+    <div class="line" class:takeline={rowPhase !== null}>
+      {#if rowPhase !== null}
+        <TakeCard
+          take={composer.take}
+          wire={rowWire}
+          phase={rowPhase}
+          oncancel={() => {
+            landing.drop();
+            dictate.act('cancel');
+          }}
+          spread
+          silent={rowSilent}
+        />
+      {:else}
+        <Field
+          editor="nowhere"
+          placeholder="comment on this part..."
+          aria={{ label }}
+          bind:value={commentText}
+          onkeydown={(event: KeyboardEvent) => {
+            // **Enter comments**, as the button does, with the button's
+            // own guard: the same key sends in every box (the maintainer,
+            // 2026-10-15).
+            if (event.key !== 'Enter' || event.shiftKey) return;
+            event.preventDefault();
+            if (commentText.trim() !== '') submit();
+          }}
+          field={(el: HTMLElement | null) => {
+            field = el;
+            // Clicking the target opens a box that is already ready to
+            // type: the reader types and presses Enter (the maintainer,
+            // 2026-11-05).
+            el?.focus();
+          }}
+        />
+      {/if}
+    </div>
+    <div class="doc-compose-acts">
+      <button class="doc-comment-btn" disabled={commentText.trim() === ''} onclick={() => submit()}
+        >comment</button
+      >
+      <button class="doc-cancel-btn" onclick={closeComposer}>cancel</button>
+      {#if dictation}
+        <DictateControl
+          {dictate}
+          onpress={() => {
+            pressedFeedback = false;
+            pressedEdit = false;
+          }}
+          onhold={() => {
+            pressedFeedback = false;
+            pressedEdit = false;
+          }}
+        />
+      {/if}
+    </div>
+    {#if blockLine !== null}
+      <div class="doc-dictateline {blockLine.tone}">{blockLine.text}</div>
+    {/if}
+    {#if dictate.panel && !pressedFeedback && !pressedEdit}
+      <DictationPanel
+        {connection}
+        {axes}
+        {defaults}
+        bind={composer.bind}
+        mode={composer.mode}
+        {device}
+        onaxes={setAxes}
+        ondevice={setDevice}
+        onclose={() => {
+          dictate.panel = false;
+          // The keyboard goes back where Escape puts it, so closing by the
+          // button is not a dead end for a keyboard reader.
+          field?.focus();
+        }}
+      />
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet htmlCard(card: HtmlCard)}
+  {#if card.kind === 'thread'}
+    {@const spot = card.placement}
+    {@const thread = spot.thread}
+    {#if statusName(thread.status) === 'resolved' && !opened.has(thread.id)}
+      <div
+        class="doc-html-resolved"
+        class:is-active={activeOrdinal === card.ordinal}
+        class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
+        data-ordinal={card.ordinal}
+      >
+        <ResolvedMarker
+          first={thread.comments[0]?.text ?? ''}
+          where={targetLabel(card.ordinal)}
+          onopen={() => opened.add(thread.id)}
+        />
+      </div>
+    {:else}
+      <!-- The card carries its acts as buttons; its own press highlights the
+           target, and Enter/Space on the card does the same for the keyboard. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        class="doc-note doc-html-card"
+        class:doc-outdated={spot.stale}
+        class:is-active={activeOrdinal === card.ordinal}
+        class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
+        role="group"
+        tabindex="0"
+        aria-label={cardLabel(card.ordinal)}
+        data-ordinal={card.ordinal}
+        onclick={(event) => {
+          if (cardControl(event)) return;
+          selectOrdinal(card.ordinal);
+        }}
+        onkeydown={(event) => cardKeydown(event, card.ordinal)}
+      >
+        <div class="doc-notehead">
+          {#if spot.movedFrom !== null}
+            <span class="doc-movedfrom">moved from {spot.movedFrom}</span>
+          {/if}
+          {#if spot.stale}
+            <span class="doc-cc">outdated</span>
+          {/if}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="rv-acts" onclick={(event) => event.stopPropagation()}>
+            {#if statusName(thread.status) === 'resolved'}
+              <button class="rv-a" type="button" onclick={() => void reopenedThread(thread.id)}
+                >reopen</button
+              >
+              <button class="rv-a" type="button" onclick={() => opened.delete(thread.id)}
+                >collapse</button
+              >
+            {:else}
+              <button class="rv-a" type="button" onclick={() => void resolvedThread(thread.id)}
+                >resolve</button
+              >
+            {/if}
+            <ThreadDelete ondelete={() => void deletedThread(thread.id)} />
+          </div>
+        </div>
+        {#each thread.comments as turn, index (index)}
+          <ThreadTurn
+            {turn}
+            rounds={held.reviews}
+            {index}
+            {now}
+            thread={thread.id}
+            editor={turnEditor}
+          />
+        {/each}
+      </div>
+    {/if}
+  {:else if card.kind === 'draft'}
+    {@const draft = card.placement.draft}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="doc-note doc-draft doc-html-card"
+      class:is-active={activeOrdinal === card.ordinal}
+      class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
+      role="group"
+      tabindex="0"
+      aria-label={cardLabel(card.ordinal)}
+      data-ordinal={card.ordinal}
+      onclick={(event) => {
+        if (cardControl(event)) return;
+        selectOrdinal(card.ordinal);
+      }}
+      onkeydown={(event) => cardKeydown(event, card.ordinal)}
+    >
+      {#if card.placement.movedFrom !== null}
+        <span class="doc-movedfrom">moved from {card.placement.movedFrom}</span>
+      {/if}
+      <span class="doc-who">you</span>
+      <span class="doc-where">{targetLabel(card.ordinal)}</span>
+      <Prose text={draft.text} preserveLines />
+      <span class="doc-cc">drafted</span>
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="rv-acts" onclick={(event) => event.stopPropagation()}>
+        <button
+          class="rv-a"
+          type="button"
+          onclick={() => {
+            edit.draftId = draft.id;
+            edit.thread = null;
+            edit.index = null;
+            edit.draft = draft.text;
+          }}>edit</button
+        >
+        <ThreadDelete ondelete={() => deletedDraft(draft.id)} />
+      </div>
+    </div>
+    {#if edit.draftId === draft.id}
+      {@render draftEditor()}
+    {/if}
+  {/if}
+{/snippet}
 
 <main class="wrap doc-page" class:wide={held.kind === 'pdf'}>
   {#if held.state === 'reading'}
@@ -966,6 +2105,196 @@
     <article class="doc-body"><pre class="doc-text">{text}</pre></article>
   {:else if held.kind === 'pdf'}
     <article class="doc-body"><Pdf bytes={held.bytes ?? new Uint8Array()} /></article>
+  {:else if held.kind === 'html' || held.kind === 'svg'}
+    {#if htmlResult !== null}
+      {#if htmlResult.refused !== null}
+        <p class="doc-said">{htmlResult.refused}</p>
+      {:else if !held.reviewable}
+        <article class="doc-body doc-html-body">
+          {#if htmlResult.stripped}
+            <p class="doc-html-notice">
+              viewed as a static document; {htmlResult.reasons.join(', ')}
+            </p>
+          {/if}
+          <div class="doc-html-host" bind:this={htmlHost}></div>
+        </article>
+      {:else}
+        <article class="doc-body doc-html-body" bind:this={bodyEl}>
+          {#if htmlResult.stripped}
+            <p class="doc-html-notice">
+              viewed as a static document; {htmlResult.reasons.join(', ')}
+            </p>
+          {/if}
+          <div class="doc-html-layout" class:no-rail={!layoutWide || htmlCards.length === 0}>
+            <div class="doc-html-main">
+              <div class="doc-html-host" bind:this={htmlHost}></div>
+              {#if composing !== null && composingHtml !== null}
+                {@render docComposer(true, writeHtmlComment, `comment on ${composingHtml.label}`)}
+              {/if}
+            </div>
+            {#if layoutWide && htmlCards.length > 0}
+              <aside class="doc-html-rail" aria-label="document comments">
+                {#each htmlCards as card (card.key)}
+                  {@render htmlCard(card)}
+                {/each}
+              </aside>
+            {/if}
+          </div>
+          <div class="doc-html-overlay">
+            {#each overlayTargets as target (target.ordinal)}
+              {@const rect = overlayRects[target.ordinal]}
+              <button
+                class="doc-html-add"
+                class:is-active={activeOrdinal === target.ordinal ||
+                  hoveredOrdinal === target.ordinal}
+                type="button"
+                aria-label={`comment on ${target.label}`}
+                style:top={rect === undefined ? null : `${rect.top}px`}
+                style:left={rect === undefined ? null : markerLeft(rect)}
+                onclick={() => openHtmlComposer(target)}>+</button
+              >
+            {/each}
+            {#each htmlBadges as badge (badge.ordinal)}
+              {@const rect = overlayRects[badge.ordinal]}
+              <button
+                class="doc-html-badge"
+                class:is-active={activeOrdinal === badge.ordinal}
+                type="button"
+                aria-label={badge.name}
+                data-ordinal={badge.ordinal}
+                style:top={rect === undefined ? null : `${rect.top + 28}px`}
+                style:left={rect === undefined ? null : markerLeft(rect)}
+                onclick={(event) => pressBadge(badge.ordinal, event.currentTarget)}
+                onkeydown={(event) => {
+                  if (event.repeat) return;
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  event.preventDefault();
+                  pressBadge(badge.ordinal, event.currentTarget);
+                }}>{badge.number}</button
+              >
+            {/each}
+            {#each wideBlocks as block (block.id)}
+              <button
+                class="doc-html-scroll"
+                type="button"
+                aria-label={`Scroll ${block.label} sideways`}
+                style:top={block.top < 0 ? '0px' : `${block.top}px`}
+                style:left={block.left < 0 ? '0px' : `${block.left}px`}
+                onclick={() => scrollSideways(block.element)}>scroll</button
+              >
+            {/each}
+          </div>
+          {#if unplaceable.length > 0 || unplaceableDrafts.length > 0}
+            <section class="doc-stale">
+              <h2>cannot be placed in this version of the document</h2>
+              {#each unplaceable as spot (spot.thread.id)}
+                {@const thread = spot.thread}
+                <div class="doc-note doc-quoted">
+                  {#if thread.anchor.context.length > 0}
+                    <div class="doc-quote">
+                      {#each thread.anchor.context as captured, at (at)}<div>{captured}</div>{/each}
+                    </div>
+                  {:else if thread.anchor.html}
+                    <div class="doc-quote"><div>{thread.anchor.html.quote}</div></div>
+                  {/if}
+                  <p class="doc-why">{spot.why}</p>
+                  <div class="doc-notehead">
+                    <span class="doc-cc">outdated</span>
+                    <div class="rv-acts">
+                      {#if statusName(thread.status) === 'resolved'}
+                        <button
+                          class="rv-a"
+                          type="button"
+                          onclick={() => void reopenedThread(thread.id)}>reopen</button
+                        >
+                      {:else}
+                        <button
+                          class="rv-a"
+                          type="button"
+                          onclick={() => void resolvedThread(thread.id)}>resolve</button
+                        >
+                      {/if}
+                      <ThreadDelete ondelete={() => void deletedThread(thread.id)} />
+                    </div>
+                  </div>
+                  {#each thread.comments as turn, index (index)}
+                    <ThreadTurn
+                      {turn}
+                      rounds={held.reviews}
+                      {index}
+                      {now}
+                      thread={thread.id}
+                      editor={turnEditor}
+                    />
+                  {/each}
+                </div>
+              {/each}
+              {#each unplaceableDrafts as placement (placement.draft.id)}
+                {@const draft = placement.draft}
+                <div class="doc-note doc-draft doc-quoted">
+                  <div class="doc-notehead">
+                    <span class="doc-cc">outdated</span>
+                    <div class="rv-acts">
+                      <button
+                        class="rv-a"
+                        type="button"
+                        onclick={() => {
+                          edit.draftId = draft.id;
+                          edit.thread = null;
+                          edit.index = null;
+                          edit.draft = draft.text;
+                        }}>edit</button
+                      >
+                      <ThreadDelete ondelete={() => deletedDraft(draft.id)} />
+                    </div>
+                  </div>
+                  {#if draft.html !== undefined}
+                    <div class="doc-quote"><div>{draft.html.quote}</div></div>
+                  {/if}
+                  <p class="doc-why">{placement.why ?? 'its anchor is no longer here'}</p>
+                  <span class="doc-who">you</span>
+                  <span class="doc-where">{draft.html?.label ?? `line ${draft.line}`}</span>
+                  <Prose text={draft.text} preserveLines />
+                  <span class="doc-cc">drafted</span>
+                </div>
+                {#if edit.draftId === draft.id}
+                  {@render draftEditor()}
+                {/if}
+              {/each}
+            </section>
+          {/if}
+        </article>
+        <!-- The narrow comments control and panel sit outside the document
+             body: the body is a container-type query container, and a fixed
+             descendant of one is positioned against the container's box
+             rather than the viewport. -->
+        {#if !layoutWide && htmlCommentCount > 0}
+          <button
+            class="doc-html-comments"
+            type="button"
+            onclick={(event) => openPanel(null, event.currentTarget)}
+            >{htmlCommentCount} {htmlCommentCount === 1 ? 'comment' : 'comments'}</button
+          >
+        {/if}
+        {#if !layoutWide && panelOpen}
+          <div
+            class="doc-html-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label="document comments"
+            tabindex="-1"
+            bind:this={panelEl}
+          >
+            <button class="doc-cancel-btn doc-html-panel-close" type="button" onclick={closePanel}
+              >close</button
+            >
+            {#each panelCards as card (card.key)}
+              {@render htmlCard(card)}
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    {/if}
   {:else if held.kind === 'markdown' || held.kind === 'text'}
     <!-- A reviewable document: its rendered blocks, each one a comment
          target with a `+` on its own line. A press on the block is the
@@ -1103,118 +2432,17 @@
             </div>
           </div>
           {#if edit.draftId === draft.id}
-            <WordsBox
-              class="doc-note doc-editbox"
-              rows={2}
-              placeholder="the comment's words..."
-              label="edit this comment"
-              sendLabel="save"
-              box={edit}
-              {voice}
-              onsend={sendEdit}
-              oncancel={() => {
-                edit.draftId = null;
-                edit.draft = '';
-              }}
-              onpress={() => (pressedEdit = true)}
-              onhold={() => (pressedEdit = true)}
-              field={(el: HTMLElement | null) => {
-                editField = el;
-                el?.focus();
-              }}
-            />
+            {@render draftEditor()}
           {/if}
         {/each}
         {#if composing?.row === row.line}
-          <div class="doc-compose">
-            <!-- **The block's box takes a take the way the composer's does**:
-                 the bar takes the field's own line while a take runs, so
-                 nothing is added and nothing moves as one starts or ends. -->
-            <div class="line" class:takeline={rowPhase !== null}>
-              {#if rowPhase !== null}
-                <TakeCard
-                  take={composer.take}
-                  wire={rowWire}
-                  phase={rowPhase}
-                  oncancel={() => {
-                    landing.drop();
-                    dictate.act('cancel');
-                  }}
-                  spread
-                  silent={rowSilent}
-                />
-              {:else}
-                <Field
-                  editor="nowhere"
-                  placeholder="comment on this part..."
-                  aria={{
-                    label:
-                      composing?.target === 'line'
-                        ? `comment on line ${composing.line}`
-                        : 'comment on this part of the document',
-                  }}
-                  bind:value={commentText}
-                  onkeydown={(event: KeyboardEvent) => {
-                    // **Enter comments**, as the button does, with the button's
-                    // own guard: the same key sends in every box (the maintainer,
-                    // 2026-10-15).
-                    if (event.key !== 'Enter' || event.shiftKey) return;
-                    event.preventDefault();
-                    if (commentText.trim() !== '') writeComment(row);
-                  }}
-                  field={(el: HTMLElement | null) => {
-                    field = el;
-                    // Clicking the target opens a box that is already ready
-                    // to type: the reader types and presses Enter (the maintainer,
-                    // 2026-11-05).
-                    el?.focus();
-                  }}
-                />
-              {/if}
-            </div>
-            <div class="doc-compose-acts">
-              <button
-                class="doc-comment-btn"
-                disabled={commentText.trim() === ''}
-                onclick={() => writeComment(row)}>comment</button
-              >
-              <button class="doc-cancel-btn" onclick={closeComposer}>cancel</button>
-              {#if dictation}
-                <DictateControl
-                  {dictate}
-                  onpress={() => {
-                    pressedFeedback = false;
-                    pressedEdit = false;
-                  }}
-                  onhold={() => {
-                    pressedFeedback = false;
-                    pressedEdit = false;
-                  }}
-                />
-              {/if}
-            </div>
-            {#if blockLine !== null}
-              <div class="doc-dictateline {blockLine.tone}">{blockLine.text}</div>
-            {/if}
-            {#if dictate.panel && !pressedFeedback && !pressedEdit}
-              <DictationPanel
-                {connection}
-                {axes}
-                {defaults}
-                bind={composer.bind}
-                mode={composer.mode}
-                {device}
-                onaxes={setAxes}
-                ondevice={setDevice}
-                onclose={() => {
-                  dictate.panel = false;
-                  // The keyboard goes back where Escape puts it, so closing by
-                  // the button is not a dead end for a keyboard reader.
-                  field?.focus();
-                }}
-              />
-            {/if}
-          </div>
+          {@render docComposer(
+            false,
+            () => writeComment(row),
+            composing?.target === 'line'
+              ? `comment on line ${composing.line}`
+              : 'comment on this part of the document',
+          )}
         {/if}
       {/each}
 

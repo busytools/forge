@@ -61,6 +61,8 @@ pub enum DocumentKind {
     Markdown,
     Pdf,
     Text,
+    Html,
+    Svg,
     /// An extension the list does not know, lowercased and bare (`"rs"`),
     /// or empty when the name carries none.
     Other(String),
@@ -133,5 +135,27 @@ mod tests {
 
         let back: DocumentKind = serde_json::from_value(other).expect("decodes");
         assert_eq!(back, DocumentKind::Other("rs".to_owned()));
+    }
+
+    /// HTML and SVG cross as their own names, so the viewer and the client
+    /// widen on the kind rather than guessing from an `Other` extension.
+    #[test]
+    fn html_and_svg_kinds_cross_as_their_own_names() {
+        assert_eq!(
+            serde_json::to_value(DocumentKind::Html).expect("encodes"),
+            serde_json::json!("html")
+        );
+        assert_eq!(
+            serde_json::to_value(DocumentKind::Svg).expect("encodes"),
+            serde_json::json!("svg")
+        );
+        assert_eq!(
+            serde_json::from_value::<DocumentKind>(serde_json::json!("html")).expect("decodes"),
+            DocumentKind::Html
+        );
+        assert_eq!(
+            serde_json::from_value::<DocumentKind>(serde_json::json!("svg")).expect("decodes"),
+            DocumentKind::Svg
+        );
     }
 }

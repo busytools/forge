@@ -5649,7 +5649,7 @@ impl Profile {
     }
 
     /// One chooser the slot's driver surfaced, as the reader hands it over.
-    /// **The tests enter through [`Profile::file_chooser`]**, which names the
+    /// **The tests enter through `Profile::file_chooser`**, which names the
     /// slot from the tab and installs the fake generation it asks for.
     async fn driver_chooser(
         self: &Arc<Self>,

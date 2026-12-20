@@ -1,6 +1,7 @@
 //! The document hand-off family: one tool a session calls to hand the person
-//! at a client a document - markdown, a PDF or plain text - which opens in
-//! the client's own viewer rather than in the conversation.
+//! at a client a document - HTML (static, self-contained), SVG, Markdown, PDF
+//! or plain text - which opens in the client's own viewer rather than in the
+//! conversation.
 //!
 //! **The tool answers at the reader's decision, like the browser hand-off.**
 //! The call parks on the ask - **open** or **not now** - and the viewer's
@@ -15,10 +16,10 @@
 //! when a client returns; only the waiter's own drop abandons it.
 //!
 //! **Any-caller and not toggleable, like the browser**: every session may
-//! hand a document out of its own tree, and the read resolves against that
-//! tree or its project's `document_roots` - so there is nothing a project
-//! could withhold. Every state the read can refuse is the call's failure,
-//! with the read's own sentence in it.
+//! hand a document out of its session tree, its project documents
+//! directory, or under one of its project's configured `document_roots` -
+//! so there is nothing a project could withhold. Every state the read can
+//! refuse is the call's failure, with the read's own sentence in it.
 
 use std::sync::Arc;
 
@@ -85,16 +86,24 @@ impl ToolProvider for DocumentTools {
 /// What the model reads about the tool before calling it: what it hands
 /// over, when `reviewable` earns its place, and which moment this answers.
 const DESCRIPTION: &str = "\
-Hand the reader a document from this session's working tree, or from one of \
-the project's document roots, opened in their own viewer. This tool is for \
-documents - Markdown, PDF, plain text; a visual artifact - an HTML mockup, \
-a PNG - goes to the browser instead: navigate to it and hand off that tab \
-with `browser_hand_off`, never this tool. Use it when a \
+Hand the reader a document from this session's working tree, its project's \
+derived documents directory, or one of the project's document roots, opened \
+in their own viewer. This tool is for \
+documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
+an interactive page - an HTML mockup you drive, a live app or a form - or a \
+PNG goes to the browser instead: navigate to it and hand off that tab with \
+`browser_hand_off`, never this tool. Use it when a \
 document is the thing the reader should see - a plan, a report, a spec - \
 rather than part of the conversation; a document the reader is meant to \
 review goes here with `reviewable: true`, never as a path or link in \
-chat. `path` is relative to the working directory, or absolute under \
-one of the project's `document_roots` in `forge.toml`. Set `reviewable` \
+chat. `path` is relative to the working directory or to the seat's project \
+documents directory, or absolute under one of the project's `document_roots` \
+or that documents directory. An HTML or SVG document for review should be one \
+self-contained file (inline CSS and SVG, `data:` URIs only) with \
+`data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
+figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
+keys stable across revisions. \
+Set `reviewable` \
 when you want review comments back: the reader opens it, comments on \
 lines and answers, and their review then arrives filed under the \
 document's own scope. A PDF always opens read-only. **The answer is \
@@ -112,16 +121,24 @@ the reader decides this call, so never pre-ask the same decision in chat first."
 /// the orchestrator's to read, so the plain description would promise it back. The
 /// paragraphs it shares with `DESCRIPTION` change in both.
 const DESCRIPTION_WITHOUT_REVIEW: &str = "\
-Hand the reader a document from this session's working tree, or from one of \
-the project's document roots, opened in their own viewer. This tool is for \
-documents - Markdown, PDF, plain text; a visual artifact - an HTML mockup, \
-a PNG - goes to the browser instead: navigate to it and hand off that tab \
-with `browser_hand_off`, never this tool. Use it when a \
+Hand the reader a document from this session's working tree, its project's \
+derived documents directory, or one of the project's document roots, opened \
+in their own viewer. This tool is for \
+documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
+an interactive page - an HTML mockup you drive, a live app or a form - or a \
+PNG goes to the browser instead: navigate to it and hand off that tab with \
+`browser_hand_off`, never this tool. Use it when a \
 document is the thing the reader should see - a plan, a report, a spec - \
 rather than part of the conversation; a document the reader is meant to \
 review goes here with `reviewable: true`, never as a path or link in \
-chat. `path` is relative to the working directory, or absolute under \
-one of the project's `document_roots` in `forge.toml`. Set `reviewable` \
+chat. `path` is relative to the working directory or to the seat's project \
+documents directory, or absolute under one of the project's `document_roots` \
+or that documents directory. An HTML or SVG document for review should be one \
+self-contained file (inline CSS and SVG, `data:` URIs only) with \
+`data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
+figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
+keys stable across revisions. \
+Set `reviewable` \
 to ask the reader for a review of it: they open it, comment on lines \
 and answer, and their review is filed under the document's own scope. \
 This session was spawned without the `review` MCP family, so you cannot \
@@ -165,9 +182,10 @@ impl Tool for HandOffTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "The document's path, relative to the session's working \
-                                    directory, or absolute under one of the project's \
-                                    `document_roots` in `forge.toml`.",
+                    "description": "The document's path, relative to the working directory or \
+                                    to the seat's project documents directory, or absolute \
+                                    under one of the project's `document_roots` or that \
+                                    documents directory.",
                 },
                 "reviewable": {
                     "type": "boolean",
@@ -210,7 +228,9 @@ impl HandOffTool {
     async fn hand_off(&self, args: Value) -> Result<String, String> {
         let Some(path) = args.get("path").and_then(Value::as_str) else {
             return Err("documents__hand_off needs `path`: the document's path, relative to this \
-                 session's working directory or absolute under one of the project's document_roots"
+                 session's working directory or its project's derived documents directory, or \
+                 absolute under one of the project's document_roots or that derived documents \
+                 directory"
                 .to_owned());
         };
         let reviewable = match args.get("reviewable") {
@@ -576,9 +596,10 @@ mod tests {
         }
     }
 
-    /// **A visual artifact is not a document.** The description is read
-    /// before the call, and an HTML mockup or a PNG pushed through it opens
-    /// as a file the reader cannot use; both descriptions route those to the
+    /// **A static document comes here and an interactive page goes to the
+    /// browser.** The description is read before the call: static HTML and SVG
+    /// documents go through this hand-off as self-contained files with stable
+    /// `data-anchor` keys, while an interactive page or a PNG goes to the
     /// browser's tab hand-off instead.
     #[test]
     fn both_descriptions_route_visual_artifacts_to_the_browser() {
@@ -586,8 +607,11 @@ mod tests {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
             for phrase in [
-                "a visual artifact - an HTML mockup, a PNG - goes to the browser instead",
+                "This tool is for documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text",
+                "an interactive page - an HTML mockup you drive, a live app or a form - or a PNG goes to the browser instead",
                 "hand off that tab with `browser_hand_off`, never this tool",
+                "one self-contained file (inline CSS and SVG, `data:` URIs only)",
+                "with `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, figure, table, SVG group or SVG `<text>` a reader may comment on",
             ] {
                 assert!(
                     description.contains(phrase),

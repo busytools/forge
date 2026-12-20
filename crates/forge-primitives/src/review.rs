@@ -49,6 +49,28 @@ pub struct ReviewComment {
     pub review_id: Option<String>,
 }
 
+/// A document thread's anchor to a rendered element: the author's key plus
+/// a W3C-style text quote that re-attaches the comment when the key is
+/// gone. Captured and placed client-side; the server only stores and
+/// forwards it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HtmlAnchor {
+    /// Author-supplied key (`data-anchor`, else `id`), when the element carries one.
+    pub key: Option<String>,
+    /// Whitespace-normalized text of the anchored element.
+    pub quote: String,
+    /// Up to ~32 chars of text before the quote in the document's normalized target stream.
+    pub prefix: String,
+    /// Up to ~32 chars of text after the quote.
+    pub suffix: String,
+    /// 1-based occurrence among targets with the same quote.
+    pub occurrence: u32,
+    /// Nearest heading or ancestor anchor plus " · " plus lowercase tag, e.g. "Pricing · p".
+    pub label: String,
+    /// Display/debug path only, never an identity key.
+    pub path: String,
+}
+
 /// Durable, drift-robust location of a review thread, re-resolved to a
 /// positional index against a fresh diff scan on every overlay open;
 /// `content_hash` + `context` let the resolver re-anchor a moved line
@@ -71,6 +93,10 @@ pub struct ReviewAnchor {
     pub content_hash: u64,
     pub context: Vec<String>,
     pub base_ref: String,
+    /// Present on a thread anchored to a rendered HTML or SVG element;
+    /// absent on code, tree and Markdown document anchors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<HtmlAnchor>,
 }
 
 /// Hand-written for one field's sake: `content_hash` goes out as digits,
@@ -90,6 +116,8 @@ impl Serialize for ReviewAnchor {
             content_hash: String,
             context: &'a [String],
             base_ref: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            html: Option<&'a HtmlAnchor>,
         }
         Wire {
             path: &self.path,
@@ -98,6 +126,7 @@ impl Serialize for ReviewAnchor {
             content_hash: self.content_hash.to_string(),
             context: &self.context,
             base_ref: &self.base_ref,
+            html: self.html.as_ref(),
         }
         .serialize(serializer)
     }
@@ -303,6 +332,43 @@ mod tests {
         );
     }
 
+    /// The HTML anchor rides beside the line anchor through the custom
+    /// serializer's private wire struct; dropping it there would silently
+    /// lose the anchor a document thread re-attaches by.
+    #[test]
+    fn review_anchor_html_survives_the_custom_serializer() {
+        let html = HtmlAnchor {
+            key: Some("pricing-model".into()),
+            quote: "The model bills per seat.".into(),
+            prefix: String::new(),
+            suffix: String::new(),
+            occurrence: 1,
+            label: "Pricing · p".into(),
+            path: "article#pricing > p:nth-of-type(2)".into(),
+        };
+        let anchor = ReviewAnchor { html: Some(html.clone()), ..sample_thread().anchor.clone() };
+        let json = serde_json::to_value(&anchor).expect("encodes");
+        assert_eq!(json["html"]["key"], "pricing-model");
+        assert_eq!(serde_json::from_value::<ReviewAnchor>(json).expect("decodes").html, Some(html));
+    }
+
+    /// A blob stored before the HTML anchor existed has no `html` key and
+    /// must decode it as `None`, with its other fields intact.
+    #[test]
+    fn legacy_anchor_json_without_html_decodes_none() {
+        let json = serde_json::json!({
+            "path": "/p",
+            "side": "New",
+            "line": 4,
+            "content_hash": "12345",
+            "context": ["a line"],
+            "base_ref": "doc:/p"
+        });
+        let anchor: ReviewAnchor = serde_json::from_value(json).expect("decodes");
+        assert!(anchor.html.is_none());
+        assert_eq!(anchor.content_hash, 12345);
+    }
+
     fn sample_thread() -> ReviewThread {
         ReviewThread {
             id: "thread-1".to_owned(),
@@ -317,6 +383,7 @@ mod tests {
                     "next line".to_owned(),
                 ],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![
                 ReviewComment {
@@ -564,6 +631,7 @@ mod tests {
             content_hash: 7,
             context: Vec::new(),
             base_ref: "HEAD".to_owned(),
+            html: None,
         };
         let json = serde_json::to_string(&anchor).expect("serialize");
         let back: ReviewAnchor = serde_json::from_str(&json).expect("deserialize");

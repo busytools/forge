@@ -150,6 +150,106 @@ describe('the reviews parse', () => {
     expect(thread.anchor.context, 'a non-string context entry is not a line').toEqual(['x']);
   });
 
+  it('keeps the hybrid HTML anchor and leaves an absent one undefined', () => {
+    const html = {
+      key: 'pricing-model',
+      quote: 'The model bills per seat.',
+      prefix: '',
+      suffix: '',
+      occurrence: 1,
+      label: 'Pricing · p',
+      path: 'article#pricing > p:nth-of-type(2)',
+    };
+    const withHtml = reviewThreadFrom({
+      id: 't1',
+      anchor: {
+        path: '/proj/docs/spec.html',
+        side: 'New',
+        line: 2,
+        content_hash: '42',
+        context: ['The model bills per seat.'],
+        base_ref: 'doc:/proj/docs/spec.html',
+        html,
+      },
+      comments: [{ author: 'User', text: 'hm', at: '2026-01-01T00:00:00Z' }],
+      status: 'Open',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    });
+    expect(withHtml.anchor.html, 'the HTML anchor crosses the wire whole').toEqual(html);
+
+    const without = reviewThreadFrom({
+      id: 't2',
+      anchor: {
+        path: 'a.rs',
+        side: 'New',
+        line: 1,
+        content_hash: '1',
+        context: [],
+        base_ref: 'main',
+      },
+      comments: [{ author: 'User', text: 'hm', at: '2026-01-01T00:00:00Z' }],
+      status: 'Open',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    });
+    expect(without.anchor.html, 'a markdown anchor carries none').toBeUndefined();
+  });
+
+  it('drops a malformed HTML anchor so the thread reads as having none', () => {
+    const baseAnchor = {
+      path: '/proj/docs/spec.html',
+      side: 'New',
+      line: 2,
+      content_hash: '42',
+      context: ['The model bills per seat.'],
+      base_ref: 'doc:/proj/docs/spec.html',
+    };
+    const threadWith = (html: unknown): ReturnType<typeof reviewThreadFrom> =>
+      reviewThreadFrom({
+        id: 't1',
+        anchor: { ...baseAnchor, html },
+        comments: [{ author: 'User', text: 'hm', at: '2026-01-01T00:00:00Z' }],
+        status: 'Open',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      });
+
+    const missingQuote = {
+      key: 'k',
+      prefix: '',
+      suffix: '',
+      occurrence: 1,
+      label: 'Pricing · p',
+      path: 'p:nth-of-type(1)',
+    };
+    const wrongOccurrence = {
+      ...missingQuote,
+      quote: 'The model bills per seat.',
+      occurrence: '1',
+    };
+    expect(threadWith(missingQuote).anchor.html, 'missing quote').toBeUndefined();
+    expect(threadWith(wrongOccurrence).anchor.html, 'wrong occurrence type').toBeUndefined();
+    const valid = {
+      ...missingQuote,
+      quote: 'The model bills per seat.',
+      occurrence: 1,
+    };
+    expect(threadWith(valid).anchor.html, 'the valid anchor parses').toEqual(valid);
+    expect(
+      threadWith({ ...valid, occurrence: 0xffffffff }).anchor.html,
+      'the u32 ceiling crosses',
+    ).toEqual({ ...valid, occurrence: 0xffffffff });
+    for (const [label, occurrence] of [
+      ['fractional', 1.5],
+      ['negative', -1],
+      ['past u32', 0x1_0000_0000],
+      ['not finite', Number.NaN],
+    ] as const) {
+      expect(threadWith({ ...valid, occurrence }).anchor.html, label).toBeUndefined();
+    }
+  });
+
   it('reads an absent review_id as a turn filed in no round', () => {
     // The serde default: a turn stored before membership moved onto it has no
     // key, and it must read as unfiled rather than as a malformed turn.

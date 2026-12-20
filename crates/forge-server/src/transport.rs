@@ -601,6 +601,16 @@ pub mod wire;
 /// reads in the home snapshot changes shape. `baselines/socket/60/` is
 /// the record a v60 server emits.
 ///
+/// **v61 adds the HTML and SVG document kinds and the hybrid HTML anchor.**
+/// A `document_read` answer's `document_kind` carries `"html"` or `"svg"`
+/// for the two kinds the viewer now renders sanitized in a Shadow DOM host
+/// with comments on anchored elements, and a review thread's anchor gains
+/// an additive `html` object (absent on code, tree and Markdown document
+/// threads) carrying the author key, quote, prefix, suffix, occurrence,
+/// label and display path. An HTML or SVG read's threads cross with
+/// `resolution: null`: the client viewer places them against its rendered
+/// DOM. `baselines/socket/61/` is the record a v61 server emits.
+///
 /// **v62 removes the CLI version view.** The home snapshot's `cli_version`
 /// field and the unit `SessionUpdate` `cli_version_changed` are gone, with
 /// the core's local `claude --version` and npm `latest` probes and the two
@@ -1339,6 +1349,23 @@ mod tests {
         ) -> Arc<crate::transport::conversation::ConversationReadCache> {
             Arc::new(crate::transport::conversation::ConversationReadCache::new(workspace))
         }
+    }
+
+    /// **The book's stated protocol revision is the constant this server
+    /// ships.** A shape change bumps `PROTOCOL_VERSION` and moves the book's
+    /// greeting example and revision sentence in the same cut; drift fails
+    /// here rather than leaving a client author reading the wrong number.
+    #[test]
+    fn the_book_states_the_shipped_protocol_revision() {
+        let book = include_str!("../../../docs/book/src/socket.md");
+        assert!(
+            book.contains(&format!("\"version\": {PROTOCOL_VERSION},")),
+            "the greeting example states the shipped protocol version {PROTOCOL_VERSION}",
+        );
+        assert!(
+            book.contains(&format!("this revision is v{PROTOCOL_VERSION}.")),
+            "the revision sentence states the shipped protocol version {PROTOCOL_VERSION}",
+        );
     }
 
     /// **The shipping keepalive is the pair the book states.** Those numbers

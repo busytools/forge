@@ -35,3 +35,37 @@ export async function violationsOf(html: string): Promise<axe.Result[]> {
   const results = await window.axe.run(window.document);
   return results.violations;
 }
+
+/**
+ * Serializes a live DOM with every open shadow root's children included,
+ * each wrapped in a `<div data-shadow>` inside its host, so axe - which
+ * reads the light tree only - audits what the viewer draws inside its shadow
+ * host. The host element itself stays in place; only its children gain the
+ * wrapper.
+ */
+export function shadowAwareHtml(root: Document | ParentNode): string {
+  const source: ParentNode = root instanceof Document ? root.body : root;
+  const owner = root instanceof Document ? root : (root.ownerDocument ?? document);
+  const htmlNamespace = 'http://www.w3.org/1999/xhtml';
+  function copyElement(element: Element): Element {
+    const copy = owner.createElementNS(element.namespaceURI ?? htmlNamespace, element.localName);
+    for (const attr of Array.from(element.attributes)) copy.setAttribute(attr.name, attr.value);
+    for (const child of Array.from(element.childNodes)) copy.appendChild(copyNode(child));
+    const shadow = element.shadowRoot;
+    if (shadow !== null) {
+      const wrap = owner.createElement('div');
+      wrap.setAttribute('data-shadow', '');
+      for (const child of Array.from(shadow.childNodes)) wrap.appendChild(copyNode(child));
+      copy.appendChild(wrap);
+    }
+    return copy;
+  }
+  function copyNode(node: Node): Node {
+    if (node.nodeType === Node.ELEMENT_NODE) return copyElement(node as Element);
+    if (node.nodeType === Node.TEXT_NODE) return owner.createTextNode(node.textContent ?? '');
+    return owner.importNode(node, false);
+  }
+  const out = owner.createElement('div');
+  for (const child of Array.from(source.childNodes)) out.appendChild(copyNode(child));
+  return new XMLSerializer().serializeToString(out);
+}

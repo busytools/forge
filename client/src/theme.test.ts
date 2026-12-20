@@ -76,6 +76,9 @@ describe('the palette', () => {
       '--d',
       // The band's open clock, declared on the load rule rather than at root.
       '--arrive',
+      // The HTML document body's marker gutter, declared on the view's own
+      // body rule and widened for coarse pointers.
+      '--doc-marker-gutter',
     ];
     // The stacks arrive beside the palette rather than inside it, from
     // `[client] font` through `fontStack`.

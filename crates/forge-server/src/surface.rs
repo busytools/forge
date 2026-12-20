@@ -385,27 +385,33 @@ impl ViewSurface {
         self.workspace.client_config()
     }
 
-    /// One document, read out of the seat's own tree for a viewer's route.
+    /// One document for a viewer's route: read out of the seat's own
+    /// working tree, its project's configured `document_roots`, or the
+    /// project's derived documents directory.
     ///
     /// `path` resolves against the session's working directory and
     /// `reviewable` is what the hand-off flagged; both go to the read in
     /// `forge_env::documents`, whose refusals are the sentences a
-    /// route draws and a refused hand-off returns. The seat's project's
-    /// `document_roots` go with them, so a document the hand-off accepted
-    /// opens here too. The read is blocking (a file off disk), so a
-    /// caller offloads it rather than running it in a handler.
+    /// route draws and a refused hand-off returns. The seat's cwd, its
+    /// project's `document_roots` and its derived documents directory come
+    /// from one `document_access_for_session` snapshot, so a reload cannot
+    /// pair one generation's cwd with another's roots, and a document the
+    /// hand-off accepted opens here too. The read is blocking (a file off
+    /// disk), so a caller offloads it rather than running it in a handler.
     pub fn read_document(
         &self,
         seat: &SessionSlot,
         path: &str,
         reviewable: bool,
     ) -> Result<DocumentRead, String> {
-        let Some(cwd) = self.roster().cwd_for(seat) else {
+        let access = self.workspace.document_access_for_session(seat);
+        let Some(cwd) = access.cwd.as_deref() else {
             return Err(format!("forge holds no session for {}", seat.display()));
         };
-        forge_workspace::env::documents::read(
-            &cwd,
-            &self.roster().document_roots_for(seat),
+        forge_workspace::env::documents::read_with_documents_root(
+            cwd,
+            &access.admitted_roots(),
+            access.documents_root.as_deref(),
             path,
             reviewable,
             self.workspace.document_max_bytes(),
@@ -948,6 +954,30 @@ mod tests {
             refusal.contains("resolves outside the session's tree"),
             "the refusal sentence, unchanged: {refusal}"
         );
+    }
+
+    /// The viewer's route resolves a relative path under the seat's derived
+    /// documents directory too, the same way the hand-off read does.
+    #[test]
+    fn the_viewer_route_reads_a_relative_document_under_the_derived_documents_root() {
+        let tree = tempfile::tempdir().expect("tempdir");
+        let configured = tempfile::tempdir().expect("tempdir");
+        let (workspace, _dir) =
+            crate::surface::testing::workspace_with_document_roots(tree.path(), configured.path());
+        let surface = ViewSurface::new(Arc::clone(&workspace));
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
+        let documents_root = workspace
+            .documents_root_for_session(&seat)
+            .expect("the project derives a documents root");
+        std::fs::create_dir_all(documents_root.join("specs")).expect("specs dir");
+        std::fs::write(documents_root.join("specs/2026-12-20-x.html"), b"<p>x</p>")
+            .expect("the document");
+
+        let document = surface
+            .read_document(&seat, "specs/2026-12-20-x.html", false)
+            .expect("the derived documents root resolves it");
+        assert_eq!(document.bytes, b"<p>x</p>");
+        assert_eq!(document.kind, forge_primitives::document::DocumentKind::Html);
     }
 }
 

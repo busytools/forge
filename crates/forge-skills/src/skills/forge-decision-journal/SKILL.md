@@ -23,6 +23,6 @@ writes: the reopen condition.
 
 ## Step 3
 
-Append to the cut's decisions file with a stable id and a status, link the row, commit or PR it came from, and leave the entry append-only from then on.
+Append to the cut's decisions file at `decisions/YYYY-MM-DD-<slug>-decisions.html` under the project documents directory via forge-document with a stable id (`D1..Dn`) and a status, link the row, commit or PR it came from, and leave the entry append-only from then on.
 
 writes: the file entry.

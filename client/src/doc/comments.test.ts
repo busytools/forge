@@ -205,5 +205,76 @@ describe('the document comment helpers', () => {
     expect(built.status).toBe('Open');
     expect(built.commit).toBeNull();
     expect(built.created_at).toBe('');
+    expect('html' in built.anchor, 'a markdown draft carries no HTML anchor').toBe(false);
+  });
+
+  it('builds an HTML draft thread with its hybrid anchor and quoted context', () => {
+    const html = {
+      key: 'pricing-model',
+      quote: 'The model bills per seat.',
+      prefix: '',
+      suffix: '',
+      occurrence: 1,
+      label: 'Pricing · p',
+      path: 'article#pricing > p:nth-of-type(2)',
+    };
+    const draft: DocDraft = {
+      id: 'h-1',
+      line: 2,
+      text: 'per workspace?',
+      context: [html.quote],
+      html,
+    };
+
+    const built = docThread(draft, '/proj/docs/spec.html');
+
+    expect(built.anchor).toEqual({
+      path: '/proj/docs/spec.html',
+      side: 'New',
+      line: 2,
+      content_hash: anchorHash('pricing-model').toString(),
+      context: ['The model bills per seat.'],
+      base_ref: 'doc:/proj/docs/spec.html',
+      html,
+    });
+  });
+
+  it('keys an unkeyed HTML anchor by its quote', () => {
+    const html = {
+      key: null,
+      quote: 'No key here.',
+      prefix: '',
+      suffix: '',
+      occurrence: 1,
+      label: 'Document · p',
+      path: 'p:nth-of-type(1)',
+    };
+    const built = docThread(
+      { id: 'h-2', line: 1, text: 'hi', context: [html.quote], html },
+      '/proj/docs/spec.html',
+    );
+
+    expect(built.anchor.content_hash).toBe(anchorHash('No key here.').toString());
+    expect(built.anchor.html).toEqual(html);
+  });
+
+  it('hashes the quote when the HTML anchor key is empty or whitespace', () => {
+    const quote = 'No key here.';
+    for (const key of ['', '   ']) {
+      const html = {
+        key,
+        quote,
+        prefix: '',
+        suffix: '',
+        occurrence: 1,
+        label: 'Document · p',
+        path: 'p:nth-of-type(1)',
+      };
+      const built = docThread(
+        { id: 'h-3', line: 1, text: 'hi', context: [quote], html },
+        '/proj/docs/spec.html',
+      );
+      expect(built.anchor.content_hash, JSON.stringify(key)).toBe(anchorHash(quote).toString());
+    }
   });
 });

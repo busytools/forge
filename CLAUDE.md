@@ -74,7 +74,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   bounded backoff, refuses to resurrect a deliberate stop, and answers a
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
-- **`forge-skills`** - the shipped assets and nothing else: the 98 skills,
+- **`forge-skills`** - the shipped assets and nothing else: the 99 skills,
   the 30 agent definitions, the handoff skill, the wizard's skill and
   template, the review-loop skill and the orchestrator charter, with the
   `ShippedSkill`/`ShippedAgent` tables that name them. Data only - no
@@ -1446,7 +1446,10 @@ shape belongs in its own cut's review.
   shipped agent portfolio: it re-reads the ledger, the transcript evidence,
   the current assets, runs the parity test for any
   changed agent, and records every decision in
-  `docs/superpowers/reports/agent-portfolio-ledger.md` (git-excluded). The
+  `reports/agent-portfolio-ledger.md` under the project documents
+  directory (the derived per-project directory beside the transcripts and
+  memory, defined in `docs/book/src/configuration.md` under
+  `document_roots`). The
   orchestrator owns the monthly cron created with `cron__create` and recreates it
   when the skill's own check finds it missing or stale.
 - `.claude/skills/dev-stack/` - the per-feature scratch stack: a second

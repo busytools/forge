@@ -790,6 +790,70 @@
         "matches"
       ]
     },
+    "DocumentReadHtml": {
+      "": [
+        "bytes",
+        "content_hash",
+        "document_kind",
+        "kind",
+        "path",
+        "reviewable",
+        "reviews",
+        "session",
+        "threads"
+      ],
+      "/session": [
+        "label",
+        "org",
+        "project"
+      ],
+      "/threads[]": [
+        "anchor",
+        "comments",
+        "commit",
+        "created_at",
+        "id",
+        "resolution",
+        "status",
+        "updated_at"
+      ],
+      "/threads[]/anchor": [
+        "base_ref",
+        "content_hash",
+        "context",
+        "html",
+        "line",
+        "path",
+        "side"
+      ],
+      "/threads[]/anchor/html": [
+        "key",
+        "label",
+        "occurrence",
+        "path",
+        "prefix",
+        "quote",
+        "suffix"
+      ]
+    },
+    "DocumentReadSvg": {
+      "": [
+        "bytes",
+        "content_hash",
+        "document_kind",
+        "kind",
+        "path",
+        "reviewable",
+        "reviews",
+        "session",
+        "threads"
+      ],
+      "/session": [
+        "label",
+        "org",
+        "project"
+      ]
+    },
     "Error": {
       "": [
         "ask",

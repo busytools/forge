@@ -14,6 +14,7 @@
 
 import { eventsOf, joinOfEvents, type JoinEvent, type TaskJoin } from '../chat/join';
 import { outcomesOf, type Outcomes } from '../chat/outcomes';
+import type { HtmlAnchor } from '../doc/html-types';
 import type { WireTime, WorkState } from '../wire/home';
 import { terminalSummaryFrom, type TerminalSummary } from '../wire/terminal';
 import type { SessionSlot } from '../wire/types';
@@ -306,6 +307,9 @@ interface ReviewAnchorRecord {
   content_hash: string;
   context: string[];
   base_ref: string;
+  /** The hybrid HTML/SVG anchor, present only on an HTML or SVG document's
+   *  thread; an older server's anchor omits it. */
+  html?: HtmlAnchor;
 }
 
 /** One turn in a thread. `review_id` is the round that sealed it, when one has. */
@@ -867,9 +871,34 @@ function reviewStatusFrom(value: unknown): ReviewStatusRecord {
   }
 }
 
+/**
+ * Whether a wire anchor carries a well-formed hybrid HTML anchor. Narrowed
+ * once here so every consumer reads seven typed fields rather than the raw
+ * object.
+ */
+function isHtmlAnchor(value: unknown): value is HtmlAnchor {
+  if (value === null || typeof value !== 'object') return false;
+  const held = value as Record<string, unknown>;
+  const key = held['key'];
+  return (
+    (key === null || typeof key === 'string') &&
+    typeof held['quote'] === 'string' &&
+    typeof held['prefix'] === 'string' &&
+    typeof held['suffix'] === 'string' &&
+    typeof held['occurrence'] === 'number' &&
+    Number.isInteger(held['occurrence']) &&
+    held['occurrence'] >= 0 &&
+    held['occurrence'] <= 0xffffffff &&
+    typeof held['label'] === 'string' &&
+    typeof held['path'] === 'string'
+  );
+}
+
 export function reviewThreadFrom(entry: unknown): ReviewThreadRecord {
   const held = record(entry);
   const anchor = record(held['anchor']);
+  const rawHtml = anchor['html'];
+  const html = isHtmlAnchor(rawHtml) ? rawHtml : null;
   return {
     id: text(held['id']) ?? '',
     anchor: {
@@ -884,6 +913,7 @@ export function reviewThreadFrom(entry: unknown): ReviewThreadRecord {
       // Context is captured code lines; a non-string entry is not a line.
       context: list(anchor['context']).flatMap((line) => text(line) ?? []),
       base_ref: text(anchor['base_ref']) ?? '',
+      ...(html !== null ? { html } : {}),
     },
     comments: list(held['comments']).map((turn) => {
       const comment = record(turn);

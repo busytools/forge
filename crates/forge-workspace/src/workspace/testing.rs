@@ -476,7 +476,8 @@ impl Workspace {
             Arc::new(forge_tools::vault::VaultAsks::new(Arc::clone(&vault), emit, sink));
         let browser_handoffs = Arc::new(Mutex::new(HashMap::new()));
         let terminal_handoffs = Arc::new(Mutex::new(crate::terminal::TerminalHandOffs::default()));
-        let document_handoffs = Arc::new(parking_lot::Mutex::new(HashMap::new()));
+        let document_handoffs =
+            Arc::new(parking_lot::Mutex::new(crate::documents::DocumentHandOffRegistry::default()));
         let settings_writes = Arc::new(Mutex::new(HashMap::new()));
         let db: Arc<Mutex<Option<crate::store::Db>>> = Arc::new(Mutex::new(None));
         let (cron, cron_ports) =
@@ -881,6 +882,7 @@ impl Workspace {
         self.test_extra_projects.lock().push(crate::config::LoadedProject {
             name: name.to_owned(),
             path: std::path::PathBuf::from(path),
+            project_key: forge_userdata::catalog::scan::project_key_for_directory(Some(path)),
             connector: Some(connector),
             display_path: path.to_owned(),
             org: "TestOrg".to_owned(),
@@ -964,6 +966,7 @@ impl Workspace {
         self.test_extra_projects.lock().push(crate::config::LoadedProject {
             name: name.to_owned(),
             path: std::path::PathBuf::from(path),
+            project_key: forge_userdata::catalog::scan::project_key_for_directory(Some(path)),
             connector: None,
             display_path: path.to_owned(),
             org: "TestOrg".to_owned(),

@@ -17,7 +17,7 @@ writes: the intake note.
 
 ## Step 2
 
-Write the spec: problem, acceptance, non-goals, risks, target scope and file boundary. Format the spec with forge-markdown-formatting before linking it.
+Write the spec: problem, acceptance criteria with their proving tests, non-goals, risks, target scope and file boundary. Follow forge-document for the format, location and the spec skeleton.
 
 writes: the spec file.
 
@@ -29,6 +29,6 @@ writes: the reviewed spec.
 
 ## Step 4
 
-Write the plan with file/action/acceptance steps; link both on the row.
+Write the plan with file/action/acceptance steps, following forge-document for the plan skeleton; link both on the row.
 
 writes: the plan and the row links.

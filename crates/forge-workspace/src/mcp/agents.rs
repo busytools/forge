@@ -704,16 +704,18 @@ impl Tool for Spawn {
          preparation and putting deferred items to the user - `forge-anchor` for the \
          anchor and `forge-land` for the land: the thread owns the design \
          and the code, and you never code, \
-         never decide the design, never test. A reviewable spec or plan a THREAD \
-         writes lives under a configured document root - an absolute path, `~`, \
-         or a `~/` entry in the project's `document_roots` in `forge.toml`, such as a \
-         git-excluded reports directory - placed \
-         there by the THREAD by absolute path and handed off by the thread \
-         itself with `documents__hand_off` `reviewable: true`; you present a \
-         thread's document only when the thread genuinely cannot reach a \
-         document root - 'the file is in my worktree' is not that case, and a \
-         missing root is added to the project's `document_roots` through the \
-         settings tools. \
+         never decide the design, never test. A reviewable spec, plan, report or \
+         design a THREAD writes lives under the project documents directory the \
+         system prompt names: the THREAD writes it at its absolute path under \
+         that directory as `<kind>/YYYY-MM-DD-<slug>.html` and hands it off \
+         itself with `documents__hand_off` `reviewable: true` using the path \
+         relative to that directory (the hand-off resolves cwd first, then the \
+         project documents directory); a document under a configured `document_roots` \
+         entry is equally accepted; where a project wants an extra root, add it \
+         to the project's `document_roots` through the settings tools; you \
+         present a thread's document only when the thread \
+         genuinely cannot reach the documents directory - 'the file is in my \
+         worktree' is not that case. \
          PROVIDE `kick` TO START THE \
          THREAD \
          IMMEDIATELY: \
@@ -883,16 +885,18 @@ impl Tool for Spawn {
                     preparation and putting deferred items to the user - `forge-anchor` for the \
                     anchor and `forge-land` for the land: the thread owns the design \
          and the code, and you never code, \
-                    never decide the design, never test. A reviewable spec or plan \
-                    a THREAD writes lives under a configured document root - an \
-                    absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
-                    `forge.toml`, such as a git-excluded reports directory - placed \
-                    there by the THREAD by absolute path \
-                    and handed off by the thread itself with `documents__hand_off` \
-                    `reviewable: true`; you present a thread's document only when \
-                    the thread genuinely cannot reach a document root - 'the file \
-                    is in my worktree' is not that case, and a missing root is added to \
-                    the project's `document_roots` through the settings tools. \
+                    never decide the design, never test. A reviewable spec, plan, report \
+                    or design a THREAD writes lives under the project documents directory \
+                    the system prompt names: the THREAD writes it at its absolute path \
+                    under that directory as `<kind>/YYYY-MM-DD-<slug>.html` and hands it \
+                    off itself with `documents__hand_off` `reviewable: true` using the path \
+                    relative to that directory (the hand-off resolves cwd first, then the \
+                    project documents directory); a document under a configured `document_roots` entry \
+                    is equally accepted; where a project wants an extra root, add it to the \
+                    project's `document_roots` through the settings tools; you present a \
+                    thread's document only when the thread genuinely cannot \
+                    reach the documents directory - 'the file is in my worktree' is not that \
+                    case. \
                     Non-empty after trim.",
                 },
                 "kick": {
@@ -1994,15 +1998,17 @@ mod tests {
             "the anchor at the reviewed head, merge preparation and putting deferred items \
              to the user",
             "`forge-anchor` for the anchor and `forge-land` for the land",
-            "A reviewable spec or plan a THREAD writes lives under a configured document root",
-            "an absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
-             `forge.toml`",
-            "a missing root is added to the project's `document_roots` through the settings \
-             tools",
-            "placed there by the THREAD by absolute path and handed off by the thread itself \
-             with `documents__hand_off` `reviewable: true`",
-            "you present a thread's document only when the thread genuinely cannot reach a \
-             document root",
+            "A reviewable spec, plan, report or design a THREAD writes lives under the project \
+             documents directory the system prompt names: the THREAD writes it at its \
+             absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
+            "hands it off itself with `documents__hand_off` `reviewable: true` using the path \
+             relative to that directory (the hand-off resolves cwd first, then the project \
+             documents directory)",
+            "a document under a configured `document_roots` entry is equally accepted",
+            "where a project wants an extra root, add it to the project's `document_roots` \
+             through the settings tools",
+            "you present a thread's document only when the thread genuinely cannot reach the \
+             documents directory",
             "'the file is in my worktree' is not that case",
         ] {
             assert!(

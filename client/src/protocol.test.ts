@@ -60,12 +60,18 @@ describe('the protocol version', () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());
   });
 
-  it('is 62 after the CLI version view removal', () => {
-    expect(PROTOCOL_VERSION).toBe(62);
-  });
-
   it('does not read the removed extensions subject from a store key', () => {
     expect(subjectFromKey('extensions')).toBeNull();
+  });
+
+  /**
+   * The HTML and SVG document kinds and the additive anchor `html` field
+   * bumped the protocol to 61; the CLI version view removal took the next
+   * free number, 62. Two wire cuts can claim one number; the second to
+   * merge takes the next free number rather than sharing it.
+   */
+  it('is exactly 62 after the HTML and SVG document kinds and the CLI version view removal, the next free number when two wire cuts collide', () => {
+    expect(PROTOCOL_VERSION).toBe(62);
   });
 });
 

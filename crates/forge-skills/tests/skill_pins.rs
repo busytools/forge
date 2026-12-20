@@ -220,10 +220,10 @@ fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
 /// The `forge-*` compounds the shipped-surface guard allows, because they
 /// name the project rather than an agent type. **Every skill asset that
 /// ships in the tree is a `forge-*` name too** - the three pre-existing
-/// bodies and the ninety-eight assets the portfolio registers - and a
+/// bodies and the ninety-nine assets the portfolio registers - and a
 /// shipped skill may name its neighbours; a skill token is not an agent
 /// type, so the surface guard allows the set.
-const GUIDANCE_COMPOUNDS: [&str; 105] = [
+const GUIDANCE_COMPOUNDS: [&str; 106] = [
     "forge-driven",
     "forge-reserved",
     "forge-sdk",
@@ -242,6 +242,7 @@ const GUIDANCE_COMPOUNDS: [&str; 105] = [
     "forge-peer-handoff",
     "forge-incident-triage",
     "forge-spec",
+    "forge-document",
     "forge-plan-audit",
     "forge-anchor",
     "forge-land",
@@ -332,7 +333,7 @@ const GUIDANCE_COMPOUNDS: [&str; 105] = [
 ];
 
 /// The commands forge ships, so a slash reference to one is not foreign.
-const SHIPPED_COMMANDS: [&str; 101] = [
+const SHIPPED_COMMANDS: [&str; 102] = [
     "forge-handoff",
     "forge-wizard",
     "forge-review-loop",
@@ -347,6 +348,7 @@ const SHIPPED_COMMANDS: [&str; 101] = [
     "forge-peer-handoff",
     "forge-incident-triage",
     "forge-spec",
+    "forge-document",
     "forge-plan-audit",
     "forge-anchor",
     "forge-land",
@@ -657,7 +659,7 @@ fn is_markdown_asset(file: &str) -> bool {
 /// shell and the upstream code and schema data the Office skills carry.
 /// Any other extension is rejected until it is added here deliberately.
 fn allowed_shipped_extension(file: &str) -> bool {
-    ["md", "sh", "py", "js", "xsd", "xml"].iter().any(|ext| has_extension(file, ext))
+    ["md", "sh", "py", "js", "xsd", "xml", "html"].iter().any(|ext| has_extension(file, ext))
 }
 
 /// Whether `value` is one non-empty path component naming no parent or
@@ -703,11 +705,11 @@ fn every_shipped_skill_passes_the_shipped_surface_rules() {
 
 /// **The extension allowlist fails closed.** Every shipped file name ends
 /// in an allowed extension, and a control proves the helper rejects
-/// `.txt` and `.html` names.
+/// `.txt` and `.bin` names.
 #[test]
 fn every_shipped_skill_file_has_an_allowed_extension() {
     assert!(!allowed_shipped_extension("notes.txt"), "a .txt file is rejected");
-    assert!(!allowed_shipped_extension("page.html"), "an .html file is rejected");
+    assert!(!allowed_shipped_extension("page.bin"), "a .bin file is rejected");
     assert!(!allowed_shipped_extension("README"), "an extensionless file is rejected");
     assert!(allowed_shipped_extension("SKILL.MD"), "the extension check is case-insensitive");
     for skill in shipped_skills() {
@@ -715,7 +717,7 @@ fn every_shipped_skill_file_has_an_allowed_extension() {
             assert!(
                 allowed_shipped_extension(file),
                 "{}/{} has an extension outside the fail-closed allowlist \
-                 (md, sh, py, js, xsd, xml)",
+                 (md, sh, py, js, xsd, xml, html)",
                 skill.name,
                 file,
             );
@@ -782,7 +784,7 @@ fn every_shipped_agent_passes_the_surface_rules_and_installs_safely() {
 /// tests that own each: `forge-handoff` is pinned by the judgment-prompt
 /// tests, `forge-wizard` whole by `the_wizard_asset_is_whole`, and
 /// `forge-review-loop` clause by clause by the review-loop tests. The
-/// contract below covers the ninety-eight registered assets.
+/// contract below covers the ninety-nine registered assets.
 const PRE_EXISTING_SKILLS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
 
 /// The user-scope skill names a shipped asset may not carry, bare or
@@ -905,10 +907,10 @@ fn every_new_shipped_skill_has_a_description_and_neighbours() {
         let references = banned_user_scope_references(body);
         assert!(references.is_empty(), "{} names a user-scope skill: {references:?}", skill.name);
     }
-    assert_eq!(checked, 98, "the ninety-eight registered assets are all checked");
+    assert_eq!(checked, 99, "the ninety-nine registered assets are all checked");
 }
 
-/// The ninety-eight registered skill assets that ship in the source tree.
+/// The ninety-nine registered skill assets that ship in the source tree.
 /// A neighbour may name any of them.
 fn skill_asset_names() -> std::io::Result<Vec<String>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skills");
@@ -941,7 +943,7 @@ fn unresolved_forge_tokens(text: &str, skills: &[String], agents: &[&str]) -> Ve
 }
 
 /// **A neighbour a shipped skill names must exist.** Across all
-/// one hundred and one shipped assets, every `forge-*` token resolves to a
+/// one hundred and two shipped assets, every `forge-*` token resolves to a
 /// shipped skill, a skill asset in the tree, or a shipped agent; a
 /// typo'd neighbour is otherwise invisible until a session reaches for
 /// it. The control proves the rule can fire.
@@ -975,7 +977,7 @@ fn every_skill_neighbour_resolves() {
 /// **The workflow composition is checked statically, with no live
 /// dispatch and no CLI.** Every `forge-*` token the five composition
 /// assets name resolves to a shipped skill or agent; a directed graph
-/// from those five over every skill body reaches all one hundred and one
+/// from those five over every skill body reaches all one hundred and two
 /// shipped skills; and no shipped asset names a user-scope skill. Both
 /// controls trip before the clean answer is believed: a name no asset
 /// defines fails resolution, and removing every mention of one leaf
@@ -1775,6 +1777,197 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
     }
 }
 
+/// **Every document kind carries the opening TLDR table.** The brief and
+/// decision journal skeletons keep theirs beside the kinds that carry a
+/// diagram, so the Step 3 opening rule holds across the whole set.
+#[test]
+fn the_document_skills_carry_the_format_and_skeleton_clauses() {
+    let document = body("forge-document").expect("forge-document ships SKILL.md");
+    for clause in [
+        "Brief: TLDR table",
+        "Decision journal: TLDR table",
+        "write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
+        "the hand-off resolves cwd first, then the project documents directory",
+        "Split child specs under the main spec as the index",
+    ] {
+        assert!(document.contains(clause), "forge-document drops '{clause}'");
+    }
+    assert!(
+        !document.contains("Never spell the storage location yourself"),
+        "forge-document no longer contradicts the absolute write path",
+    );
+    assert!(
+        document.contains("The project's documents directory is the one the system prompt names"),
+        "forge-document names the documents directory by the system prompt",
+    );
+    assert!(
+        !document.contains("session context"),
+        "forge-document drops the undefined session-context term",
+    );
+    for clause in [
+        "Round hand-off report: a long-running multi-round thread (a trim or port loop) writes one at the end of each round, when it reports back, under `reports/` for the user's review",
+        "It is distinct from the forge-handoff note, which stays in the project memory directory in its own shape",
+    ] {
+        assert!(document.contains(clause), "forge-document drops '{clause}'");
+    }
+    let handoff = body("forge-handoff").expect("forge-handoff ships SKILL.md");
+    assert!(
+        handoff.contains(
+            "A long-running multi-round thread's round hand-off report is a different document"
+        ),
+        "forge-handoff distinguishes the round hand-off report from the handoff note",
+    );
+    let conversion =
+        body("forge-document-conversion").expect("forge-document-conversion ships SKILL.md");
+    for clause in [
+        "clean the markdown first: one title, ATX headings, repaired tables, stripped page furniture, and a review marker on every garbled section",
+        "A project document follows forge-document as self-contained HTML, with the cleaned markdown as its input; the result stays Markdown only when plain text is the point",
+    ] {
+        assert!(conversion.contains(clause), "forge-document-conversion drops '{clause}'");
+    }
+    assert!(
+        document.contains(
+            "Three named exceptions: `decisions/YYYY-MM-DD-<slug>-decisions.html` (forge-decision-journal), `reports/YYYY-MM-DD-<slug>-prompt.md` (forge-ui-research, plain-text prompt) and `reports/agent-portfolio-ledger.md` (the monthly agent portfolio review ledger, a plain-text note)"
+        ),
+        "forge-document names all three file-naming exceptions",
+    );
+    let decision_journal =
+        body("forge-decision-journal").expect("forge-decision-journal ships SKILL.md");
+    assert!(
+        decision_journal.contains("decisions/YYYY-MM-DD-<slug>-decisions.html"),
+        "forge-decision-journal keeps the decisions file path",
+    );
+    let ui_research = body("forge-ui-research").expect("forge-ui-research ships SKILL.md");
+    assert!(
+        ui_research.contains("reports/YYYY-MM-DD-<slug>-prompt.md"),
+        "forge-ui-research keeps the prompt file path",
+    );
+    for clause in [
+        "A design doc goes to `brainstorms/`; `mockups/` holds HTML visual specimens (static mockups), not design prose",
+        "Mockup: an HTML visual specimen (a static mockup) goes to `mockups/`",
+        "the board row detail is canonical; a file ledger only where evidence volume needs one, under `reports/`, with no fixed headings",
+        "a ledger file under `reports/` has no fixed headings and needs no diagram",
+    ] {
+        assert!(document.contains(clause), "forge-document drops '{clause}'");
+    }
+    let brainstorming = body("forge-brainstorming").expect("forge-brainstorming ships SKILL.md");
+    assert!(
+        brainstorming.contains(
+            "Write the design doc under `brainstorms/` as static HTML via forge-document (diagrams first)"
+        ),
+        "forge-brainstorming places its design doc under brainstorms/",
+    );
+    let writing_plans = body("forge-writing-plans").expect("forge-writing-plans ships SKILL.md");
+    assert!(
+        writing_plans.contains("following forge-document's plan skeleton"),
+        "forge-writing-plans defers to the full plan skeleton",
+    );
+    assert!(
+        !writing_plans.contains("Global constraints, Task index table, Tasks"),
+        "forge-writing-plans carries no partial skeleton list",
+    );
+    let cut_brief = body("forge-cut-brief").expect("forge-cut-brief ships SKILL.md");
+    assert!(
+        cut_brief.contains(
+            "TLDR, ASK (the user's words, dated), What the user gets, Acceptance criteria (outcome level), Scope boundary, Non-goals, Constraints, Thread owns (what the thread decides and delivers - the design, the plan, the code and the review)"
+        ),
+        "forge-cut-brief matches the forge-document brief field set",
+    );
+    for clause in [
+        "Every document except a plain-text note, a ledger file or a reviewer report opens with its TLDR block",
+        "Reviewer reports (the forge-readiness-reviewer and forge-comprehension-reviewer reports) follow their own templates and are exempt like ledgers",
+        "Refresh the TLDR at the top each round",
+        "Put `data-anchor=\"<stable-slug>\"` on every section, paragraph, list item, figure, table, SVG `<g>` and `<text>` a reader may comment on",
+        "The viewer re-attaches a comment by key first, then by the element's text",
+        "Visual triggers (automatic, never wait to be asked)",
+        "a diagram for any flow, state machine, schema or architecture change",
+        "TLDR table always",
+        "Spec: TLDR table",
+        "Plan: TLDR table / Global constraints (verbatim) / Settled decisions",
+        "Report: TLDR",
+        "Plan audit: the forge-readiness-reviewer and forge-comprehension-reviewer reports' own tables, following their own templates and exempt from the TLDR block like ledgers; forge-readiness-reviewer also checks the TLDR block exists and, for a plan, the task index table",
+    ] {
+        assert!(document.contains(clause), "forge-document drops '{clause}'");
+    }
+    let spec = body("forge-spec").expect("forge-spec ships SKILL.md");
+    for clause in [
+        "Follow forge-document for the format, location and the spec skeleton",
+        "following forge-document for the plan skeleton; link both on the row",
+    ] {
+        assert!(spec.contains(clause), "forge-spec drops '{clause}'");
+    }
+    let plan_audit = body("forge-plan-audit").expect("forge-plan-audit ships SKILL.md");
+    assert!(
+        plan_audit.contains(
+            "readiness also checks the TLDR block exists and, for a plan, the task index table"
+        ),
+        "forge-plan-audit pins the TLDR and plan task-index readiness check",
+    );
+}
+
+/// **The document template ships beside its skill and the skill names it.**
+/// A session told to start from `references/document-template.html` finds
+/// the installed file at that relative path; the template itself is one
+/// static self-contained page.
+#[test]
+fn the_forge_document_skill_names_its_template_asset() {
+    let skill = body("forge-document").expect("forge-document ships SKILL.md");
+    assert!(
+        skill.contains("`references/document-template.html`"),
+        "forge-document names its template at the path the installer writes",
+    );
+    let template = skill_file("forge-document", "references/document-template.html")
+        .expect("forge-document ships its template");
+    assert!(
+        template.starts_with("<!DOCTYPE html>"),
+        "the template is one self-contained HTML page",
+    );
+    assert!(template.contains("data-anchor="), "the template carries anchor attributes");
+    assert!(
+        !template.contains("<script")
+            && !template.contains("http://")
+            && !template.contains("https://"),
+        "the template is static and carries no remote URL",
+    );
+}
+
+/// **Readiness checks the document's opening and a plan's task map.** Any
+/// document missing its TLDR block is not ready, and a plan missing its
+/// task index table is not ready either, even when every step names a file,
+/// an action and an acceptance; a spec follows the forge-document skeleton
+/// and carries no task index.
+#[test]
+fn the_readiness_reviewer_checks_the_tldr_and_task_index() {
+    let reviewer =
+        agent_contents("forge-readiness-reviewer").expect("the readiness reviewer ships");
+    for clause in [
+        "A missing TLDR block.",
+        "A missing task index table.",
+        "a missing task index table is a finding on a plan",
+        "for a plan, the task index table is too",
+        "a plan missing either is not Ready to execute",
+    ] {
+        assert!(reviewer.contains(clause), "forge-readiness-reviewer drops '{clause}'");
+    }
+}
+
+/// **The requirements writer matches the spec skeleton.** One reviewable
+/// sitting for the main spec; detail that outgrows it becomes child specs
+/// with the main spec as the index, and a >3 files or 2 crates cut carries
+/// the blast radius table slot.
+#[test]
+fn the_requirements_writer_matches_the_spec_skeleton() {
+    let writer =
+        agent_contents("forge-requirements-writer").expect("the requirements writer ships");
+    for clause in [
+        "One reviewable sitting for the main spec",
+        "split child specs under the main spec as the index and say so in the Target scope section",
+        "Blast radius table (when more than 3 files or 2 crates change):",
+    ] {
+        assert!(writer.contains(clause), "forge-requirements-writer drops '{clause}'");
+    }
+}
+
 /// A trailing colon ends a label or a namespace; the name before it is
 /// still the name.
 #[test]
@@ -1821,8 +2014,10 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
          failing test is the spec's first criterion",
         "writes: the audit result, the user's plan approval and the plan link",
         "and the skills you ran, one line per stage, naming any stage you skipped",
-        "a spec or plan you write for review is placed under a configured project \
-         `document_roots` entry by absolute path and handed off by you",
+        "a reviewable document you write lives under the project documents directory the system prompt names",
+        "write it at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
+        "hand it off yourself with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the project documents directory)",
+        "a document under a configured `document_roots` entry is equally accepted",
         "other material may come from your own tree",
     ] {
         assert!(thread.contains(clause), "the thread skill drops '{clause}'");
@@ -2015,9 +2210,14 @@ fn the_test_skills_carry_the_test_bar() {
     for clause in [
         "KEEP - names a behaviour a plausible production change would break",
         "a deletion that leaves behaviour uncovered is not TRIM",
+        "Write the report to the project documents directory `reports/` via forge-document",
     ] {
         assert!(cleanup.contains(clause), "forge-test-cleanup drops '{clause}'");
     }
+    assert!(
+        !cleanup.contains("else ask the user where the project keeps reports"),
+        "forge-test-cleanup drops the ask-the-user reports fallback",
+    );
     let reviewer = agent_contents("forge-test-reviewer").expect("the test reviewer ships");
     for clause in
         ["names the test or tests to delete or merge", "one test may prove several criteria"]
