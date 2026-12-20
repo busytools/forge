@@ -17521,7 +17521,7 @@ mod tests {
     /// and leave no pending entry or encode behind so the seat answers and
     /// patches again.
     #[tokio::test(start_paused = true)]
-    async fn a_settling_timeout_echoes_the_client_ask_under_duplicate_asks() {
+    async fn a_settling_timeout_echoes_the_client_ask_under_crossed_client_asks() {
         let fixture = SettlingSeatsFixture::new("w-ask-echo");
         // Seat A's settling wait takes internal id 1 while its client ask is 2.
         fixture.send(&ClientMessage::Subscribe {
