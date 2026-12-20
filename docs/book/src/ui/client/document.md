@@ -45,7 +45,7 @@ PDFs and text.` when the path carries no extension.
 | The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide: thread cards and drafts in target order, a thread before a draft at the same target, each thread with its turns, `moved from N` and the usual resolve, edit and delete acts, each draft with `moved from N` and its edit and delete acts; a resolved thread collapses to its marker; an unplaced thread or draft is not in the rail but in the end section | the placed threads, the drafts and the page's own opened set |
 | The narrow panel | when the sheet's content box is below 1100px the rail collapses to a fixed bottom sheet opened by the fixed `N comments` control or a badge; `close`, Escape and hardware Back close it and return focus to the opener | the placed threads, the drafts and the page's own panel state |
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
-| A sideways door | a `table`, `pre` or `svg` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the sheet stays vertical | the measured `scrollWidth` against `clientWidth` |
+| A sideways door | a `table` or `pre` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the sheet stays vertical | the measured `scrollWidth` against `clientWidth` of a `table` or `pre` |
 | A comment on a line   | for markdown and text, the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context                                                                               | the target's own source line                                                                                                 |
 | A comment on a section | for markdown and text, a press on the target (outside its `+`) opens the composer anchored at the target's first line, its whole span captured                                                                                                             | the target's own source span                                                                                                 |
 | Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in; a draft-held echo draws neither, its draft row standing in | each thread's anchor and the answer's `resolution` |
@@ -289,12 +289,13 @@ the control or badge that opened it.
 
 **A wide block earns its own sideways door, not a sideways sheet.** The sheet
 and page stay vertical: `svg`, `img`, `pre` and `table` cap at
-`max-width: 100%`, and any `table`, `pre` or `svg` whose `scrollWidth`
+`max-width: 100%`, and any `table` or `pre` whose `scrollWidth`
 exceeds its `clientWidth` by more than a pixel is marked `data-forge-wide`
 and gets a `scroll` button at its top-left corner, named `Scroll <label>
 sideways` (the target's label, else the element's tag). A press scrolls that
 block alone (`overflow-x: auto`); nothing else moves and the page's own
-scroller never gains a horizontal axis.
+scroller never gains a horizontal axis. An `svg` root is not scrollable even
+when its drawing overflows, so it never earns the door.
 
 **A markdown or text thread re-anchors across a revision the way a code
 thread does.** The server resolves each markdown or text doc thread against
@@ -471,7 +472,7 @@ the page draws.
   `outdated`, keeping its quote, the reason (`text not found`, `matches 2
   places`, `its anchor is no longer here`), and its edit and delete acts; it
   is never dropped and is not aged.
-- **A wide block**: a `table`, `pre` or `svg` wider than its column draws
+- **A wide block**: a `table` or `pre` wider than its column draws
   the `scroll` button named `Scroll <label> sideways`; a press scrolls that
   block alone.
 - **An HTML composer**: under the host, `comment on this part...` with
@@ -546,8 +547,8 @@ with its own scroll. Below the breakpoint the rail is hidden and the fixed
 `70dvh` and scrolls itself. The notice sits above the host; the overlay
 spans the body (`inset: 0`) so badges, `+` doors and the sideways door land
 in the body's own coordinates. Inside the shadow host, `svg`, `img`, `pre`
-and `table` cap at `100%`, and a block that still outgrows its column takes
-the `scroll` door rather than widening the page.
+and `table` cap at `100%`, and a `table` or `pre` that still outgrows its
+column takes the `scroll` door rather than widening the page.
 
 ## Touch
 
