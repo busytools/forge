@@ -2705,6 +2705,25 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
   });
 
+  it('gives a collapsed resolved marker its ordinal and active state on badge press', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t1', anchor, { line: 2, status: 'Resolved' })],
+    });
+    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
+    expect(badge, 'a resolved-only target still has a badge').not.toBeNull();
+    badge?.click();
+    flushSync();
+
+    const marker = document
+      .querySelector('.doc-html-panel')
+      ?.querySelector('.doc-html-resolved');
+    expect(marker, 'the panel draws the collapsed marker').not.toBeNull();
+    expect(marker?.getAttribute('data-ordinal')).toBe('2');
+    expect(marker?.classList.contains('is-active'), 'the marker takes the active state').toBe(true);
+    expect(marker?.querySelector('.rv-marker')?.textContent).toContain('from before');
+  });
+
   it('acts as a rail on a wide sheet: a badge press highlights its card and opens no panel', () => {
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,

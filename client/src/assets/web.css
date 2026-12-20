@@ -5580,7 +5580,8 @@ details[open] > summary .arw { opacity: 1; }
 .doc-page .doc-html-panel .doc-note, .doc-page .doc-html-rail .doc-note {
   margin-left: 0; }
 .doc-page .doc-html-card { cursor: pointer; }
-.doc-page .doc-html-card.is-active { border-left-color: var(--accent); background: var(--s2); }
+.doc-page .doc-html-card.is-active,
+.doc-page .doc-html-resolved.is-active { border-left-color: var(--accent); background: var(--s2); }
 .doc-page .doc-html-compose { margin: 12px 0 0; }
 @container (min-width: 1100px) {
   .doc-page .doc-html-layout { grid-template-columns: minmax(0, 1fr) 320px; }

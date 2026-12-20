@@ -1771,11 +1771,17 @@
                   {@const spot = card.placement}
                   {@const thread = spot.thread}
                   {#if statusName(thread.status) === 'resolved' && !opened.has(thread.id)}
-                    <ResolvedMarker
-                      first={thread.comments[0]?.text ?? ''}
-                      where={targetLabel(card.ordinal)}
-                      onopen={() => opened.add(thread.id)}
-                    />
+                    <div
+                      class="doc-html-resolved"
+                      class:is-active={activeOrdinal === card.ordinal}
+                      data-ordinal={card.ordinal}
+                    >
+                      <ResolvedMarker
+                        first={thread.comments[0]?.text ?? ''}
+                        where={targetLabel(card.ordinal)}
+                        onopen={() => opened.add(thread.id)}
+                      />
+                    </div>
                   {:else}
                     <!-- The card carries its acts as buttons; its own press highlights the
                          target, and the badge is the keyboard's door to it. -->
@@ -2002,11 +2008,17 @@
                 {@const spot = card.placement}
                 {@const thread = spot.thread}
                 {#if statusName(thread.status) === 'resolved' && !opened.has(thread.id)}
-                  <ResolvedMarker
-                    first={thread.comments[0]?.text ?? ''}
-                    where={targetLabel(card.ordinal)}
-                    onopen={() => opened.add(thread.id)}
-                  />
+                  <div
+                    class="doc-html-resolved"
+                    class:is-active={activeOrdinal === card.ordinal}
+                    data-ordinal={card.ordinal}
+                  >
+                    <ResolvedMarker
+                      first={thread.comments[0]?.text ?? ''}
+                      where={targetLabel(card.ordinal)}
+                      onopen={() => opened.add(thread.id)}
+                    />
+                  </div>
                 {:else}
                   <!-- The card carries its acts as buttons; its own press highlights the
                        target, and the badge is the keyboard's door to it. -->
