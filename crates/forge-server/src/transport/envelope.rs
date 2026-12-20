@@ -198,12 +198,14 @@ pub fn is_dictate(update: &SessionUpdate) -> bool {
     update.is_take()
 }
 
-/// Whether this update replaces a seat's whole record: the frames a client
-/// wipes the seat on.
+/// Whether this update is a seal: written after the frames already held
+/// and before later bulk, with a take's frame held back while its write
+/// is still owed.
 ///
-/// **The set is the client's own** (`REPLACES` in
-/// `client/src/session/apply.ts` - spawning, connected, session_replaced), so
-/// a take cannot be drawn before any of them and then wiped by it.
+/// **The client's record replacement set is two of these** (`REPLACES` in
+/// `client/src/session/apply.ts`: `connected`, `session_replaced`).
+/// `spawning` stays in this ordering set: the client treats it as an
+/// ignored announcement rather than a wipe.
 ///
 /// **A seal keeps its emission order with the seat's bulk.** Written ahead of
 /// frames already queued, the old run's frames would arrive after the wipe
@@ -2140,13 +2142,14 @@ mod tests {
         }
     }
 
-    /// **The seal set is exactly the three record replacers.**
-    /// `client/src/session/apply.ts` names the same three in `REPLACES`, and
-    /// a frame outside it must never make a take wait: the client draws a
-    /// take on arrival, so only a frame that wipes the record can justify
-    /// holding one back.
+    /// **The seal set is exactly the three seal frames.**
+    /// `client/src/session/apply.ts` names the two record replacers in
+    /// `REPLACES` (`connected`, `session_replaced`); `spawning` is a seal for
+    /// stream ordering only (see `is_seal`). A frame outside the set must
+    /// never make a take wait: the client draws a take on arrival, so only a
+    /// seal can justify holding one back.
     #[test]
-    fn a_seal_is_exactly_the_three_record_replacers() {
+    fn a_seal_is_exactly_the_three_seal_frames() {
         let seat = SessionSlot::for_label("TestOrg", "proj", Some("orchestrator"));
         let model = forge_primitives::runtime::CurrentModel {
             requested_id: None,
@@ -2190,7 +2193,7 @@ mod tests {
             },
         ];
         for seal in &seals {
-            assert!(is_seal(seal), "a record replacer must seal: {seal:?}");
+            assert!(is_seal(seal), "a seal frame must seal: {seal:?}");
         }
 
         assert!(

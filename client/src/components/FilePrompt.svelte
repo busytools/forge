@@ -34,11 +34,14 @@
   // **The keys belong to the window, not the dialog.** WebKit drops focus to
   // the body on some gestures, and from there a listener on the dialog hears
   // nothing; the modal keeps its keys on the window the same way every other
-  // sheet in this client does.
+  // sheet in this client does. **The listener is on the capture phase and
+  // stops what it claims**, so a key the prompt takes never reaches a window
+  // listener behind it.
   $effect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         oncancel();
         return;
       }
@@ -61,8 +64,8 @@
         first.focus();
       }
     };
-    addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
+    addEventListener('keydown', onKey, true);
+    return () => removeEventListener('keydown', onKey, true);
   });
 </script>
 

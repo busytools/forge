@@ -29,7 +29,7 @@ import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { report } from '../report';
-import { inFlightOf } from '../session/apply';
+import { inFlightOf, RECORD_BACKED } from '../session/apply';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { places } from './conversations';
@@ -1656,6 +1656,24 @@ function variantOf(update: SessionUpdate): string | null {
   return name ?? null;
 }
 
+/**
+ * Record-backed variants Chat still folds below the answered record's coverage.
+ *
+ * A whole record rebuilds them for the seat store, but Chat draws them from the
+ * frame itself into client-only state no snapshot page restores: the failure
+ * line, a plan-limit turn error's notice, and the queue announcements whose
+ * words can be the only copy of a trigger row. A below-boundary repair must
+ * still fold them (rule 25); every other record-backed variant is carried by
+ * the snapshot.
+ */
+const CHAT_FROM_FRAME: ReadonlySet<string> = new Set([
+  'connection_failed',
+  'prompt_queued',
+  'prompt_lifecycle',
+  'prompt_cancel_resolved',
+  'turn_error',
+]);
+
 /** One string field off an externally tagged update's payload. */
 function textIn(update: SessionUpdate, variant: string, field: string): string | null {
   if (typeof update === 'string') return null;
@@ -1959,21 +1977,26 @@ export class Chat {
    */
   private foldedFrames: { from: number; to: number }[] = [];
   /**
-   * The highest folded sequence number at the moment the most recent `more`
-   * ask went out, before anything folded while it was in flight - or, for an
-   * unloaded conversation, at the moment the socket dropped.
+   * The sequence high-water at the moment the most recent `more` ask went out
+   * (or at the drop for an unloaded conversation): the higher of the last
+   * folded frame and `recordSeq`.
    *
-   * **The reference a same-occupant record's `header.seq` is judged against.**
-   * A server restart on the same occupant lowers the count below what this
-   * conversation had folded before asking; judging against the current highest
-   * instead would read an answer merely outrun by frames folded after the ask
-   * as a restart and wipe the dedupe set. An unloaded conversation asks no
-   * page on the reconnect - the subscribe's snapshot is its next answer - so
-   * the drop captures the high-water itself. Null when no frames were folded
-   * at that moment, or when the folded set has since been cleared for a new
-   * run.
+   * **The reference a same-occupant record count is judged against.** An
+   * answer below the current high-water with no frame folded since the ask
+   * restarts the run; one the folded frames outran leaves the boundary alone.
+   * Null when no sequence was known at that moment, or when the folded set has
+   * since been cleared for a new run.
    */
   private askFoldedHigh: number | null = null;
+
+  /**
+   * The highest sequence number the held record's snapshot stands for (its
+   * `header.seq - 1`). A numbered `seat_frames` repair at or below it is
+   * already carried by the record, so record-backed variants are skipped the
+   * way `session/live.ts` skips them for the seat store's `lastSeq`. Reset
+   * wherever `foldedFrames` is cleared.
+   */
+  private recordSeq: number | null = null;
 
   /**
    * Turn-end deltas that arrived while the first page was still loading.
@@ -2553,17 +2576,40 @@ export class Chat {
     this.foldedFrames = kept;
   }
 
+  /** The highest sequence number the conversation knows: folded, or covered by the record. */
+  private sequenceHigh(): number | null {
+    const folded = this.foldedFrames.at(-1)?.to ?? null;
+    const record = this.recordSeq;
+    if (folded === null) return record;
+    if (record === null) return folded;
+    return Math.max(folded, record);
+  }
+
   /**
-   * Clear the folded numbers when a same-occupant record's next sequence fell
-   * at or below the pre-ask high-water: the same occupant restarted its count
-   * at 1.
+   * Adopt a valid same-occupant record's count into the record boundary,
+   * mirroring the seat store's answer rule (`session/live.ts`): a
+   * count below the sequence high-water with no numbered frame folded since
+   * the ask is a restarted run (its fold set is cleared and the boundary
+   * lowered); one the folded frames outran leaves the boundary alone; a
+   * forward count raises it; the first record seeds it even when frames
+   * already folded above its count.
    */
-  private rewindFolded(seq: number | null): void {
-    if (seq === null || this.askFoldedHigh === null) return;
-    if (seq <= this.askFoldedHigh) {
+  private adoptBoundary(seq: number | null, fresh: boolean): void {
+    if (seq === null) return;
+    const cover = seq - 1;
+    const folded = this.foldedFrames.at(-1)?.to ?? -1;
+    const current = Math.max(this.recordSeq ?? -1, folded);
+    if (cover >= current) {
+      this.recordSeq = fresh ? cover : Math.max(this.recordSeq ?? -1, cover);
+      return;
+    }
+    if (this.askFoldedHigh !== null && current === this.askFoldedHigh) {
       this.foldedFrames = [];
       this.askFoldedHigh = null;
+      this.recordSeq = cover;
+      return;
     }
+    if (fresh) this.recordSeq = cover;
   }
 
   /**
@@ -2625,8 +2671,13 @@ export class Chat {
       }
       return;
     }
-    const data = snapshot as { header?: { session_id?: unknown }; conversation?: unknown };
+    const data = snapshot as {
+      header?: { session_id?: unknown; seq?: unknown };
+      conversation?: unknown;
+    };
     this.noteSession(data.header?.session_id);
+    const seedSeq = typeof data.header?.seq === 'number' ? data.header.seq : null;
+    this.recordSeq = seedSeq === null ? null : seedSeq - 1;
     const conversation = (data.conversation ?? {}) as { turns?: unknown; cursor?: unknown };
     const rows = pageTurns(conversation.turns);
     const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
@@ -2879,7 +2930,7 @@ export class Chat {
         // later on the new socket move it, or a restarted server's lowered
         // count would never clear the old run's folded numbers.
         if (!this.held.loaded) {
-          this.askFoldedHigh = this.foldedFrames.at(-1)?.to ?? null;
+          this.askFoldedHigh = this.sequenceHigh();
         }
         this.evictedReturn = false;
         const held = this.inFlight !== null || this.owed.size > 0;
@@ -3631,7 +3682,7 @@ export class Chat {
       this.inFlightToken = noteAsk(this.connection, this.key);
       this.owed.add(this.inFlightToken);
       this.lastOlderAsk = before;
-      this.askFoldedHigh = this.foldedFrames.at(-1)?.to ?? null;
+      this.askFoldedHigh = this.sequenceHigh();
       // A committed newest-page ask is the evicted return's newest-page read.
       if (before === null) this.evictedReturn = false;
       this.noteAskingNewest(before === null || this.held.refused !== null);
@@ -3924,13 +3975,6 @@ export class Chat {
               : null;
           const sameOccupant =
             occupant === null || this.held.sessionId === null || occupant === this.held.sessionId;
-          // **A same-occupant record whose count fell below the pre-ask
-          // high-water signals a restarted run.** Decided before the page
-          // branches so it holds while an ask is in flight and even when no
-          // page is taken; an answer merely outrun by frames folded after the
-          // ask stays above the pre-ask high-water and leaves the dedupe set
-          // alone.
-          if (sameOccupant) this.rewindFolded(headerSeq);
           const data = (message.data ?? {}) as { conversation?: unknown };
           const conversation = (data.conversation ?? {}) as {
             turns?: unknown;
@@ -3946,6 +3990,7 @@ export class Chat {
             Object.hasOwn(conversation, 'cursor');
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
           const named = validPage;
+          if (sameOccupant && validPage) this.adoptBoundary(headerSeq, fresh);
           if (pushed) {
             if (occupant !== null && !sameOccupant) {
               if (!validPage) {
@@ -3960,6 +4005,7 @@ export class Chat {
               this.noteSession(occupant);
               this.heard(runningOf(message.data));
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+              this.recordSeq = headerSeq === null ? null : headerSeq - 1;
               this.snapshotExpected = false;
               return;
             }
@@ -3985,6 +4031,7 @@ export class Chat {
             this.askedBefore = null;
             if (validPage) {
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+              this.recordSeq = headerSeq === null ? null : headerSeq - 1;
               if (sameOccupant) this.armed(message.data);
               // A pushed record carries its own page and is authoritative even
               // when empty; an empty tail window above a floor walks its
@@ -4015,6 +4062,7 @@ export class Chat {
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+            this.recordSeq = headerSeq === null ? null : headerSeq - 1;
             this.snapshotExpected = false;
             return;
           }
@@ -4085,6 +4133,7 @@ export class Chat {
             // **A numbered seal restarts the seat's count at 1.** Its own
             // number closes the old run and is not folded into the new one.
             this.foldedFrames = [];
+            this.recordSeq = null;
             this.askFoldedHigh = null;
             if (this.pendingReplay !== null) {
               if (ours) {
@@ -4139,6 +4188,20 @@ export class Chat {
           // non-idempotent client line twice. A number Chat never folded still
           // folds once below.
           if (frameSeq !== null && this.foldedFrame(frameSeq, frameSeq + frameSpan - 1)) continue;
+          // **Below the answered record's coverage a numbered repair frame is
+          // already in the snapshot record.** Skip the variants the record
+          // rebuilds and the snapshot carries (and unknown ones, which live.ts's
+          // store rule skips too); a momentary frame in the same stretch still
+          // folds, and so does a CHAT_FROM_FRAME variant - the record rebuilds it
+          // for the seat store, but Chat draws it into client-only state no
+          // snapshot page restores.
+          if (frameSeq !== null && this.recordSeq !== null && frameSeq <= this.recordSeq) {
+            const variant = variantOf(frame.update);
+            if (variant === null || (RECORD_BACKED.has(variant) && !CHAT_FROM_FRAME.has(variant))) {
+              this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
+              continue;
+            }
+          }
           if (this.pendingReplay !== null) {
             pushCapped(
               this.connection,
@@ -5804,6 +5867,7 @@ export class Chat {
     if (leaving !== null && leaving !== nextId) this.leaveOccupant(leaving);
     if (leaving !== nextId) {
       this.foldedFrames = [];
+      this.recordSeq = null;
       this.askFoldedHigh = null;
     }
     // **A replacement is not proof the conversation changed.** A re-spawn that
