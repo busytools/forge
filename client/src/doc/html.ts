@@ -287,11 +287,12 @@ interface CssScanView {
 }
 
 /**
- * Builds the decoded scan view of raw CSS: comments become a space, quoted
- * strings are blanked to spaces using CSS string rules (a raw LF, CR or FF
- * ends the string before the newline; a backslash consumes one full escape),
- * and escapes outside strings are decoded. Policy checks read this decoded
- * view while the returned author CSS stays the author's own raw text, so the
+ * Builds the decoded scan view of raw CSS: comments are deleted (matching
+ * the CSS tokenizer, which emits nothing for a comment), quoted strings are
+ * blanked to spaces using CSS string rules (a raw LF, CR or FF ends the
+ * string before the newline; a backslash consumes one full escape), and
+ * escapes outside strings are decoded. Policy checks read this decoded view
+ * while the returned author CSS stays the author's own raw text, so the
  * browser tokenizes exactly what the scan tokenized.
  */
 function decodedCssScan(css: string): CssScanView {
@@ -303,7 +304,8 @@ function decodedCssScan(css: string): CssScanView {
     const ch = css[i] ?? '';
     if (ch === '/' && css[i + 1] === '*') {
       const end = css.indexOf('*/', i + 2);
-      out += ' ';
+      // The CSS tokenizer drops comments without emitting whitespace, so a
+      // comment between `:` and `host` still forms `:host` for the browser.
       i = end === -1 ? css.length : end + 2;
       continue;
     }

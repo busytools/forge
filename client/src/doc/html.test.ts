@@ -515,6 +515,26 @@ describe('the HTML sanitizer', () => {
     }
   });
 
+  it('drops the author style block when a comment splits a host or part selector', () => {
+    const cases = [
+      '<style>:/*x*/host { color: red; } .a { color: blue; }</style>',
+      '<style>::/*x*/part(button) { color: red; }</style>',
+      '<style>:/*x*/host-context(.dark) { color: red; }</style>',
+      '<style>::/*x*/slotted(p) { color: red; }</style>',
+      '<style>:/*a*//*b*/host { color: red; }</style>',
+      // The browser tokenizes `:ho` and `st` as separate idents across the
+      // comment, so this is not :host; deleting comments in the scan view
+      // turns it into :host and drops it conservatively.
+      '<style>:/*x*/ho/*y*/st { color: red; }</style>',
+    ];
+    for (const source of cases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('active content removed');
+      expect(result.css, source).toBe('');
+    }
+  });
+
   it('lets malformed HTML parse without throwing or refusing', () => {
     const result = sanitizeDocument('<div><p>unclosed', 'html');
     expect(result.refused).toBeNull();
