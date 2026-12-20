@@ -319,7 +319,7 @@ mutate target="":
 # `control_protocol`, `hooks`, `permission`); no argument runs the matrix.
 # A name that matches no check fails rather than reporting a clean run.
 #
-# `-P capture` is nextest's live-capture profile: a spawn plus a model round
+# `-P capture` is nextest's capture profile: a spawn plus a model round
 # legitimately outlasts the default 30s x 4 kill. `--no-fail-fast` is the
 # point of a matrix - every check reports even when an earlier one diverges.
 # `--success-output=immediate` is why a PASS verdict is visible at all: nextest

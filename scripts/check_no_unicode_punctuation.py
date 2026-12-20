@@ -2,11 +2,11 @@
 """
 Forbid em-dash / en-dash / horizontal-bar / curly quotes in
 forge-authored source, docs and config. Ellipsis U+2026 is ALLOWED
-(a legitimate truncation glyph a view draws). The captured test baselines
-are excluded - they mirror upstream wire payloads byte-for-byte and may
-legitimately carry Unicode prose from the CLI's own logs.
-Nothing else is: forge-authored prose that happens to sit beside captured
-data is still scanned. Files git ignores (.gitignore / .git/info/exclude,
+(a legitimate truncation glyph a view draws). The generated socket records
+under `crates/forge-test-harness/baselines` are excluded - they mirror wire
+payloads and may legitimately carry Unicode prose from the CLI's own logs.
+Nothing else is: forge-authored prose that happens to sit beside such data
+is still scanned. Files git ignores (.gitignore / .git/info/exclude,
 e.g. local audit scratch) are skipped too: the gate polices committable
 forge files, not whatever scratch happens to sit in the working tree.
 
