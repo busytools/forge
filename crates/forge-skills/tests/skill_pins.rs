@@ -1777,6 +1777,17 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
     }
 }
 
+/// **Every document kind carries the opening TLDR table.** The brief and
+/// decision journal skeletons keep theirs beside the kinds that carry a
+/// diagram, so the Step 3 opening rule holds across the whole set.
+#[test]
+fn the_document_skills_carry_the_format_and_skeleton_clauses() {
+    let document = body("forge-document").expect("forge-document ships SKILL.md");
+    for clause in ["Brief: TLDR table", "Decision journal: TLDR table"] {
+        assert!(document.contains(clause), "forge-document drops '{clause}'");
+    }
+}
+
 /// **The document template ships beside its skill and the skill names it.**
 /// A session told to start from `references/document-template.html` finds
 /// the installed file at that relative path; the template itself is one

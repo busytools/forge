@@ -27,12 +27,12 @@ Put `data-anchor="<stable-slug>"` on every section, paragraph, list item, figure
 
 ## Step 5 - Skeletons
 
-- Brief: ASK (the user's words, dated) / What the user gets / Acceptance criteria (outcome level) / Scope boundary / Non-goals / Constraints / Thread owns.
+- Brief: TLDR table / ASK (the user's words, dated) / What the user gets / Acceptance criteria (outcome level) / Scope boundary / Non-goals / Constraints / Thread owns.
 - Brainstorm or design: TLDR / What the user asked / What happens today (diagram) / Direction (options table, recommendation) / Agreed decisions (dated) / Out of scope / Success criteria.
 - Spec: TLDR table / Problem / Users and outcome / Agreed direction (dated) / Acceptance criteria (each with its proving test or command) / Non-goals / Target scope and file boundary / Blast radius table (when >3 files or 2 crates) / Risks / Blocking open questions. Split child specs under the main spec as the index when detail does not fit one sitting.
 - Plan: TLDR table / Global constraints (verbatim) / Settled decisions / Task index table (Task | Files | Proves | Commit | Parallel) / Tasks (Task N: Files, Consumes, Produces, steps with code and acceptance) / Risks and rollback / Review focus. No boilerplate, no checkboxes.
 - Report: TLDR / verdict table (What changes | What stays | What I need from you) / Findings ranked with reproduction or evidence / Recommendations table / What I read and skills used / Limits. Retro: Findings then Recommendations. Round hand-off report: TLDR / This round entails / Done / Removed / Decisions settled / Deferred to next rounds / Recommended next round.
-- Decision journal: title + row id, date, base and head / append-only `D1..Dn` (Decision, Alternatives considered, Reason, Reopens if + owner, Status).
+- Decision journal: TLDR table / title + row id, date, base and head / append-only `D1..Dn` (Decision, Alternatives considered, Reason, Reopens if + owner, Status).
 - Plan audit: the reviewer agents' own tables; readiness also checks the TLDR and task index exist.
 - Ledger: the board row detail is canonical; a file ledger only where evidence volume needs one, in `reports/`.
 
