@@ -751,9 +751,10 @@ describe('the HTML sanitizer', () => {
       '<style>.a { content: "x\\6a y"; }</style>',
     ];
     for (const source of cases) {
+      const authored = /<style>([\s\S]*)<\/style>/.exec(source)?.[1] ?? '';
       const result = sanitizeDocument(source, 'html');
       expectClean(result);
-      expect(result.css, source).not.toBe('');
+      expect(result.css, source).toBe(authored);
       expect(result.css, source).not.toMatch(/[\n\r\f]/);
     }
   });
