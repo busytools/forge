@@ -542,18 +542,28 @@ pub enum SessionChipState {
 /// reload cannot pair one generation's cwd with another's roots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentAccess {
+    /// The directory relative paths resolve against: an orchestrator's
+    /// project path, or a thread's composed tree, from the same config
+    /// snapshot; `None` when the seat resolves no tree.
     pub cwd: Option<PathBuf>,
+    /// The project's configured `document_roots` entries as declared;
+    /// [`Self::admitted_roots`] drops any entry that is not absolute.
     pub document_roots: Vec<PathBuf>,
+    /// The project's derived documents directory; `None` when the slot
+    /// names no loaded project or the config dir is relative, so the derived
+    /// path is not absolute and is treated as absent.
     pub documents_root: Option<PathBuf>,
 }
 
 impl DocumentAccess {
-    /// The roots a read admits: the configured entries with the derived
-    /// directory appended when it is absolute and no entry already names
-    /// it. A relative derived root names no root and is left out, matching
-    /// the read's own admission rule.
+    /// The roots a read admits: the configured entries that are absolute,
+    /// with the derived directory appended when it is absolute and no entry
+    /// already names it. A non-absolute configured entry or derived root
+    /// names no root and is left out, matching the read's own admission
+    /// rule.
     pub fn admitted_roots(&self) -> Vec<PathBuf> {
-        let mut roots = self.document_roots.clone();
+        let mut roots: Vec<PathBuf> =
+            self.document_roots.iter().filter(|root| root.is_absolute()).cloned().collect();
         if let Some(derived) = &self.documents_root
             && derived.is_absolute()
             && !roots.contains(derived)
@@ -32397,8 +32407,9 @@ provider = "anthropic"
 
     /// A relative derived documents root names no root: `admitted_roots`
     /// leaves it out the way the read treats it as absent, so a read can
-    /// never compare it against the process launch directory. An absolute
-    /// derived root is appended as before.
+    /// never compare it against the process launch directory; a relative
+    /// configured entry is dropped the same way. An absolute derived root is
+    /// appended as before.
     #[test]
     fn admitted_roots_omits_a_relative_documents_root() {
         let configured = PathBuf::from("/configured/root");
@@ -32411,6 +32422,16 @@ provider = "anthropic"
             relative.admitted_roots(),
             vec![configured.clone()],
             "a relative derived root is treated as absent",
+        );
+        let mixed = DocumentAccess {
+            cwd: None,
+            document_roots: vec![PathBuf::from("relative/root"), configured.clone()],
+            documents_root: Some(PathBuf::from("/config/projects/key/documents")),
+        };
+        assert_eq!(
+            mixed.admitted_roots(),
+            vec![configured.clone(), PathBuf::from("/config/projects/key/documents")],
+            "a relative configured entry is dropped and the absolute derived root appended",
         );
         let absolute = DocumentAccess {
             cwd: None,
