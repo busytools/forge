@@ -1023,7 +1023,15 @@
     const onFocusOut = (event: FocusEvent) => {
       const next = event.relatedTarget;
       if (next instanceof Node && node.contains(next)) return;
-      holdFocused = false;
+      if (next !== null) {
+        holdFocused = false;
+        return;
+      }
+      queueMicrotask(() => {
+        if (!node.isConnected) return;
+        if (node.contains(document.activeElement)) return;
+        holdFocused = false;
+      });
     };
     node.addEventListener('focusin', onFocusIn);
     node.addEventListener('focusout', onFocusOut);
@@ -4190,8 +4198,16 @@
   <div class="conv" {@attach holdBoxAttach}>
     {#if held.refused !== null}
       <!-- A refusal over a held conversation whose turns draw no rows: the
-           server's words still draw, as they do above a list. -->
-      <p class="refused">This forge would not answer for this conversation: {held.refused}</p>
+           server's words still draw, as they do above a list, with the
+           reader's retry door as in the zero-turn refusal state. -->
+      <p class="hold off">
+        {#if retrying}
+          <span role="status">Retrying…</span>
+        {:else}
+          This forge would not answer for this conversation: {held.refused}
+        {/if}
+        <button class="chip" type="button" onclick={retryRefused} disabled={retrying}>Retry</button>
+      </p>
     {/if}
     {#if held.turns.length === 0}
       <div class="hold">

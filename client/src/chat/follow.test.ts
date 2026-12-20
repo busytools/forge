@@ -7495,6 +7495,63 @@ describe('the remembered row heights and the resized viewport', () => {
     }
   });
 
+  it('removes the focused zero-row hold box without raising when removal fires focusout', async () => {
+    // Chromium dispatches focusout with a null relatedTarget when a focused
+    // element is removed, before the node disconnects (Queue's pile handback
+    // carries the same note). jsdom does not, so this models that event on the
+    // removal Svelte actually performs: destroy_effect removes the branch DOM
+    // before it runs the attachment teardown. The handback still lands here,
+    // but the synchronous state write in holdBoxAttach's focusout listener
+    // throws Svelte's state_unsafe_mutation during the block effect's run.
+    const server = stub();
+    await parkedWith(server, 's1');
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (circle === null) throw new Error('the parked reader drew no follow circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the circle holds focus').toBe(circle);
+
+    server.handoff('s2', []);
+    await settle();
+    const hold = document.querySelector<HTMLElement>('.conv');
+    if (hold === null) throw new Error('the handoff drew no hold box');
+    expect(document.activeElement, 'precondition: the hold box holds focus').toBe(hold);
+
+    const errors: string[] = [];
+    const onError = (event: ErrorEvent): void => {
+      errors.push(event.message);
+      event.preventDefault();
+    };
+    window.addEventListener('error', onError);
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'remove');
+    if (descriptor === undefined || typeof descriptor.value !== 'function') {
+      throw new Error('Element.prototype.remove is missing');
+    }
+    const original = descriptor.value as (this: Element) => void;
+    let fired = 0;
+    Element.prototype.remove = function removeWithChromiumFocusOut(this: Element): void {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && (this === active || this.contains(active))) {
+        fired += 1;
+        active.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+      }
+      original.call(this);
+    };
+    try {
+      server.page([spoken('t4'), spoken('t5')]);
+      await settle();
+    } finally {
+      Object.defineProperty(Element.prototype, 'remove', descriptor);
+      window.removeEventListener('error', onError);
+    }
+
+    expect(fired, 'precondition: the removal model fired focusout').toBeGreaterThan(0);
+    expect(errors, 'removing the focused hold box raised an error').toEqual([]);
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the list re-mounted no scroller');
+    expect(document.activeElement, 'the returning list takes the handback').toBe(conv);
+  });
+
   it('hands focus through replaced and refused hold boxes and holds nothing after a blur', async () => {
     const server = stub();
     await parkedWith(server, 's1');

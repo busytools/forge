@@ -2051,6 +2051,64 @@ describe('the chat column as it draws', () => {
     );
   });
 
+  it('offers a retry control over a refused zero-row held conversation, re-asking its older cursor', async () => {
+    // A refused page over held turns that fold to zero rows draws the refusal
+    // and the hold line; the reader's way back is a Retry control that
+    // re-asks the cursor the refused older read carried, not a newest page
+    // that would serve the same empty tail again.
+    const server = stub();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    await painted();
+
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    if (held === undefined) throw new Error('the column opened no conversation');
+    let value: Conversation | undefined;
+    const stopReading = held.chat.value.subscribe((next) => {
+      value = next;
+    });
+    stopReading();
+    if (value === undefined) throw new Error('the conversation published no record');
+    expect(value.turns.length, 'precondition: a zero-row turn is held').toBeGreaterThan(0);
+
+    const refusedAsk = server.asks
+      .filter((ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more')
+      .at(-1);
+    expect(refusedAsk, 'precondition: the fill asked the page above the zero-row page').toEqual(
+      expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '2' }),
+    );
+
+    server.send({
+      kind: 'error',
+      what: 'more',
+      why: 'the conversation is not held yet; asking again may find it',
+      seat: ORCHESTRATOR,
+    });
+    await painted();
+
+    expect(drawn(), 'the refusal draws above the hold line').toContain(
+      'the conversation is not held yet',
+    );
+    expect(drawn(), 'the zero-row hold line stays').toContain('Nothing to show here');
+    const retry = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Retry',
+    );
+    expect(retry, 'the refused zero-row conversation offered no Retry control').toBeDefined();
+    const before = server.asks.filter((ask) => ask.kind === 'more').length;
+    retry?.click();
+    flushSync();
+
+    const more = server.asks.filter(
+      (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+    );
+    expect(more, 'the retry sends one read').toHaveLength(before + 1);
+    expect(more.at(-1), 'the retry walks the refused older cursor, not the newest page').toEqual(
+      expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '2' }),
+    );
+  });
+
   it('keeps a zero-row page open while a cursor remains before its fill asks', () => {
     // Two zero-row turns leave the conversation's own walk.fill out (it only
     // fills a page under two drawn rows), so the cursor-vs-askedFor guard is
