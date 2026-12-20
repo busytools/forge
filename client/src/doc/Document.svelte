@@ -1950,6 +1950,7 @@
                 style:left={rect === undefined ? null : `${rect.left + rect.width}px`}
                 onclick={(event) => pressBadge(badge.ordinal, event.currentTarget)}
                 onkeydown={(event) => {
+                  if (event.repeat) return;
                   if (event.key !== 'Enter' && event.key !== ' ') return;
                   event.preventDefault();
                   pressBadge(badge.ordinal, event.currentTarget);

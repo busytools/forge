@@ -3350,6 +3350,30 @@ describe('the HTML and SVG document viewer', () => {
     expect(back, 'through the panel history entry').toHaveBeenCalledTimes(1);
   });
 
+  it('ignores repeated keydown events on a badge so holding does not toggle the panel', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
+    expect(badge).not.toBeNull();
+    badge?.focus();
+
+    badge?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'a repeat does not open the panel').toBeNull();
+
+    badge?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the first press opens it').not.toBeNull();
+
+    badge?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'a held key does not close it').not.toBeNull();
+  });
+
   it('closes the narrow panel on a hardware Back popstate', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
