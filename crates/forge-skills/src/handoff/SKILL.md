@@ -48,6 +48,11 @@ Durable project documents - briefs, specs, plans, reports, decisions - do not li
 live under the project documents directory by `forge-document`; `handoff.md` and `threads/` stay
 here in the memory directory.
 
+A long-running multi-round thread's round hand-off report is a different document: the thread
+writes it under `reports/` in the project documents directory at the end of each round, when it
+reports back, for the user's review, following `forge-document`; the handoff note below stays in
+the project memory directory in its own shape.
+
 **Write the continuation the next session needs, in your own shape.** There is no set of parts
 or headings to fill in. Whatever shape reads best, it has to carry:
 

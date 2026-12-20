@@ -1795,6 +1795,19 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         !document.contains("Never spell the storage location yourself"),
         "forge-document no longer contradicts the absolute write path",
     );
+    for clause in [
+        "Round hand-off report: a long-running multi-round thread (a trim or port loop) writes one at the end of each round, when it reports back, under `reports/` for the user's review",
+        "It is distinct from the forge-handoff note, which stays in the project memory directory in its own shape",
+    ] {
+        assert!(document.contains(clause), "forge-document drops '{clause}'");
+    }
+    let handoff = body("forge-handoff").expect("forge-handoff ships SKILL.md");
+    assert!(
+        handoff.contains(
+            "A long-running multi-round thread's round hand-off report is a different document"
+        ),
+        "forge-handoff distinguishes the round hand-off report from the handoff note",
+    );
 }
 
 /// **The document template ships beside its skill and the skill names it.**
