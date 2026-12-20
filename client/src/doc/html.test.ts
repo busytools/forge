@@ -858,6 +858,49 @@ describe('the HTML sanitizer', () => {
     expect(bodyOf(local).querySelector('linearGradient')?.getAttribute('href')).toBe('#g');
   });
 
+  it('keeps local xlink:href fragment references and drops remote ones', () => {
+    const localHtml = sanitizeDocument(
+      '<svg><defs><linearGradient id="g" xlink:href="#h"></linearGradient></defs><rect width="4" height="4" fill="url(#g)"/></svg>',
+      'html',
+    );
+    expectClean(localHtml);
+    expect(bodyOf(localHtml).querySelector('linearGradient')?.getAttribute('xlink:href')).toBe(
+      '#h',
+    );
+
+    const localSvg = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+        '<defs><linearGradient id="g" xlink:href="#h"/></defs>' +
+        '<rect width="4" height="4" fill="url(#g)"/></svg>',
+      'svg',
+    );
+    expectClean(localSvg);
+    expect(bodyOf(localSvg).querySelector('linearGradient')?.getAttribute('xlink:href')).toBe('#h');
+
+    const remoteHtml = sanitizeDocument(
+      '<svg><defs><linearGradient id="g" xlink:href="//evil.example/g.svg#x"></linearGradient>' +
+        '<pattern id="p" xlink:href="other.svg#pt"></pattern></defs></svg>',
+      'html',
+    );
+    expect(
+      bodyOf(remoteHtml).querySelector('linearGradient')?.getAttribute('xlink:href'),
+    ).toBeNull();
+    expect(bodyOf(remoteHtml).querySelector('pattern')?.getAttribute('xlink:href')).toBeNull();
+    expect(remoteHtml.stripped).toBe(true);
+    expect(remoteHtml.reasons).toContain('remote fetch blocked');
+
+    const remoteSvg = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+        '<defs><linearGradient id="g" xlink:href="http://example.com/g.svg#x"/></defs></svg>',
+      'svg',
+    );
+    expect(
+      bodyOf(remoteSvg).querySelector('linearGradient')?.getAttribute('xlink:href'),
+    ).toBeNull();
+    expect(remoteSvg.stripped).toBe(true);
+    expect(remoteSvg.reasons).toContain('remote fetch blocked');
+  });
+
   it('removes escaped SVG presentation attributes and non-anchor remote hrefs', () => {
     const escapedFill = sanitizeDocument('<svg><rect fill="u\\72l(http://x)"/></svg>', 'html');
     const rect = bodyOf(escapedFill).querySelector('rect');

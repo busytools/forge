@@ -104,6 +104,7 @@ const ALLOWED_ATTR = [
   'class',
   'id',
   'href',
+  'xlink:href',
   'src',
   'alt',
   'title',
@@ -907,10 +908,10 @@ function attributeReasons(rawValue: string): string[] {
 /**
  * Classifies every surviving URL after DOMPurify let it through: images keep
  * only base64 `data:` sources, links keep only absolute `http(s)` (with
- * `target` and `rel` set), an `href` outside an anchor keeps only a local
- * `#fragment`, and the URL-bearing and SVG presentation attributes drop any
- * value that fetches or carries an active scheme. Only a real removal counts
- * as a change; an inert link is not one.
+ * `target` and `rel` set), an `href` or `xlink:href` outside an anchor keeps
+ * only a local `#fragment`, and the URL-bearing and SVG presentation
+ * attributes drop any value that fetches or carries an active scheme. Only a
+ * real removal counts as a change; an inert link is not one.
  */
 function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
   for (const img of Array.from(body.querySelectorAll('img[src]'))) {
