@@ -71,8 +71,9 @@ impl ViewSurface {
         seat: &SessionSlot,
         threads: Vec<ReviewThread>,
     ) -> Vec<PlacedThread> {
-        let cwd = self.roster().cwd_for(seat);
-        let roots = self.roster().document_roots_for(seat);
+        let access = self.workspace.document_access_for_session(seat);
+        let roots = access.admitted_roots();
+        let cwd = access.cwd;
         let ceiling = self.workspace.document_max_bytes();
         let mut files: std::collections::HashMap<String, Option<Vec<String>>> =
             std::collections::HashMap::new();
