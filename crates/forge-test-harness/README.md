@@ -2,9 +2,9 @@
 
 Wire-conformance harness for forge, covering two subjects:
 
-- **`socket_replay`** - the session socket's recorded contract, recorded
-  from the server's own types and replayed against the records that pin
-  them.
+- **`socket_replay`** - the session socket's recorded contract: the
+  contract is rebuilt from the server's own types and compared with the
+  committed records under `baselines/socket/<PROTOCOL_VERSION>/`.
 - **`engine_parity`** - the `claude` CLI and the `claude-headless` port,
   driven through the same argv and compared.
 
