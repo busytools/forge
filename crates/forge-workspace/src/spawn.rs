@@ -12932,6 +12932,29 @@ provider = "anthropic"
             mcp_families: None,
             engine: None,
         };
+        let project_key = ws
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "proj")
+            .expect("project")
+            .key;
+        ws.insert_live_thread(
+            &project_key,
+            crate::threads::ThreadEntry {
+                label: resume_label.to_owned(),
+                charter: "charter".to_owned(),
+                slot: resume_slot.clone(),
+                session_id: None,
+                status: forge_primitives::ThreadLiveness::Running,
+                spawned_at: std::time::SystemTime::UNIX_EPOCH,
+                spawned_by: SessionSlot::orchestrator("TestOrg", "proj"),
+                needs_tag: false,
+                is_git_repo_at_spawn: false,
+                cwd: None,
+                diagnostic: None,
+                kick: None,
+            },
+        );
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
         ws.install_test_spawn_handle(handle);
         ws.get_agent_handle_at_key(
@@ -12943,8 +12966,11 @@ provider = "anthropic"
             crate::workspace::SpawnFreshness::Resume,
         )
         .expect("the resume spawn is admitted");
-        let Some(forge_primitives::AgentCommand::ResumeSession { launch_settings, .. }) =
-            agent_rx.try_recv().ok()
+        let Some(forge_primitives::AgentCommand::ResumeSession {
+            cwd,
+            launch_settings,
+            ..
+        }) = agent_rx.try_recv().ok()
         else {
             panic!("the resume spawn has to reach a launch for this to be observable");
         };
@@ -12952,6 +12978,11 @@ provider = "anthropic"
             launch_settings.get("documents_root").and_then(serde_json::Value::as_str),
             expected.to_str(),
             "a Session launch stamps the settled documents root over the caller's stale one",
+        );
+        assert_eq!(
+            cwd,
+            project_path.to_string_lossy(),
+            "a Session launch resumes at the settled project's path from the same snapshot",
         );
     }
 

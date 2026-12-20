@@ -4039,7 +4039,7 @@ impl Workspace {
         // snapshots (the config and the pool). A reload between them would
         // pair an old pin with the new pool, so the generation is read
         // before and re-checked after; a straddled resolution retries.
-        let (project, account_key) = loop {
+        let (project, account_key, config) = loop {
             let generation = self.reload_generation.load(std::sync::atomic::Ordering::Acquire);
             if !generation.is_multiple_of(2) {
                 // The swap holds `reload_gate` from odd to even, so taking it
@@ -4047,7 +4047,8 @@ impl Workspace {
                 drop(self.reload_gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
                 continue;
             }
-            let Some(project) = self.project_for_target(&target) else {
+            let config = self.config_arc();
+            let Some(project) = self.project_for_target_in(&config, &target) else {
                 return Err(WorkspaceError::SpawnResolvesToNoProject {
                     slot: session_slot.display(),
                 }
@@ -4079,7 +4080,7 @@ impl Workspace {
             let account_key = self.select_account_for_project(&project, model)?;
             let settled = self.reload_generation.load(std::sync::atomic::Ordering::Acquire);
             if Self::resolution_held(generation, settled) {
-                break (project, account_key);
+                break (project, account_key, config);
             }
         };
         // The engine for this launch: one snapshot from the guard settled on
@@ -4383,7 +4384,7 @@ impl Workspace {
                 }
             }
             SessionTarget::Session(slot) => {
-                let cwd = self.resume_cwd_for_slot(&slot);
+                let cwd = self.resume_cwd_for_slot_in(&slot, &project, &config);
                 handle.resume_session(session_id.clone(), cwd, settings)?;
             }
             SessionTarget::FreshInProject { cwd, .. } => {
@@ -5761,20 +5762,42 @@ impl Workspace {
     /// The project a spawn under `target` belongs to. A project-rooted
     /// target names it directly; a specific session slot names it by
     /// org and name.
+    #[cfg(test)]
     fn project_for_target(&self, target: &SessionTarget) -> Option<LoadedProject> {
+        self.project_for_target_in(&self.config_arc(), target)
+    }
+
+    /// [`Self::project_for_target`] over a caller's config snapshot, so a
+    /// spawn resolves its project and every launch fact from one generation.
+    fn project_for_target_in(
+        &self,
+        config: &LoadedConfig,
+        target: &SessionTarget,
+    ) -> Option<LoadedProject> {
         match target {
-            SessionTarget::Default => {
-                let config = self.config_arc();
-                Some(config.default_project().clone())
-            }
-            SessionTarget::Named(name) => self.find_project_view_by_name(name),
-            SessionTarget::Session(slot) | SessionTarget::FreshInProject { slot, .. } => self
-                .config_arc()
+            SessionTarget::Default => Some(config.default_project().clone()),
+            SessionTarget::Named(name) => self.find_project_view_by_name_in(config, name),
+            SessionTarget::Session(slot) | SessionTarget::FreshInProject { slot, .. } => config
                 .projects
                 .iter()
                 .find(|project| project.org == slot.org() && project.name == slot.project())
                 .cloned(),
         }
+    }
+
+    /// [`Self::find_project_view_by_name`] over a caller's config snapshot.
+    fn find_project_view_by_name_in(
+        &self,
+        config: &LoadedConfig,
+        name: &str,
+    ) -> Option<LoadedProject> {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(found) =
+            self.test_extra_projects.lock().iter().find(|p| p.name == name).cloned()
+        {
+            return Some(found);
+        }
+        config.projects.iter().find(|p| p.name == name).cloned()
     }
 
     /// The project `slot` names, if `forge.toml` still declares it.
@@ -11833,8 +11856,35 @@ impl Workspace {
     /// project's sanitised dir, miss the thread JSONL (which lives
     /// under the worktree's sanitised dir), and exit with "No
     /// conversation found with session ID:" (#245 Layer B).
+    #[cfg(test)]
     pub(crate) fn resume_cwd_for_slot(&self, session_key: &SessionSlot) -> String {
         self.cwd_for_session(session_key).unwrap_or_else(|| {
+            tracing::warn!(
+                target: "forge_workspace::workspace",
+                slot = %session_key.display(),
+                "resume_cwd_for_slot: no catalog cwd and no live thread entry; \
+                 passing empty cwd to claude (resume will fail with ConnectionFailed)",
+            );
+            String::new()
+        })
+    }
+
+    /// [`Self::resume_cwd_for_slot`] over the spawn's settled snapshot: an
+    /// orchestrator resumes at the settled project's own path, and a thread
+    /// composes its tree against the same config generation, with the same
+    /// warn and empty fallback when no tree resolves.
+    fn resume_cwd_for_slot_in(
+        &self,
+        session_key: &SessionSlot,
+        project: &LoadedProject,
+        config: &LoadedConfig,
+    ) -> String {
+        let cwd = if session_key.is_orchestrator() {
+            Some(project.path.to_string_lossy().into_owned())
+        } else {
+            self.thread_composed_cwd(session_key, Some(config))
+        };
+        cwd.unwrap_or_else(|| {
             tracing::warn!(
                 target: "forge_workspace::workspace",
                 slot = %session_key.display(),
