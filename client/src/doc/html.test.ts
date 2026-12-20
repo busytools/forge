@@ -472,21 +472,22 @@ describe('the HTML sanitizer', () => {
     expect(styled.css).toContain('content: "url(http://x)"');
   });
 
-  it('keeps the shipped document template body but drops its host style block', () => {
+  it('keeps the shipped document template body and style block', () => {
     const template = readFileSync(
       repoPath('crates/forge-skills/src/skills/forge-document/references/document-template.html'),
       'utf8',
     );
     const result = sanitizeDocument(template, 'html');
     expect(result.refused).toBeNull();
-    expect(result.stripped).toBe(true);
-    expect(result.reasons).toEqual(['active content removed']);
+    expect(result.stripped).toBe(false);
+    expect(result.reasons).toEqual([]);
     const body = bodyOf(result);
     expect(body.querySelector('article[data-anchor="document"]')).not.toBeNull();
     expect(body.querySelector('.tldr table')).not.toBeNull();
     expect(body.querySelector('figure[data-anchor="diagram"] svg')).not.toBeNull();
     expect(body.querySelector('figure[data-anchor="data-figure"] table')).not.toBeNull();
-    expect(result.css).toBe('');
+    expect(result.css).not.toBe('');
+    expect(result.css).not.toMatch(/:host/);
   });
 
   it('draws template diagram nodes with the muted stroke token', () => {
