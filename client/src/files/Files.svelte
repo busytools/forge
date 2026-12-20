@@ -47,6 +47,7 @@
   import { joined, noticeLine } from '../composer/view';
   import { composerFrom, filesFrom, filesOnly } from '../composer/wire';
   import type { DocRow } from '../doc/comments';
+  import { withoutPromptState } from '../platform/prompt-state';
   import { hrefForSlot } from '../routes';
   import type { CommentBox, ReplyBox, TurnEditor, Voice, Words } from '../review/boxes';
   import Conversation from '../review/Conversation.svelte';
@@ -519,7 +520,11 @@
 
   function openSheet(which: 'tree' | 'comments'): void {
     if (sheet === null) {
-      history.pushState({ ...heldState(), [SHEET_ENTRY]: true }, '', location.href);
+      history.pushState(
+        { ...withoutPromptState(heldState()), [SHEET_ENTRY]: true },
+        '',
+        location.href,
+      );
     }
     sheet = which;
   }

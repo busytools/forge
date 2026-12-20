@@ -19,7 +19,7 @@
 
 import { SvelteMap } from 'svelte/reactivity';
 
-import { withoutPromptState } from '../platform/picker';
+import { withoutPromptState } from '../platform/prompt-state';
 import type { BrowserTabList } from '../protocol';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';

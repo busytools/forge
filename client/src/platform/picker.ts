@@ -11,6 +11,9 @@ import { flushSync, mount, unmount } from 'svelte';
 
 import FilePrompt from '../components/FilePrompt.svelte';
 import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
+import { PROMPT_ENTRY, PROMPT_TOKEN } from './prompt-state';
+
+export { withoutPromptState } from './prompt-state';
 
 /** The caps shared with `forge_primitives::browser`: one pick's total bytes. */
 export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
@@ -54,12 +57,6 @@ async function readPickedFile(file: File): Promise<BrowserFileWire> {
  */
 let supersedeActive: (() => void) | null = null;
 
-/** The history-state key the open prompt owns, so Back closes the prompt. */
-const PROMPT_ENTRY = 'forgeFilePrompt';
-
-/** The history-state key carrying this open's token, so a stale flag is foreign. */
-const PROMPT_TOKEN = 'forgeFilePromptToken';
-
 /**
  * The token of the open prompt's own history entry, or `null` when none is
  * open. A flag left in history across a reload is not ours: only an entry
@@ -67,14 +64,6 @@ const PROMPT_TOKEN = 'forgeFilePromptToken';
  */
 let heldEntryToken: number | null = null;
 let promptTokens = 0;
-
-/** A copy of `state` without the open prompt's history keys. */
-export function withoutPromptState(state: Record<string, unknown>): Record<string, unknown> {
-  const copy = { ...state };
-  delete copy[PROMPT_ENTRY];
-  delete copy[PROMPT_TOKEN];
-  return copy;
-}
 
 /** The current history entry's state, as an object this module can read. */
 function heldState(): Record<string, unknown> {
