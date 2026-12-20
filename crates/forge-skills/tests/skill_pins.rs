@@ -212,10 +212,10 @@ fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
 /// The `forge-*` compounds the shipped-surface guard allows, because they
 /// name the project rather than an agent type. **Every skill asset that
 /// ships in the tree is a `forge-*` name too** - the three pre-existing
-/// bodies and the ninety-seven assets the portfolio registers - and a
+/// bodies and the ninety-eight assets the portfolio registers - and a
 /// shipped skill may name its neighbours; a skill token is not an agent
 /// type, so the surface guard allows the set.
-const GUIDANCE_COMPOUNDS: [&str; 104] = [
+const GUIDANCE_COMPOUNDS: [&str; 105] = [
     "forge-driven",
     "forge-reserved",
     "forge-sdk",
@@ -234,6 +234,7 @@ const GUIDANCE_COMPOUNDS: [&str; 104] = [
     "forge-peer-handoff",
     "forge-incident-triage",
     "forge-spec",
+    "forge-document",
     "forge-plan-audit",
     "forge-anchor",
     "forge-land",
@@ -323,7 +324,7 @@ const GUIDANCE_COMPOUNDS: [&str; 104] = [
 ];
 
 /// The commands forge ships, so a slash reference to one is not foreign.
-const SHIPPED_COMMANDS: [&str; 100] = [
+const SHIPPED_COMMANDS: [&str; 101] = [
     "forge-handoff",
     "forge-wizard",
     "forge-review-loop",
@@ -338,6 +339,7 @@ const SHIPPED_COMMANDS: [&str; 100] = [
     "forge-peer-handoff",
     "forge-incident-triage",
     "forge-spec",
+    "forge-document",
     "forge-plan-audit",
     "forge-anchor",
     "forge-land",
@@ -647,7 +649,7 @@ fn is_markdown_asset(file: &str) -> bool {
 /// shell and the upstream code and schema data the Office skills carry.
 /// Any other extension is rejected until it is added here deliberately.
 fn allowed_shipped_extension(file: &str) -> bool {
-    ["md", "sh", "py", "js", "xsd", "xml"].iter().any(|ext| has_extension(file, ext))
+    ["md", "sh", "py", "js", "xsd", "xml", "html"].iter().any(|ext| has_extension(file, ext))
 }
 
 /// Whether `value` is one non-empty path component naming no parent or
@@ -693,11 +695,11 @@ fn every_shipped_skill_passes_the_shipped_surface_rules() {
 
 /// **The extension allowlist fails closed.** Every shipped file name ends
 /// in an allowed extension, and a control proves the helper rejects
-/// `.txt` and `.html` names.
+/// `.txt` and `.bin` names.
 #[test]
 fn every_shipped_skill_file_has_an_allowed_extension() {
     assert!(!allowed_shipped_extension("notes.txt"), "a .txt file is rejected");
-    assert!(!allowed_shipped_extension("page.html"), "an .html file is rejected");
+    assert!(!allowed_shipped_extension("page.bin"), "a .bin file is rejected");
     assert!(!allowed_shipped_extension("README"), "an extensionless file is rejected");
     assert!(allowed_shipped_extension("SKILL.MD"), "the extension check is case-insensitive");
     for skill in shipped_skills() {
@@ -705,7 +707,7 @@ fn every_shipped_skill_file_has_an_allowed_extension() {
             assert!(
                 allowed_shipped_extension(file),
                 "{}/{} has an extension outside the fail-closed allowlist \
-                 (md, sh, py, js, xsd, xml)",
+                 (md, sh, py, js, xsd, xml, html)",
                 skill.name,
                 file,
             );
@@ -772,7 +774,7 @@ fn every_shipped_agent_passes_the_surface_rules_and_installs_safely() {
 /// tests that own each: `forge-handoff` is pinned by the judgment-prompt
 /// tests, `forge-wizard` whole by `the_wizard_asset_is_whole`, and
 /// `forge-review-loop` clause by clause by the review-loop tests. The
-/// contract below covers the ninety-seven registered assets.
+/// contract below covers the ninety-eight registered assets.
 const PRE_EXISTING_SKILLS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
 
 /// The user-scope skill names a shipped asset may not carry, bare or
@@ -895,10 +897,10 @@ fn every_new_shipped_skill_has_a_description_and_neighbours() {
         let references = banned_user_scope_references(body);
         assert!(references.is_empty(), "{} names a user-scope skill: {references:?}", skill.name);
     }
-    assert_eq!(checked, 97, "the ninety-seven registered assets are all checked");
+    assert_eq!(checked, 98, "the ninety-eight registered assets are all checked");
 }
 
-/// The ninety-seven registered skill assets that ship in the source tree.
+/// The ninety-eight registered skill assets that ship in the source tree.
 /// A neighbour may name any of them.
 fn skill_asset_names() -> std::io::Result<Vec<String>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skills");
@@ -931,7 +933,7 @@ fn unresolved_forge_tokens(text: &str, skills: &[String], agents: &[&str]) -> Ve
 }
 
 /// **A neighbour a shipped skill names must exist.** Across all
-/// one hundred shipped assets, every `forge-*` token resolves to a
+/// one hundred and one shipped assets, every `forge-*` token resolves to a
 /// shipped skill, a skill asset in the tree, or a shipped agent; a
 /// typo'd neighbour is otherwise invisible until a session reaches for
 /// it. The control proves the rule can fire.
@@ -965,7 +967,7 @@ fn every_skill_neighbour_resolves() {
 /// **The workflow composition is checked statically, with no live
 /// dispatch and no CLI.** Every `forge-*` token the five composition
 /// assets name resolves to a shipped skill or agent; a directed graph
-/// from those five over every skill body reaches all one hundred
+/// from those five over every skill body reaches all one hundred and one
 /// shipped skills; and no shipped asset names a user-scope skill. Both
 /// controls trip before the clean answer is believed: a name no asset
 /// defines fails resolution, and removing every mention of one leaf
@@ -1765,6 +1767,32 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
     }
 }
 
+/// **The document template ships beside its skill and the skill names it.**
+/// A session told to start from `references/document-template.html` finds
+/// the installed file at that relative path; the template itself is one
+/// static self-contained page.
+#[test]
+fn the_forge_document_skill_names_its_template_asset() {
+    let skill = body("forge-document").expect("forge-document ships SKILL.md");
+    assert!(
+        skill.contains("`references/document-template.html`"),
+        "forge-document names its template at the path the installer writes",
+    );
+    let template = skill_file("forge-document", "references/document-template.html")
+        .expect("forge-document ships its template");
+    assert!(
+        template.starts_with("<!DOCTYPE html>"),
+        "the template is one self-contained HTML page",
+    );
+    assert!(template.contains("data-anchor="), "the template carries anchor attributes");
+    assert!(
+        !template.contains("<script")
+            && !template.contains("http://")
+            && !template.contains("https://"),
+        "the template is static and carries no remote URL",
+    );
+}
+
 /// A trailing colon ends a label or a namespace; the name before it is
 /// still the name.
 #[test]
@@ -1811,8 +1839,9 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
          failing test is the spec's first criterion",
         "writes: the audit result, the user's plan approval and the plan link",
         "and the skills you ran, one line per stage, naming any stage you skipped",
-        "a spec or plan you write for review is placed under a configured project \
-         `document_roots` entry by absolute path and handed off by you",
+        "a reviewable document you write lives under the project documents directory",
+        "placed there by relative path (e.g. `specs/2026-12-20-slug.html`) and handed off by you",
+        "a document under a configured `document_roots` entry is equally accepted",
         "other material may come from your own tree",
     ] {
         assert!(thread.contains(clause), "the thread skill drops '{clause}'");

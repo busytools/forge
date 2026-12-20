@@ -44,6 +44,10 @@ write it to /tmp (invisible to a fresh session and wiped on reboot) and never in
 workspace's tracked tree (it is a generated doc; committing it pollutes git - the memory dir is
 the gitignored home for exactly this).
 
+Durable project documents - briefs, specs, plans, reports, decisions - do not live here: they
+live under the project documents directory by `forge-document`; `handoff.md` and `threads/` stay
+here in the memory directory.
+
 **Write the continuation the next session needs, in your own shape.** There is no set of parts
 or headings to fill in. Whatever shape reads best, it has to carry:
 

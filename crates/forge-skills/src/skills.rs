@@ -41,6 +41,13 @@ pub(crate) const FORGE_INCIDENT_TRIAGE: &str =
 /// The spec and the implementation plan.
 pub(crate) const FORGE_SPEC: &str = include_str!("skills/forge-spec/SKILL.md");
 
+/// The project document format, location, skeletons and anchor contract.
+pub(crate) const FORGE_DOCUMENT: &str = include_str!("skills/forge-document/SKILL.md");
+
+/// The self-contained HTML document template `forge-document` starts from.
+pub(crate) const FORGE_DOCUMENT_TEMPLATE: &str =
+    include_str!("skills/forge-document/references/document-template.html");
+
 /// The spec or plan readiness audit.
 pub(crate) const FORGE_PLAN_AUDIT: &str = include_str!("skills/forge-plan-audit/SKILL.md");
 
@@ -565,6 +572,8 @@ const HANDOFF_FILES: &[(&str, &str)] = &[("SKILL.md", HANDOFF_SKILL)];
 const WIZARD_FILES: &[(&str, &str)] =
     &[("SKILL.md", WIZARD_SKILL), ("template.sh", WIZARD_TEMPLATE)];
 const REVIEW_LOOP_FILES: &[(&str, &str)] = &[("SKILL.md", REVIEW_LOOP_SKILL)];
+const FORGE_DOCUMENT_FILES: &[(&str, &str)] =
+    &[("SKILL.md", FORGE_DOCUMENT), ("references/document-template.html", FORGE_DOCUMENT_TEMPLATE)];
 
 const FORGE_ANIMATE_FILES: &[(&str, &str)] =
     &[("RECIPES.md", FORGE_ANIMATE_RECIPES_MD), ("SKILL.md", FORGE_ANIMATE)];
@@ -1156,6 +1165,7 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
         retired: &[],
     },
     ShippedSkill { name: "forge-spec", files: &[("SKILL.md", FORGE_SPEC)], retired: &[] },
+    ShippedSkill { name: "forge-document", files: FORGE_DOCUMENT_FILES, retired: &[] },
     ShippedSkill {
         name: "forge-plan-audit",
         files: &[("SKILL.md", FORGE_PLAN_AUDIT)],

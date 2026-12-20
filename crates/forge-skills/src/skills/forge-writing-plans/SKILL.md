@@ -17,7 +17,7 @@ writes: the plan header.
 
 ## Step 2
 
-Write the steps at the smallest unit that carries its own test cycle, each one action with the file, action, acceptance and the command plus expected result that prove it; fold setup and docs into the task whose deliverable needs them. Name each task's Consumes and Produces, because a subagent sees only its own slice. No placeholder: every code step carries the code, and a later task's names and types match what an earlier task produces.
+Write the plan file under the project documents directory `plans/` following forge-document's plan skeleton (TLDR table, Global constraints, Task index table, Tasks, Risks and rollback, Review focus), and hand it off by relative path. Write the steps at the smallest unit that carries its own test cycle, each one action with the file, action, acceptance and the command plus expected result that prove it; fold setup and docs into the task whose deliverable needs them. Name each task's Consumes and Produces, because a subagent sees only its own slice. No placeholder: every code step carries the code, and a later task's names and types match what an earlier task produces.
 
 writes: the plan file.
 

@@ -29,7 +29,7 @@ writes: the open questions and their answers.
 
 ## Step 4
 
-Offer a mock when a UI change is involved; a reviewable document goes through documents__hand_off.
+Write the design doc as static HTML via forge-document (diagrams first) and hand it off with documents__hand_off; an interactive mockup goes through browser_hand_off.
 
 writes: the mock or the handed-off document.
 

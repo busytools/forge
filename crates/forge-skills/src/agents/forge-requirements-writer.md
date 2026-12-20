@@ -18,14 +18,19 @@ If the outcome is absent - you cannot say what becomes possible or what stops go
 
 1. Read what the caller points at. Grep the tree for the feature's existing pieces and any earlier spec.
 2. State the problem and the outcome in one sentence each, in the user's terms.
-3. Turn the outcome into numbered acceptance criteria. Each criterion must be checkable and carry the test that proves it: a command, a test name, or an observable a person can see.
-4. Name the non-goals. A spec without non-goals has unbounded scope; list what this explicitly does not do.
-5. List only blocking open questions. A question whose answer would not change the build is not blocking and does not belong.
-6. List risks with the mitigation each implies.
+3. State the agreed direction the caller gave, dated, and the target scope and file boundary. Include a blast radius table when more than 3 files or 2 crates change.
+4. Turn the outcome into numbered acceptance criteria. Each criterion must be checkable and carry the test that proves it: a command, a test name, or an observable a person can see.
+5. Name the non-goals. A spec without non-goals has unbounded scope; list what this explicitly does not do.
+6. List only blocking open questions. A question whose answer would not change the build is not blocking and does not belong.
+7. List risks with the mitigation each implies.
 
 ## Output
 
-Return exactly these sections, in this order:
+Return these sections, in this order; forge-document owns the file format and the HTML skeleton.
+
+## TLDR
+
+One table: what this is, what changes, what the user decides.
 
 ## Problem
 
@@ -34,6 +39,10 @@ One sentence.
 ## Users and outcome
 
 Who it serves and what becomes possible.
+
+## Agreed direction
+
+The direction the caller states, dated.
 
 ## Acceptance criteria
 
@@ -44,15 +53,19 @@ Who it serves and what becomes possible.
 
 - ...
 
-## Blocking open questions
+## Target scope and file boundary
 
-None, or one line per question.
+The files and areas the cut may touch, and the ones it must not.
 
 ## Risks
 
 - <risk> - mitigation: ...
 
-One page. If it needs more than a page, the scope is not settled: cut it in the Non-goals section and say so.
+## Blocking open questions
+
+None, or one line per question.
+
+One reviewable sitting. If it needs more than that, the scope is not settled: cut it in the Non-goals section and say so.
 
 ## Bounds
 

@@ -1,0 +1,46 @@
+---
+name: forge-document
+description: "The project document format, location, skeletons and anchor contract for every document forge produces - brief, brainstorm, spec, plan, decision journal, report, round hand-off. Use before writing or handing off a project document, when asked where a document goes or how to structure one. Not for drafting the spec content (forge-spec), not for the plan steps (forge-writing-plans)."
+---
+
+# forge-document
+
+Not for the spec content (forge-spec) or the plan steps (forge-writing-plans); carries the format, location and anchors every writer skill uses.
+
+Board: none.
+
+## Step 1 - Where it goes
+
+The session context prints the project's documents directory. Create the kind folder if it is missing (`mkdir -p`), write `<kind>/YYYY-MM-DD-<slug>.html` under that directory, and hand a reviewable document off with the path relative to it (e.g. `specs/2026-12-20-slug.html`). Never spell the storage location yourself. Kinds: `briefs/`, `brainstorms/`, `specs/`, `plans/`, `reports/`, `decisions/`, `mockups/`.
+
+## Step 2 - Format
+
+One self-contained static HTML file: inline CSS, inline SVG, `data:` URIs only; no scripts, no remote fetches, no sibling assets. Start from `references/document-template.html` beside this skill (token style, TLDR block, anchor attributes, table and figure styles). Markdown is only for notes whose content is plain text; hand-over notes stay in the memory directory. An interactive page (a mockup you drive, a live app) goes to `browser_hand_off`, not this tool.
+
+## Step 3 - First screen
+
+Every document opens with its TLDR block: 2-4 lines plus one table saying what this is, what changes and what the reader decides or does next. Refresh the TLDR at the top each round: the document is the settled set; in-flight discussion and explanations stay in chat.
+
+## Step 4 - Anchors
+
+Put `data-anchor="<stable-slug>"` on every section, paragraph, list item, figure, table, SVG `<g>` and `<text>` a reader may comment on; keep keys stable across revisions. The viewer re-attaches a comment by key first, then by the element's text; a missing key still falls back to text.
+
+## Step 5 - Skeletons
+
+- Brief: ASK (the user's words, dated) / What the user gets / Acceptance criteria (outcome level) / Scope boundary / Non-goals / Constraints / Thread owns.
+- Brainstorm or design: TLDR / What the user asked / What happens today (diagram) / Direction (options table, recommendation) / Agreed decisions (dated) / Out of scope / Success criteria.
+- Spec: TLDR table / Problem / Users and outcome / Agreed direction (dated) / Acceptance criteria (each with its proving test or command) / Non-goals / Target scope and file boundary / Blast radius table (when >3 files or 2 crates) / Risks / Blocking open questions. Split child specs under the main spec as the index when detail does not fit one sitting.
+- Plan: TLDR table / Global constraints (verbatim) / Settled decisions / Task index table (Task | Files | Proves | Commit | Parallel) / Tasks (Task N: Files, Consumes, Produces, steps with code and acceptance) / Risks and rollback / Review focus. No boilerplate, no checkboxes.
+- Report: TLDR / verdict table (What changes | What stays | What I need from you) / Findings ranked with reproduction or evidence / Recommendations table / What I read and skills used / Limits. Retro: Findings then Recommendations. Round hand-off report: TLDR / This round entails / Done / Removed / Decisions settled / Deferred to next rounds / Recommended next round.
+- Decision journal: title + row id, date, base and head / append-only `D1..Dn` (Decision, Alternatives considered, Reason, Reopens if + owner, Status).
+- Plan audit: the reviewer agents' own tables; readiness also checks the TLDR and task index exist.
+- Ledger: the board row detail is canonical; a file ledger only where evidence volume needs one, in `reports/`.
+
+## Step 6 - Visual triggers (automatic, never wait to be asked)
+
+- Brainstorm, design, mockup: HTML with diagrams first (today vs proposed, flow, state); minimal text, never prose in boxes.
+- Spec: a diagram for any flow, state machine, schema or architecture change; a before/after structure diagram when crates or ownership move; a blast-radius table when >3 files or 2 crates change; TLDR table always.
+- Plan: a task/commit map when 3+ tasks or parallel slices; TLDR table always; no extra visual for a one-slice plan.
+- Report: verdict table always; a diagram when findings trace a mechanism (race, flow, fan-out); before/after table when comparative; full-structure view for architecture reports.
+- Round hand-off report: a small "this round" status table plus Done / Removed / Deferred lists.
+- Brief, decision journal, ledger: structured text under the fixed headings, no diagram needed.

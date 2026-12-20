@@ -1795,13 +1795,22 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "an orchestrator-chat decision still requires the full chain",
         ),
         (
-            "A reviewable spec or plan a THREAD writes lives under a configured document root",
-            "the document's home is a configured root, not a worktree",
+            "A reviewable spec, plan, report or design a THREAD writes lives under the project \
+             documents directory",
+            "the document's home is the project documents directory, not a worktree",
         ),
         (
-            "an absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
-             `forge.toml`, such as a git-excluded reports directory",
-            "the key, its absolute-path rule and the git-excluded example are named",
+            "(the resolved path is in its session context) at `<kind>/YYYY-MM-DD-<slug>.html`",
+            "the session context and the relative layout are named",
+        ),
+        (
+            "placed there by the THREAD by relative path and handed off by the thread itself \
+             with `documents__hand_off` `reviewable: true`",
+            "the thread places and hands off its own document",
+        ),
+        (
+            "a document under a configured `document_roots` entry is equally accepted",
+            "a configured root stays an accepted home",
         ),
         (
             "a missing root is added to the project's `document_roots` through the settings \
@@ -1809,13 +1818,8 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "a missing root has a named route",
         ),
         (
-            "placed there by the THREAD by absolute path and handed off by the thread itself \
-             with `documents__hand_off` `reviewable: true`",
-            "the thread places and hands off its own document",
-        ),
-        (
-            "you present a thread's document only when the thread genuinely cannot reach a \
-             document root",
+            "you present a thread's document only when the thread genuinely cannot reach the \
+             documents directory",
             "the orchestrator is the fallback, not the default hander",
         ),
         (

@@ -4573,6 +4573,7 @@ fix the parser, then the client row.";
                 "forge-peer-handoff",
                 "forge-incident-triage",
                 "forge-spec",
+                "forge-document",
                 "forge-plan-audit",
                 "forge-anchor",
                 "forge-land",
@@ -4660,7 +4661,7 @@ fix the parser, then the client row.";
                 "forge-pptx",
                 "forge-xlsx",
             ],
-            "the shipped set is the three pre-existing skills and the ninety-seven registered \
+            "the shipped set is the three pre-existing skills and the ninety-eight registered \
              portfolio assets"
         );
 
