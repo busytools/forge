@@ -1205,8 +1205,11 @@ of is the server's business. `null` means there is nothing above the page it
 came with, and that is where a walk backwards ends.
 
 **`document_read {session, path, reviewable}`** - one document out of a
-seat's own working tree, its project's derived documents directory
-(`<config_dir>/projects/<project key>/documents`), or its project's
+seat's own working tree, its project's derived documents directory when
+`<config_dir>` is absolute (`<config_dir>/projects/<project key>/documents`,
+where `<project key>` is the CLI's sanitized project-path directory name -
+the slug `read_call_output` below spells out - not a forge.toml project
+key or a `[[orgs.projects]]` name), or its project's
 configured `document_roots` in `forge.toml`, for the client's viewer. A
 relative `path` resolves against the seat's tree first, then against the
 derived documents directory; a configured root admits an absolute path, and
@@ -1566,7 +1569,8 @@ realpath of that directory, or the path as written when it cannot be
 resolved, NFC-normalized, with every character that is not an ASCII
 letter or digit replaced by `-`, and a sanitized form over 200 characters
 truncated to 200 characters and suffixed `-<hash>`. That is the same slug
-the sessions catalog uses under `<config_dir>/projects/`. The file is
+the sessions catalog uses under `<config_dir>/projects/`, and the
+`<project key>` the derived documents directory uses. The file is
 there from launch, so a read taken between the launch and the command's
 first line comes back as an empty tail rather than as a path the read
 could not find. A composed path with no file there answers no-path; once

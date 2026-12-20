@@ -521,6 +521,16 @@ tree review placement all consult the derived directory and the project's
 `document_roots` together; configured roots still add extra roots beside
 it.
 
+The `<project key>` in that path is the CLI's sanitized project-path
+directory name, not a forge.toml project key and not the project's `name`
+in `[[orgs.projects]]`: the project path's realpath (or the path as written
+when it cannot be resolved), NFC-normalized, with every character that is
+not an ASCII letter or digit replaced by `-` and a form over 200 characters
+truncated to 200 and suffixed `-<hash>` (so `/Users/me/Projects/companies`
+becomes `-Users-me-Projects-companies`). It names the same per-project
+directory under `<config_dir>/projects/` that holds the project's
+transcripts and memory.
+
 The check canonicalizes both sides and resolves symlinks before
 comparing, so a symlink whose target exists and sits out of every root
 refuses like any other escape - a dangling one reports the document
