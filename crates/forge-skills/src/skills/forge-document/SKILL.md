@@ -11,7 +11,7 @@ Board: none.
 
 ## Step 1 - Where it goes
 
-The session context prints the project's documents directory. Create the kind folder if it is missing (`mkdir -p`), write `<kind>/YYYY-MM-DD-<slug>.html` under that directory, and hand a reviewable document off with the path relative to it (e.g. `specs/2026-12-20-slug.html`). Never spell the storage location yourself. Kinds: `briefs/`, `brainstorms/`, `specs/`, `plans/`, `reports/`, `decisions/`, `mockups/`.
+The project's documents directory is the one the system prompt names (its resolved path is in your session context). Create the kind folder if it is missing (`mkdir -p`), write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`, and hand a reviewable document off with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the documents root). Kinds: `briefs/`, `brainstorms/`, `specs/`, `plans/`, `reports/`, `decisions/`, `mockups/`.
 
 ## Step 2 - Format
 

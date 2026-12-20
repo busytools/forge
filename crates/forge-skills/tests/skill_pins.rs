@@ -1783,9 +1783,18 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
 #[test]
 fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     let document = body("forge-document").expect("forge-document ships SKILL.md");
-    for clause in ["Brief: TLDR table", "Decision journal: TLDR table"] {
+    for clause in [
+        "Brief: TLDR table",
+        "Decision journal: TLDR table",
+        "write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
+        "the hand-off resolves cwd first, then the documents root",
+    ] {
         assert!(document.contains(clause), "forge-document drops '{clause}'");
     }
+    assert!(
+        !document.contains("Never spell the storage location yourself"),
+        "forge-document no longer contradicts the absolute write path",
+    );
 }
 
 /// **The document template ships beside its skill and the skill names it.**
@@ -1877,7 +1886,8 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
         "writes: the audit result, the user's plan approval and the plan link",
         "and the skills you ran, one line per stage, naming any stage you skipped",
         "a reviewable document you write lives under the project documents directory",
-        "placed there by relative path (e.g. `specs/2026-12-20-slug.html`) and handed off by you",
+        "write it at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
+        "hand it off yourself with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the documents root)",
         "a document under a configured `document_roots` entry is equally accepted",
         "other material may come from your own tree",
     ] {
