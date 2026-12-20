@@ -1009,9 +1009,10 @@
    * takes the same handback the follow circle's unmount does. */
   let holdFocused = $state(false);
   /**
-   * Whether focus was handed to the hold box for a zero-turn retry whose
-   * control goes disabled while its ask is in flight, and should return to the
-   * Retry control when the refusal lands back on screen.
+   * Whether focus was handed to the hold box for a Retry on a refused
+   * conversation that draws no rows (zero turns, or held turns folding to no
+   * rows) whose control goes disabled while its ask is in flight, and should
+   * return to the Retry control when the refusal lands back on screen.
    */
   let retryFocusOwed = $state(false);
   function holdBoxAttach(node: HTMLElement): () => void {
@@ -3547,10 +3548,12 @@
     // **A seat being entered pays no page fetch** (`entering`): the fit is
     // read again once the entry's own draw has painted.
     if (entering) return;
-    // **A refused conversation is recovered by the reader's retry control in
-    // the zero-turn state, their next pull, or a reopen**, which retries the
-    // floor cursor for a zero-turn floor window or adopted-floor walk and asks
-    // the newest page otherwise when nothing is in flight. A refusal
+    // **A refused conversation is recovered by the reader's retry control when
+    // it draws no rows (zero turns, or held turns folding to no rows), their
+    // next pull, or a reopen**, which re-asks the refused read: the floor
+    // cursor for a zero-turn window above a floor or an adopted-floor walk
+    // still owed, the refused older cursor when the refused read was older,
+    // and the newest page otherwise when nothing is in flight. A refusal
     // publishes; without this the fill re-asks on every refusal at the frame
     // cadence (#2411).
     if (!held.loaded || held.refused !== null) return;
@@ -4101,12 +4104,14 @@
   /**
    * Ask the page again from a refused conversation's retry control.
    *
-   * The refusal belongs to the ask, not to the conversation; the zero-turn
-   * state has no list to scroll, so this is the reader's door back to the
-   * page. A refused below-floor read retries its floor cursor and any other
-   * refused conversation asks the newest page (`Chat#retryRefused`). The ask
-   * is a column ask, so `outstanding` draws its working state and the landing
-   * or refusal settles it.
+   * The refusal belongs to the ask, not to the conversation, and the Retry
+   * control is drawn for a refused conversation that draws no rows (zero
+   * turns, or held turns folding to no rows), so this is the reader's door
+   * back to the page. It re-asks the refused read - the floor cursor for a
+   * zero-turn window above a floor or an adopted-floor walk still owed, the
+   * refused older cursor when the refused read was older, the newest page
+   * otherwise (`Chat#retryRefused`). The ask is a column ask, so `outstanding`
+   * draws its working state and the landing or refusal settles it.
    */
   function retryRefused(): void {
     const chat = working;

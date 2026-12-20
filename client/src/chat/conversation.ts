@@ -3147,16 +3147,16 @@ export class Chat {
   }
 
   /**
-   * Ask a refused conversation again from the reader's zero-turn retry
-   * control or a reopen, answering whether the ask went out.
+   * Ask a refused conversation again from the reader's retry control - drawn
+   * for a refused conversation that draws no rows (zero turns, or held turns
+   * folding to no rows) - or a reopen, answering whether the ask went out.
    *
-   * **A refused below-floor read retries the floor cursor itself**, not a
+   * **The refused read is the one re-asked**: the floor cursor for a
+   * zero-turn window above a floor or an adopted-floor walk still owed, not a
    * newest page that would answer the same empty tail and leave the window
-   * floor-waiting again; a rows window whose adopted floor cursor still owes
-   * its below-floor read retries that cursor too, and a refused older read
-   * retries the refused older cursor. Any other refused conversation asks the
-   * newest page. A refusal is re-asked only by reader action - this control, a
-   * pull, a reopen or a reconnect - never by a timer.
+   * floor-waiting again; the refused older cursor when the refused read was
+   * older; the newest page otherwise. A refusal is re-asked only by reader
+   * action - this control, a pull, a reopen or a reconnect - never by a timer.
    */
   retryRefused(): boolean {
     const sent = this.refusedFloorRead()
@@ -3313,9 +3313,10 @@ export class Chat {
       this.deferredAsk = false;
       if (owed) {
         if (this.held.refused !== null) {
-          // **A refused conversation's owed read retries its own place**: the
-          // floor cursor for a zero-turn floor window or adopted-floor walk,
-          // the newest page otherwise.
+          // **A refused conversation's owed read retries the refused read**:
+          // the floor cursor for a zero-turn window above a floor or an
+          // adopted-floor walk still owed, the refused older cursor when the
+          // refused read was older, the newest page otherwise.
           const floor = this.refusedFloorRead();
           const sent = this.retryRefused();
           if (!sent) {
@@ -3334,9 +3335,11 @@ export class Chat {
         this.returnWantedFloor = false;
       } else if (this.held.refused !== null && this.inFlight === null) {
         // **A refused conversation is re-asked on the return.** A refusal is
-        // drawn and never put on a timer; the reopen retries the floor cursor
-        // for a zero-turn floor-waiting window or an adopted-floor walk, and
-        // asks the newest page otherwise, as the zero-turn retry control does.
+        // drawn and never put on a timer; the reopen retries the refused read
+        // the way the retry control does: the floor cursor for a zero-turn
+        // window above a floor or an adopted-floor walk still owed, the
+        // refused older cursor when the refused read was older, the newest
+        // page otherwise.
         const floor = this.refusedFloorRead();
         const sent = this.retryRefused();
         if (!sent) {
