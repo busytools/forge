@@ -99,8 +99,9 @@ chat. `path` is relative to the working directory or to the seat's project \
 documents directory, or absolute under one of the project's `document_roots` \
 or that documents directory. An HTML or SVG document for review should be one \
 self-contained file (inline CSS and SVG, `data:` URIs only) with \
-`data-anchor=\"<stable-key>\"` on every section, paragraph, figure, table or \
-SVG group a reader may comment on; keep the keys stable across revisions. \
+`data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
+figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
+keys stable across revisions. \
 Set `reviewable` \
 when you want review comments back: the reader opens it, comments on \
 lines and answers, and their review then arrives filed under the \
@@ -132,8 +133,9 @@ chat. `path` is relative to the working directory or to the seat's project \
 documents directory, or absolute under one of the project's `document_roots` \
 or that documents directory. An HTML or SVG document for review should be one \
 self-contained file (inline CSS and SVG, `data:` URIs only) with \
-`data-anchor=\"<stable-key>\"` on every section, paragraph, figure, table or \
-SVG group a reader may comment on; keep the keys stable across revisions. \
+`data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
+figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
+keys stable across revisions. \
 Set `reviewable` \
 to ask the reader for a review of it: they open it, comment on lines \
 and answer, and their review is filed under the document's own scope. \
@@ -606,7 +608,7 @@ mod tests {
                 "an interactive page - an HTML mockup you drive, a live app or a form - or a PNG goes to the browser instead",
                 "hand off that tab with `browser_hand_off`, never this tool",
                 "one self-contained file (inline CSS and SVG, `data:` URIs only)",
-                "with `data-anchor=\"<stable-key>\"` on every section, paragraph, figure, table or SVG group a reader may comment on",
+                "with `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, figure, table, SVG group or SVG `<text>` a reader may comment on",
             ] {
                 assert!(
                     description.contains(phrase),
