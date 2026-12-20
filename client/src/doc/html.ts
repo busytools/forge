@@ -259,14 +259,23 @@ function decodeCssEscape(text: string, at: number): { decoded: string; next: num
   return { decoded: first === '\\' ? '\\' : first, next: start + 1 };
 }
 
+interface NormalizedCss {
+  text: string;
+  stringNewline: boolean;
+}
+
 /**
  * Normalizes CSS text before any policy decision: comments become a space,
- * escape sequences are decoded, and string quotes stay intact. Both the
- * policy scan and the returned author CSS read this normalized form, so a
- * construct cannot hide behind CSS escapes or comments.
+ * escape sequences are decoded, and string quotes stay intact. A raw LF, CR
+ * or FF ends a CSS string token as a bad-string, so scanning resumes at the
+ * newline; an escape inside a string that decodes to LF, CR or FF sets
+ * `stringNewline` because that decoded newline cannot be emitted back into
+ * CSS. Both the policy scan and the returned author CSS read this normalized
+ * form, so a construct cannot hide behind CSS escapes or comments.
  */
-function normalizeCss(css: string): string {
+function normalizeCss(css: string): NormalizedCss {
   let out = '';
+  let stringNewline = false;
   let i = 0;
   while (i < css.length) {
     const ch = css[i] ?? '';
@@ -282,8 +291,16 @@ function normalizeCss(css: string): string {
       i += 1;
       while (i < css.length) {
         const inner = css[i] ?? '';
+        if (inner === '\n' || inner === '\r' || inner === '\f') break;
         if (inner === '\\') {
           const escaped = decodeCssEscape(css, i);
+          if (
+            escaped.decoded === '\n' ||
+            escaped.decoded === '\r' ||
+            escaped.decoded === '\f'
+          ) {
+            stringNewline = true;
+          }
           out += escaped.decoded;
           i = escaped.next;
           continue;
@@ -303,19 +320,25 @@ function normalizeCss(css: string): string {
     out += ch;
     i += 1;
   }
-  return out;
+  return { text: out, stringNewline };
 }
 
-/** Walks past one quoted CSS string starting at `start`, returning its end. */
+/**
+ * Walks past one quoted CSS string starting at `start`, returning its end.
+ * A raw LF, CR or FF ends the string as a bad-string before the newline, so
+ * the returned index points at the newline; backslashes consume a full CSS
+ * escape, including hex digits and line continuations.
+ */
 function skipQuotedString(css: string, start: number): number {
   const quote = css[start] ?? '';
   let i = start + 1;
   while (i < css.length) {
     const ch = css[i] ?? '';
     if (ch === '\\') {
-      i += 2;
+      i = decodeCssEscape(css, i).next;
       continue;
     }
+    if (ch === '\n' || ch === '\r' || ch === '\f') return i;
     i += 1;
     if (ch === quote) break;
   }
@@ -354,9 +377,10 @@ function readUrlTarget(css: string, open: number): { target: string; end: number
     const ch = css[i] ?? '';
     if (quote !== '') {
       if (ch === '\\') {
-        i += 2;
+        i = decodeCssEscape(css, i).next;
         continue;
       }
+      if (ch === '\n' || ch === '\r' || ch === '\f') return null;
       i += 1;
       if (ch === quote) quote = '';
       continue;
@@ -449,19 +473,22 @@ const HOST_SELECTOR_PATTERN = /(?:^|[^\w-])::?(?:host-context|host|part|slotted)
  * construct that fetches or runs active content: `@import`, `@font-face`,
  * `@namespace`, a host/overlay selector (`:host`, `:host-context`, `::part`,
  * `::slotted`), any image/font/url function whose target is not a `data:`
- * URI or a `#fragment`, or a backslash escape surviving normalization.
- * Clean CSS comes back in normalized form.
+ * URI or a `#fragment`, a backslash escape surviving normalization, or a
+ * quoted string whose decoded value contains LF, CR or FF. Clean CSS comes
+ * back in normalized form.
  */
 function styleSafe(css: string): CssOutcome {
   const normalized = normalizeCss(css);
   const reasons: string[] = [];
-  if (normalized.includes('\\')) addReason(reasons, 'active content removed');
-  const masked = maskStrings(normalized);
+  if (normalized.stringNewline) addReason(reasons, 'active content removed');
+  const text = normalized.text;
+  if (text.includes('\\')) addReason(reasons, 'active content removed');
+  const masked = maskStrings(text);
   for (const rule of CSS_AT_RULES) {
     if (rule.pattern.test(masked)) addReason(reasons, rule.reason);
   }
   if (HOST_SELECTOR_PATTERN.test(masked)) addReason(reasons, 'active content removed');
-  scanUrlFunctions(normalized, (kind, target) => {
+  scanUrlFunctions(text, (kind, target) => {
     if (kind === 'url') {
       if (!isAllowedCssUrlTarget(target)) addReason(reasons, 'remote fetch blocked');
       return;
@@ -469,7 +496,7 @@ function styleSafe(css: string): CssOutcome {
     addReason(reasons, 'remote fetch blocked');
   });
   if (reasons.length > 0) return { css: '', reasons };
-  return { css: normalized, reasons };
+  return { css: text, reasons };
 }
 
 interface PreparedSource {
@@ -551,7 +578,7 @@ const URL_BEARING_ATTRS = new Set([
 
 function attributeReasons(rawValue: string): string[] {
   const reasons: string[] = [];
-  const value = normalizeCss(rawValue);
+  const value = normalizeCss(rawValue).text;
   if (/(?:javascript|vbscript)\s*:/i.test(value)) addReason(reasons, 'active content removed');
   scanUrlFunctions(value, (kind, target) => {
     if (kind === 'url') {
@@ -599,7 +626,7 @@ function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
       if (tag === 'a' && name === 'href') continue;
       if (tag === 'img' && name === 'src') continue;
       if (name === 'href' || name === 'xlink:href') {
-        const value = normalizeCss(attr.value);
+        const value = normalizeCss(attr.value).text;
         if (value.startsWith('#')) continue;
         el.removeAttribute(attr.name);
         if (/^(?:javascript|vbscript|data)\s*:/i.test(value)) note('active content removed');

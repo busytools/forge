@@ -568,6 +568,44 @@ describe('the HTML sanitizer', () => {
     }
   });
 
+  it('drops CSS strings terminated by raw newlines or carrying escaped newlines', () => {
+    for (const nl of ['\n', '\r', '\f']) {
+      const source = `<style>.a { content: "x${nl}; background-image: url(http://evil.example/p.png); " }</style>`;
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, JSON.stringify(nl)).toBe(true);
+      expect(result.reasons, JSON.stringify(nl)).toContain('remote fetch blocked');
+      expect(result.css, JSON.stringify(nl)).toBe('');
+    }
+    for (const hex of ['a', 'd', 'c']) {
+      const escapedNewline = sanitizeDocument(
+        `<style>.a { content: "x\\${hex} ; background-image: url(http://evil.example/p.png); " }</style>`,
+        'html',
+      );
+      expect(escapedNewline.stripped, hex).toBe(true);
+      expect(escapedNewline.reasons, hex).toContain('active content removed');
+      expect(escapedNewline.css, hex).toBe('');
+    }
+    const hostBreakout = sanitizeDocument(
+      '<style>.a { content: "x\\a ; }\n:host { position: fixed; inset: 0; contain: none; z-index: 99999; } /* "</style>',
+      'html',
+    );
+    expect(hostBreakout.stripped).toBe(true);
+    expect(hostBreakout.css).toBe('');
+  });
+
+  it('keeps benign CSS strings with escaped quotes or hex escapes', () => {
+    const cases = [
+      '<style>.a { content: "\\"q\\""; }</style>',
+      '<style>.a { content: "x\\6a y"; }</style>',
+    ];
+    for (const source of cases) {
+      const result = sanitizeDocument(source, 'html');
+      expectClean(result);
+      expect(result.css, source).not.toBe('');
+      expect(result.css, source).not.toMatch(/[\n\r\f]/);
+    }
+  });
+
   it('removes escaped SVG presentation attributes and non-anchor remote hrefs', () => {
     const escapedFill = sanitizeDocument('<svg><rect fill="u\\72l(http://x)"/></svg>', 'html');
     const rect = bodyOf(escapedFill).querySelector('rect');
@@ -772,6 +810,47 @@ describe('the SVG sanitizer corpus', () => {
     );
     expectClean(result);
     expect(bodyOf(result).querySelector('svg rect')?.getAttribute('fill')).toBe('url(#g)');
+  });
+
+  it('drops SVG style strings terminated by raw or escaped newlines', () => {
+    const wrap = (css: string): string =>
+      `<svg xmlns="http://www.w3.org/2000/svg"><style>${css}</style><rect class="a"/></svg>`;
+    for (const nl of ['\n', '\r']) {
+      const result = sanitizeDocument(
+        wrap(`.a { content: "x${nl}; background-image: url(http://evil.example/p.png); " }`),
+        'svg',
+      );
+      expect(result.stripped, JSON.stringify(nl)).toBe(true);
+      expect(result.reasons, JSON.stringify(nl)).toContain('remote fetch blocked');
+      expect(result.css, JSON.stringify(nl)).toBe('');
+    }
+    const formFeed = sanitizeDocument(
+      wrap('.a { content: "x\f; background-image: url(http://evil.example/p.png); " }'),
+      'svg',
+    );
+    expect(formFeed.doc).toBeNull();
+    expect(formFeed.stripped).toBe(false);
+    expect(formFeed.css).toBe('');
+    expect(formFeed.refused).toBe(
+      'This .svg document could not be parsed, so it cannot be drawn.',
+    );
+    for (const hex of ['a', 'd', 'c']) {
+      const escaped = sanitizeDocument(
+        wrap(`.a { content: "x\\${hex} ; background-image: url(http://evil.example/p.png); " }`),
+        'svg',
+      );
+      expect(escaped.stripped, hex).toBe(true);
+      expect(escaped.reasons, hex).toContain('active content removed');
+      expect(escaped.css, hex).toBe('');
+    }
+    const hostBreakout = sanitizeDocument(
+      wrap(
+        '.a { content: "x\\a ; }\n:host { position: fixed; inset: 0; contain: none; z-index: 99999; } /* "',
+      ),
+      'svg',
+    );
+    expect(hostBreakout.stripped).toBe(true);
+    expect(hostBreakout.css).toBe('');
   });
 });
 
