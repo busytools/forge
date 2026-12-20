@@ -49,13 +49,12 @@ const NOTHING: FleetNews = { kind: 'nothing' };
 
 /**
  * The variants that redraw a row or a card, none of which carries a payload
- * the fleet reads. The catalog, the dictation snapshot and the claude
- * version all arrive after a listener binds, so a page opened in those first
- * seconds would otherwise keep the empty answer it painted.
+ * the fleet reads. The catalog and the dictation snapshot both arrive after a
+ * listener binds, so a page opened in those first seconds would otherwise keep
+ * the empty answer it painted.
  */
 export const REDRAWS = new Set([
   'catalog_loaded',
-  'cli_version_changed',
   // The account pool, which the band's own card draws and no row does. Its
   // frame carries the pool's own state, so a usage-only move is applied
   // without a re-read (`home/live.ts`); a move in what a project row binds on
@@ -163,7 +162,7 @@ function chatNews(payload: Record<string, unknown>): FleetNews {
  * **Slot-less is not the same as home news.** A variant that names no seat
  * reaches only a home subscriber, so it has no other reader to lean on - but
  * the read it wakes has to be able to come back different. These are the
- * seven where it can: each has a field on `HomeWire` that moves with it.
+ * six where it can: each has a field on `HomeWire` that moves with it.
  *
  * A variant belongs here by what the home's ANSWER holds, not by what its
  * name suggests: `DictateModelsChanged` is here because the band's dictation
@@ -183,7 +182,6 @@ function chatNews(payload: Record<string, unknown>): FleetNews {
  */
 export const HOME_WAKES: ReadonlyMap<string, string> = new Map([
   ['catalog_loaded', 'HomeWire.projects, the roster the catalog scan fills'],
-  ['cli_version_changed', 'HomeWire.cli_version'],
   ['accounts_changed', 'HomeWire.accounts, folded from the frame when it carries one'],
   [
     'thread_status_changed',

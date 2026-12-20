@@ -15,10 +15,9 @@ default:
 fmt-check:
     cargo fmt --check
 
-# Ellipsis U+2026 is allowed. Test baselines + reference-captures are
-# excluded. See the script for the full rationale + the `\u{2014}`
-# escape recipe when a codepoint is functionally required (render
-# glyph).
+# Ellipsis U+2026 is allowed. The feed's doc fixtures are excluded. See the
+# script for the full rationale + the `\u{2014}` escape recipe when a codepoint
+# is functionally required (render glyph).
 #
 # Forbid em-dash / en-dash / horizontal-bar / curly quotes in forge-authored source.
 unicode-punct-check:
@@ -129,7 +128,7 @@ doctest:
 
 # `RUSTFLAGS=-D warnings` mirrors CI's workflow-level env (#257).
 #
-# Run wire-conformance replays against every committed baseline.
+# Run the socket-contract record replay and the harness tests.
 conformance:
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-test-harness
 
@@ -311,32 +310,6 @@ mutate target="":
         STRYKER_MUTATE={{quote(target)}} npm --prefix client run mutate -- --mutate {{quote(target)}}
     fi
 
-# Usage: `just conformance-capture-sdk wire_capture_trivial_prompt`
-# Burns API tokens. Baseline goes to target/wire-traces/; promote with
-# `cp target/wire-traces/capture-<scenario>-<ts>.jsonl \
-#    crates/forge-test-harness/baselines/sdk/<VERSION>/<scenario>.jsonl`.
-#
-# The argument is a nextest test name, which is matched WITHOUT the
-# `sdk_` binary-id prefix - nextest filters on the test name alone, so
-# any prefixed filter selects nothing. `--no-tests=fail` is explicit
-# rather than left to nextest's `auto` default: a typo in the argument
-# must not report a clean run, and that default is version-dependent
-# and overridable via NEXTEST_NO_TESTS.
-#
-# An empty argument is rejected rather than passed through: with no
-# filter left, the command selects every live-capture scenario and runs
-# all of them against the real API.
-#
-# Live-capture one SDK-wire conformance scenario against the real CLI (burns tokens).
-conformance-capture-sdk test:
-    @if [ -z "{{test}}" ]; then \
-        echo "[ERROR] test name required, e.g. wire_capture_trivial_prompt" >&2; \
-        echo "        an empty name captures every scenario for real money" >&2; \
-        exit 1; \
-    fi
-    FORGE_WIRE_CAPTURE=1 cargo nextest run -p forge-test-harness \
-        --no-capture --run-ignored only --no-tests=fail -P capture {{test}}
-
 # The opt-in live engine parity matrix: the same session shape and env on
 # `claude` and on the certified `claude-headless` port, diffed field by
 # field. A differing field fails naming both values.
@@ -346,7 +319,7 @@ conformance-capture-sdk test:
 # `control_protocol`, `hooks`, `permission`); no argument runs the matrix.
 # A name that matches no check fails rather than reporting a clean run.
 #
-# `-P capture` is nextest's live-capture profile: a spawn plus a model round
+# `-P capture` is nextest's capture profile: a spawn plus a model round
 # legitimately outlasts the default 30s x 4 kill. `--no-fail-fast` is the
 # point of a matrix - every check reports even when an earlier one diverges.
 # `--success-output=immediate` is why a PASS verdict is visible at all: nextest

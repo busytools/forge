@@ -36,9 +36,9 @@ pub enum DecodedLine {
     /// stdout and are normally consumed synchronously by the client's
     /// outbound-control wait loop - the read-dispatch loop in
     /// the events stream returned by [`Client::spawn`](crate::Client::spawn) never sees them.
-    /// Represented here so downstream tools (the wire-conformance replay
-    /// harness, debug captures) can recognise and categorise the frame
-    /// instead of mis-flagging it as `Unknown`.
+    /// Represented here so callers (the decode tests, debug captures) can
+    /// recognise and categorise the frame instead of mis-flagging it as
+    /// `Unknown`.
     ControlResponse {
         /// `request_id` of the outbound `control_request` this responds to.
         request_id: String,
@@ -48,8 +48,8 @@ pub enum DecodedLine {
     /// Forward-compat fallback: the CLI emitted a frame with an unrecognised
     /// top-level `type` field. Forge-sdk doesn't crash on these - it logs
     /// a warning via `tracing::warn!` in the dispatch path and lets the
-    /// reader continue. Callers (like the wire-conformance harness) can
-    /// detect and report these explicitly by matching this variant.
+    /// reader continue. Callers can detect and report these explicitly by
+    /// matching this variant.
     ///
     /// `type_str` is the raw `type` field value the CLI sent; `raw` is the
     /// full JSON object for inspection / logging / replay. Neither is
@@ -81,8 +81,8 @@ pub enum DecodedLine {
 /// forward-compat with future `claude` CLI releases, any top-level
 /// `type` value forge-sdk doesn't recognise lands in
 /// [`DecodedLine::Unknown`], and a line that cannot be decoded at all
-/// lands in [`DecodedLine::Malformed`] - callers (notably the
-/// wire-conformance harness) can detect both by matching the variant.
+/// lands in [`DecodedLine::Malformed`] - callers can detect both by
+/// matching the variant.
 /// The read loop in the events stream returned by
 /// [`Client::spawn`](crate::Client::spawn) warns on either and
 /// continues reading.
@@ -121,10 +121,10 @@ pub fn decode_dispatch(line: &str, line_number: u64) -> DecodedLine {
             // `response.request_id` is where the CLI echoes the
             // request_id we originally sent. A `control_response` with
             // no `request_id` is wire corruption - route it through
-            // `DecodedLine::Unknown` so the conformance harness counts
-            // it under `unknown_types` rather than as a "valid"
-            // ControlResponse. The runtime path (`send_control` /
-            // `next_event`) treats unknowns as warn-and-skip.
+            // `DecodedLine::Unknown` so callers see an unknown frame
+            // rather than a "valid" ControlResponse. The reader loop
+            // warns and surfaces an unknown frame as `Message::Unknown`
+            // on `ClientEvents`.
             match value.pointer("/response/request_id").and_then(Value::as_str) {
                 Some(rid) => {
                     DecodedLine::ControlResponse { request_id: rid.to_string(), raw: value }
@@ -142,8 +142,8 @@ pub fn decode_dispatch(line: &str, line_number: u64) -> DecodedLine {
         },
         "tool_progress" => {
             // A heartbeat that fails to fit is an unrecognised shape,
-            // not a corrupt line: degrade to `Unknown` so the harness
-            // counts it there.
+            // not a corrupt line: degrade to `Unknown` so callers see
+            // an unknown frame rather than a corrupt line.
             match serde_json::from_value::<Message>(value.clone()) {
                 Ok(msg) => DecodedLine::Message(Box::new(msg)),
                 Err(_) => DecodedLine::Unknown {

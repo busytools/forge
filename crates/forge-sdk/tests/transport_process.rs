@@ -31,7 +31,7 @@ const WAIT_DEADLINE: Duration = Duration::from_secs(15);
 async fn spawn_reads_init_line() {
     let opts = Options { binary: mock_binary_path(), ..Options::default() };
 
-    let mut sub = Subprocess::spawn(&opts).await.expect("spawn");
+    let mut sub = Subprocess::spawn(&opts).expect("spawn");
     let line = sub.read_line().await.expect("read").expect("init line present");
     assert!(line.contains("\"type\":\"system\""), "expected init system line, got: {line}");
     sub.close().await.expect("close");
@@ -41,7 +41,7 @@ async fn spawn_reads_init_line() {
 async fn send_and_read_roundtrip() {
     let opts = Options { binary: mock_binary_path(), ..Options::default() };
 
-    let mut sub = Subprocess::spawn(&opts).await.expect("spawn");
+    let mut sub = Subprocess::spawn(&opts).expect("spawn");
     // Drop the init line.
     let _init = sub.read_line().await.expect("read").expect("init");
 
@@ -69,7 +69,7 @@ async fn close_kills_a_descendant_that_outlives_the_child() {
         ..Options::default()
     };
 
-    let mut sub = Subprocess::spawn(&opts).await.expect("spawn");
+    let mut sub = Subprocess::spawn(&opts).expect("spawn");
     let pid = wait_for_descendant_pid(&marker, &sub).await;
     // Whatever this test does from here, it owns this pid and gives it
     // back by pid alone.
@@ -114,7 +114,7 @@ async fn close_kills_a_descendant_after_a_clean_child_exit() {
         ..Options::default()
     };
 
-    let mut sub = Subprocess::spawn(&opts).await.expect("spawn");
+    let mut sub = Subprocess::spawn(&opts).expect("spawn");
     drop(sub.read_line().await.expect("read").expect("init line"));
     // The fixture writes its descendant's pid once the handshake is
     // answered, so the marker doubles as proof the session got that far.
@@ -200,7 +200,7 @@ fn is_running(pid: u32) -> bool {
 #[tokio::test]
 async fn spawn_rejects_missing_binary() {
     let opts = Options { binary: "/definitely/does/not/exist/claude".into(), ..Options::default() };
-    let err = Subprocess::spawn(&opts).await.expect_err("should fail");
+    let err = Subprocess::spawn(&opts).expect_err("should fail");
     let rendered = format!("{err}");
     assert!(
         rendered.contains("not found") || rendered.contains("No such file"),

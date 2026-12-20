@@ -22,10 +22,6 @@ use forge_sdk::{Client, Error, OptionsBuilder};
 /// emits two valid frames around two corrupt lines (truncated JSON,
 /// and valid JSON of the wrong shape) before EOF.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
-if [ "${1:-}" = "--version" ]; then
-  echo "2.1.201 (Claude Code)"
-  exit 0
-fi
 # Answer the initialize handshake by echoing its request_id.
 while IFS= read -r line; do
   rid=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
@@ -43,10 +39,6 @@ printf '{"type":"stream_event","uuid":"after","session_id":"sess","event":{"type
 /// Emits a corrupt line BEFORE answering the initialize handshake:
 /// pre-init frames are strict, and the spawn must fail.
 const FAKE_CLAUDE_STRICT: &str = r#"#!/bin/sh
-if [ "${1:-}" = "--version" ]; then
-  echo "2.1.201 (Claude Code)"
-  exit 0
-fi
 printf '{"type":"stream_event"}\n'
 # Answer the initialize handshake by echoing its request_id.
 while IFS= read -r line; do

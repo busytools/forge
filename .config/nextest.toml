@@ -10,9 +10,9 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # seconds later is not annotated.
 leak-timeout = "10s"
 
-# Live capture runs against the real CLI, whose shutdown after stdin
-# close now lingers past a minute (2.1.263), so a single capture can
-# legitimately outlast the default ceiling. Run with `-P capture`.
+# The engine parity matrix spawns the real CLI, whose shutdown after
+# stdin close lingers past a minute (2.1.263), so a single parity run
+# can legitimately outlast the default ceiling. Run with `-P capture`.
 [profile.capture]
 slow-timeout = { period = "60s", terminate-after = 8 }
 

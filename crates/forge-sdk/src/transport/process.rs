@@ -38,94 +38,34 @@ use crate::options::{Options, WireTee};
 /// budget rather than guess.
 pub const CLOSE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Name what actually failed. A spawn that cannot find the program and
-/// one that cannot enter `current_dir` both surface as `ENOENT`, so the
-/// cwd is re-checked here - this is the only point that holds it.
+/// Name what actually failed. A missing program and a missing
+/// `current_dir` both surface as `ENOENT`; a `current_dir` that cannot
+/// be entered, names a file or loops fails at the directory rather than
+/// at the binary. The cwd is probed here because this is the only point
+/// that holds it; the `/.` suffix makes the directory itself be stat'ed,
+/// because a bare `metadata(cwd)` succeeds on a regular file while
+/// `metadata(cwd/.)` reports `ENOTDIR` for a file and `ELOOP` for a
+/// symlink loop.
 fn spawn_error(err: std::io::Error, options: &Options) -> Error {
-    if err.kind() != std::io::ErrorKind::NotFound {
-        return Error::Io(err);
-    }
-    match options.cwd.as_deref() {
-        Some(cwd) if !cwd.is_dir() => {
-            Error::CwdNotFound { path: cwd.to_string_lossy().into_owned() }
+    if let Some(cwd) = options.cwd.as_deref() {
+        if cwd.as_os_str().is_empty() {
+            // `cwd/.` on an empty path would stat the process's own `.`,
+            // so name the empty path as the missing directory it is.
+            return Error::CwdNotFound { path: String::new() };
         }
-        _ => Error::CliNotFound { binary: options.binary.clone() },
+        if let Err(cwd_err) = std::fs::metadata(std::path::Path::new(cwd).join(".")) {
+            let path = cwd.to_string_lossy().into_owned();
+            return if cwd_err.kind() == std::io::ErrorKind::NotFound {
+                Error::CwdNotFound { path }
+            } else {
+                Error::CwdInaccessible { path, source: cwd_err }
+            };
+        }
     }
-}
-
-/// Run `<binary> --version` synchronously and return the stdout.
-///
-/// # Errors
-///
-/// [`Error::CliNotFound`] when the binary isn't on PATH; [`Error::VersionProbe`]
-/// on any other spawn/wait failure or a non-zero exit, carrying the binary
-/// so a caller that chose it can name it.
-pub fn query_cli_version(binary: &str) -> Result<String, Error> {
-    let output =
-        std::process::Command::new(binary).arg("--version").output().map_err(|e| {
-            match e.kind() {
-                std::io::ErrorKind::NotFound => Error::CliNotFound { binary: binary.to_string() },
-                _ => Error::VersionProbe { binary: binary.to_string(), reason: e.to_string() },
-            }
-        })?;
-    if !output.status.success() {
-        return Err(Error::VersionProbe {
-            binary: binary.to_string(),
-            reason: format!(
-                "exited with {:?}: {}",
-                output.status.code(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        });
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return Error::CliNotFound { binary: options.binary.clone() };
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-/// Check that the reported `claude` version is at least `min_version`.
-/// Compares the parsed (major, minor, patch) components numerically.
-///
-/// # Errors
-///
-/// [`Error::VersionTooOld`] when the reported version is below the
-/// minimum; [`Error::VersionProbe`] when either version cannot be parsed,
-/// carrying `binary` so the caller can name the binary it chose.
-pub fn check_cli_version(binary: &str, reported: &str, min_version: &str) -> Result<(), Error> {
-    // `reported` is typically like `2.1.116 (anthropic)` or `claude 2.1.116`.
-    let token = reported
-        .split_whitespace()
-        .find(|t| t.chars().next().is_some_and(|c| c.is_ascii_digit()))
-        .ok_or_else(|| Error::VersionProbe {
-            binary: binary.to_owned(),
-            reason: format!("could not parse a version from: {reported}"),
-        })?;
-    let reported_triple = parse_semver_triple(token).ok_or_else(|| Error::VersionProbe {
-        binary: binary.to_owned(),
-        reason: format!("could not parse a semver triple from: {token}"),
-    })?;
-    let min_triple = parse_semver_triple(min_version).ok_or_else(|| Error::VersionProbe {
-        binary: binary.to_owned(),
-        reason: format!("could not parse the minimum semver triple from: {min_version}"),
-    })?;
-    if reported_triple < min_triple {
-        return Err(Error::VersionTooOld {
-            reported: reported.to_owned(),
-            minimum: min_version.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-/// Parse `"<major>.<minor>.<patch>"` (any trailing non-numeric suffix
-/// ignored). Missing minor/patch default to 0.
-fn parse_semver_triple(s: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = s.split('.');
-    let major: u32 = parts.next()?.parse().ok()?;
-    let minor: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-    let patch_str = parts.next().unwrap_or("0");
-    // Strip any non-digit suffix (e.g. "117-rc1" or "117 (build)").
-    let patch_digits: String = patch_str.chars().take_while(char::is_ascii_digit).collect();
-    let patch: u32 = if patch_digits.is_empty() { 0 } else { patch_digits.parse().ok()? };
-    Some((major, minor, patch))
+    Error::SpawnFailed { binary: options.binary.clone(), source: err }
 }
 
 /// Every flag [`build_args`] can emit. A user-defined `extra_args`
@@ -312,44 +252,25 @@ impl std::fmt::Debug for Subprocess {
 impl Subprocess {
     /// Spawn the `claude` binary with stream-json flags.
     ///
+    /// Requires an active Tokio runtime: the reader, writer and stderr
+    /// tasks run on it.
+    ///
     /// # Errors
     ///
     /// - [`Error::CliNotFound`] when the binary isn't on PATH or the given path
     ///   doesn't exist.
     /// - [`Error::CwdNotFound`] when `cwd` names a directory that isn't there.
+    /// - [`Error::CwdInaccessible`] when `cwd` exists but cannot be entered.
+    /// - [`Error::SpawnFailed`] when the binary exists but cannot be started.
     /// - [`Error::McpServerNameConflict`] when one MCP server name is
     ///   registered more than once (repeated in-process, or both in-process
     ///   and external).
-    /// - [`Error::Io`] for other spawn failures.
-    pub async fn spawn(options: &Options) -> Result<Self, Error> {
-        // Optional CLI-version guard. Runs `<binary> --version` once.
-        // The caller asked for a floor - if the probe fails, surface it
-        // rather than silently skipping (they won't know the check was
-        // bypassed otherwise).
-        if let Some(min) = &options.minimum_cli_version {
-            // `claude --version` is a fork+exec; wrap in spawn_blocking
-            // so the tokio worker thread isn't parked during the probe.
-            let binary = options.binary.clone();
-            let probing = binary.clone();
-            let reported = tokio::task::spawn_blocking(move || query_cli_version(&probing))
-                .await
-                .map_err(|e| Error::VersionProbe {
-                    binary: binary.clone(),
-                    reason: format!("version probe join failed: {e}"),
-                })?
-                // **Every probe failure keeps its binary.** A binary the
-                // probe could not find is still a missing binary, and any
-                // other failure carries the binary the launch chose, so the
-                // caller that chose it can name it rather than the SDK's
-                // generic wording.
-                .map_err(|e| match e {
-                    known @ (Error::CliNotFound { .. } | Error::VersionProbe { .. }) => known,
-                    other => Error::VersionProbe {
-                        binary: binary.clone(),
-                        reason: format!("the --version probe failed: {other}"),
-                    },
-                })?;
-            check_cli_version(&binary, &reported, min)?;
+    /// - [`Error::Io`] when called outside a Tokio runtime.
+    pub fn spawn(options: &Options) -> Result<Self, Error> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(Error::Io(std::io::Error::other(
+                "Subprocess::spawn requires a Tokio runtime",
+            )));
         }
         let args = build_args(options)?;
         // Seeded with what the caller knows now; the reader and the
@@ -1087,9 +1008,6 @@ mod tests {
             // prefix rather than on a known name renders this one.
             .extra_arg("odd-flag", Some("--sentinel-dashed-must-never-be-logged".to_owned()))
             .build();
-        // The probe is a separate fork+exec that would fail first and
-        // never reach the record under test.
-        options.minimum_cli_version = None;
         options.external_mcp_servers.insert(
             "billing-http".to_owned(),
             forge_primitives::McpServerConfig::Http {
@@ -1161,10 +1079,9 @@ mod tests {
         let options = Options {
             binary: "claude".to_owned(),
             cwd: Some(missing_cwd.clone().into()),
-            minimum_cli_version: None,
             ..Options::default()
         };
-        let err = Subprocess::spawn(&options).await.expect_err("a missing cwd must fail the spawn");
+        let err = Subprocess::spawn(&options).expect_err("a missing cwd must fail the spawn");
         assert!(
             matches!(&err, Error::CwdNotFound { path } if *path == missing_cwd),
             "a spawn that could not enter its working directory reported {err:?} rather than \
@@ -1174,98 +1091,186 @@ mod tests {
         let options = Options {
             binary: "forge-no-such-binary-on-path".to_owned(),
             cwd: Some(std::env::temp_dir()),
-            minimum_cli_version: None,
             ..Options::default()
         };
-        let err =
-            Subprocess::spawn(&options).await.expect_err("a missing binary must fail the spawn");
+        let err = Subprocess::spawn(&options).expect_err("a missing binary must fail the spawn");
         assert!(
             matches!(err, Error::CliNotFound { .. }),
             "a binary that is not on PATH reported {err:?} rather than CliNotFound"
         );
     }
 
-    /// The version probe runs before the spawn, and a binary it cannot find
-    /// is still a missing binary: the probe's own failure must not
-    /// reclassify it as a connection error, or a caller cannot tell "not
-    /// installed" from "the child died".
-    #[tokio::test]
-    async fn a_missing_binary_is_cli_not_found_even_with_a_version_floor() {
+    /// `Subprocess::spawn` starts Tokio tasks and Tokio's process
+    /// machinery, so a sync caller outside a runtime gets an error
+    /// instead of a panic from inside the runtime. The binary does not
+    /// exist, so a regression cannot launch a real process either.
+    #[test]
+    fn spawn_outside_a_runtime_returns_an_error() {
         let options = Options {
-            binary: "forge-no-such-binary-on-path".to_owned(),
-            cwd: Some(std::env::temp_dir()),
-            minimum_cli_version: Some("2.0.0".to_owned()),
+            binary: "forge-no-such-binary-outside-a-runtime".to_owned(),
             ..Options::default()
         };
         let err =
-            Subprocess::spawn(&options).await.expect_err("a missing binary must fail the spawn");
+            Subprocess::spawn(&options).expect_err("a caller with no Tokio runtime cannot spawn");
         assert!(
-            matches!(err, Error::CliNotFound { .. }),
-            "the version probe reclassified a missing binary as {err:?}",
+            matches!(&err, Error::Io(io) if io.to_string().contains("Tokio runtime")),
+            "the error names the missing runtime: {err:?}",
         );
     }
 
-    /// **A below-floor probe is its own error, and every other probe
-    /// failure carries the binary.** The engine's rewrite matches
-    /// `VersionTooOld` and `VersionProbe`; falling back to a rendered
-    /// `Connection` reason would leave the engine's sentence unfired and
-    /// the spawn reporting the SDK's generic wording.
-    #[test]
-    fn a_below_floor_version_is_version_too_old() {
-        let err = check_cli_version("claude-headless", "1.9.0 (old-port)", "2.0.0")
-            .expect_err("below the floor");
-        match err {
-            Error::VersionTooOld { reported, minimum } => {
-                assert_eq!(reported, "1.9.0 (old-port)");
-                assert_eq!(minimum, "2.0.0");
-            }
-            other => panic!("a below-floor version must be VersionTooOld, got {other:?}"),
-        }
-        assert!(
-            check_cli_version("claude-headless", "2.0.0 (port)", "2.0.0").is_ok(),
-            "the floor itself passes",
-        );
-        match check_cli_version("claude-headless", "not-a-version", "2.0.0") {
-            Err(Error::VersionProbe { binary, .. }) => {
-                assert_eq!(binary, "claude-headless", "an unparseable version names its binary");
-            }
-            other => panic!("an unparseable version must be VersionProbe, got {other:?}"),
-        }
-    }
-
-    /// **A probe that exits non-zero or cannot spawn is `VersionProbe`.**
-    /// Both carry the binary, which is what the engine's rewrite matches on;
-    /// a revert to the generic `Process` or `Io` would leave the engine's
-    /// sentence unfired and red this.
-    #[test]
-    fn a_failing_probe_is_version_probe() {
-        use std::os::unix::fs::PermissionsExt;
-
+    /// A binary that exists but cannot be executed still reports as the
+    /// binary that failed to start, not a bare OS error: the name is what
+    /// lets the caller say which engine binary to fix. Needs a runtime for
+    /// the same reason the successful spawn does.
+    #[tokio::test]
+    async fn a_binary_that_cannot_start_names_the_binary() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let failing = dir.path().join("failing-probe");
-        std::fs::write(&failing, "#!/bin/sh\nexit 3\n").expect("write");
-        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let failing_path = failing.to_string_lossy().into_owned();
-        match query_cli_version(&failing_path) {
-            Err(Error::VersionProbe { binary, .. }) => assert_eq!(binary, failing_path),
-            other => panic!("a non-zero probe must be VersionProbe, got {other:?}"),
+        let stub = dir.path().join("engine-stub");
+        std::fs::write(&stub, "#!/bin/sh\nexit 0\n").expect("write the stub");
+        let options = Options {
+            binary: stub.to_string_lossy().into_owned(),
+            cwd: Some(dir.path().to_path_buf()),
+            ..Options::default()
+        };
+        let err = Subprocess::spawn(&options).expect_err("a non-executable binary must fail");
+        match &err {
+            Error::SpawnFailed { binary, source } => {
+                assert_eq!(binary, &options.binary, "the error names the binary it tried: {err}");
+                assert_eq!(
+                    source.kind(),
+                    std::io::ErrorKind::PermissionDenied,
+                    "the error keeps the OS reason, not some other failure: {err}"
+                );
+            }
+            other => panic!("expected SpawnFailed, got {other:?}"),
         }
+        assert!(
+            err.to_string().contains(&options.binary),
+            "the rendered error names the binary: {err}"
+        );
+    }
 
-        // An existing file the kernel refuses to exec is a probe spawn
-        // failure, not a missing binary.
-        let refused = dir.path().join("refused-probe");
-        std::fs::write(&refused, "#!/bin/sh\n").expect("write");
-        let refused_path = refused.to_string_lossy().into_owned();
-        match query_cli_version(&refused_path) {
-            Err(Error::VersionProbe { binary, .. }) => assert_eq!(binary, refused_path),
-            other => panic!("a refused probe must be VersionProbe, got {other:?}"),
+    /// A working directory that exists but cannot be entered fails the
+    /// spawn with `EACCES`, the same kind an unexecutable binary gives;
+    /// the error names the directory, not the binary.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unsearchable_cwd_is_reported_as_the_working_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        if rustix::process::geteuid().as_raw() == 0 {
+            // Root ignores the directory's mode, so the spawn would succeed
+            // and the case cannot be driven here.
+            return;
         }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path().join("locked");
+        std::fs::create_dir(&cwd).expect("create the cwd");
+        std::fs::set_permissions(&cwd, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        let options =
+            Options { binary: "/bin/sh".to_owned(), cwd: Some(cwd.clone()), ..Options::default() };
+        let err = Subprocess::spawn(&options).expect_err("an unsearchable cwd must fail");
+        // Restore before asserting so the tempdir cleans up on every path.
+        std::fs::set_permissions(&cwd, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
+        match &err {
+            Error::CwdInaccessible { path, source } => {
+                assert_eq!(
+                    path,
+                    &cwd.to_string_lossy().into_owned(),
+                    "the error names the cwd: {err}"
+                );
+                assert_eq!(
+                    source.kind(),
+                    std::io::ErrorKind::PermissionDenied,
+                    "the error keeps the OS reason: {err}"
+                );
+            }
+            other => panic!("expected CwdInaccessible, got {other:?}"),
+        }
+    }
+
+    /// A cwd that names a regular file fails `chdir` with `ENOTDIR`; the
+    /// error names the directory path, not the binary.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cwd_that_is_a_file_is_reported_as_the_working_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file_cwd = dir.path().join("not-a-directory");
+        std::fs::write(&file_cwd, "plain file").expect("write the cwd file");
+        let options = Options {
+            binary: "/bin/sh".to_owned(),
+            cwd: Some(file_cwd.clone()),
+            ..Options::default()
+        };
+        let err = Subprocess::spawn(&options).expect_err("a cwd that is a file must fail");
+        match &err {
+            Error::CwdInaccessible { path, source } => {
+                assert_eq!(
+                    path,
+                    &file_cwd.to_string_lossy().into_owned(),
+                    "the error names the cwd: {err}"
+                );
+                assert_eq!(
+                    source.kind(),
+                    std::io::ErrorKind::NotADirectory,
+                    "the error keeps the OS reason: {err}"
+                );
+            }
+            other => panic!("expected CwdInaccessible, got {other:?}"),
+        }
+    }
+
+    /// A cwd that is a symlink loop fails `chdir` with ELOOP; the error
+    /// names the directory path, not the binary.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cwd_that_loops_is_reported_as_the_working_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let looped = dir.path().join("loop");
+        std::os::unix::fs::symlink(&looped, &looped).expect("symlink the loop");
+        let options = Options {
+            binary: "/bin/sh".to_owned(),
+            cwd: Some(looped.clone()),
+            ..Options::default()
+        };
+        let err = Subprocess::spawn(&options).expect_err("a cwd symlink loop must fail");
+        match &err {
+            Error::CwdInaccessible { path, source } => {
+                assert_eq!(
+                    path,
+                    &looped.to_string_lossy().into_owned(),
+                    "the error names the cwd: {err}"
+                );
+                assert_eq!(
+                    source.raw_os_error(),
+                    Some(rustix::io::Errno::LOOP.raw_os_error()),
+                    "the error keeps the ELOOP reason: {err}"
+                );
+            }
+            other => panic!("expected CwdInaccessible, got {other:?}"),
+        }
+    }
+
+    /// An empty cwd path is no working directory: it reports as missing
+    /// rather than letting the `/.` probe stat the process's own `.`.
+    #[tokio::test]
+    async fn an_empty_cwd_is_reported_as_missing() {
+        let options = Options {
+            binary: "/bin/sh".to_owned(),
+            cwd: Some(std::path::PathBuf::from("")),
+            ..Options::default()
+        };
+        let err = Subprocess::spawn(&options).expect_err("an empty cwd must fail");
+        assert!(
+            matches!(&err, Error::CwdNotFound { path } if path.is_empty()),
+            "an empty cwd reports as CwdNotFound, not the binary: {err:?}"
+        );
     }
 
     /// The spawn record must not render a credential. Two carriers
     /// reach it independently: the child environment, and argv.
-    #[test]
-    fn spawn_record_renders_no_declared_secret() {
+    #[tokio::test]
+    async fn spawn_record_renders_no_declared_secret() {
         use tracing_subscriber::layer::SubscriberExt;
 
         let options = options_with_secrets();
@@ -1273,13 +1278,7 @@ mod tests {
         let subscriber = tracing_subscriber::registry()
             .with(capture.clone())
             .with(tracing_subscriber::filter::LevelFilter::TRACE);
-        let result = tracing::subscriber::with_default(subscriber, || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("runtime")
-                .block_on(Subprocess::spawn(&options))
-        });
+        let result = tracing::subscriber::with_default(subscriber, || Subprocess::spawn(&options));
         assert!(
             matches!(result, Err(Error::CliNotFound { .. })),
             "fixture binary must not exist, got {:?}",
@@ -1531,8 +1530,8 @@ mod tests {
     /// and that is exactly the session a freeze happens in. The record also
     /// carries the bound it fired at.
     ///
-    /// Synchronous like the spawn-record test: it builds its own runtime, so
-    /// the capture subscriber is the thread's default for the whole run.
+    /// Synchronous: it builds its own runtime, so the capture subscriber
+    /// is the thread's default for the whole run.
     #[test]
     fn a_stdin_stall_records_the_current_session_and_its_bound() {
         use tracing_subscriber::layer::SubscriberExt;

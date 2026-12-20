@@ -206,12 +206,10 @@ const stopHook = (
 });
 
 /**
- * One hook's run, as the CLI's own capture sends it
- * (`crates/forge-test-harness/baselines/sdk/2.1.280/compact.jsonl`): a start,
- * two progress frames whose output is cumulative, and the response that
- * settles it.
+ * One hook's run, as the CLI's own capture sends it: a start, two progress
+ * frames whose output is cumulative, and the response that settles it.
  *
- * **Every name here is the wire's own**, taken off that row rather than off
+ * **Every name here is the wire's own**, taken off the wire rather than off
  * `Message`'s Rust fields - the fold reads JSON with no type link to the
  * crate, so a serde rename stops matching with nothing to compile against.
  */
@@ -3353,9 +3351,9 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('draws what a user turn attached', () => {
-    // The live capture's own frame (user_message_blocks.jsonl, the scenario
-    // that sends a one-pixel PNG with its words): a user turn's attachment has
-    // no inbound route, so this is the shape it reaches the page as.
+    // A user turn's attachment as the wire sends it (a one-pixel PNG with the
+    // turn's words): it has no inbound route, so this is the shape it reaches
+    // the page as.
     const attached = heard([
       { type: 'text', text: 'Reply with the single word DONE.' },
       {
@@ -3384,9 +3382,9 @@ describe('one turn folded into the units a view draws', () => {
     // A document, with no words beside it: the same arm, and a turn of the
     // reader's own rather than a row dropped. **Its payload is not kept**: a
     // document's row draws its name, and nothing opens onto its bytes - so
-    // even a block that carried one leaves `data` null. Its payload is
-    // redacted in the capture this shape comes from, so only the name is
-    // asserted.
+    // even a block that carried one leaves `data` null. The fixture carries a
+    // placeholder (`<redacted>`) where the payload was, so `bytes: 7` below is
+    // that placeholder's computed length, not a real document size.
     const pdf = fold([
       heard([
         {
@@ -3572,13 +3570,11 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('says a failed turn failed, and finalizes the call it left open', () => {
-    // The result frame is the interrupt capture's own (interrupt.jsonl) for
-    // every field the turn's verdict rides on - its subtype, `is_error`, its
-    // clock, its `terminal_reason` and its errors - and the usage block is the
-    // mockup's, because the capture's is all zeroes and this row has to draw
-    // figures. Its prompt carries no tool call either: the calls here are what
-    // an interrupt catches, which is the shape the capture shows rather than
-    // one it carries.
+    // The result frame carries every field the turn's verdict rides on - its
+    // subtype, `is_error`, its clock, its `terminal_reason` and its errors -
+    // and a usage block with figures this row has to draw. Its prompt carries
+    // no tool call either: the calls here are what an interrupt catches, which
+    // is the shape an interrupt shows.
     //
     // **And an answered call rides beside the open one**, because that is the
     // ordinary interrupt: a turn that finished three calls and was killed in
@@ -3739,12 +3735,13 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('ends a backgrounded call on the update alone, on the call it belongs to', () => {
-    // **The frame the commit names as the ending, alone.** Every live capture
-    // follows a `task_updated` with a `task_notification` carrying the same
-    // tool_use_id, so a fold that resolved only the notification would pass
-    // every other test here - and a task ending on a bare update would draw as
-    // running forever. `task_started` is the only frame that names the call a
-    // task id belongs to, which is what the update resolves through.
+    // **The update alone ends the call.** On the wire a `task_notification`
+    // shares its `task_id` with the `task_updated` before it and carries the
+    // `tool_use_id` named by the earlier `task_started`, so a fold that
+    // resolved endings only from the notification would pass the
+    // notification-only tests here - and a task ending on a bare update would
+    // draw as running forever. The update carries only `task_id`, so it
+    // resolves the call through the owner that `task_started` recorded for it.
     const launch = said([
       {
         type: 'tool_use',
@@ -4116,7 +4113,7 @@ describe('one turn folded into the units a view draws', () => {
     // A foreground call's own result is already on the row, and a dispatched
     // agent's report is the row's own body: the harness's summary under either
     // one repeats what the row already says - the subagent's report twice, and
-    // a foreground command's own title. Both shapes are in the captures.
+    // a foreground command's own title. Both shapes come from the wire.
     const launch = said([
       {
         type: 'tool_use',
@@ -4148,8 +4145,7 @@ describe('one turn folded into the units a view draws', () => {
     // `local_workflow` task's `task_started` names no `is_backgrounded` at all,
     // and its notification carries a summary - read as anything but "not said
     // to be backgrounded", that workflow draws the duplicate line the case
-    // above exists to remove. (`legacy-surface` carries the same shape with
-    // `false`.)
+    // above exists to remove.
     const unstated = fold([launch, { ...started, is_backgrounded: undefined }, notified]);
     const silent = unstated.flatMap((unit) => callsOf(unit)).map((call) => call.leaf);
     expect(silent[0]?.note, 'a task that does not say is not treated as backgrounded').toBeNull();
@@ -4277,10 +4273,9 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('leaves a backgrounded call running after the result that started it', () => {
-    // The launch and its result as the capture has them
-    // (crates/forge-test-harness/baselines/sdk/2.1.280/backgrounded_bash_lifecycle.jsonl).
-    // The result is a clean one that says the command STARTED, so a fold with
-    // no task frames draws a running command as a finished one.
+    // The launch and its result as the wire has them. The result is a clean
+    // one that says the command STARTED, so a fold with no task frames draws a
+    // running command as a finished one.
     const launch = said([
       {
         type: 'tool_use',
@@ -4730,8 +4725,7 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('reads a Monitor as the backgrounded call its own task_started says it is', () => {
-    // The watched command and its task frames as the capture has them
-    // (crates/forge-test-harness/baselines/sdk/2.1.280/monitor_stream.jsonl).
+    // The watched command and its task frames as the wire has them.
     // A Monitor's task reaches the wire as a `local_bash` flagged
     // `is_backgrounded: true`, and that flag is the whole gate on the row
     // asking for its output once it settles (Call.svelte) - a watched build is

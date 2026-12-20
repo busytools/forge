@@ -104,15 +104,12 @@ function rule(selector: string): string {
 }
 
 describe('the rail footer', () => {
-  it('states the server and client protocol pair above the CLI it binds', () => {
+  it('states the server and client protocol pair', () => {
     // **The pair is the fact the footer draws** (`socket.ts` records both
     // sides' numbers), so both read here rather than only inside a notice's
     // own words.
     expect(footer, 'the server build').toContain('v1.0.105');
     expect(footer.split(`socket v${PROTOCOL_VERSION}`).length - 1, 'both sides state it').toBe(2);
-    expect(footer.indexOf('server'), 'the pair leads the versions').toBeLessThan(
-      footer.indexOf('claude CLI v'),
-    );
     expect(footer, 'the build must elide so the socket keeps its lane').toContain('class="vt"');
   });
 
@@ -120,9 +117,6 @@ describe('the rail footer', () => {
     // The stamp is the server's own value, drawn as the engine's own name -
     // `CLI`, never the vendor's name standing in for the engine.
     expect(footer, 'the engine is stated with the build facts').toContain('engine CLI');
-    expect(footer.indexOf('engine CLI'), 'and sits above the CLI the engine binds').toBeLessThan(
-      footer.indexOf('claude CLI v'),
-    );
     expect(footer, 'the engine is labelled by its own name').not.toContain('engine claude');
 
     // **A seat that has reported no engine draws no stamp**, rather than
@@ -135,44 +129,8 @@ describe('the rail footer', () => {
         connection: untouched(),
       },
     }).body;
-    expect(unstarted, 'the footer itself drew').toContain('claude CLI v');
+    expect(unstarted, 'the footer itself drew').toContain('socket v');
     expect(unstarted, 'nothing reported an engine, so no stamp is drawn').not.toMatch(/>engine /);
-  });
-
-  it('separates the installed version from the one it moves to', () => {
-    // The fixture answers 1.0.0 installed against 1.1.0 published, so the row
-    // draws both halves and the separator between them is the whole subject.
-    // Read as TEXT rather than as markup: the arrow and the version are two
-    // nodes with nothing between them, which is what a reader saw run together.
-    const row = footer.slice(footer.indexOf('claude CLI v'));
-    const words = row
-      .slice(0, row.indexOf('</div>'))
-      .replace(/<!--.*?-->/g, '')
-      .replace(/<[^>]*>/g, '');
-    expect(words, 'the row reads as two figures, not as one').toContain(
-      'claude CLI v1.0.0 \u{2192} v1.1.0',
-    );
-  });
-
-  /**
-   * **The row is a transition, and the notice is the half that carries the
-   * colour.** The arrow opens the notice span rather than standing between the
-   * two versions as a mark of its own: a side arrow is what says the pair is
-   * one version moving to another, where the up arrow it replaced read as a
-   * badge on the second one. The installed half stays `--muted`; the colour is
-   * what says which half is the notice.
-   *
-   * Read as markup, because whether the arrow sits inside the coloured span is
-   * a question about the tree, and no text assertion can see it.
-   */
-  it('opens the notice with the side arrow, and colours that half alone', () => {
-    expect(footer, 'the arrow is no longer part of the notice').toContain(
-      '<span class="up">\u{2192} v1.1.0</span>',
-    );
-    expect(rule('.rfoot .vers .up'), 'the notice lost its colour').toContain('var(--warn)');
-    expect(rule('.rfoot .vers .v'), 'the installed half took the notice colour').not.toContain(
-      'var(--warn)',
-    );
   });
 });
 

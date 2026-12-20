@@ -983,9 +983,8 @@ impl DomainSession {
     /// signal: it is stamped synchronously when a `Command::Prompt` is
     /// routed, so it covers the window before any wire echo lands.
     /// `runtime_state` is OR'd in rather than trusted on its own -
-    /// `session_state_changed` appears in no wire-conformance baseline
-    /// and in none of the captured session JSONL, so it may never
-    /// arrive.
+    /// `session_state_changed` appears in no recorded wire shape and in
+    /// none of the captured session JSONL, so it may never arrive.
     ///
     /// Shared by the prompt-interception guards and the thread
     /// activity derivation so the two cannot drift apart.

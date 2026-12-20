@@ -199,14 +199,14 @@ pub enum ThreadDespawnError {
 /// - `"forge-sdk session spawn failed after resume fallback (resume err: {a}; new err: {b})"`
 ///
 /// The wrapper prefixes themselves carry no discriminator, but the
-/// wrapped error can: `Error::CwdNotFound` renders the path it could not
-/// enter, and for a thread that path runs through
-/// `.claude/worktrees/<label>`. That word is the worktree heuristic's own
-/// key, so a message-only classifier reads a resume with nowhere to start
-/// as a worktree that could not be CREATED, deletes the thread's row, and
-/// tells the orchestrator something untrue. `kind` carries the SDK's own variant
-/// for exactly that case; the substring search below is what answers for
-/// everything the bridge could not name.
+/// wrapped error can: `Error::CwdNotFound` and `Error::CwdInaccessible`
+/// render the path they could not enter, and for a thread that path runs
+/// through `.claude/worktrees/<label>`. That word is the worktree
+/// heuristic's own key, so a message-only classifier reads a resume with
+/// nowhere to start as a worktree that could not be CREATED, deletes the
+/// thread's row, and tells the orchestrator something untrue. `kind`
+/// carries the SDK's own variant for exactly that case; the substring
+/// search below is what answers for everything the bridge could not name.
 pub fn classify_thread_spawn_failure(
     message: &str,
     is_git_repo_at_spawn: bool,
@@ -1174,7 +1174,7 @@ impl ThreadFacade for ProdThreadFacade {
 /// A captured `MockThreadFacade::spawn_thread` call:
 /// `(caller, label, resolved charter, kick, resume_kick, interactive,
 /// resume_session, mcp_families, cwd, engine)`.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 type RecordedSpawnCall = (
     SessionSlot,
     String,
@@ -1190,13 +1190,13 @@ type RecordedSpawnCall = (
 
 /// A captured `MockThreadFacade::update_thread` call:
 /// `(caller, label, charter, kick, resume_kick)`.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 type RecordedUpdateCall =
     (SessionSlot, String, Option<String>, Option<String>, Option<String>, Option<Vec<String>>);
 
 /// One captured `deliver_thread_prompt_to_project` call: the address it
 /// was given, and the prompt it carried.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[derive(Debug)]
 pub struct RecordedProjectDelivery {
     pub caller: SessionSlot,
@@ -1210,7 +1210,7 @@ pub struct RecordedProjectDelivery {
 /// dispatched call into a Vec so tests can assert "tool X
 /// dispatched spawn with these args" without spinning up a real
 /// Workspace.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[derive(Default)]
 pub struct MockThreadFacade {
     /// Pre-loaded caller -> project mapping. Tests insert entries
@@ -1246,7 +1246,7 @@ pub struct MockThreadFacade {
     pub capacity_reply: parking_lot::Mutex<Option<ThreadCapacity>>,
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 impl MockThreadFacade {
     pub fn new() -> Self {
         Self::default()
@@ -1257,7 +1257,7 @@ impl MockThreadFacade {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[async_trait::async_trait]
 impl ThreadFacade for MockThreadFacade {
     fn caller_project(&self, caller: &SessionSlot) -> Option<CallerProject> {
@@ -2224,6 +2224,16 @@ mod worktree_creation_failed_tests {
             matches!(named, ThreadSpawnError::DispatchFailed { .. }),
             "a named missing-working-directory failure is not a worktree-creation \
              failure, however its path renders; got {named:?}",
+        );
+
+        let inaccessible = "forge-sdk session resume failed: claude subprocess working directory \
+                            `/repo/.claude/worktrees/reviewer` cannot be entered: Permission denied";
+        let named =
+            classify_thread_spawn_failure(inaccessible, true, SpawnFailureKind::WorkingDirMissing);
+        assert!(
+            matches!(named, ThreadSpawnError::DispatchFailed { .. }),
+            "a directory that exists but cannot be entered is the same class, not a \
+             worktree-creation failure; got {named:?}",
         );
 
         let unclassified =

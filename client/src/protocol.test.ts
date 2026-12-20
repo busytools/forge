@@ -66,11 +66,12 @@ describe('the protocol version', () => {
 
   /**
    * The HTML and SVG document kinds and the additive anchor `html` field
-   * bumped the protocol to 61. Two wire cuts can claim one number; the
-   * second to merge takes the next free number rather than sharing it.
+   * bumped the protocol to 61; the CLI version view removal took the next
+   * free number, 62. Two wire cuts can claim one number; the second to
+   * merge takes the next free number rather than sharing it.
    */
-  it('is exactly 61 after the HTML and SVG document kinds, the next free number when two wire cuts collide', () => {
-    expect(PROTOCOL_VERSION).toBe(61);
+  it('is exactly 62 after the HTML and SVG document kinds and the CLI version view removal, the next free number when two wire cuts collide', () => {
+    expect(PROTOCOL_VERSION).toBe(62);
   });
 });
 

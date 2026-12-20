@@ -5691,7 +5691,7 @@ provider = "anthropic"
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/bash\nif [[ ${{1:-}} == \"--version\" ]]; then exec {real} \"$@\"; fi\n\
+                "#!/bin/bash\n\
                  {real} \"$@\"\n\
                  /bin/sleep {}\n\
                  mkdir -p {wt} && printf 'wrote while dying\\n' > {wt}/late-write.txt\n\
@@ -5883,7 +5883,6 @@ heal_stable = "30s"
             &wrapper,
             format!(
                 "#!/bin/bash\n\
-                 if [[ ${{1:-}} == \"--version\" ]]; then exec {real} \"$@\"; fi\n\
                  runs={runs}\n\
                  n=$(( $(cat \"$runs\" 2>/dev/null || echo 0) + 1 ))\n\
                  echo \"$n\" > \"$runs\"\n\

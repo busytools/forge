@@ -142,8 +142,7 @@ pub enum Message {
     /// transition a backgrounded Bash from `running` to `completed`.
     ///
     /// **It rides alongside `task_notification`, not instead of it.** The
-    /// wire baseline (`baselines/sdk/2.1.280/backgrounded_bash_lifecycle.jsonl`
-    /// in forge-test-harness) carries `task_started`, this and the ending
+    /// wire carries `task_started`, this and the ending
     /// `task_notification` together for one local-bash command, and it is
     /// that ending frame which names the output file.
     TaskUpdated {
@@ -196,11 +195,9 @@ pub enum Message {
     /// `"task_notification"`. v0.1.64 `TaskNotificationMessage`.
     ///
     /// **Every task flavour fires it, not only the sub-agent tool.** The
-    /// wire baselines record it ending a backgrounded command
-    /// (`baselines/sdk/2.1.280/backgrounded_bash_lifecycle.jsonl` in
-    /// forge-test-harness), carrying the `output_file` its output went to;
-    /// `monitor.jsonl` under the claude-cli-upgrade skill records the same
-    /// for a Monitor. The `task_started` / `task_updated` pair (see
+    /// wire records it ending a backgrounded command, carrying the
+    /// `output_file` its output went to; it does the same for a Monitor.
+    /// The `task_started` / `task_updated` pair (see
     /// [`Self::TaskStarted`], [`Self::TaskUpdated`]) rides alongside while
     /// the task runs rather than instead of this. Monitor stream events
     /// also arrive as `Result` frames with
@@ -1230,7 +1227,7 @@ pub struct TaskUpdatePatch {
 /// The CLI fires one `system/task_progress` per workflow-internal
 /// state change; each event carries the FULL workflow snapshot at
 /// that instant (not a delta). Two flavours of entry are observed in
-/// captured wire (see `~/Projects/forge/.claude/skills/claude-cli-upgrade/reference-captures/workflow.jsonl`):
+/// captured wire:
 ///
 /// 1. `workflow_phase` - phase-level marker emitted when the
 ///    workflow's `phase()` call fires. Carries the phase index +
@@ -2822,8 +2819,7 @@ mod tests_message_extras {
     /// view layer cannot tell the harness speaking from the reader
     /// without it. The reminder the harness injects is built with
     /// `isMeta` internally and the emitter writes that as `isSynthetic`
-    /// (measured shape: the one user frame carrying text in
-    /// `.claude/skills/claude-cli-upgrade/reference-captures/skill.jsonl`).
+    /// (measured shape: the one user frame carrying text).
     #[test]
     fn user_frame_keeps_the_clis_synthetic_stamp() {
         let raw = json!({
@@ -2852,7 +2848,7 @@ mod tests_message_extras {
 
         // The carrier that is not the reminder: the compaction summary, whose
         // frame the CLI emits with the mark computed from `isCompactSummary`.
-        // Shape taken from `baselines/sdk/2.1.280/compact.jsonl`.
+        // Shape taken from a compact summary frame.
         let summary = json!({
             "type": "user",
             "session_id": "sess-summary",
@@ -2958,16 +2954,14 @@ mod tests_message_extras {
 
     // ----------------------------------------------------------------
     // #273: CLI 2.1.156 system events (thinking_tokens / turn_duration
-    // / stop_hook_summary). Wire shapes captured in
-    // crates/forge-test-harness/baselines/sdk/2.1.156/* and pinned by
-    // the roundtrip tests below.
+    // / stop_hook_summary). Wire shapes pinned by the roundtrip tests
+    // below.
     // ----------------------------------------------------------------
 
     #[test]
     fn thinking_tokens_decodes_from_wire_shape() {
-        // Wire shape (verbatim from
-        // `baselines/sdk/2.1.156/subagent_*` captures): fields are
-        // snake_case (NOT camelCase as the EPIC body suggested).
+        // Wire shape: fields are snake_case (NOT camelCase as the EPIC
+        // body suggested).
         let raw = json!({
             "type": "system",
             "subtype": "thinking_tokens",
@@ -3139,14 +3133,12 @@ mod tests_message_extras {
         );
     }
 
-    /// The guard hard rule 9 buys by typing this subtype: a rename of
-    /// either modelled field drops the frame into the generic bucket,
-    /// which `EXPECTED_GENERIC_SYSTEM_SUBTYPES` does not list, so the
-    /// next live capture fails instead of a view quietly losing the
-    /// trigger. `preTokens` is the plausible drift - the transcript
-    /// scan already carries an alias for that spelling - and the frame
-    /// carries every other field, so that rename is the only thing that
-    /// can drop it.
+    /// The guard typing this subtype buys: a rename of any modelled
+    /// field drops the frame into the generic bucket instead of a
+    /// partial typed frame, and this test pins that fall for `preTokens`.
+    /// `preTokens` is the plausible drift - the transcript scan already
+    /// carries an alias for that spelling - and the frame carries every
+    /// other field, so that rename is the only thing that can drop it.
     #[test]
     fn a_renamed_pre_tokens_falls_to_the_generic_bucket() {
         let msg: Message = serde_json::from_value(json!({
@@ -3236,7 +3228,7 @@ mod tests_message_extras {
 
     #[test]
     fn stop_hook_summary_decodes_from_wire_shape() {
-        // Wire shape (verbatim from `baselines/sdk/2.1.156/...`):
+        // Wire shape:
         // rich object with `hookCount` + `hookInfos` array + optional
         // `parent_tool_use_id`. The renderer reads `hookCount`
         // (mapped to `actions: u32`) for the tool row's title and
@@ -3374,7 +3366,7 @@ mod tests_message_extras {
 
     #[test]
     fn workflow_task_progress_decodes_workflow_progress_array() {
-        // Wire shape from `~/Projects/forge/.claude/skills/claude-cli-upgrade/reference-captures/workflow.jsonl`.
+        // Wire shape:
         // Each `system/task_progress` for a Workflow tool carries a
         // FULL `workflow_progress` snapshot - phase markers + the
         // currently active agent's state.
@@ -3885,7 +3877,7 @@ mod tests_message_extras {
     /// the dispatch's description, and the frame carries the CLI's request
     /// id. None is modelled. The nested envelope and usage carry keys forge
     /// does not read either, and the tool_use block carries `caller` -
-    /// all verbatim from the live capture.
+    /// all shapes observed on the wire.
     #[test]
     fn a_subagent_inner_assistant_frame_keeps_its_type_description_and_nested_extra() {
         let raw = json!({
@@ -4334,9 +4326,9 @@ mod tests_stamp {
         );
     }
 
-    /// The commit and merge frames below are verbatim from the committed
-    /// `vcs_state_changed` baseline. **`branch` is absent on merge and
-    /// rebase**, measured on the capture - a fold that required it would
+    /// The commit and merge frames below are the wire's own
+    /// `vcs_state_changed` shapes. **`branch` is absent on merge and
+    /// rebase**, as measured on the wire - a fold that required it would
     /// refuse two of the four kinds.
     #[test]
     fn vcs_state_changed_decodes_every_captured_kind() {
@@ -4375,7 +4367,7 @@ mod tests_stamp {
         assert_eq!(branch, None);
     }
 
-    /// Verbatim from the committed `code_change_published` baseline.
+    /// The wire's own `code_change_published` shape.
     #[test]
     fn code_change_published_decodes_the_captured_frame() {
         let raw = json!({

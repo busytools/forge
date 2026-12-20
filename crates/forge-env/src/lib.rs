@@ -8,7 +8,6 @@
 //! what a config dir already names, while this crate runs the commands
 //! and walks the machine that answer what the environment is.
 
-pub mod cli_version;
 pub mod config_watch;
 pub mod documents;
 pub mod evidence;

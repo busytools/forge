@@ -149,9 +149,6 @@ pub struct HomeWire {
     /// The speaking role's switch and model directory: the machine-wide
     /// facts a voice control reads before it names a seat.
     pub voice: VoiceWire,
-    /// The claude CLI versions the core holds, as the core's own snapshot
-    /// serialises. Its crate is one this one may not name.
-    pub cli_version: Option<Value>,
     /// The forge build serving this socket: the full stamp and the short one.
     ///
     /// **A client draws the short one as its `server` build, beside its own
@@ -3695,7 +3692,6 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
             let voice = surface.voices();
             VoiceWire { enabled: voice.enabled, models_dir: voice.models_dir }
         },
-        cli_version: surface.cli_version().and_then(|version| serde_json::to_value(version).ok()),
         forge_version: crate::FORGE_VERSION.to_owned(),
         forge_version_short: crate::FORGE_VERSION_SHORT.to_owned(),
         boot_id: boot_id().to_owned(),
@@ -5227,8 +5223,6 @@ pub struct HomePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<VoiceWire>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cli_version: Option<Option<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub forge_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forge_version_short: Option<String>,
@@ -5816,7 +5810,6 @@ mod patches {
             connectors,
             dictate,
             voice,
-            cli_version,
             forge_version,
             forge_version_short,
             boot_id,
@@ -5853,7 +5846,6 @@ mod patches {
             connectors: Some(connectors),
             dictate: Some(dictate),
             voice: Some(voice),
-            cli_version: Some(cli_version),
             forge_version: Some(forge_version),
             forge_version_short: Some(forge_version_short),
             boot_id: Some(boot_id),
@@ -6068,10 +6060,10 @@ mod patches {
     /// absent (keep), present with a value (replace), present `null` (clear).
     #[test]
     fn a_cleared_optional_field_crosses_as_null_not_absent() {
-        let cleared = HomePatch { cli_version: Some(None), ..HomePatch::default() };
+        let cleared = HomePatch { service_status: Some(None), ..HomePatch::default() };
         assert_eq!(
             serde_json::to_value(cleared).expect("json"),
-            serde_json::json!({ "cli_version": null }),
+            serde_json::json!({ "service_status": null }),
             "clearing a value is a present null, not an absent key",
         );
 
@@ -6125,7 +6117,6 @@ mod patches {
             },
             "dictate": { "enabled": false, "snapshot": null, "models_dir": null },
             "voice": { "enabled": false, "models_dir": null },
-            "cli_version": null,
             "forge_version": "1.2.3",
             "forge_version_short": "abc",
             "boot_id": "boot",
@@ -6211,7 +6202,7 @@ mod patches {
 
         let mut new = old.clone();
         new["projects"] = serde_json::json!([]);
-        new["cli_version"] = serde_json::json!({ "installed": "2", "latest": "2" });
+        new["forge_version"] = serde_json::json!("2.0.0");
         let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
         assert_eq!(
             patch,
@@ -6220,7 +6211,7 @@ mod patches {
                     "op": "removed",
                     "id": { "org": "TestOrg", "name": "proj" },
                 }],
-                "cli_version": { "installed": "2", "latest": "2" },
+                "forge_version": "2.0.0",
             }),
             "the removed project is named and the whole field is replaced",
         );
@@ -8345,7 +8336,6 @@ mod tests {
         let fleet =
             crate::testing::Fleet::in_dir(root, &[("TestOrg", &["proj"])]).expect("the fleet");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        fleet.set_cli_version(Some("1.0.0"), Some("1.1.0"));
         fleet.set_user_preferences(serde_json::json!({}));
         fleet.add_worker("TestOrg", "proj", "w1").expect("the thread is added");
         fleet.install_agent("TestOrg", "proj", "orchestrator");

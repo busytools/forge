@@ -1,11 +1,9 @@
 //! The socket's recorded contract, replayed on every `just check` - no
 //! server, no browser, no API cost.
 //!
-//! This is the socket half of `sdk_replay.rs`. That one asks whether forge can
-//! still DECODE what the CLI sent; this asks whether the shape the socket
-//! hands a client is still the shape that was recorded. A field the server
-//! renames, or a frame it starts or stops sending, moves a record and fails
-//! here instead of drawing a blank in a page whose own tests are all green.
+//! A field the server renames, or a frame it starts or stops sending, moves a
+//! record and fails here instead of drawing a blank in a page whose own tests
+//! are all green.
 //!
 //! **Two axes, and they fail differently.**
 //!
@@ -63,7 +61,6 @@ use forge_server::transport::wire::{
     StreamVersion, ThreadResolutionWire, TurnWire,
 };
 use forge_server::{Command, SessionUpdate};
-use forge_test_harness::sdk_wire::{baseline_dir, legacy_baseline_dir, load_baseline_from};
 use forge_workspace::DictateModelState;
 use forge_workspace::bench::{
     BenchResult, BenchRole, BenchState, BenchTarget, ReadAloudRecording, ReadAloudState,
@@ -315,7 +312,7 @@ census!(SessionUpdate,
         SlashCommandsChanged struct, SubagentsChanged struct,
         SubagentCardsChanged struct, FileIndexChanged struct,
         ServiceStatus struct, CatalogLoaded struct,
-        CliVersionChanged struct, AccountsChanged struct,
+        AccountsChanged struct,
         ThreadStatusChanged struct,
         PeerEnvelopeAppended struct,
         GotifyNotificationAppended struct,
@@ -787,30 +784,31 @@ fn external_tag(encoded: &Value) -> String {
     }
 }
 
+/// Representative stream-json wire frames for the chat payload record,
+/// owned here rather than captured from an external CLI: the socket
+/// re-sends the decoded `Message` unchanged inside `chat_appended`, so
+/// this pins the key set a fold sees for each sampled shape.
+const CHAT_SAMPLES: &[&str] = &[
+    r#"{"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"u2","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"init","session_id":"s","cwd":"/tmp","tools":["Edit","Read"],"mcp_servers":[],"model":"claude-opus-5","permissionMode":"default","apiKeySource":"ANTHROPIC_API_KEY"}"#,
+    r#"{"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"session_id":"s","parent_tool_use_id":null}"#,
+    r#"{"type":"assistant","message":{"id":"m2","role":"assistant","model":"claude-opus-5","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls","description":"List files"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"session_id":"s","parent_tool_use_id":null}"#,
+    r#"{"type":"user","message":{"role":"user","content":"hello"},"session_id":"s","parent_tool_use_id":null,"uuid":"p1"}"#,
+    r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"ok"}]},"session_id":"s","parent_tool_use_id":null,"tool_use_result":{"stdout":"ok"}}"#,
+    r#"{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":30,"is_error":false,"num_turns":1,"session_id":"s","total_cost_usd":0.0001,"usage":{"input_tokens":5,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}"#,
+    r#"{"type":"stream_event","uuid":"u1","session_id":"s","event":{"type":"message_start"}}"#,
+    r#"{"type":"command_lifecycle","command_uuid":"p1","state":"queued","uuid":"e1","session_id":"s"}"#,
+];
+
 /// One decoded wire message, for the sample that stands for the chat
-/// payload. Taken off a committed SDK baseline rather than built here, so
-/// what is pinned is a shape the CLI really sent.
+/// payload. Taken from [`CHAT_SAMPLES`] so the pinned shape is fixed here
+/// with the rest of the socket contract; the hook lifecycle frame is
+/// first, so the hook keys the chat fold reads stay in the record.
 fn sample_message() -> Message {
-    for dir in [baseline_dir(), legacy_baseline_dir()] {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut names: Vec<String> = entries
-            .filter_map(std::result::Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name().to_string_lossy().to_string();
-                name.strip_suffix(".jsonl").map(str::to_string)
-            })
-            .collect();
-        names.sort();
-        for name in names {
-            let log = load_baseline_from(&dir, &name);
-            for (at, line) in log.inbound().iter().enumerate() {
-                if let DecodedLine::Message(message) = decode_dispatch(line, (at + 1) as u64) {
-                    return *message;
-                }
-            }
-        }
+    match decode_dispatch(CHAT_SAMPLES[0], 1) {
+        DecodedLine::Message(message) => *message,
+        other => panic!("CHAT_SAMPLES[0] must decode to a Message, got {other:?}"),
     }
-    panic!("no committed SDK baseline carries a decodable message");
 }
 
 /// One catalogue row with every field the page reads, so the models sample
@@ -2784,33 +2782,22 @@ fn shape_of(frame: &ServerMessage) -> BTreeMap<String, Value> {
         .collect()
 }
 
-/// The `Message` field surface the chat fold reads, walked off the committed
-/// SDK baselines.
+/// The `Message` field surface the chat fold reads, drawn from
+/// [`CHAT_SAMPLES`].
 ///
-/// Those baselines are the CLI's own bytes, and the socket re-sends the
-/// decoded struct unchanged inside `chat_appended` - so this is the exact key
-/// set a fold sees, taken from a live capture rather than from a schema.
+/// The socket re-sends the decoded struct unchanged inside `chat_appended`,
+/// so this pins the key set a fold sees for each sampled shape. Each sample
+/// must decode to a `DecodedLine::Message`; a malformed sample fails loudly
+/// at record generation rather than shrinking the record quietly.
 fn chat_record() -> Shape {
     let mut shape = Shape::default();
-    for dir in [baseline_dir(), legacy_baseline_dir()] {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut names: Vec<String> = entries
-            .filter_map(std::result::Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name().to_string_lossy().to_string();
-                name.strip_suffix(".jsonl").map(str::to_string)
-            })
-            .collect();
-        names.sort();
-        for name in names {
-            let log = load_baseline_from(&dir, &name);
-            for (at, line) in log.inbound().iter().enumerate() {
-                if let DecodedLine::Message(message) = decode_dispatch(line, (at + 1) as u64) {
-                    let Ok(encoded) = serde_json::to_value(&message) else { continue };
-                    shape.record(&encoded, "");
-                }
-            }
-        }
+    for (at, line) in CHAT_SAMPLES.iter().enumerate() {
+        let message = match decode_dispatch(line, (at + 1) as u64) {
+            DecodedLine::Message(message) => message,
+            other => panic!("CHAT_SAMPLES[{at}] must decode to a Message, got {other:?}"),
+        };
+        let encoded = serde_json::to_value(&message).expect("a sampled message encodes");
+        shape.record(&encoded, "");
     }
     shape
 }
@@ -2927,8 +2914,7 @@ fn report(built: &Contract) {
 }
 
 /// The floor. A record that lost its rows compares equal to less and would
-/// otherwise report exactly as clean as a full one - the failure
-/// `sdk_replay.rs` guards its own corpus against.
+/// otherwise report exactly as clean as a full one.
 ///
 /// Run by the writer as well as the reader, so a degraded record fails where
 /// it is made rather than only where it is read.
@@ -2941,12 +2927,16 @@ fn floors(built: &Contract) -> Result<(), String> {
             ));
         }
     }
-    if built.chat_paths == 0 || built.chat_keys == 0 {
-        return Err(
-            "the chat record carries no path and no key, so a rename inside a fold payload is as \
-             invisible as it was before the record existed"
-                .to_owned(),
-        );
+    // A floor, not just non-zero: losing a sample (the hook_started frame
+    // that keeps the hook keys pinned, for one) would otherwise shrink the
+    // record with nothing red. Raise the floor when the sample set grows.
+    if built.chat_paths < 8 || built.chat_keys < 52 {
+        return Err(format!(
+            "the chat record carries {} paths and {} keys, fewer than the 8 paths and 52 keys \
+             the sample set covers, so a sample was dropped and its record coverage went with \
+             it",
+            built.chat_paths, built.chat_keys,
+        ));
     }
     // The sampled counts have a floor for the same reason the others do, and
     // this one had none: a map holding no update payload printed `sampled 0
@@ -2967,6 +2957,33 @@ fn floors(built: &Contract) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// The floor's own red path: a record below the 8-path or 52-key minimum is
+/// refused, so a flipped comparison or a dropped term cannot pass quietly.
+#[test]
+fn the_chat_floor_refuses_a_shrunk_record() {
+    let record = |paths: usize, keys: usize| Contract {
+        records: Vec::new(),
+        frames: Vec::new(),
+        update_payload_sampled: vec!["SessionUpdate".to_owned()],
+        payload_frames_sampled: vec!["SessionUpdate".to_owned()],
+        chat_keys: keys,
+        chat_paths: paths,
+        chat_nulls: 0,
+        chat_empty_arrays: 0,
+    };
+    let paths_err = floors(&record(7, 52)).expect_err("7 paths is below the 8-path floor");
+    assert!(
+        paths_err.contains("7 paths") && paths_err.contains("8 paths"),
+        "the error names both counts: {paths_err}"
+    );
+    let keys_err = floors(&record(8, 51)).expect_err("51 keys is below the 52-key floor");
+    assert!(
+        keys_err.contains("51 keys") && keys_err.contains("52 keys"),
+        "the error names both counts: {keys_err}"
+    );
+    assert!(floors(&record(8, 52)).is_ok(), "the floor itself is accepted");
 }
 
 /// Which lines moved, so a failure names the field rather than the file.

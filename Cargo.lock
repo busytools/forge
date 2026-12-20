@@ -1850,7 +1850,6 @@ name = "forge-env"
 version = "1.2.38"
 dependencies = [
  "forge-primitives",
- "forge-sdk",
  "futures",
  "iana-time-zone",
  "ignore",
@@ -2040,7 +2039,6 @@ dependencies = [
 name = "forge-test-harness"
 version = "1.2.38"
 dependencies = [
- "async-trait",
  "forge-dictate",
  "forge-primitives",
  "forge-sdk",
@@ -2048,9 +2046,7 @@ dependencies = [
  "forge-tts",
  "forge-workspace",
  "parking_lot",
- "regex",
  "serde_json",
- "tempfile",
  "tokio",
  "uuid",
 ]

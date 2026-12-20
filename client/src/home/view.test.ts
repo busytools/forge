@@ -55,7 +55,6 @@ describe('an agent row from a server that names no failure', () => {
       },
       connectors: null,
       dictate: { enabled: false, snapshot: { models: [], failure: null } },
-      cli_version: null,
       forge_version: '1.0.0',
       forge_version_short: '1.0.0',
       service_status: null,
@@ -138,7 +137,6 @@ describe('a decision wait from the wire', () => {
       },
       connectors: null,
       dictate: { enabled: false, snapshot: { models: [], failure: null } },
-      cli_version: null,
       forge_version: '1.0.0',
       forge_version_short: '1.0.0',
       service_status: null,
@@ -149,7 +147,6 @@ describe('a decision wait from the wire', () => {
 });
 import {
   artifactLabel,
-  availableVersion,
   chipFor,
   elapsedLabel,
   fleetGroups,
@@ -212,7 +209,6 @@ describe('the row marks', () => {
 /** A fleet wide enough to reach the shapes one fixture cannot: two orgs, two projects in one of them, two agents in one project. */
 const FLEET: HomeWire = {
   ...homeWire,
-  cli_version: { installed: '2.1.280', latest: '2.1.290' },
   projects: [
     project('Busytools', 'forge'),
     project('Busytools', 'notes'),
@@ -992,8 +988,6 @@ describe('a row over the fleet', () => {
       liveAgents: 1,
       tasks: 0,
       projects: 1,
-      installed: '1.0.0',
-      update: '1.1.0',
       // The forge build serving the socket, which the header draws rather
       // than this app's own version.
       version: '<forge-version-short>',
@@ -1210,49 +1204,6 @@ describe('the cells the reshape made drawable', () => {
     // with no pending, no task and no refusal still says something.
     expect(row.task).toBeNull();
     expect(gateLine('in_repo'), 'a repository is the row that explains nothing').toBeNull();
-  });
-});
-
-describe('the update notice', () => {
-  /**
-   * Both sides have to resolve and the published one has to be strictly
-   * newer. A probe that resolved only one side cannot say whether an update
-   * is available, and a token that will not parse is not a version.
-   */
-  it('names the published version only when it is strictly newer', () => {
-    expect(availableVersion('2.1.280', '2.1.290')).toBe('2.1.290');
-    expect(availableVersion('2.0.99', '2.1.0')).toBe('2.1.0');
-    expect(availableVersion('2.1.280', '2.1.280')).toBeNull();
-    expect(availableVersion('2.1.290', '2.1.280')).toBeNull();
-    expect(availableVersion(null, '2.1.290')).toBeNull();
-    expect(availableVersion('2.1.280', null)).toBeNull();
-    expect(availableVersion('2.1.280', 'latest')).toBeNull();
-    expect(availableVersion('2.1.280', '2.x.0')).toBeNull();
-  });
-
-  it('compares numbers rather than the strings', () => {
-    expect(availableVersion('2.1.9', '2.1.10')).toBe('2.1.10');
-  });
-
-  /**
-   * A prerelease or build suffix comes off the patch component and not the
-   * rest of it: reading the token whole would make npm's own `2.1.290-pre.1`
-   * unparseable, so a prerelease would never draw a notice at all.
-   */
-  it('reads past a prerelease or build suffix on the patch', () => {
-    expect(availableVersion('2.1.280', '2.1.290-pre.1')).toBe('2.1.290-pre.1');
-    expect(availableVersion('2.1.280', '2.1.290+build.7')).toBe('2.1.290+build.7');
-    // Two names for one triple are not an update, which is the port's own
-    // rule: the suffix comes off before the comparison, so a prerelease of
-    // the version already installed draws nothing.
-    expect(availableVersion('2.1.290-pre.1', '2.1.290')).toBeNull();
-  });
-
-  it('carries the answer on the header', () => {
-    const header = (installed: string, latest: string) =>
-      homeView({ ...homeWire, cli_version: { installed, latest } }, '').header;
-    expect(header('2.1.280', '2.1.290').update).toBe('2.1.290');
-    expect(header('2.1.280', '2.1.280').update).toBeNull();
   });
 });
 
