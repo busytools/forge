@@ -535,6 +535,40 @@ describe('the HTML sanitizer', () => {
     }
   });
 
+  it('drops styles whose unquoted url harbors a quote before a host selector', () => {
+    const cases = [
+      '<style>url(#a"){}:host{position:fixed;inset:0;contain:none;z-index:99999}</style>',
+      "<style>url(#a'){}:host{position:fixed;inset:0;contain:none;z-index:99999}</style>",
+      '<style>url(#a"){}:host-context(body){position:fixed;inset:0;contain:none;z-index:99999}</style>',
+      "<style>url(#a'){}:host-context(body){position:fixed;inset:0;contain:none;z-index:99999}</style>",
+      '<style>@media all{:host{position:fixed;inset:0;contain:none;z-index:99999}}</style>',
+      '<style>@media all{url(#a"){}:host{position:fixed;inset:0;contain:none;z-index:99999}}</style>',
+      '<style>@media all{\\75 rl(#a"){}:host{position:fixed;inset:0;contain:none;z-index:99999}}</style>',
+    ];
+    for (const source of cases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('active content removed');
+      expect(result.css, source).toBe('');
+    }
+  });
+
+  it('treats raw quotes, parens and whitespace in unquoted url targets as bad urls', () => {
+    const cases = [
+      '<style>.a{background:url(#a")}</style>',
+      "<style>.a{background:url(#a')}</style>",
+      '<style>.a{background:url(#a(b)}</style>',
+      '<style>.a{background:url(#a b)}</style>',
+      '<style>.a{background:url(http://x\\)y)}</style>',
+    ];
+    for (const source of cases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('remote fetch blocked');
+      expect(result.css, source).toBe('');
+    }
+  });
+
   it('lets malformed HTML parse without throwing or refusing', () => {
     const result = sanitizeDocument('<div><p>unclosed', 'html');
     expect(result.refused).toBeNull();

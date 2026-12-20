@@ -286,19 +286,84 @@ interface CssScanView {
   reasons: string[];
 }
 
+interface ScanFlags {
+  stringNewline: boolean;
+  literalBackslash: boolean;
+}
+
+/**
+ * Consumes an unquoted `url(...)` token's argument in the scan view starting
+ * just after `url(`, following the CSS consume-url-token rules: a raw quote,
+ * parenthesis or interior whitespace is a bad-url parse error whose remnants
+ * run to the closing `)`, so it never opens a quoted string. Returns the
+ * decoded text and the index just past the token.
+ */
+function consumeScanUrlToken(
+  css: string,
+  start: number,
+  flags: ScanFlags,
+): { text: string; next: number } {
+  let i = start;
+  let text = '';
+  let bad = false;
+  while (i < css.length) {
+    const ch = css[i] ?? '';
+    if (ch === ')') return { text: `${text})`, next: i + 1 };
+    if (ch === '\\') {
+      if (isCssEscapeStart(css, i)) {
+        const escaped = decodeCssEscape(css, i);
+        if (escaped.decoded === '\\') flags.literalBackslash = true;
+        text += escaped.decoded;
+        i = escaped.next;
+      } else {
+        // A backslash before a newline is a parse error in a url token.
+        bad = true;
+        text += ch;
+        i += 1;
+      }
+      continue;
+    }
+    if (bad) {
+      text += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '(') {
+      bad = true;
+      text += ch;
+      i += 1;
+      continue;
+    }
+    if (isCssWhitespace(ch)) {
+      let end = i;
+      while (end < css.length && isCssWhitespace(css[end] ?? '')) end += 1;
+      text += css.slice(i, end);
+      if (end >= css.length) return { text, next: end };
+      if (css[end] === ')') return { text: `${text})`, next: end + 1 };
+      bad = true;
+      i = end;
+      continue;
+    }
+    text += ch;
+    i += 1;
+  }
+  return { text, next: i };
+}
+
 /**
  * Builds the decoded scan view of raw CSS: comments are deleted (matching
  * the CSS tokenizer, which emits nothing for a comment), quoted strings are
  * blanked to spaces using CSS string rules (a raw LF, CR or FF ends the
- * string before the newline; a backslash consumes one full escape), and
- * escapes outside strings are decoded. Policy checks read this decoded view
- * while the returned author CSS stays the author's own raw text, so the
- * browser tokenizes exactly what the scan tokenized.
+ * string before the newline; a backslash consumes one full escape), an
+ * unquoted `url(...)` token is consumed with url-token rules so a raw quote
+ * in it is a bad-url rather than a string opener, and escapes outside strings
+ * are decoded. Policy checks read this decoded view while the returned author
+ * CSS stays the author's own raw text, so the browser tokenizes exactly what
+ * the scan tokenized.
  */
 function decodedCssScan(css: string): CssScanView {
   let out = '';
-  let stringNewline = false;
-  let literalBackslash = false;
+  const flags: ScanFlags = { stringNewline: false, literalBackslash: false };
   let i = 0;
   while (i < css.length) {
     const ch = css[i] ?? '';
@@ -308,6 +373,25 @@ function decodedCssScan(css: string): CssScanView {
       // comment between `:` and `host` still forms `:host` for the browser.
       i = end === -1 ? css.length : end + 2;
       continue;
+    }
+    if (ch === 'u' || ch === 'U' || ch === '\\') {
+      const ident = readCssIdent(css, i);
+      if (ident !== null && ident.name.toLowerCase() === 'url' && css[ident.next] === '(') {
+        out += 'url(';
+        let probe = ident.next + 1;
+        while (probe < css.length && isCssWhitespace(css[probe] ?? '')) probe += 1;
+        const firstArg = css[probe] ?? '';
+        if (firstArg === '"' || firstArg === "'") {
+          // A quoted argument is a function token; the main loop emits the
+          // whitespace and blanks the string as usual.
+          i = ident.next + 1;
+          continue;
+        }
+        const url = consumeScanUrlToken(css, ident.next + 1, flags);
+        out += url.text;
+        i = url.next;
+        continue;
+      }
     }
     if (ch === '"' || ch === "'") {
       const quote = ch;
@@ -319,9 +403,9 @@ function decodedCssScan(css: string): CssScanView {
         if (inner === '\\') {
           const escaped = decodeCssEscape(css, i);
           if (escaped.decoded === '\n' || escaped.decoded === '\r' || escaped.decoded === '\f') {
-            stringNewline = true;
+            flags.stringNewline = true;
           }
-          if (escaped.decoded === '\\') literalBackslash = true;
+          if (escaped.decoded === '\\') flags.literalBackslash = true;
           i = escaped.next;
           continue;
         }
@@ -333,7 +417,7 @@ function decodedCssScan(css: string): CssScanView {
     }
     if (ch === '\\') {
       const escaped = decodeCssEscape(css, i);
-      if (escaped.decoded === '\\') literalBackslash = true;
+      if (escaped.decoded === '\\') flags.literalBackslash = true;
       out += escaped.decoded;
       i = escaped.next;
       continue;
@@ -342,7 +426,7 @@ function decodedCssScan(css: string): CssScanView {
     i += 1;
   }
   const reasons: string[] = [];
-  if (stringNewline || literalBackslash) addReason(reasons, 'active content removed');
+  if (flags.stringNewline || flags.literalBackslash) addReason(reasons, 'active content removed');
   if (out.includes('/*') || out.includes('*/')) addReason(reasons, 'active content removed');
   return { text: out, reasons };
 }
@@ -404,9 +488,10 @@ function readCssIdent(css: string, at: number): CssIdent | null {
 
 /**
  * Reads the argument of a `url(` function from raw CSS: either one quoted CSS
- * string followed by optional whitespace and `)`, or unquoted characters up
- * to the matching `)` with escapes decoded. Returns null when the closing
- * paren or the string is missing, which the caller treats as target ''.
+ * string followed by optional whitespace and `)`, or an unquoted url token
+ * ending at `)` with escapes decoded. A raw `"`, `'`, `(`, interior
+ * whitespace or a missing closing paren is a bad-url token and returns null,
+ * which the caller treats as target ''.
  */
 function readUrlTarget(css: string, open: number): { target: string; end: number } | null {
   let i = open + 1;
@@ -455,6 +540,7 @@ function readUrlTarget(css: string, open: number): { target: string; end: number
   while (i < css.length) {
     const ch = css[i] ?? '';
     if (ch === '\\') {
+      if (!isCssEscapeStart(css, i)) return null;
       const escaped = decodeCssEscape(css, i);
       value += escaped.decoded;
       i = escaped.next;
@@ -467,6 +553,13 @@ function readUrlTarget(css: string, open: number): { target: string; end: number
       continue;
     }
     if (ch === ')') return { target: value.trim(), end: i + 1 };
+    if (ch === '"' || ch === "'" || ch === '(') return null;
+    if (isCssWhitespace(ch)) {
+      let end = i;
+      while (end < css.length && isCssWhitespace(css[end] ?? '')) end += 1;
+      if (css[end] === ')') return { target: value.trim(), end: end + 1 };
+      return null;
+    }
     value += ch;
     i += 1;
   }
