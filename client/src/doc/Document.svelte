@@ -106,6 +106,7 @@
 
   /** One wide block inside the shadow host that outgrows its column. */
   interface HtmlWideBlock {
+    id: number;
     element: Element;
     label: string;
     top: number;
@@ -1038,6 +1039,19 @@
     else run();
   }
 
+  /** Stable identity for a wide-block door, so a re-measure keeps the DOM
+   *  node attached to its element when the block list shifts. */
+  let nextWideId = 1;
+  const wideIds = new WeakMap<Element, number>();
+  function wideId(element: Element): number {
+    const existing = wideIds.get(element);
+    if (existing !== undefined) return existing;
+    const id = nextWideId;
+    nextWideId += 1;
+    wideIds.set(element, id);
+    return id;
+  }
+
   /** Whether a target sits inside a closed details (its summary is still
    *  rendered and stays visible). */
   function hiddenByClosedDetails(element: Element): boolean {
@@ -1106,6 +1120,7 @@
       const owner = targets.find((target) => target.element === element);
       const rect = element.getBoundingClientRect();
       blocks.push({
+        id: wideId(element),
         element,
         label: owner?.label ?? element.localName,
         top: rect.top - originTop,
@@ -1831,7 +1846,7 @@
                 }}>{badge.number}</button
               >
             {/each}
-            {#each wideBlocks as block, index (index)}
+            {#each wideBlocks as block (block.id)}
               <button
                 class="doc-html-scroll"
                 type="button"

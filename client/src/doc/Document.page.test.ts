@@ -3047,6 +3047,40 @@ describe('the HTML and SVG document viewer', () => {
     expect(table.style.overflowX, 'the block itself scrolls sideways').toBe('auto');
   });
 
+  it('keeps a sideways door attached to its block when the wide blocks shift', async () => {
+    mountHtml(
+      '<h2 data-anchor="a">Alpha</h2><table data-anchor="t1"><tbody><tr><td>A</td></tr></tbody></table>' +
+        '<h2 data-anchor="b">Beta</h2><table data-anchor="t2"><tbody><tr><td>B</td></tr></tbody></table>',
+    );
+    const tables = [...shadowRoot().querySelectorAll('table')];
+    const first = tables[0];
+    const second = tables[1];
+    if (first === undefined || second === undefined) throw new Error('tables did not render');
+    Object.defineProperty(second, 'scrollWidth', { configurable: true, value: 300 });
+    Object.defineProperty(second, 'clientWidth', { configurable: true, value: 100 });
+
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('.doc-html-scroll')).toHaveLength(1);
+    });
+    const firstDoor = document.querySelector<HTMLButtonElement>('.doc-html-scroll');
+    expect(firstDoor?.getAttribute('aria-label')).toBe('Scroll Beta · table sideways');
+
+    Object.defineProperty(first, 'scrollWidth', { configurable: true, value: 300 });
+    Object.defineProperty(first, 'clientWidth', { configurable: true, value: 100 });
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('.doc-html-scroll')).toHaveLength(2);
+    });
+
+    const doors = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-scroll')];
+    expect(doors.map((door) => door.getAttribute('aria-label'))).toEqual([
+      'Scroll Alpha · table sideways',
+      'Scroll Beta · table sideways',
+    ]);
+    expect(doors[1], 'the second block kept its own door node').toBe(firstDoor);
+  });
+
   it('draws the reviewable HTML state with no axe violations, shadow root included', async () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
