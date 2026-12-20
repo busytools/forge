@@ -13432,6 +13432,17 @@ describe('the dictation panel', () => {
     expect(document.activeElement, 'and the reader is typing again').toBe(field());
   });
 
+  it('keeps the panel open when a modal dialog owns Escape', () => {
+    opened();
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.append(modal);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('.pop'), 'the panel closed behind the open modal').not.toBeNull();
+  });
+
   it('hides on its own close, which is the way out a touch screen has', () => {
     opened();
 
