@@ -2196,10 +2196,11 @@ function createSeat(
           seat.held?.refuse(message.why);
           read();
           if (cannotPaint()) {
-            // **A hidden page defers the read to its return, like the
-            // seat_range refusal branch.** `wake` serves it on the page's
-            // return listeners: `visibilitychange` when visible, `pageshow`
-            // and `focus`.
+            // **A hidden page still publishes the refusal above and defers
+            // only the fresh reread() to its return, like the seat_range
+            // refusal branch.** `wake` serves it on the page's return
+            // listeners: `visibilitychange` when visible, `pageshow` and
+            // `focus`.
             deferredReread = true;
           } else {
             reread();
