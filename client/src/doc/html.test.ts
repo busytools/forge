@@ -734,6 +734,28 @@ describe('collecting HTML targets', () => {
     expect(targets[3]?.label).toBe('Heading · p');
   });
 
+  it('treats empty or whitespace anchors and ids as absent', () => {
+    const targets = targetsOf(
+      '<div data-anchor=" " id="  "><p data-anchor="">One</p><p id="   ">Two</p></div>',
+    );
+    expect(
+      targets.map((t) => ({ key: t.key, quote: t.quote, label: t.label, path: t.path })),
+    ).toEqual([
+      {
+        key: null,
+        quote: 'One',
+        label: 'Document · p',
+        path: 'div:nth-of-type(1) > p:nth-of-type(1)',
+      },
+      {
+        key: null,
+        quote: 'Two',
+        label: 'Document · p',
+        path: 'div:nth-of-type(1) > p:nth-of-type(2)',
+      },
+    ]);
+  });
+
   it('targets SVG text and suppresses it under an anchored group', () => {
     const targets = targetsOf(
       '<svg viewBox="0 0 20 20"><text x="2" y="5">Hello</text><g data-anchor="grp"><text x="2" y="14">Nested</text></g><text data-anchor="t2" x="2" y="18">World</text></svg>',
@@ -891,6 +913,25 @@ describe('placing HTML threads', () => {
     const thread = threadOf(anchor, 2);
     const [placed] = placeHtmlThreads([thread], targets);
     expect(placed).toEqual({ thread, ordinal: 2, movedFrom: null, stale: false, why: '' });
+  });
+
+  it('treats an empty or whitespace stored key as absent and falls back to quote', () => {
+    const targets = targetsOf(ONE_HTML);
+    const changed = targets[1];
+    if (changed === undefined) throw new Error('expected the paragraph target');
+    const captured = captureAnchor(changed, targets);
+    for (const key of ['', '   ']) {
+      const anchor: HtmlAnchor = { ...captured, key };
+      const thread = threadOf(anchor, 2);
+      const [placed] = placeHtmlThreads([thread], targets);
+      expect(placed, JSON.stringify(key)).toEqual({
+        thread,
+        ordinal: 2,
+        movedFrom: null,
+        stale: false,
+        why: '',
+      });
+    }
   });
 
   const DUPLICATE_HTML = `<p data-anchor="first">Intro sentence.</p>

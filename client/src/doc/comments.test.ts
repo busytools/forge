@@ -257,4 +257,24 @@ describe('the document comment helpers', () => {
     expect(built.anchor.content_hash).toBe(anchorHash('No key here.').toString());
     expect(built.anchor.html).toEqual(html);
   });
+
+  it('hashes the quote when the HTML anchor key is empty or whitespace', () => {
+    const quote = 'No key here.';
+    for (const key of ['', '   ']) {
+      const html = {
+        key,
+        quote,
+        prefix: '',
+        suffix: '',
+        occurrence: 1,
+        label: 'Document · p',
+        path: 'p:nth-of-type(1)',
+      };
+      const built = docThread(
+        { id: 'h-3', line: 1, text: 'hi', context: [quote], html },
+        '/proj/docs/spec.html',
+      );
+      expect(built.anchor.content_hash, JSON.stringify(key)).toBe(anchorHash(quote).toString());
+    }
+  });
 });

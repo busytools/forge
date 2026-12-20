@@ -273,7 +273,9 @@ export function docThread(draft: DocDraft, path: string): ThreadPayload {
           path,
           side: 'New',
           line: draft.line,
-          content_hash: anchorHash(html.key ?? html.quote).toString(),
+          content_hash: anchorHash(
+            html.key !== null && html.key.trim() !== '' ? html.key : html.quote,
+          ).toString(),
           context: [html.quote],
           base_ref: docScope(path),
           html,

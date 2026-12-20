@@ -763,10 +763,18 @@ function isAutoLeaf(el: Element, tag: string): boolean {
   return tag === 'text' && el.namespaceURI === SVG_NS;
 }
 
+function nonEmptyString(value: string | null): string | null {
+  return value !== null && value.trim() !== '' ? value : null;
+}
+
+function nonEmptyAttr(el: Element, name: string): string | null {
+  return nonEmptyString(el.getAttribute(name));
+}
+
 function hasAnchoredAncestor(el: Element): boolean {
   let parent = el.parentElement;
   while (parent !== null) {
-    if (parent.hasAttribute('data-anchor')) return true;
+    if (nonEmptyAttr(parent, 'data-anchor') !== null) return true;
     parent = parent.parentElement;
   }
   return false;
@@ -775,8 +783,8 @@ function hasAnchoredAncestor(el: Element): boolean {
 function ancestorAnchorValue(el: Element): string | null {
   let parent = el.parentElement;
   while (parent !== null) {
-    const value = parent.getAttribute('data-anchor');
-    if (value !== null && value !== '') return value;
+    const value = nonEmptyAttr(parent, 'data-anchor');
+    if (value !== null) return value;
     parent = parent.parentElement;
   }
   return null;
@@ -784,9 +792,9 @@ function ancestorAnchorValue(el: Element): string | null {
 
 function segmentOf(el: Element): string {
   const tag = el.localName.toLowerCase();
-  const id = el.getAttribute('id');
+  const id = nonEmptyAttr(el, 'id');
   if (id !== null) return `${tag}#${id}`;
-  const anchor = el.getAttribute('data-anchor');
+  const anchor = nonEmptyAttr(el, 'data-anchor');
   if (anchor !== null) return `${tag}[data-anchor="${anchor}"]`;
   let position = 1;
   for (
@@ -822,8 +830,8 @@ export function collectTargets(root: ParentNode): HtmlTarget[] {
   let precedingHeading = '';
   for (const el of Array.from(root.querySelectorAll('*'))) {
     const tag = el.localName.toLowerCase();
-    const dataAnchor = el.getAttribute('data-anchor');
-    const id = el.getAttribute('id');
+    const dataAnchor = nonEmptyAttr(el, 'data-anchor');
+    const id = nonEmptyAttr(el, 'id');
     const explicit = dataAnchor !== null || id !== null;
     const auto = isAutoLeaf(el, tag);
     if (explicit || (auto && !hasAnchoredAncestor(el))) {
@@ -941,8 +949,9 @@ export function placeHtmlThreads(
   return threads.map((thread) => {
     const html = htmlAnchorOf(thread);
     if (html === null) return staleAt(thread, 'no HTML anchor on this thread');
-    if (html.key !== null) {
-      const keyed = targets.find((target) => target.key !== null && target.key === html.key);
+    const storedKey = nonEmptyString(html.key);
+    if (storedKey !== null) {
+      const keyed = targets.find((target) => target.key !== null && target.key === storedKey);
       if (keyed !== undefined) return placedAt(thread, keyed.ordinal);
     }
     const candidates = targets.filter((target) => target.quote === html.quote);
