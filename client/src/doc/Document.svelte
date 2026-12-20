@@ -190,8 +190,7 @@
   function htmlContentKey(): string | null {
     const kind = htmlKind;
     if (kind === null || held.state !== 'landed' || held.bytes === null) return null;
-    const revision =
-      held.contentHash !== null && held.contentHash !== '' ? held.contentHash : text;
+    const revision = held.contentHash !== null && held.contentHash !== '' ? held.contentHash : text;
     return `${kind}:${revision}`;
   }
 
@@ -1106,8 +1105,7 @@
       if (element !== null && client > 0) {
         // clientWidth is the padding box; the @container query reads the
         // content box, so subtract the paddings and borders.
-        const style =
-          typeof getComputedStyle === 'function' ? getComputedStyle(element) : null;
+        const style = typeof getComputedStyle === 'function' ? getComputedStyle(element) : null;
         const size = (value: string | undefined): number => {
           const parsed = Number.parseFloat(value ?? '');
           return Number.isFinite(parsed) ? parsed : 0;

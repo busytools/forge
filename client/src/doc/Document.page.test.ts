@@ -2783,9 +2783,7 @@ describe('the HTML and SVG document viewer', () => {
     badge?.click();
     flushSync();
 
-    const marker = document
-      .querySelector('.doc-html-panel')
-      ?.querySelector('.doc-html-resolved');
+    const marker = document.querySelector('.doc-html-panel')?.querySelector('.doc-html-resolved');
     expect(marker, 'the panel draws the collapsed marker').not.toBeNull();
     expect(marker?.getAttribute('data-ordinal')).toBe('2');
     expect(marker?.classList.contains('is-active'), 'the marker takes the active state').toBe(true);
@@ -2922,9 +2920,9 @@ describe('the HTML and SVG document viewer', () => {
     expect((writtenThread['comments'] as { text: string }[])[0]?.text).toBe('a fresh note');
 
     // Edit the draft's words.
-    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-rail .doc-draft .rv-a')].find(
-      (button) => button.textContent?.trim() === 'edit',
-    );
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-rail .doc-draft .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
     edit?.click();
     flushSync();
     const draftBox = document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea');
@@ -2945,9 +2943,7 @@ describe('the HTML and SVG document viewer', () => {
     // Reply: edit a filed turn and save the same thread back.
     const openCard = (): HTMLElement => {
       const card = [
-        ...document.querySelectorAll<HTMLElement>(
-          '.doc-html-rail .doc-html-card:not(.doc-draft)',
-        ),
+        ...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card:not(.doc-draft)'),
       ].find((candidate) => candidate.getAttribute('data-ordinal') === '2');
       if (card === undefined) throw new Error('no open thread card');
       return card;
@@ -2976,23 +2972,23 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
 
     // Expand the resolved marker and reopen it.
-    const marker = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-resolved .rv-marker')].find(
-      (button) => button.textContent?.includes('settled before'),
-    );
+    const marker = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-resolved .rv-marker'),
+    ].find((button) => button.textContent?.includes('settled before'));
     marker?.click();
     flushSync();
-    const resolvedCard = [...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card')].find(
-      (candidate) => candidate.textContent?.includes('settled before'),
-    );
+    const resolvedCard = [
+      ...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card'),
+    ].find((candidate) => candidate.textContent?.includes('settled before'));
     [...(resolvedCard?.querySelectorAll<HTMLButtonElement>('.rv-a') ?? [])]
       .find((button) => button.textContent?.trim() === 'reopen')
       ?.click();
     flushSync();
 
     // Delete a thread through its confirm.
-    const deleteCard = [...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card')].find(
-      (candidate) => candidate.textContent?.includes('to delete'),
-    );
+    const deleteCard = [
+      ...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card'),
+    ].find((candidate) => candidate.textContent?.includes('to delete'));
     deleteCard
       ?.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]')
       ?.click();
@@ -3006,7 +3002,12 @@ describe('the HTML and SVG document viewer', () => {
       .filter((command) => 'set_review_thread_status' in command)
       .map((command) => command['set_review_thread_status']);
     expect(statuses).toEqual([
-      { project: SLOT.project, branch: `doc:${HTML_PATH}`, thread_id: 'open-1', status: 'Resolved' },
+      {
+        project: SLOT.project,
+        branch: `doc:${HTML_PATH}`,
+        thread_id: 'open-1',
+        status: 'Resolved',
+      },
       { project: SLOT.project, branch: `doc:${HTML_PATH}`, thread_id: 'res-1', status: 'Open' },
     ]);
     const deleted = (page.sent as Record<string, Record<string, unknown>>[]).find(
@@ -3328,7 +3329,9 @@ describe('the HTML and SVG document viewer', () => {
   });
 
   it('draws no overlay for a zero-rect phantom target in a laid-out document', async () => {
-    mountHtml('<article><p data-anchor="shown">Shown</p><p data-anchor="phantom">Phantom</p></article>');
+    mountHtml(
+      '<article><p data-anchor="shown">Shown</p><p data-anchor="phantom">Phantom</p></article>',
+    );
     const body = document.querySelector<HTMLElement>('.doc-html-body');
     if (body === null) throw new Error('no document body');
     Object.defineProperty(body, 'getBoundingClientRect', {
@@ -3570,7 +3573,9 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     const panel = document.querySelector<HTMLElement>('.doc-html-panel');
     expect(panel?.getAttribute('role')).toBe('dialog');
-    expect(panel?.getAttribute('aria-modal'), 'the bottom sheet declares itself modal').toBe('true');
+    expect(panel?.getAttribute('aria-modal'), 'the bottom sheet declares itself modal').toBe(
+      'true',
+    );
     expect(
       document.activeElement === panel || (panel?.contains(document.activeElement) ?? false),
       'opening the dialog moves focus into it',
@@ -3581,7 +3586,9 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.activeElement, 'the first Tab stop is the close button').toBe(
       panel?.querySelector('.doc-html-panel-close'),
     );
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }),
+    );
     flushSync();
     const buttons = [...(panel?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
     expect(document.activeElement, 'Shift+Tab wraps to the last control in the dialog').toBe(
@@ -3627,7 +3634,10 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
 
     expect(document.querySelector('.doc-html-panel'), 'the narrow panel goes away').toBeNull();
-    expect(document.querySelector('.doc-html-comments'), 'and the narrow control is hidden').toBeNull();
+    expect(
+      document.querySelector('.doc-html-comments'),
+      'and the narrow control is hidden',
+    ).toBeNull();
     expect(back, 'through the panel history entry').toHaveBeenCalledTimes(1);
   });
 
@@ -3642,7 +3652,10 @@ describe('the HTML and SVG document viewer', () => {
       new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }),
     );
     flushSync();
-    expect(document.querySelector('.doc-html-panel'), 'a repeat does not open the panel').toBeNull();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'a repeat does not open the panel',
+    ).toBeNull();
 
     badge?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     flushSync();
@@ -3652,7 +3665,10 @@ describe('the HTML and SVG document viewer', () => {
       new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }),
     );
     flushSync();
-    expect(document.querySelector('.doc-html-panel'), 'a held key does not close it').not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'a held key does not close it',
+    ).not.toBeNull();
   });
 
   it('counts one comment in the singular on the narrow control', () => {
