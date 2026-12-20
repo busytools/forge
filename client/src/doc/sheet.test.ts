@@ -282,6 +282,57 @@ describe('the document sheet', () => {
     expect(scroll?.body).toMatch(/position:\s*absolute/);
   });
 
+  /** **The wide main column reserves room for the markers that hang past a
+   *  target's right edge.** Without the gutter a full-width target puts its
+   *  24px (fine) or 44px (coarse) door and badge over the 320px rail; the
+   *  gutter holds the whole marker and the grid gap then clears the rail. */
+  it('reserves a marker gutter on the wide main column so markers clear the rail', () => {
+    const body = rulesFor('.doc-body.doc-html-body').find((rule) =>
+      /--doc-marker-gutter:\s*\d+px/.test(rule.body),
+    );
+    expect(body, 'the HTML body declares its marker gutter').toBeDefined();
+    const fineGutter = Number(
+      /--doc-marker-gutter:\s*(\d+)px/.exec(body?.body ?? '')?.[1] ?? 0,
+    );
+
+    const wide = mediaBlocks('@container (min-width: 1100px)');
+    const wideText = wide.join('\n');
+    expect(wideText, 'the rail keeps its 320px column').toContain('minmax(0, 1fr) 320px');
+    expect(wideText, 'the wide main column reserves the marker gutter').toMatch(
+      /\.doc-html-main\s*\{[^}]*padding-right:\s*var\(--doc-marker-gutter\)/,
+    );
+
+    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
+      block.includes('--doc-marker-gutter'),
+    );
+    expect(coarse, 'the coarse pointer widens the marker gutter').toBeDefined();
+    const coarseGutter = Number(
+      /--doc-marker-gutter:\s*(\d+)px/.exec(coarse ?? '')?.[1] ?? 0,
+    );
+
+    const layout = rulesFor('.doc-html-layout').find(
+      (rule) =>
+        rule.selector.trim() === '.doc-page .doc-html-layout' && /gap:\s*\d+px/.test(rule.body),
+    );
+    expect(layout, 'the layout declares the gap between main and rail').toBeDefined();
+    const gap = Number(/gap:\s*(\d+)px/.exec(layout?.body ?? '')?.[1] ?? 0);
+    expect(gap, 'the grid gap is real').toBeGreaterThan(0);
+
+    const fineMarker = 24;
+    const coarseMarker = 44;
+    const markerGap = 4;
+    expect(fineGutter, 'the fine marker fits inside the main column').toBeGreaterThanOrEqual(
+      markerGap + fineMarker,
+    );
+    expect(coarseGutter, 'the coarse marker fits inside the main column').toBeGreaterThanOrEqual(
+      markerGap + coarseMarker,
+    );
+    const fineClearance = gap + fineGutter - (markerGap + fineMarker);
+    const coarseClearance = gap + coarseGutter - (markerGap + coarseMarker);
+    expect(fineClearance, 'fine markers stop before the rail box').toBeGreaterThan(0);
+    expect(coarseClearance, 'coarse markers stop before the rail box').toBeGreaterThan(0);
+  });
+
   /** A finger's targets: badges, the `+` door, the sideways door and the
    *  narrow comments control all take the 44px floor, and the doors are
    *  drawn always because a finger has no hover. */

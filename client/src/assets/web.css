@@ -5538,7 +5538,7 @@ details[open] > summary .arw { opacity: 1; }
    when active content or a remote asset was removed, the host in the main
    column, the comment rail beside it when the body is wide enough, and the
    badges and doors overlaid in the body's own coordinates. */
-.doc-page .doc-body.doc-html-body { position: relative; }
+.doc-page .doc-body.doc-html-body { position: relative; --doc-marker-gutter: 28px; }
 .doc-page .doc-html-notice { margin: 0 0 14px; padding: 6px 10px;
   border-left: 2px solid var(--warn); background: var(--s2); color: var(--muted);
   font-family: var(--mono); font-size: var(--fs-label); }
@@ -5586,6 +5586,11 @@ details[open] > summary .arw { opacity: 1; }
 .doc-page .doc-html-compose { margin: 12px 0 0; }
 @container (min-width: 1100px) {
   .doc-page .doc-html-layout { grid-template-columns: minmax(0, 1fr) 320px; }
+  /* The markers sit outside their target's right edge (inline left is the
+     target's right edge + 4px): reserve that gutter inside the main column
+     so a full-width target's 24px door and badge stop at the column edge
+     and the grid gap keeps them clear of the rail. */
+  .doc-page .doc-html-main { padding-right: var(--doc-marker-gutter); }
   .doc-page .doc-html-rail { display: flex; flex-direction: column; gap: 8px;
     position: sticky; top: 16px; max-height: calc(100dvh - 32px); overflow-y: auto; }
   .doc-page .doc-html-comments { display: none; }
@@ -5616,6 +5621,9 @@ details[open] > summary .arw { opacity: 1; }
   .doc-page .doc-html-add, .doc-page .doc-html-badge, .doc-page .doc-html-scroll,
   .doc-page .doc-html-comments { min-height: 44px; min-width: 44px; }
   .doc-page .doc-html-add, .doc-page .doc-html-scroll { width: 44px; height: 44px; opacity: 1; }
+  /* The coarse markers are 44px wide, so the wide column reserves a wider
+     gutter (4px gap + 44px marker) to keep them off the rail. */
+  .doc-page .doc-body.doc-html-body { --doc-marker-gutter: 48px; }
   /* The badge's inline top is 28px below the + door's; 44px boxes on that
      drop would overlap, so it steps 20px further down (centers 48px apart). */
   .doc-page .doc-html-badge { transform: translateY(calc(-50% + 20px)); }
