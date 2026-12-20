@@ -31,7 +31,7 @@ forge-server = { workspace = true }
 # `socket_replay` builds its samples from the workspace's view, catalogue,
 # bench and install types. Dev-only dep so the harness's production surface
 # (forge-sdk + forge-primitives) stays minimal.
-forge-workspace = { workspace = true, features = ["testing", "test-helpers"] }
+forge-workspace = { workspace = true }
 # `socket_replay` samples the models read, whose snapshot carries the
 # dictate crate's own facts and bench metrics. Dev-only for the same
 # reason as the deps above.
