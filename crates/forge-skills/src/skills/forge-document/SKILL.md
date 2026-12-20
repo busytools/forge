@@ -1,11 +1,11 @@
 ---
 name: forge-document
-description: "The project document format, location, skeletons and anchor contract for a cut's documents - brief, brainstorm, spec, plan, decision journal, report, round hand-off, mockup. Documents for a cut's hand-off or record follow this skill; a skill with its own stated output (a plan directory, a layout-shift report) keeps its own path and format. Use before writing or handing off a project document, when asked where a document goes or how to structure one. Not for drafting the spec content (forge-spec), not for the plan steps (forge-writing-plans)."
+description: "The project document format, location, skeletons and anchor contract for a cut's documents - brief, brainstorm, spec, plan, decision journal, report, round hand-off, mockup. Documents for a cut's hand-off or record follow this skill; a skill with its own stated output (forge-improve-animations' animation-plan directory, under `plans/` or `animation-plans/` when `plans/` already exists for something else; a layout-shift report) keeps its own path and format. Use before writing or handing off a project document, when asked where a document goes or how to structure one. Not for drafting the spec content (forge-spec), not for the plan steps (forge-writing-plans)."
 ---
 
 # forge-document
 
-Not for the spec content (forge-spec) or the plan steps (forge-writing-plans); carries the format, location and anchors for a cut's documents - brief, brainstorm, spec, plan, decision journal, report, round hand-off, mockup. Documents for a cut's hand-off or record follow this skill; a skill with its own stated output (its own plan directory or report path) keeps its own path and format.
+Not for the spec content (forge-spec) or the plan steps (forge-writing-plans); carries the format, location and anchors for a cut's documents - brief, brainstorm, spec, plan, decision journal, report, round hand-off, mockup. Documents for a cut's hand-off or record follow this skill; a skill with its own stated output (forge-improve-animations' animation-plan directory, under `plans/` or `animation-plans/` when `plans/` already exists for something else, or a report path) keeps its own path and format.
 
 Board: none.
 
