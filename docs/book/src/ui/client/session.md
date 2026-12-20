@@ -949,7 +949,9 @@ next push lands; never a timer.
   under a standing refusal - zero turns, or held turns that fold to no rows -
   draws the refusal line `This forge would not answer for this conversation:
   <why>` at the column's foot with a **Retry** control beside it, rather than
-  an empty list or the empty-state copy. The control asks the page again,
+  an empty list. A zero-turn refusal replaces the empty-state copy; held turns
+  that fold to no rows still draw their `Nothing to show here` line beneath
+  the refusal and Retry. The control asks the page again,
   re-asking the refused read: the floor cursor - a below-floor read via the
   same cursor (`more` with `before=<floor cursor>`) - for a zero-turn window
   carrying a cursor above a floor, the refused older cursor when the refused

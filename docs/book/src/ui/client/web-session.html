@@ -4016,7 +4016,10 @@ branch main, nothing to commit</div>
   <h2>The refused conversation that draws no rows</h2>
   <p class="note"><b>A conversation drawing no rows under a standing refusal - zero turns,
   or held turns that fold to no rows - draws the server's own words at the column's foot
-  with a Retry control beside it.</b> The control asks the page again, re-asking the refused
+  with a Retry control beside it.</b> A zero-turn refusal replaces the empty-state copy;
+  held turns that fold to no rows still draw their
+  <span class="mono">Nothing to show here</span> line beneath the refusal and Retry. The
+  control asks the page again, re-asking the refused
   read: the floor cursor - a below-floor read via the same cursor - for a zero-turn window
   carrying a cursor above a floor, the refused older cursor when the refused read was
   older, and the newest page otherwise. While that ask is in flight the button is disabled
