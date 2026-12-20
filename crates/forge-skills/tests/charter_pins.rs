@@ -999,6 +999,10 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
             "the hand-over's PR list is named at the despawn step",
         ),
         (
+            "when the orchestrator opens the project PR after hand-over, it names that PR on the row and to the thread",
+            "the orchestrator names the project PR it opens after hand-over",
+        ),
+        (
             "Closing a cut closes no PR: any open PR it produced stays open.",
             "closing a cut closes no PR",
         ),

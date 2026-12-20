@@ -2233,7 +2233,9 @@ fn the_lifecycle_skills_carry_the_purpose_rule() {
         "forge-thread hand-over does not name open PRs: {thread}",
     );
     assert!(
-        thread.contains("the orchestrator names the project PR it opens at hand-over"),
+        thread.contains(
+            "the orchestrator names the project PR it opens after hand-over, on the row and to the thread"
+        ),
         "forge-thread hand-over leaves the project PR's naming to the orchestrator: {thread}",
     );
 }
