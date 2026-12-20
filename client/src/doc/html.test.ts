@@ -742,7 +742,26 @@ describe('the HTML sanitizer', () => {
       'html',
     );
     expect(hostBreakout.stripped).toBe(true);
+    expect(hostBreakout.reasons).toContain('active content removed');
     expect(hostBreakout.css).toBe('');
+
+    // Isolate each rule: the escaped newline alone, and a host selector
+    // reached after a string terminated by a raw newline.
+    const escapedNewline = sanitizeDocument(
+      '<style>.a { content: "x\\a ; } /* "</style>',
+      'html',
+    );
+    expect(escapedNewline.stripped).toBe(true);
+    expect(escapedNewline.reasons).toContain('active content removed');
+    expect(escapedNewline.css).toBe('');
+
+    const hostSelector = sanitizeDocument(
+      '<style>.a { content: "x ; }\n:host { position: fixed; inset: 0; contain: none; z-index: 99999; } /* "</style>',
+      'html',
+    );
+    expect(hostSelector.stripped).toBe(true);
+    expect(hostSelector.reasons).toContain('active content removed');
+    expect(hostSelector.css).toBe('');
   });
 
   it('keeps benign CSS strings with escaped quotes or hex escapes', () => {
@@ -1123,7 +1142,23 @@ describe('the SVG sanitizer corpus', () => {
       'svg',
     );
     expect(hostBreakout.stripped).toBe(true);
+    expect(hostBreakout.reasons).toContain('active content removed');
     expect(hostBreakout.css).toBe('');
+
+    const escapedNewline = sanitizeDocument(wrap('.a { content: "x\\a ; } /* "'), 'svg');
+    expect(escapedNewline.stripped).toBe(true);
+    expect(escapedNewline.reasons).toContain('active content removed');
+    expect(escapedNewline.css).toBe('');
+
+    const hostSelector = sanitizeDocument(
+      wrap(
+        '.a { content: "x ; }\n:host { position: fixed; inset: 0; contain: none; z-index: 99999; } /* "',
+      ),
+      'svg',
+    );
+    expect(hostSelector.stripped).toBe(true);
+    expect(hostSelector.reasons).toContain('active content removed');
+    expect(hostSelector.css).toBe('');
   });
 
   it('drops SVG style blocks with escaped comment delimiters', () => {
