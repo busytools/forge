@@ -2249,7 +2249,24 @@ export class Chat {
    * standing cut stops it.
    */
   private walkCutPaid = false;
-  /** The cursor the in-flight ask went out with, so a page that repeats it stops the walk. */
+  /**
+   * The cursor the in-flight ask went out with, so a page that repeats it stops
+   * the walk - and, after a refusal, the cursor that refused ask carried.
+   *
+   * **A refusal leaves it standing.** The refusal path clears `inFlight` and
+   * the ask tokens but not this field, so `refusedFloorRead()` reads
+   * `askedBefore !== null` and retries the refused older cursor rather than a
+   * newest page that would answer the same empty tail again. It is overwritten
+   * by the next ask (with `null` for a newest ask), and cleared by a
+   * non-crossing landing, a dropped socket, an ask the socket cannot send, a
+   * pushed snapshot, and an occupant replacement.
+   *
+   * **This field rather than `lastOlderAsk` marks the refused older cursor.**
+   * `lastOlderAsk` is a separate last-older-attempt tracker for the column's
+   * restore (`olderAskBefore`): it survives a landing until the next ask
+   * attempt, so it does not say which ask a refusal answered the way this
+   * field does.
+   */
   private askedBefore: string | null = null;
   /**
    * The cursor the most recent ask attempt that actually went out carried
