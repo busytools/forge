@@ -441,8 +441,8 @@ pub mod wire;
 /// open onto it, the same shape a tool result's image already crosses as; a
 /// document's block stays stripped with its measured size, and an image the
 /// wire sent without a payload draws the mime-and-size line it always did.
-/// The record's corpus grows with the image-only user-message capture, whose
-/// frames also enumerate the reference CLI's own tool-result image metadata:
+/// The shape comes from the reference CLI's image-only user message, whose
+/// frames also enumerate its own tool-result image metadata:
 /// `/tool_use_result/file` gains `base64`, `dimensions`, `originalSize` and
 /// `type` with a nested `dimensions` block, and a tool result's nested image
 /// adds `/message/content[]/content[]/source`. The page reads that nested
