@@ -5770,8 +5770,9 @@ impl Workspace {
         self.project_for_target_in(&self.config_arc(), target)
     }
 
-    /// [`Self::project_for_target`] over a caller's config snapshot, so a
-    /// spawn resolves its project and every launch fact from one generation.
+    /// The spawn's project resolution over a caller's config snapshot: the
+    /// test-only `project_for_target` delegates here, so a spawn resolves
+    /// its project and every launch fact from one generation.
     fn project_for_target_in(
         &self,
         config: &LoadedConfig,
@@ -11874,10 +11875,11 @@ impl Workspace {
         })
     }
 
-    /// [`Self::resume_cwd_for_slot`] over the spawn's settled snapshot: an
-    /// orchestrator resumes at the settled project's own path, and a thread
-    /// composes its tree against the same config generation, with the same
-    /// warn and empty fallback when no tree resolves.
+    /// The spawn's resume cwd over its settled snapshot: the test-only
+    /// `resume_cwd_for_slot` delegates here, so an orchestrator resumes at
+    /// the settled project's own path, and a thread composes its tree
+    /// against the same config generation, with the same warn and empty
+    /// fallback when no tree resolves.
     fn resume_cwd_for_slot_in(
         &self,
         session_key: &SessionSlot,
@@ -11905,8 +11907,8 @@ impl Workspace {
     /// "testing"`), then `config.projects`. Returns `None` when no
     /// loaded project's cached catalog key matches the given key.
     ///
-    /// Used by [`Self::git_scan_cwd_for_session`] and
-    /// [`Self::resume_cwd_for_slot`] to derive the project root
+    /// Used by [`Self::git_scan_cwd_for_session`] and the test-only
+    /// `resume_cwd_for_slot` to derive the project root
     /// from a thread's project_key without depending on the thread's
     /// `cwd_raw` value (which carries the project root for fresh
     /// spawns and the worktree path for resumed sessions - the two
