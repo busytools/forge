@@ -7,11 +7,12 @@
   components. With `rustup` installed, the pin is applied
   automatically the first time you run a cargo command inside the
   repository, so there is nothing to select by hand.
-- **The `claude` CLI, only for the `cli` engine.** The built-in `forge`
-  engine and the usage probe need nothing from it: the provider
-  User-Agent is forge's own version. forge does not bundle the CLI or
-  talk to the Anthropic API on its own. See
-  [The engine](./configuration.md#the-engine) for the two values.
+- **The `claude` CLI, for the `cli` engine and the opt-in engine parity
+  matrix.** The built-in `forge` engine and the usage probe need nothing
+  from it: the provider User-Agent is forge's own version. forge does not
+  bundle the CLI or talk to the Anthropic API on its own. `just engine-parity`
+  and the opt-in `real_claude` SDK tests compare against the CLI and need it
+  too. See [The engine](./configuration.md#the-engine) for the two values.
 - **The `claude-headless` binary.** That is the built-in engine's binary: a
   session whose config resolves no other engine spawns the certified port
   instead of the `claude` CLI, so the binary must be on `PATH`: copy the
