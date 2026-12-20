@@ -12760,11 +12760,12 @@ provider = "anthropic"
         );
     }
 
-    /// The cold spawn stamps the settled project's derived documents
-    /// directory onto the launch settings, so the child's system prompt
-    /// names the directory and its cwd came from the same snapshot.
-    #[tokio::test]
-    async fn a_cold_spawn_stamps_the_projects_documents_root() {
+    /// A tempdir holding `proj`, a `forge.toml` declaring TestOrg's `proj`
+    /// at that directory with the `acct-a` account, and a workspace booted
+    /// over it with the account seeded ready. The documents-root spawn
+    /// tests share this setup and differ only in the spawn they drive.
+    fn documents_root_spawn_fixture()
+    -> (tempfile::TempDir, std::path::PathBuf, std::sync::Arc<Workspace>) {
         let dir = tempfile::tempdir().expect("tempdir");
         let project_path = dir.path().join("proj");
         std::fs::create_dir_all(&project_path).expect("project dir");
@@ -12796,6 +12797,15 @@ provider = "anthropic"
             Workspace::new_for_test(dir.path().to_owned()).expect("boot from the fixture"),
         );
         ws.seed_test_ready_account("acct-a");
+        (dir, project_path, ws)
+    }
+
+    /// The cold spawn stamps the settled project's derived documents
+    /// directory onto the launch settings, so the child's system prompt
+    /// names the directory and its cwd came from the same snapshot.
+    #[tokio::test]
+    async fn a_cold_spawn_stamps_the_projects_documents_root() {
+        let (dir, project_path, ws) = documents_root_spawn_fixture();
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
         ws.install_test_spawn_handle(handle);
 
@@ -12824,37 +12834,7 @@ provider = "anthropic"
     /// orchestrator's cold spawn does.
     #[tokio::test]
     async fn a_cold_thread_spawn_stamps_the_projects_documents_root() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let project_path = dir.path().join("proj");
-        std::fs::create_dir_all(&project_path).expect("project dir");
-        let forge_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge dir");
-        std::fs::write(
-            forge_dir.join("forge.toml"),
-            format!(
-                r#"
-[[orgs]]
-name = "TestOrg"
-accounts = ["acct-a"]
-
-[[orgs.projects]]
-name = "proj"
-path = "{}"
-model = "claude-sonnet-5"
-
-[[accounts]]
-display_name = "acct-a"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-                project_path.display(),
-            ),
-        )
-        .expect("write forge.toml");
-        let ws = std::sync::Arc::new(
-            Workspace::new_for_test(dir.path().to_owned()).expect("boot from the fixture"),
-        );
-        ws.seed_test_ready_account("acct-a");
+        let (dir, project_path, ws) = documents_root_spawn_fixture();
         let key = ws.list_projects().into_iter().find(|v| v.name == "proj").expect("project").key;
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
         ws.install_test_spawn_handle(handle);
@@ -12903,37 +12883,7 @@ provider = "anthropic"
     /// the settled project no longer comes from.
     #[tokio::test]
     async fn a_cold_spawn_stamps_the_settled_documents_root_over_a_stale_caller_value() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let project_path = dir.path().join("proj");
-        std::fs::create_dir_all(&project_path).expect("project dir");
-        let forge_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge dir");
-        std::fs::write(
-            forge_dir.join("forge.toml"),
-            format!(
-                r#"
-[[orgs]]
-name = "TestOrg"
-accounts = ["acct-a"]
-
-[[orgs.projects]]
-name = "proj"
-path = "{}"
-model = "claude-sonnet-5"
-
-[[accounts]]
-display_name = "acct-a"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-                project_path.display(),
-            ),
-        )
-        .expect("write forge.toml");
-        let ws = std::sync::Arc::new(
-            Workspace::new_for_test(dir.path().to_owned()).expect("boot from the fixture"),
-        );
-        ws.seed_test_ready_account("acct-a");
+        let (dir, project_path, ws) = documents_root_spawn_fixture();
         let expected = forge_sdk::projects_dir_for(dir.path())
             .join(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 &project_path.to_string_lossy(),
