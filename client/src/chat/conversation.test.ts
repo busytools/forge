@@ -3192,7 +3192,8 @@ describe('the conversation the chat draws', () => {
    * **A released-before-answer sentence is bookkeeping, not a refusal.** The
    * socket sends it, seat-named and with no subject, when a refresh or
    * unsubscribe cancelled the superseded ask; it must not fold a refused
-   * recovery into the conversation.
+   * recovery into the conversation, and the owed seat recovery stays owed so
+   * a later genuine refusal still folds.
    */
   it('does not fold a released-before-answer frame as a refused seat recovery', () => {
     const server = fakeConnection();
@@ -3213,7 +3214,7 @@ describe('the conversation the chat draws', () => {
 
     const why = 'a later subscribe was refused';
     server.refuse('subscribe', why, ORCHESTRATOR, { session: ORCHESTRATOR });
-    expect(get(chat.value).refused, 'the released frame disarmed the owed seat recovery').toBe(why);
+    expect(get(chat.value).refused, 'the released frame cleared the owed seat recovery').toBe(why);
     stop();
   });
 
