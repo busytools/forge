@@ -187,8 +187,10 @@ function base64Bytes(data: string): Uint8Array {
  * The line the takeover draws for a download that did not reach a save door.
  *
  * **A dropped offer is not a failed save.** An offer the backlog dropped
- * never reached a save door at all, so it says so; anything that did reach
- * one keeps the words it always had. The title agrees with the body's count:
+ * never reached a save door at all, so it says so with the wording it always
+ * had. A non-dropped offer carrying a non-empty server error reads
+ * `the download was not saved: <reason>`; a save failure or an empty reason
+ * keeps `the download was not saved`. The title agrees with the body's count:
  * a known many is the only case that reads plural.
  */
 export function downloadRefusal(download: BrowserDownloadWire): string {
