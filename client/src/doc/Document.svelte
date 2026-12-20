@@ -182,10 +182,28 @@
 
   /** Whether this document is HTML or SVG, and what the sanitizer made of it. */
   const htmlKind = $derived(held.kind === 'html' || held.kind === 'svg' ? held.kind : null);
-  const htmlResult = $derived.by(() => {
+
+  /** The document content's identity: its revision when the read named one,
+   *  else its bytes. A thread-only re-read leaves it unchanged, so the
+   *  sanitizer and the shadow root stay put. */
+  function htmlContentKey(): string | null {
     const kind = htmlKind;
     if (kind === null || held.state !== 'landed' || held.bytes === null) return null;
-    return sanitizeDocument(text, kind);
+    const revision =
+      held.contentHash !== null && held.contentHash !== '' ? held.contentHash : text;
+    return `${kind}:${revision}`;
+  }
+
+  let sanitizedKey: string | null = null;
+  let sanitizedResult: ReturnType<typeof sanitizeDocument> | null = null;
+  const htmlResult = $derived.by(() => {
+    const kind = htmlKind;
+    const key = htmlContentKey();
+    if (kind === null || key === null) return null;
+    if (sanitizedKey === key && sanitizedResult !== null) return sanitizedResult;
+    sanitizedKey = key;
+    sanitizedResult = sanitizeDocument(text, kind);
+    return sanitizedResult;
   });
 
   /** The rendered HTML host, its open shadow root, its targets and overlays. */
@@ -193,6 +211,10 @@
   let htmlHost = $state<HTMLElement | null>(null);
   let htmlShadow: ShadowRoot | null = null;
   let htmlAdopted = $state(false);
+  /** The host and content key the shadow root was last adopted for. */
+  let adoptedHost: HTMLElement | null = null;
+  let adoptedKey: string | null = null;
+  let adoptedReviewable: boolean | null = null;
   let htmlTargets = $state.raw<HtmlTarget[]>([]);
   let renderedOrdinals = $state.raw<Set<number>>(new Set<number>());
   /** The targets that draw overlay buttons: rendered ones only, while the
@@ -352,27 +374,46 @@
   $effect(() => {
     const host = htmlHost;
     const result = htmlResult;
+    const reviewable = held.reviewable;
     if (host === null || result === null) {
       htmlShadow = null;
       htmlAdopted = false;
+      adoptedHost = null;
+      adoptedKey = null;
+      adoptedReviewable = null;
       htmlTargets = [];
       renderedOrdinals = new Set();
       wideBlocks = [];
       overlayRects = {};
+      return;
+    }
+    const key = htmlContentKey();
+    if (
+      adoptedHost === host &&
+      adoptedKey === key &&
+      adoptedReviewable === reviewable &&
+      htmlShadow !== null
+    ) {
       return;
     }
     const root = adoptIntoHost(host, result);
     htmlShadow = root;
     if (root === null) {
       htmlAdopted = false;
+      adoptedHost = null;
+      adoptedKey = null;
+      adoptedReviewable = null;
       htmlTargets = [];
       renderedOrdinals = new Set();
       wideBlocks = [];
       overlayRects = {};
       return;
     }
+    adoptedHost = host;
+    adoptedKey = key;
+    adoptedReviewable = reviewable;
     htmlAdopted = true;
-    if (held.reviewable !== true) {
+    if (reviewable !== true) {
       htmlTargets = [];
       renderedOrdinals = new Set();
       wideBlocks = [];
@@ -383,11 +424,6 @@
     htmlTargets = targets;
     readLayoutWide();
     measureAll(targets);
-    const onToggle = (): void => {
-      queueMeasure();
-    };
-    root.addEventListener('toggle', onToggle, true);
-    return () => root.removeEventListener('toggle', onToggle, true);
   });
 
   /** The hover or focus band inside the shadow root: one attribute per target. */
@@ -430,12 +466,20 @@
     host.addEventListener('focusin', over);
     host.addEventListener('focusout', out);
     host.addEventListener('click', click);
+    // A details opening or closing inside the shadow root changes which
+    // targets draw overlays; re-measure on its capture-phase toggle.
+    const root = host.shadowRoot;
+    const onToggle = (): void => {
+      queueMeasure();
+    };
+    root?.addEventListener('toggle', onToggle, true);
     return () => {
       host.removeEventListener('pointerover', over);
       host.removeEventListener('pointerout', out);
       host.removeEventListener('focusin', over);
       host.removeEventListener('focusout', out);
       host.removeEventListener('click', click);
+      root?.removeEventListener('toggle', onToggle, true);
     };
   });
 

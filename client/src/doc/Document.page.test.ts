@@ -2770,7 +2770,7 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
-  it('re-reads after a comment without throwing and replaces the shadow content', () => {
+  it('keeps the shadow content when a re-read has the same content and replaces it when it changes', () => {
     const page = mountHtml(SAMPLE_HTML);
     const before = shadowRoot().querySelector('article');
     expect(before).not.toBeNull();
@@ -2796,12 +2796,31 @@ describe('the HTML and SVG document viewer', () => {
 
     const after = shadowRoot().querySelector('article');
     expect(after, 'the shadow content is still drawn').not.toBeNull();
-    expect(after, 'and was replaced on the same host').not.toBe(before);
+    expect(after, 'an unchanged content re-read keeps the same shadow DOM').toBe(before);
     expect(document.querySelector('.doc-draft')?.textContent).toContain('a note');
     expect(
       document.querySelector('.doc-html-badge'),
       'the draft keeps its badge after the re-read',
     ).not.toBeNull();
+
+    const revised =
+      '<article><h1 data-anchor="title">Pricing</h1>' +
+      '<p data-anchor="pricing-model">The model bills per seat, revised.</p></article>';
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(revised),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const replaced = shadowRoot().querySelector('article');
+    expect(replaced, 'a changed content re-read re-adopts the document').not.toBe(before);
+    expect(shadowRoot().querySelector('p')?.textContent).toContain('revised');
   });
 
   it('ages a stale HTML placement even though the server resolution is null', () => {
