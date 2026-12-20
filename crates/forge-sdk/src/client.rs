@@ -182,10 +182,9 @@ impl std::fmt::Debug for Client {
 impl Client {
     /// Spawn `claude` with the given options and run the init handshake.
     ///
-    /// Wire-recording for conformance baselines is configured via
+    /// Wire recording for the engine parity matrix is configured via
     /// [`Options::tee_inbound`](crate::Options) /
-    /// [`Options::tee_outbound`](crate::Options) callbacks - the
-    /// `forge-test-harness` crate drives this.
+    /// [`Options::tee_outbound`](crate::Options) callbacks.
     ///
     /// # Errors
     ///

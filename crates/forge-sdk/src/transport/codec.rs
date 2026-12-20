@@ -36,9 +36,9 @@ pub enum DecodedLine {
     /// stdout and are normally consumed synchronously by the client's
     /// outbound-control wait loop - the read-dispatch loop in
     /// the events stream returned by [`Client::spawn`](crate::Client::spawn) never sees them.
-    /// Represented here so downstream tools (the wire-conformance replay
-    /// harness, debug captures) can recognise and categorise the frame
-    /// instead of mis-flagging it as `Unknown`.
+    /// Represented here so callers (the decode tests, debug captures) can
+    /// recognise and categorise the frame instead of mis-flagging it as
+    /// `Unknown`.
     ControlResponse {
         /// `request_id` of the outbound `control_request` this responds to.
         request_id: String,
@@ -48,8 +48,8 @@ pub enum DecodedLine {
     /// Forward-compat fallback: the CLI emitted a frame with an unrecognised
     /// top-level `type` field. Forge-sdk doesn't crash on these - it logs
     /// a warning via `tracing::warn!` in the dispatch path and lets the
-    /// reader continue. Callers (like the wire-conformance harness) can
-    /// detect and report these explicitly by matching this variant.
+    /// reader continue. Callers can detect and report these explicitly by
+    /// matching this variant.
     ///
     /// `type_str` is the raw `type` field value the CLI sent; `raw` is the
     /// full JSON object for inspection / logging / replay. Neither is
@@ -81,8 +81,8 @@ pub enum DecodedLine {
 /// forward-compat with future `claude` CLI releases, any top-level
 /// `type` value forge-sdk doesn't recognise lands in
 /// [`DecodedLine::Unknown`], and a line that cannot be decoded at all
-/// lands in [`DecodedLine::Malformed`] - callers (notably the
-/// wire-conformance harness) can detect both by matching the variant.
+/// lands in [`DecodedLine::Malformed`] - callers can detect both by
+/// matching the variant.
 /// The read loop in the events stream returned by
 /// [`Client::spawn`](crate::Client::spawn) warns on either and
 /// continues reading.

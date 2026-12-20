@@ -88,10 +88,9 @@ pub struct Options {
     pub extra_args: HashMap<String, Option<String>>,
     /// Inbound wire tee. When set, the SDK invokes
     /// `callback(line)` for every stream-json line read from the
-    /// subprocess stdout BEFORE decoding. Used by
-    /// `forge-test-harness` to capture the raw wire bytes for
-    /// conformance baselines. The callback receives lines without a
-    /// trailing newline.
+    /// subprocess stdout BEFORE decoding. Used by `forge-test-harness`'s
+    /// engine parity matrix to capture the raw wire bytes. The callback
+    /// receives lines without a trailing newline.
     pub tee_inbound: Option<WireTee>,
     /// Outbound wire tee. When set, the SDK invokes
     /// `callback(line)` for every stream-json line about to be
@@ -314,7 +313,7 @@ impl OptionsBuilder {
     /// Attach an inbound wire-tee callback. Receives every
     /// stream-json line read from the subprocess stdout (without
     /// trailing newline) before the SDK decodes it. Used by
-    /// `forge-test-harness` to capture conformance baselines.
+    /// `forge-test-harness`'s engine parity matrix.
     pub fn tee_inbound(mut self, cb: impl Fn(&str) + Send + Sync + 'static) -> Self {
         self.inner.tee_inbound = Some(Arc::new(cb));
         self

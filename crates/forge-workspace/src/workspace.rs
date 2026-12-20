@@ -24140,7 +24140,7 @@ mod thread_activity_tests {
         );
         // Unreachable today rather than merely untested: nothing in the
         // tree emits `requires_action`, and `session_state_changed`
-        // itself is in no wire-conformance baseline. Pinned so the
+        // itself appears in no recorded wire shape. Pinned so the
         // mapping is already right if the CLI ever sends it.
         assert_eq!(
             with_domain("w-wire-action", &|d| {
