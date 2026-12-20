@@ -259,70 +259,6 @@ function decodeCssEscape(text: string, at: number): { decoded: string; next: num
   return { decoded: first === '\\' ? '\\' : first, next: start + 1 };
 }
 
-interface NormalizedCss {
-  text: string;
-  stringNewline: boolean;
-}
-
-/**
- * Normalizes CSS text before any policy decision: comments become a space,
- * escape sequences are decoded, and string quotes stay intact. A raw LF, CR
- * or FF ends a CSS string token as a bad-string, so scanning resumes at the
- * newline; an escape inside a string that decodes to LF, CR or FF sets
- * `stringNewline` because that decoded newline cannot be emitted back into
- * CSS. Both the policy scan and the returned author CSS read this normalized
- * form, so a construct cannot hide behind CSS escapes or comments.
- */
-function normalizeCss(css: string): NormalizedCss {
-  let out = '';
-  let stringNewline = false;
-  let i = 0;
-  while (i < css.length) {
-    const ch = css[i] ?? '';
-    if (ch === '/' && css[i + 1] === '*') {
-      const end = css.indexOf('*/', i + 2);
-      out += ' ';
-      i = end === -1 ? css.length : end + 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      out += quote;
-      i += 1;
-      while (i < css.length) {
-        const inner = css[i] ?? '';
-        if (inner === '\n' || inner === '\r' || inner === '\f') break;
-        if (inner === '\\') {
-          const escaped = decodeCssEscape(css, i);
-          if (
-            escaped.decoded === '\n' ||
-            escaped.decoded === '\r' ||
-            escaped.decoded === '\f'
-          ) {
-            stringNewline = true;
-          }
-          out += escaped.decoded;
-          i = escaped.next;
-          continue;
-        }
-        out += inner;
-        i += 1;
-        if (inner === quote) break;
-      }
-      continue;
-    }
-    if (ch === '\\') {
-      const escaped = decodeCssEscape(css, i);
-      out += escaped.decoded;
-      i = escaped.next;
-      continue;
-    }
-    out += ch;
-    i += 1;
-  }
-  return { text: out, stringNewline };
-}
-
 /**
  * Walks past one quoted CSS string starting at `start`, returning its end.
  * A raw LF, CR or FF ends the string as a bad-string before the newline, so
@@ -345,54 +281,191 @@ function skipQuotedString(css: string, start: number): number {
   return i;
 }
 
-/** Copies `css` with every quoted string blanked to spaces, same length. */
-function maskStrings(css: string): string {
+interface CssScanView {
+  text: string;
+  reasons: string[];
+}
+
+/**
+ * Builds the decoded scan view of raw CSS: comments become a space, quoted
+ * strings are blanked to spaces using CSS string rules (a raw LF, CR or FF
+ * ends the string before the newline; a backslash consumes one full escape),
+ * and escapes outside strings are decoded. Policy checks read this decoded
+ * view while the returned author CSS stays the author's own raw text, so the
+ * browser tokenizes exactly what the scan tokenized.
+ */
+function decodedCssScan(css: string): CssScanView {
   let out = '';
+  let stringNewline = false;
+  let literalBackslash = false;
   let i = 0;
   while (i < css.length) {
     const ch = css[i] ?? '';
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      out += ' ';
+      i = end === -1 ? css.length : end + 2;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
-      const end = skipQuotedString(css, i);
-      out += ' '.repeat(end - i);
-      i = end;
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < css.length) {
+        const inner = css[i] ?? '';
+        if (inner === '\n' || inner === '\r' || inner === '\f') break;
+        if (inner === '\\') {
+          const escaped = decodeCssEscape(css, i);
+          if (escaped.decoded === '\n' || escaped.decoded === '\r' || escaped.decoded === '\f') {
+            stringNewline = true;
+          }
+          if (escaped.decoded === '\\') literalBackslash = true;
+          i = escaped.next;
+          continue;
+        }
+        i += 1;
+        if (inner === quote) break;
+      }
+      out += ' '.repeat(i - start);
+      continue;
+    }
+    if (ch === '\\') {
+      const escaped = decodeCssEscape(css, i);
+      if (escaped.decoded === '\\') literalBackslash = true;
+      out += escaped.decoded;
+      i = escaped.next;
       continue;
     }
     out += ch;
     i += 1;
   }
-  return out;
+  const reasons: string[] = [];
+  if (stringNewline || literalBackslash) addReason(reasons, 'active content removed');
+  if (out.includes('/*') || out.includes('*/')) addReason(reasons, 'active content removed');
+  return { text: out, reasons };
 }
 
-function cleanUrlTarget(inner: string): string {
-  return inner
-    .trim()
-    .replace(/^(['"])([\s\S]*)\1$/, '$2')
-    .trim();
+function isCssWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
-function readUrlTarget(css: string, open: number): { target: string; end: number } | null {
-  let i = open + 1;
-  let quote = '';
+function isCssNameStart(ch: string): boolean {
+  return /^[A-Za-z_]$/.test(ch) || ch.charCodeAt(0) >= 0x80;
+}
+
+function isCssNameChar(ch: string): boolean {
+  return isCssNameStart(ch) || /^[0-9-]$/.test(ch);
+}
+
+function isCssEscapeStart(css: string, at: number): boolean {
+  if (css[at] !== '\\') return false;
+  const next = css[at + 1] ?? '';
+  return next !== '\n' && next !== '\r' && next !== '\f';
+}
+
+interface CssIdent {
+  name: string;
+  next: number;
+}
+
+/** Reads a CSS identifier token from raw CSS, decoding its escapes. */
+function readCssIdent(css: string, at: number): CssIdent | null {
+  const first = css[at] ?? '';
+  if (first === '-') {
+    const after = css[at + 1] ?? '';
+    if (!(isCssNameStart(after) || after === '-' || isCssEscapeStart(css, at + 1))) {
+      return null;
+    }
+  } else if (!(isCssNameStart(first) || isCssEscapeStart(css, at))) {
+    return null;
+  }
+  let i = at;
+  let name = '';
   while (i < css.length) {
     const ch = css[i] ?? '';
-    if (quote !== '') {
+    if (ch === '\\') {
+      if (!isCssEscapeStart(css, i)) break;
+      const escaped = decodeCssEscape(css, i);
+      name += escaped.decoded;
+      i = escaped.next;
+      continue;
+    }
+    if (isCssNameChar(ch)) {
+      name += ch;
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return { name, next: i };
+}
+
+/**
+ * Reads the argument of a `url(` function from raw CSS: either one quoted CSS
+ * string followed by optional whitespace and `)`, or unquoted characters up
+ * to the matching `)` with escapes decoded. Returns null when the closing
+ * paren or the string is missing, which the caller treats as target ''.
+ */
+function readUrlTarget(css: string, open: number): { target: string; end: number } | null {
+  let i = open + 1;
+  while (i < css.length) {
+    const ch = css[i] ?? '';
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      i = end === -1 ? css.length : end + 2;
+      continue;
+    }
+    if (isCssWhitespace(ch)) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  if (i >= css.length) return null;
+  const first = css[i] ?? '';
+  if (first === '"' || first === "'") {
+    const quote = first;
+    i += 1;
+    let value = '';
+    let closed = false;
+    while (i < css.length) {
+      const ch = css[i] ?? '';
       if (ch === '\\') {
-        i = decodeCssEscape(css, i).next;
+        const escaped = decodeCssEscape(css, i);
+        value += escaped.decoded;
+        i = escaped.next;
         continue;
       }
       if (ch === '\n' || ch === '\r' || ch === '\f') return null;
       i += 1;
-      if (ch === quote) quote = '';
+      if (ch === quote) {
+        closed = true;
+        break;
+      }
+      value += ch;
+    }
+    if (!closed) return null;
+    while (i < css.length && isCssWhitespace(css[i] ?? '')) i += 1;
+    if (css[i] !== ')') return null;
+    return { target: value.trim(), end: i + 1 };
+  }
+  let value = '';
+  while (i < css.length) {
+    const ch = css[i] ?? '';
+    if (ch === '\\') {
+      const escaped = decodeCssEscape(css, i);
+      value += escaped.decoded;
+      i = escaped.next;
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      i += 1;
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      i = end === -1 ? css.length : end + 2;
+      value += ' ';
       continue;
     }
-    if (ch === ')') {
-      return { target: cleanUrlTarget(css.slice(open + 1, i)), end: i + 1 };
-    }
+    if (ch === ')') return { target: value.trim(), end: i + 1 };
+    value += ch;
     i += 1;
   }
   return null;
@@ -401,54 +474,66 @@ function readUrlTarget(css: string, open: number): { target: string; end: number
 type UrlFunctionKind = 'url' | 'image-set' | 'image' | 'src';
 
 /**
- * Finds every CSS function that can fetch, outside quoted strings: `url(`,
- * `image-set(` (and its `-webkit-` alias), `image(` and `src(`. The callback
- * sees the function kind and, for `url`, its cleaned target ('' when the
- * closing paren is missing).
+ * Finds every CSS function token that can fetch in raw CSS: `url(`,
+ * `image-set(` (and its `-webkit-` alias), `image(` and `src(`. Tokens are
+ * read with CSS rules - comments and quoted strings are skipped, identifier
+ * escapes are decoded, and a function token needs its identifier immediately
+ * followed by `(`. The callback sees the function kind and, for `url`, its
+ * decoded, cleaned target ('' when no valid closing paren exists). Scanning
+ * resumes after the function name so arguments stay examined.
  */
 function scanUrlFunctions(
   css: string,
   onMatch: (kind: UrlFunctionKind, target: string) => void,
 ): void {
-  const lower = css.toLowerCase();
   let i = 0;
   while (i < css.length) {
     const ch = css[i] ?? '';
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      i = end === -1 ? css.length : end + 2;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       i = skipQuotedString(css, i);
       continue;
     }
-    const prev = i > 0 ? (lower[i - 1] ?? '') : '';
-    if (!/[a-z0-9_-]/.test(prev)) {
-      const rest = lower.slice(i);
-      const url = /^url\s*\(/.exec(rest);
-      if (url !== null) {
-        const open = i + url[0].length - 1;
-        const parsed = readUrlTarget(css, open);
+    const ident = readCssIdent(css, i);
+    if (ident === null) {
+      i += 1;
+      continue;
+    }
+    if (css[ident.next] === '(') {
+      const name = ident.name.toLowerCase();
+      if (name === 'url') {
+        const parsed = readUrlTarget(css, ident.next);
         if (parsed === null) {
           onMatch('url', '');
-          i += url[0].length;
+          i = ident.next + 1;
         } else {
           onMatch('url', parsed.target);
           i = parsed.end;
         }
         continue;
       }
-      const fn = /^(?:-webkit-image-set|image-set|image|src)\s*\(/.exec(rest);
-      if (fn !== null) {
-        const matched = fn[0];
-        let kind: UrlFunctionKind = 'src';
-        if (matched.startsWith('-webkit-image-set') || matched.startsWith('image-set')) {
-          kind = 'image-set';
-        } else if (matched.startsWith('image')) {
-          kind = 'image';
-        }
+      if (
+        name === '-webkit-image-set' ||
+        name === 'image-set' ||
+        name === 'image' ||
+        name === 'src'
+      ) {
+        const kind: UrlFunctionKind =
+          name === 'image-set' || name === '-webkit-image-set'
+            ? 'image-set'
+            : name === 'image'
+              ? 'image'
+              : 'src';
         onMatch(kind, '');
-        i += matched.length;
+        i = ident.next + 1;
         continue;
       }
     }
-    i += 1;
+    i = ident.next;
   }
 }
 
@@ -469,26 +554,24 @@ const CSS_AT_RULES: Array<{ pattern: RegExp; reason: string }> = [
 const HOST_SELECTOR_PATTERN = /(?:^|[^\w-])::?(?:host-context|host|part|slotted)(?![\w-])/i;
 
 /**
- * Drops the whole author style block when the normalized CSS carries a
+ * Drops the whole author style block when the decoded scan view carries a
  * construct that fetches or runs active content: `@import`, `@font-face`,
  * `@namespace`, a host/overlay selector (`:host`, `:host-context`, `::part`,
  * `::slotted`), any image/font/url function whose target is not a `data:`
- * URI or a `#fragment`, a backslash escape surviving normalization, or a
- * quoted string whose decoded value contains LF, CR or FF. Clean CSS comes
- * back in normalized form.
+ * URI or a `#fragment`, a decoded comment delimiter or literal backslash, or
+ * a quoted string whose decoded value contains LF, CR or FF. The scan reads
+ * a decoded view of the raw CSS while clean CSS comes back as the author's
+ * own raw text unchanged, so the browser tokenizes exactly what the scan did.
  */
 function styleSafe(css: string): CssOutcome {
-  const normalized = normalizeCss(css);
+  const scan = decodedCssScan(css);
   const reasons: string[] = [];
-  if (normalized.stringNewline) addReason(reasons, 'active content removed');
-  const text = normalized.text;
-  if (text.includes('\\')) addReason(reasons, 'active content removed');
-  const masked = maskStrings(text);
+  for (const reason of scan.reasons) addReason(reasons, reason);
   for (const rule of CSS_AT_RULES) {
-    if (rule.pattern.test(masked)) addReason(reasons, rule.reason);
+    if (rule.pattern.test(scan.text)) addReason(reasons, rule.reason);
   }
-  if (HOST_SELECTOR_PATTERN.test(masked)) addReason(reasons, 'active content removed');
-  scanUrlFunctions(text, (kind, target) => {
+  if (HOST_SELECTOR_PATTERN.test(scan.text)) addReason(reasons, 'active content removed');
+  scanUrlFunctions(css, (kind, target) => {
     if (kind === 'url') {
       if (!isAllowedCssUrlTarget(target)) addReason(reasons, 'remote fetch blocked');
       return;
@@ -496,7 +579,7 @@ function styleSafe(css: string): CssOutcome {
     addReason(reasons, 'remote fetch blocked');
   });
   if (reasons.length > 0) return { css: '', reasons };
-  return { css: text, reasons };
+  return { css, reasons };
 }
 
 interface PreparedSource {
@@ -578,9 +661,9 @@ const URL_BEARING_ATTRS = new Set([
 
 function attributeReasons(rawValue: string): string[] {
   const reasons: string[] = [];
-  const value = normalizeCss(rawValue).text;
+  const value = decodedCssScan(rawValue).text;
   if (/(?:javascript|vbscript)\s*:/i.test(value)) addReason(reasons, 'active content removed');
-  scanUrlFunctions(value, (kind, target) => {
+  scanUrlFunctions(rawValue, (kind, target) => {
     if (kind === 'url') {
       if (isAllowedAttrUrlTarget(target)) return;
       if (/^(?:javascript|vbscript):/i.test(target)) addReason(reasons, 'active content removed');
@@ -626,7 +709,7 @@ function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
       if (tag === 'a' && name === 'href') continue;
       if (tag === 'img' && name === 'src') continue;
       if (name === 'href' || name === 'xlink:href') {
-        const value = normalizeCss(attr.value).text;
+        const value = decodedCssScan(attr.value).text;
         if (value.startsWith('#')) continue;
         el.removeAttribute(attr.name);
         if (/^(?:javascript|vbscript|data)\s*:/i.test(value)) note('active content removed');

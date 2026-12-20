@@ -606,6 +606,38 @@ describe('the HTML sanitizer', () => {
     }
   });
 
+  it('drops escaped comment delimiters that hide active CSS', () => {
+    const cases = [
+      '<style>\\2f\\2a " \\2a\\2f @import url(http://evil.example/x.css);</style>',
+      '<style>\\2f\\2a " \\2a\\2f .a { background-image: url(http://evil.example/p.png); }</style>',
+      '<style>\\2f\\2a " \\2a\\2f :host { contain: none; position: fixed; inset: 0; z-index: 99999; }</style>',
+    ];
+    for (const source of cases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('active content removed');
+      expect(result.css, source).toBe('');
+    }
+  });
+
+  it('returns clean author CSS unchanged with comments and comment-like strings', () => {
+    const commented = sanitizeDocument(
+      '<style>/* build note */ .a { color: red; }</style>',
+      'html',
+    );
+    expectClean(commented);
+    expect(commented.css).toContain('/* build note */');
+    expect(commented.css).toContain('.a { color: red; }');
+
+    const stringed = sanitizeDocument(
+      '<style>.a::before { content: "/* not a comment */"; }</style>',
+      'html',
+    );
+    expectClean(stringed);
+    expect(stringed.css).not.toBe('');
+    expect(stringed.css).toContain('/* not a comment */');
+  });
+
   it('removes escaped SVG presentation attributes and non-anchor remote hrefs', () => {
     const escapedFill = sanitizeDocument('<svg><rect fill="u\\72l(http://x)"/></svg>', 'html');
     const rect = bodyOf(escapedFill).querySelector('rect');
@@ -831,9 +863,7 @@ describe('the SVG sanitizer corpus', () => {
     expect(formFeed.doc).toBeNull();
     expect(formFeed.stripped).toBe(false);
     expect(formFeed.css).toBe('');
-    expect(formFeed.refused).toBe(
-      'This .svg document could not be parsed, so it cannot be drawn.',
-    );
+    expect(formFeed.refused).toBe('This .svg document could not be parsed, so it cannot be drawn.');
     for (const hex of ['a', 'd', 'c']) {
       const escaped = sanitizeDocument(
         wrap(`.a { content: "x\\${hex} ; background-image: url(http://evil.example/p.png); " }`),
@@ -851,6 +881,22 @@ describe('the SVG sanitizer corpus', () => {
     );
     expect(hostBreakout.stripped).toBe(true);
     expect(hostBreakout.css).toBe('');
+  });
+
+  it('drops SVG style blocks with escaped comment delimiters', () => {
+    const wrap = (css: string): string =>
+      `<svg xmlns="http://www.w3.org/2000/svg"><style>${css}</style><rect class="a"/></svg>`;
+    const cases = [
+      '\\2f\\2a " \\2a\\2f @import url(http://evil.example/x.css);',
+      '\\2f\\2a " \\2a\\2f .a { background-image: url(http://evil.example/p.png); }',
+      '\\2f\\2a " \\2a\\2f :host { contain: none; position: fixed; inset: 0; z-index: 99999; }',
+    ];
+    for (const css of cases) {
+      const result = sanitizeDocument(wrap(css), 'svg');
+      expect(result.stripped, css).toBe(true);
+      expect(result.reasons, css).toContain('active content removed');
+      expect(result.css, css).toBe('');
+    }
   });
 });
 
