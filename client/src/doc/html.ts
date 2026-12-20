@@ -540,10 +540,17 @@ function trimCssWhitespace(value: string): string {
  * a non-breaking-space-padded `src` is not mistaken for a data URL.
  */
 function trimUrlAttribute(value: string): string {
-  return value
-    .replace(/^[\u0000- ]+/, '')
-    .replace(/[\u0000- ]+$/, '')
-    .replace(/[\t\n\r]/g, '');
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 0x20) start += 1;
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) end -= 1;
+  let trimmed = '';
+  for (let i = start; i < end; i += 1) {
+    const ch = value[i] ?? '';
+    if (ch === '\t' || ch === '\n' || ch === '\r') continue;
+    trimmed += ch;
+  }
+  return trimmed;
 }
 
 function isCssNameStart(ch: string): boolean {
