@@ -1,6 +1,6 @@
 ---
 name: forge-rust-api-reviewer
-description: Reviews Rust public API and panic paths - types and traits, error conversions, unwrap and recursion risk, panic reachable from a request path, the correctness idioms, semver - and returns ranked findings with a failure scenario. Use when the user says review the API or public surface, or when a diff changes an exported interface, a panic path or a correctness idiom.
+description: Reviews Rust public API and panic paths - types and traits, error conversions, unwrap and recursion risk, panic reachable from a request path, the correctness idioms, semver - and returns ranked findings with a failure scenario. Use when the user says review the API or public surface, or when a diff changes an exported interface, a panic path or a correctness idiom. Not for Rust soundness (forge-rust-soundness-reviewer), not for Rust concurrency (forge-rust-concurrency-reviewer).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

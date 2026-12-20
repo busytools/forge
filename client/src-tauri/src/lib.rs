@@ -67,6 +67,7 @@ mod commands {
 
     use std::sync::Arc;
 
+    use forge_primitives::SessionSlot;
     use serde_json::Value;
     use tauri::Emitter as _;
     use tauri::Manager as _;
@@ -172,7 +173,8 @@ mod commands {
     /// first press after a reload ends the take the discarded page left
     /// rather than being refused by it, and it carries the take's own token,
     /// which the page minted as it opened the mic and is what the take's
-    /// drain and stop name.
+    /// drain and stop name. It also carries the seat the take serves, so the
+    /// press's log line names the session whose work it is.
     ///
     /// **The open is bounded** (`crate::mic::OPEN_LIMIT`): a device layer that
     /// answers neither way is reported on the take's line rather than leaving
@@ -183,9 +185,21 @@ mod commands {
         device: Option<String>,
         page: String,
         take: String,
+        session: Option<SessionSlot>,
     ) -> Result<Value, String> {
-        let mic = Arc::clone(mic.inner());
-        mic.start_within(device, &page, &take, crate::mic::OPEN_LIMIT)
+        start_mic_take(Arc::clone(mic.inner()), device, page, take, session).await
+    }
+
+    /// The start command's body, outside the IPC macro so a test can drive
+    /// its forwarding without Tauri's command state.
+    pub(crate) async fn start_mic_take(
+        mic: Arc<crate::mic::Mic>,
+        device: Option<String>,
+        page: String,
+        take: String,
+        session: Option<SessionSlot>,
+    ) -> Result<Value, String> {
+        mic.start_within(device, &page, &take, session, crate::mic::OPEN_LIMIT)
             .await
             .map(|held| crate::mic::device_json(&held))
     }

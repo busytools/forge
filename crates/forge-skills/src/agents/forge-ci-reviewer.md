@@ -1,6 +1,6 @@
 ---
 name: forge-ci-reviewer
-description: "Reviews a CI workflow change for supply-chain and permission risk, with the exploit or failure path per finding: permissions, untrusted input, triggers, secrets, pinning."
+description: "Reviews a CI workflow change for supply-chain and permission risk, with the exploit or failure path per finding: permissions, untrusted input, triggers, secrets, pinning. Use when a diff changes a CI workflow, its triggers, permissions or secrets. Not for shell script review (forge-shell-reviewer), not for Makefile review (forge-makefile-reviewer)."
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

@@ -25,7 +25,7 @@ import { writable, type Readable } from 'svelte/store';
 
 import { abandonAsks, dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
 import { JOURNAL_CAP, pushCapped, takeJournal, type EvictedCarry } from '../eviction-journal';
-import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
+import { MORE_TURNS, RELEASED_BEFORE_ANSWER, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { report } from '../report';
@@ -329,7 +329,8 @@ export interface Conversation {
    * Whether a newest-page ask is in flight - or any page ask answering a
    * standing refusal, including a zero-turn window's below-floor retry.
    *
-   * **The zero-turn refusal's Retry control reads this.** Re-asks the
+   * **The Retry control of a refused conversation that draws no rows reads
+   * this** (zero turns, or held turns that fold to no rows). Re-asks the
    * conversation issues on its own - a reopen's return read, a
    * `snapshot_push` fault's read - are not column asks, so the column's own
    * count is blind to them; without this the control would stay enabled and
@@ -1688,8 +1689,9 @@ function textIn(update: SessionUpdate, variant: string, field: string): string |
  * timer the conversation keeps: a refused conversation is re-asked only by
  * the reader's next scroll or pull (while an older cursor remains, or while a
  * newest-page trim cut (`pageCut`) stands - its re-fetch asks the newest page
- * with no cursor), the zero-turn retry control, a faulted replacement push,
- * reopening the seat, or a reconnect - never by a timer.
+ * with no cursor), the retry control drawn for a refused conversation that
+ * draws no rows, a faulted replacement push, reopening the seat, or a
+ * reconnect - never by a timer.
  */
 const EMPTY_RETRY_MS = 2_000;
 
@@ -1938,6 +1940,22 @@ export class Chat {
    * debt before it lands.
    */
   private snapshotExpected = false;
+
+  /**
+   * Whether a pushed-record fault delegated this seat's recovery read to the
+   * live seat watcher, so a refused subscribe answers a load the Chat asked
+   * no page of its own for.
+   *
+   * Set when a `snapshot_push` fault arrives while the connection still holds
+   * the seat subscription (`connection.holds`), which makes the watcher own
+   * the fresh read and leaves this Chat waiting for its snapshot answer. A
+   * refused subscribe for this seat while this stands is that recovery's
+   * answer: the refusal folds into the conversation so a refused no-row seat
+   * still draws its Retry. Cleared when a fresh snapshot answer for this seat
+   * lands, when the owed recovery's subscribe refusal is folded, when an
+   * occupant swap resets the chat, and when the Chat stops.
+   */
+  private seatRecoveryOwed = false;
 
   /**
    * The occupants this conversation has left, each recorded with the
@@ -2231,7 +2249,24 @@ export class Chat {
    * standing cut stops it.
    */
   private walkCutPaid = false;
-  /** The cursor the in-flight ask went out with, so a page that repeats it stops the walk. */
+  /**
+   * The cursor the in-flight ask went out with, so a page that repeats it stops
+   * the walk - and, after a refusal, the cursor that refused ask carried.
+   *
+   * **A refusal leaves it standing.** The refusal path clears `inFlight` and
+   * the ask tokens but not this field, so `refusedFloorRead()` reads
+   * `askedBefore !== null` and retries the refused older cursor rather than a
+   * newest page that would answer the same empty tail again. It is overwritten
+   * by the next ask (with `null` for a newest ask), and cleared by a
+   * non-crossing landing, a dropped socket, an ask the socket cannot send, a
+   * pushed snapshot, and an occupant replacement.
+   *
+   * **This field rather than `lastOlderAsk` marks the refused older cursor.**
+   * `lastOlderAsk` is a separate last-older-attempt tracker for the column's
+   * restore (`olderAskBefore`): it survives a landing until the next ask
+   * attempt, so it does not say which ask a refusal answered the way this
+   * field does.
+   */
   private askedBefore: string | null = null;
   /**
    * The cursor the most recent ask attempt that actually went out carried
@@ -3041,6 +3076,7 @@ export class Chat {
       this.deferredAsk = false;
       this.evictedReturn = false;
       this.snapshotExpected = false;
+      this.seatRecoveryOwed = false;
       this.adoptedFloorCursor = null;
       this.adoptedFloorOwed = false;
       this.settledPending = [];
@@ -3147,14 +3183,15 @@ export class Chat {
   }
 
   /**
-   * Ask a refused conversation again from the reader's zero-turn retry
-   * control or a reopen, answering whether the ask went out.
+   * Ask a refused conversation again from the reader's retry control - drawn
+   * for a refused conversation that draws no rows (zero turns, or held turns
+   * folding to no rows) - or a reopen, answering whether the ask went out.
    *
-   * **A refused below-floor read retries the floor cursor itself**, not a
+   * **The refused read is the one re-asked**: the floor cursor for a
+   * zero-turn window above a floor or an adopted-floor walk still owed, not a
    * newest page that would answer the same empty tail and leave the window
-   * floor-waiting again; a rows window whose adopted floor cursor still owes
-   * its below-floor read retries that cursor too. Any other refused
-   * conversation asks the newest page. A refusal is re-asked only by reader
+   * floor-waiting again; the refused older cursor when the refused read was
+   * older; the newest page otherwise. A refusal is re-asked only by reader
    * action - this control, a pull, a reopen or a reconnect - never by a timer.
    */
   retryRefused(): boolean {
@@ -3312,9 +3349,10 @@ export class Chat {
       this.deferredAsk = false;
       if (owed) {
         if (this.held.refused !== null) {
-          // **A refused conversation's owed read retries its own place**: the
-          // floor cursor for a zero-turn floor window or adopted-floor walk,
-          // the newest page otherwise.
+          // **A refused conversation's owed read retries the refused read**:
+          // the floor cursor for a zero-turn window above a floor or an
+          // adopted-floor walk still owed, the refused older cursor when the
+          // refused read was older, the newest page otherwise.
           const floor = this.refusedFloorRead();
           const sent = this.retryRefused();
           if (!sent) {
@@ -3333,9 +3371,11 @@ export class Chat {
         this.returnWantedFloor = false;
       } else if (this.held.refused !== null && this.inFlight === null) {
         // **A refused conversation is re-asked on the return.** A refusal is
-        // drawn and never put on a timer; the reopen retries the floor cursor
-        // for a zero-turn floor-waiting window or an adopted-floor walk, and
-        // asks the newest page otherwise, as the zero-turn retry control does.
+        // drawn and never put on a timer; the reopen retries the refused read
+        // the way the retry control does: the floor cursor for a zero-turn
+        // window above a floor or an adopted-floor walk still owed, the
+        // refused older cursor when the refused read was older, the newest
+        // page otherwise.
         const floor = this.refusedFloorRead();
         const sent = this.retryRefused();
         if (!sent) {
@@ -3393,15 +3433,15 @@ export class Chat {
   }
 
   /**
-   * Whether a refused conversation's retry walks its below-floor cursor: a
+   * Whether a refused conversation's retry walks an older cursor: a
    * zero-turn window holding a floor cursor (its refusal leaves it waiting
-   * below a floor), or a rows window whose adopted floor cursor still owes
-   * its below-floor read. Every other refused conversation asks the newest
-   * page.
+   * below a floor), a rows window whose adopted floor cursor still owes its
+   * below-floor read, or a refused older read whose cursor was the last ask
+   * that went out. Every other refused conversation asks the newest page.
    */
   private refusedFloorRead(): boolean {
     const zeroTurnFloor = this.held.turns.length === 0 && this.held.cursor !== null;
-    return zeroTurnFloor || this.adoptedFloorWalkOwed();
+    return zeroTurnFloor || this.adoptedFloorWalkOwed() || this.askedBefore !== null;
   }
 
   /** The seat's page has gone: the draw stops, the fold does not. */
@@ -3656,9 +3696,10 @@ export class Chat {
    * Publish whether a newest-page ask (or a refusal's floor-cursor retry) is
    * in flight, when that changed.
    *
-   * **Kept on the record for the zero-turn Retry control**: a reopen's return
-   * read and a `snapshot_push` fault's read are conversation asks rather than
-   * column asks, so the column's own count cannot see them.
+   * **Kept on the record for the Retry control of a refused conversation that
+   * draws no rows** (zero turns, or held turns that fold to no rows): a
+   * reopen's return read and a `snapshot_push` fault's read are conversation
+   * asks rather than column asks, so the column's own count cannot see them.
    */
   private noteAskingNewest(asking: boolean): void {
     if (this.held.newestAskInFlight === asking) return;
@@ -3695,6 +3736,48 @@ export class Chat {
     this.inFlightToken = null;
     this.askedBefore = null;
     return false;
+  }
+
+  /**
+   * Fold a refusal into the conversation: the refusal stands as the load, the
+   * walk closes, and every ask this seat still held is forgotten so its late
+   * answer cannot land on top. Shared by a refused `more` and by the refused
+   * subscribe answer to a seat recovery this Chat delegated to its watcher.
+   */
+  private foldRefusal(why: string): void {
+    // **A refused ask leaves the walk with nothing to wait for.** Closing it
+    // here is what keeps every step line paired with its closing one: the
+    // retry asks the newest page, not the walk's cursor.
+    if (this.walkTo !== null) this.stopWalk(this.walkTo, 'lost');
+    // A refused ask and every other live ask this seat still had are over;
+    // they stay queued as forgotten tombstones so their late answers retire
+    // their own tokens (`ask-ledger.ts`).
+    this.inFlight = null;
+    this.inFlightToken = null;
+    forgetAsks(this.connection, this.key);
+    // A refusal settles every ask this conversation was holding; the column
+    // clears the whole debt, and late answers cannot drain a new ask's count.
+    this.owed.clear();
+    // A refusal is a settled ask like any other, and what a return wanted is
+    // what the retry asks for - the want goes with it rather than riding a
+    // second ask at the same refused core.
+    this.returnWanted = false;
+    this.returnWantedFloor = false;
+    this.evictedReturn = false;
+    this.fold((held) => ({
+      ...held,
+      refused: why,
+      loaded: true,
+      dropped: held.dropped + 1,
+      settledAsks: held.settledAsks + (this.takeColumnAsks() ? 1 : 0),
+      askedFor: null,
+      newestAskInFlight: false,
+    }));
+    // **The refusal is a load too.** A refusal sets `loaded` without a page
+    // landing, so deltas that waited for the first load are applied here
+    // rather than stranded until some later page.
+    this.drainSettled();
+    this.applyPendingReplay();
   }
 
   private receive(message: ServerMessage): void {
@@ -3853,6 +3936,21 @@ export class Chat {
             // the seat store, and the pushed record answers when the session
             // appears.
             this.snapshotExpected = false;
+            // **A released-before-answer sentence is bookkeeping, not a
+            // refusal.** The socket sends it when a refresh or unsubscribe
+            // cancelled the superseded ask; it must not fold as the
+            // recovery's refusal.
+            if (message.why === RELEASED_BEFORE_ANSWER) return;
+            if (this.seatRecoveryOwed) {
+              // **A refused seat recovery is this conversation's answer
+              // too.** The pushed record faulted and the held seat watcher
+              // took the recovery read; its subscribe refused, so nothing
+              // else will load this chat. Fold the refusal through the same
+              // path a refused page takes so the refused state keeps its
+              // Retry.
+              this.seatRecoveryOwed = false;
+              this.foldRefusal(message.why);
+            }
             return;
           }
           // **A seatless refusal names no seat**: an older server's, or a
@@ -3870,6 +3968,19 @@ export class Chat {
         if (message.what === 'snapshot_push') {
           if (message.seat == null || subjectKey({ session: message.seat }) !== this.key) return;
           this.snapshotExpected = false;
+          // **A held seat subscription owns the recovery read.** Its watcher
+          // re-reads the record on this same fault, and the fresh snapshot
+          // answer carries the conversation page this chat takes in
+          // `case 'snapshot'` - a newest-page read here would duplicate that
+          // whole encode. Record that this seat's recovery is owed to that
+          // watcher so a refused subscribe for it folds here.
+          if (this.connection.holds({ session: this.slot })) {
+            this.seatRecoveryOwed = true;
+            return;
+          }
+          // A direct recovery answers the fault itself, so no watcher debt
+          // stands.
+          this.seatRecoveryOwed = false;
           if (!this.shown) {
             this.deferredAsk = true;
             return;
@@ -3907,40 +4018,8 @@ export class Chat {
           }
           return;
         }
-        // **A refused ask leaves the walk with nothing to wait for.** Closing
-        // it here is what keeps every step line paired with its closing one:
-        // the retry below asks the newest page, not the walk's cursor.
-        if (this.walkTo !== null) this.stopWalk(this.walkTo, 'lost');
-        // A refused ask and every other live ask this seat still had are over;
-        // they stay queued as forgotten tombstones so their late answers
-        // retire their own tokens (`ask-ledger.ts`).
-        this.inFlight = null;
-        this.inFlightToken = null;
-        forgetAsks(this.connection, this.key);
-        // A refusal settles every ask this conversation was holding; the
-        // column clears the whole debt, and late answers cannot drain a new
-        // ask's count.
-        this.owed.clear();
-        // A refusal is a settled ask like any other, and what a return wanted
-        // is what the retry below asks for - the want goes with it rather
-        // than riding a second ask at the same refused core.
-        this.returnWanted = false;
-        this.returnWantedFloor = false;
-        this.evictedReturn = false;
-        this.fold((held) => ({
-          ...held,
-          refused: message.why,
-          loaded: true,
-          dropped: held.dropped + 1,
-          settledAsks: held.settledAsks + (this.takeColumnAsks() ? 1 : 0),
-          askedFor: null,
-          newestAskInFlight: false,
-        }));
-        // **The refusal is a load too.** A refusal sets `loaded` without a
-        // page landing, so deltas that waited for the first load are applied
-        // here rather than stranded until some later page.
-        this.drainSettled();
-        this.applyPendingReplay();
+        // A refusal answers this ask and any other this seat still held.
+        this.foldRefusal(message.why);
         return;
       case 'snapshot':
         // The seat's own record, which is where the core's answer for a turn in
@@ -4040,7 +4119,10 @@ export class Chat {
               report('a seat snapshot carried no conversation cursor', message.data);
               this.noteAskingNewest(false);
             }
-            if (sameOccupant) this.snapshotExpected = false;
+            if (sameOccupant) {
+              this.snapshotExpected = false;
+              this.seatRecoveryOwed = false;
+            }
             if (this.evictedReturn && this.inFlight === null) this.evictedReturnRead();
             return;
           }
@@ -4102,6 +4184,7 @@ export class Chat {
           }
           if (sameOccupant) {
             this.snapshotExpected = false;
+            this.seatRecoveryOwed = false;
             this.armed(message.data);
           }
           // A snapshot ignored as stale took no page and asked none, so the
@@ -5925,6 +6008,8 @@ export class Chat {
     this.returnWanted = false;
     this.returnWantedFloor = false;
     this.deferredAsk = false;
+    // A recovery owed to the occupant that left belongs to it too.
+    this.seatRecoveryOwed = false;
     // The swap's own newest-page ask is the evicted return's newest-page read.
     this.evictedReturn = false;
     outputs.clear(this.key);

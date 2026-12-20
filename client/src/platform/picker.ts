@@ -11,6 +11,9 @@ import { flushSync, mount, unmount } from 'svelte';
 
 import FilePrompt from '../components/FilePrompt.svelte';
 import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
+import { PROMPT_ENTRY, PROMPT_TOKEN } from './prompt-state';
+
+export { withoutPromptState } from './prompt-state';
 
 /** The caps shared with `forge_primitives::browser`: one pick's total bytes. */
 export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
@@ -54,8 +57,13 @@ async function readPickedFile(file: File): Promise<BrowserFileWire> {
  */
 let supersedeActive: (() => void) | null = null;
 
-/** The history-state key the open prompt owns, so Back closes the prompt. */
-const PROMPT_ENTRY = 'forgeFilePrompt';
+/**
+ * The token of the open prompt's own history entry, or `null` when none is
+ * open. A flag left in history across a reload is not ours: only an entry
+ * whose token matches this module's held token belongs to the open prompt.
+ */
+let heldEntryToken: number | null = null;
+let promptTokens = 0;
 
 /** The current history entry's state, as an object this module can read. */
 function heldState(): Record<string, unknown> {
@@ -88,8 +96,16 @@ export function chooseFilesPrompt(options: {
     const supersede = (): void => finish([], { keepEntry: true, superseded: true });
     // A superseded prompt hands its entry to its successor, so push one only
     // when the current entry is not already ours.
-    if (heldState()[PROMPT_ENTRY] !== true) {
-      history.pushState({ ...heldState(), [PROMPT_ENTRY]: true }, '', location.href);
+    const held = heldState();
+    const ownEntry = heldEntryToken !== null && held[PROMPT_TOKEN] === heldEntryToken;
+    if (!ownEntry) {
+      const token = (promptTokens += 1);
+      heldEntryToken = token;
+      history.pushState(
+        { ...held, [PROMPT_ENTRY]: true, [PROMPT_TOKEN]: token },
+        '',
+        location.href,
+      );
     }
 
     const onPop = (): void => finish([], { popped: true });
@@ -143,7 +159,9 @@ export function chooseFilesPrompt(options: {
       host.remove();
       // **The entry this prompt pushed goes with it**, unless a newer prompt
       // took it over or the pop that ended it already left it behind.
-      if (!options.keepEntry && !options.popped && heldState()[PROMPT_ENTRY] === true) {
+      const ownEntry = heldEntryToken !== null && heldState()[PROMPT_TOKEN] === heldEntryToken;
+      if (!options.keepEntry) heldEntryToken = null;
+      if (!options.keepEntry && !options.popped && ownEntry) {
         history.back();
       }
       if (previous !== null && previous.isConnected) previous.focus();
@@ -169,12 +187,19 @@ function base64Bytes(data: string): Uint8Array {
  * The line the takeover draws for a download that did not reach a save door.
  *
  * **A dropped offer is not a failed save.** An offer the backlog dropped
- * never reached a save door at all, so it says so; anything that did reach
- * one keeps the words it always had. The title agrees with the body's count:
+ * never reached a save door at all, so it says so with the wording it always
+ * had. A non-dropped offer carrying a non-empty server error reads
+ * `the download was not saved: <reason>`; a save failure or an empty reason
+ * keeps `the download was not saved`. The title agrees with the body's count:
  * a known many is the only case that reads plural.
  */
 export function downloadRefusal(download: BrowserDownloadWire): string {
-  if (!download.dropped) return 'the download was not saved';
+  if (!download.dropped) {
+    if (typeof download.error === 'string' && download.error !== '') {
+      return `the download was not saved: ${download.error}`;
+    }
+    return 'the download was not saved';
+  }
   return download.lost !== null && download.lost !== 1
     ? 'downloads were dropped before they were read'
     : 'a download was dropped before it was read';

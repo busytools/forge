@@ -17,7 +17,7 @@ writes: the split decision.
 
 ## Step 2
 
-Write each agent's charter: one question, output shape, sources, boundaries, the exact error or input to start from, and what it must not touch.
+Write each agent's charter: one question, output shape, sources, boundaries, the exact error or input to start from, and what it must not touch. Name the type on each dispatch: the implementer family for an edit (forge-rust-implementer, forge-ts-implementer, forge-python-implementer, forge-implementer) or forge-frontend-builder for a visible UI change, Explore or forge-source-researcher for read-only research, the forge reviewers for review; never general-purpose where a forge agent or Explore fits.
 
 writes: the charters.
 

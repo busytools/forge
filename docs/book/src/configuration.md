@@ -20,7 +20,7 @@ the agent definitions it ships. One hundred and two skills land at
 skill is named `forge-*`. A skill's extra files ride beside `SKILL.md` at
 their own relative paths, such as `forge-wizard`'s bash library at
 `template.sh` and `forge-document`'s template at
-`references/document-template.html`. The 30 agent definitions
+`references/document-template.html`. The 34 agent definitions
 land as `<config_dir>/agents/forge-*.md`. Forge installs
 all of it at boot, compares every file byte for byte, and rewrites only
 what differs, so an unchanged copy is left untouched. Only a temporary

@@ -448,15 +448,16 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
         ),
         (
             "A thread fans a build out through `forge-build`: a build that splits into two \
-             or more file-disjoint slices dispatches one `Agent` subagent per slice; a \
-             single-slice build - one file, or several that cannot be split into \
-             file-disjoint slices - hands the edit to one subagent, and the thread stays \
-             the context holder; a build is edited inline only when one of three exceptions \
-             is named: a tool a slice's subagent lacks (that slice stays inline; the other \
-             slices still fan out), a shared file that must stay serialized (only its \
-             slice stays inline; the other slices still fan out), or a direct conversation \
-             in one of the four direct cases (that part stays inline; the rest still fan \
-             out); knowing the code better than the subagent would is not a reason.",
+             or more file-disjoint slices dispatches one implementer-family subagent per \
+             slice; a single-slice build - one file, or several that cannot be split into \
+             file-disjoint slices - hands the edit to one implementer-family subagent, and \
+             the thread stays the context holder; a build is edited inline only when one of \
+             three exceptions is named: a tool a slice's subagent lacks (that slice stays \
+             inline; the other slices still fan out), a shared file that must stay \
+             serialized (only its slice stays inline; the other slices still fan out), or a \
+             direct conversation in one of the four direct cases (that part stays inline; \
+             the rest still fan out); knowing the code better than the subagent would is \
+             not a reason.",
             "the fan-out line carries the threshold, the single-slice hand-off and the \
              three bounded exceptions",
         ),
@@ -490,6 +491,34 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
             "or `orchestrator` (a thread's block on your answer, or a hand-over wait with \
              no question held to the cut's merge or close)",
             "the board section's kind list names the hand-over wait's custody",
+        ),
+        (
+            "The four direct cases are non-convergence, a look door, a fact only the user \
+             has, and the brainstorm the thread owns",
+            "the four direct cases are defined where the exception names them",
+        ),
+        (
+            "Review-round fixes are the thread's: it dispatches them to implementer-family \
+             subagents (or forge-frontend-builder for a visible UI change), one commit per \
+             finding",
+            "review-round fixes are dispatched, not fixed inline",
+        ),
+        (
+            "Name the type on every dispatch: the implementer family for an edit (or \
+             forge-frontend-builder for a visible UI change), Explore for codebase research, \
+             forge-source-researcher for external sources, the forge reviewers for review; \
+             never general-purpose where a forge agent or Explore fits",
+            "the dispatch type rule",
+        ),
+        (
+            "An edit to a repository file, a config, a hook or a user-scope instruction is \
+             not your own work - route it to a thread or the owner",
+            "the trivial-work allowance stops at the orchestrator's own files",
+        ),
+        (
+            "the forge reviewer families and the specialist, cross-cutting, planning, \
+             readiness and delivery agents the always-on guidance names",
+            "line 113 names the full reviewer pool, not a partial family list",
         ),
     ] {
         assert!(

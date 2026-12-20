@@ -1095,10 +1095,11 @@ function waitingFrom(raw: unknown): WaitingWire | null {
     kind,
     detail: typeof held.detail === 'string' ? held.detail : null,
     question: typeof held.question === 'string' ? held.question : null,
-    // The fields this client words on a line are narrowed here too: a
-    // malformed or legacy `on` (a lone string, a number) reads as no blockers
-    // rather than `waiting on undefined`.
-    on: idList(held.on),
+    // The fields this client words on a line are narrowed here too: a legacy
+    // lone string `on` is one blocker, matching `chat/forge.ts`; any other
+    // malformed value (a number, an object) reads as no blockers rather than
+    // `waiting on undefined`.
+    on: typeof held.on === 'string' ? [held.on] : idList(held.on),
     verification: held.verification === true,
     parked: held.parked === true,
     // **The stamped sub-objects are narrowed at the boundary as well.** The

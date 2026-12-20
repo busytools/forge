@@ -1009,9 +1009,10 @@
    * takes the same handback the follow circle's unmount does. */
   let holdFocused = $state(false);
   /**
-   * Whether focus was handed to the hold box for a zero-turn retry whose
-   * control goes disabled while its ask is in flight, and should return to the
-   * Retry control when the refusal lands back on screen.
+   * Whether focus was handed to the hold box for a Retry on a refused
+   * conversation that draws no rows (zero turns, or held turns folding to no
+   * rows) whose control goes disabled while its ask is in flight, and should
+   * return to the Retry control when the refusal lands back on screen.
    */
   let retryFocusOwed = $state(false);
   function holdBoxAttach(node: HTMLElement): () => void {
@@ -1023,7 +1024,20 @@
     const onFocusOut = (event: FocusEvent) => {
       const next = event.relatedTarget;
       if (next instanceof Node && node.contains(next)) return;
-      holdFocused = false;
+      if (next !== null) {
+        holdFocused = false;
+        return;
+      }
+      // **Chromium fires focusout with a null relatedTarget synchronously when
+      // a focused node is removed, before it disconnects**: defer the state
+      // write to a microtask so none runs during removal, and clear only when
+      // the node is still connected and focus is outside, matching Queue's
+      // pile handback.
+      queueMicrotask(() => {
+        if (!node.isConnected) return;
+        if (node.contains(document.activeElement)) return;
+        holdFocused = false;
+      });
     };
     node.addEventListener('focusin', onFocusIn);
     node.addEventListener('focusout', onFocusOut);
@@ -3539,10 +3553,12 @@
     // **A seat being entered pays no page fetch** (`entering`): the fit is
     // read again once the entry's own draw has painted.
     if (entering) return;
-    // **A refused conversation is recovered by the reader's retry control in
-    // the zero-turn state, their next pull, or a reopen**, which retries the
-    // floor cursor for a zero-turn floor window or adopted-floor walk and asks
-    // the newest page otherwise when nothing is in flight. A refusal
+    // **A refused conversation is recovered by the reader's retry control when
+    // it draws no rows (zero turns, or held turns folding to no rows), their
+    // next pull, or a reopen**, which re-asks the refused read: the floor
+    // cursor for a zero-turn window above a floor or an adopted-floor walk
+    // still owed, the refused older cursor when the refused read was older,
+    // and the newest page otherwise when nothing is in flight. A refusal
     // publishes; without this the fill re-asks on every refusal at the frame
     // cadence (#2411).
     if (!held.loaded || held.refused !== null) return;
@@ -4093,12 +4109,14 @@
   /**
    * Ask the page again from a refused conversation's retry control.
    *
-   * The refusal belongs to the ask, not to the conversation; the zero-turn
-   * state has no list to scroll, so this is the reader's door back to the
-   * page. A refused below-floor read retries its floor cursor and any other
-   * refused conversation asks the newest page (`Chat#retryRefused`). The ask
-   * is a column ask, so `outstanding` draws its working state and the landing
-   * or refusal settles it.
+   * The refusal belongs to the ask, not to the conversation, and the Retry
+   * control is drawn for a refused conversation that draws no rows (zero
+   * turns, or held turns folding to no rows), so this is the reader's door
+   * back to the page. It re-asks the refused read - the floor cursor for a
+   * zero-turn window above a floor or an adopted-floor walk still owed, the
+   * refused older cursor when the refused read was older, the newest page
+   * otherwise (`Chat#retryRefused`). The ask is a column ask, so `outstanding`
+   * draws its working state and the landing or refusal settles it.
    */
   function retryRefused(): void {
     const chat = working;
@@ -4186,13 +4204,32 @@
        its way and the band draws the read wait. The settled empty branches
        below are for an empty seat or turns that draw no rows. -->
   <div class="conv" {@attach holdBoxAttach}></div>
+{:else if rows.length === 0 && held.refused !== null}
+  <!-- A refusal over held turns that fold to no rows: the server's words
+       still draw, as they do above a list, with the reader's retry door as in
+       the zero-turn refusal state. Its own branch gives the hold box its own
+       attachment, so clearing the refusal unmounts this box and hands focus
+       back to the hold branch that replaces it. -->
+  <div class="conv" {@attach holdBoxAttach}>
+    <p class="hold off">
+      {#if retrying}
+        <span role="status">Retrying…</span>
+      {:else}
+        This forge would not answer for this conversation: {held.refused}
+      {/if}
+      <button class="chip" type="button" onclick={retryRefused} disabled={retrying}>Retry</button>
+    </p>
+    <!-- Held turns that all fold to zero rows (a page of sub-agent frames,
+         or the wire's no-turn fallback) are no list item at all: the column
+         says so rather than drawing a blank pane. The Retry control recovers
+         the page. -->
+    <div class="hold">
+      Nothing to show here
+      <span class="sub">this conversation's turns draw no chat rows</span>
+    </div>
+  </div>
 {:else if rows.length === 0}
   <div class="conv" {@attach holdBoxAttach}>
-    {#if held.refused !== null}
-      <!-- A refusal over a held conversation whose turns draw no rows: the
-           server's words still draw, as they do above a list. -->
-      <p class="refused">This forge would not answer for this conversation: {held.refused}</p>
-    {/if}
     {#if held.turns.length === 0}
       <div class="hold">
         Nothing said yet

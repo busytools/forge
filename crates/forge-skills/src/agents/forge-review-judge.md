@@ -1,6 +1,6 @@
 ---
 name: forge-review-judge
-description: Adjudicates a language family's axis reports - merges duplicates, rules each finding a false positive or a final severity, and returns one ranked report.
+description: Adjudicates a language family's axis reports - merges duplicates, rules each finding a false positive or a final severity, and returns one ranked report. Use when a language family's axis reports need adjudication into one ranked report. Not for a first-pass axis review (dispatch the reviewer families), not for fixing findings (the fix owner does).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

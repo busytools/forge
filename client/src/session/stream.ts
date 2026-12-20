@@ -42,7 +42,13 @@
  * `seat_range` refusal.
  */
 
-import { slotOf, subjectKey, type ServerMessage, type SessionUpdate } from '../protocol';
+import {
+  isSnapshotPush,
+  slotOf,
+  subjectKey,
+  type ServerMessage,
+  type SessionUpdate,
+} from '../protocol';
 import type { SessionSlot } from '../wire/types';
 
 /** How many frames one seat waits with before it releases them unordered. */
@@ -318,6 +324,10 @@ export class StreamGate {
         // subscription that is already over: it passes through and anchors
         // nothing.
         if (!this.deps.follows(subject.session)) return [message];
+        // **A push marker this client does not know is ignored.** The socket
+        // reports and drops it; a gate beside it must not anchor the seat or
+        // judge the frame as an answer either.
+        if (message.push !== undefined && !isSnapshotPush(message.push)) return [message];
         const key = subjectKey({ session: subject.session });
         const state = stateOf(this.streams, key);
         const header = (message.data as { header?: { session_id?: unknown; seq?: unknown } } | null)

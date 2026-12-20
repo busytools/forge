@@ -1,6 +1,6 @@
 ---
 name: forge-code-reviewer
-description: Reviews a diff in any language without a family; carries the silent-failure and type-design lenses and hands Rust, Go, TypeScript and Svelte diffs to their families.
+description: Reviews a diff in any language without a family; carries the silent-failure and type-design lenses and hands Rust, Go, TypeScript and Svelte diffs to their families. Use when a diff has no dedicated family, or the change is in docs, config or another language. Not for a Rust, Go, TypeScript, Svelte, shell or Nix diff (dispatch their families).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

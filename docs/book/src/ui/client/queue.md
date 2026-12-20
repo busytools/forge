@@ -118,7 +118,9 @@ queued prompt; one more down past the newest lands back in the box, focus
 included, so the next Enter is the next send. Escape is the same return.
 `⌫` cancels the walked row, or takes back a press the core has not listed
 yet. The pile hands the keyboard back to the box when its last row leaves,
-so a keystroke is never dropped on the body.
+so a keystroke is never dropped on the body. **With only endings drawn**, up
+from the empty box lands on the `.qends` stop; Escape or down returns to the
+box, and Tab reaches the retry control.
 
 ## Motion
 

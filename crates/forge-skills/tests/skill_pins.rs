@@ -550,19 +550,10 @@ fn personal_or_banned_violations(text: &str) -> Vec<String> {
 
 fn shipped_surface_violations(text: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    let shipped: Vec<&str> = shipped_agents().iter().map(|agent| agent.name).collect();
-    let tokens = surface_tokens(text);
-    for token in &tokens {
-        // A trailing colon introduces a clause (`forge-land: merge on
-        // your press`); the name before it is still the name.
-        let token = token.trim_end_matches(':');
-        if token.starts_with("forge-")
-            && token.len() > "forge-".len()
-            && !shipped.contains(&token)
-            && !GUIDANCE_COMPOUNDS.contains(&token)
-        {
-            violations.push(format!("names '{token}', which is not a shipped agent"));
-        }
+    let mut allowed: Vec<&str> = shipped_agents().iter().map(|agent| agent.name).collect();
+    allowed.extend(GUIDANCE_COMPOUNDS.iter().copied());
+    for token in unresolved_forge_tokens(text, &allowed) {
+        violations.push(format!("names '{token}', which is not a shipped agent"));
     }
     let name_part = |part: &str| {
         !part.is_empty()
@@ -748,7 +739,7 @@ fn every_shipped_agent_passes_the_surface_rules_and_installs_safely() {
         assert!(!safe_single_component(bad), "'{bad}' is not a safe single component");
     }
     assert!(safe_single_component("forge-design-reviewer.md"));
-    assert_eq!(shipped_agents().len(), 30, "the thirty shipped agents are all checked");
+    assert_eq!(shipped_agents().len(), 34, "the thirty-four shipped agents are all checked");
     for agent in shipped_agents() {
         let personal = personal_or_banned_violations(agent.contents);
         assert!(
@@ -778,6 +769,30 @@ fn every_shipped_agent_passes_the_surface_rules_and_installs_safely() {
             agent.file,
         );
     }
+}
+
+/// **Every `forge-*` or `forge_*` token in a shipped agent definition
+/// resolves.** An agent definition routes by naming sibling agents and
+/// skills in its description and body, so a typo anywhere in the file
+/// would send a reader to a type that does not exist.
+#[test]
+fn every_shipped_agent_resolves_its_forge_tokens() {
+    let mut allowed: Vec<&str> = shipped_agents().iter().map(|agent| agent.name).collect();
+    allowed.extend(GUIDANCE_COMPOUNDS.iter().copied());
+    for agent in shipped_agents() {
+        assert!(
+            agent.contents.lines().any(|line| line.starts_with("description:")),
+            "{} has no description line",
+            agent.name,
+        );
+        let violations = unresolved_forge_tokens(agent.contents, &allowed);
+        assert!(violations.is_empty(), "{} names unknown forge tokens: {violations:?}", agent.name);
+    }
+    let control = unresolved_forge_tokens(
+        "description: not for x (forge-ts-implmenter) or forge_code_reviewer",
+        &allowed,
+    );
+    assert_eq!(control, vec!["forge-ts-implmenter", "forge_code_reviewer"]);
 }
 
 /// The three skills whose bodies predate the asset contract, and the
@@ -926,37 +941,39 @@ fn skill_asset_names() -> std::io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// The `forge-*` tokens in `text` that resolve to neither a skill nor an
-/// agent.
-fn unresolved_forge_tokens(text: &str, skills: &[String], agents: &[&str]) -> Vec<String> {
+/// The `forge-` or `forge_` tokens in `text` that resolve to nothing in
+/// `allowed`.
+fn unresolved_forge_tokens<S: AsRef<str>>(text: &str, allowed: &[S]) -> Vec<String> {
     surface_tokens(text)
         .into_iter()
         // A trailing colon introduces a clause; the name before it is
         // still the name.
         .map(|token| token.trim_end_matches(':'))
-        .filter(|token| token.starts_with("forge-") && token.len() > "forge-".len())
         .filter(|token| {
-            !skills.iter().any(|skill| skill.as_str() == *token) && !agents.contains(token)
+            (token.starts_with("forge-") || token.starts_with("forge_"))
+                && token.len() > "forge-".len()
         })
+        .filter(|token| !allowed.iter().any(|candidate| candidate.as_ref() == *token))
         .map(str::to_owned)
         .collect()
 }
 
 /// **A neighbour a shipped skill names must exist.** Across all
-/// one hundred and two shipped assets, every `forge-*` token resolves to a
-/// shipped skill, a skill asset in the tree, or a shipped agent; a
-/// typo'd neighbour is otherwise invisible until a session reaches for
-/// it. The control proves the rule can fire.
+/// one hundred and two shipped assets, every `forge-*` or `forge_` token
+/// resolves to a shipped skill, a skill asset in the tree, or a shipped
+/// agent; a typo'd neighbour is otherwise invisible until a session
+/// reaches for it. The control proves the rule can fire.
 #[test]
 fn every_skill_neighbour_resolves() {
-    let mut skills: Vec<String> =
+    let mut allowed: Vec<String> =
         shipped_skills().iter().map(|skill| skill.name.to_owned()).collect();
-    skills.extend(skill_asset_names().expect("the skill asset directory"));
-    let agents: Vec<&str> = shipped_agents().iter().map(|agent| agent.name).collect();
+    allowed.extend(skill_asset_names().expect("the skill asset directory"));
+    allowed.extend(shipped_agents().iter().map(|agent| agent.name.to_owned()));
+    allowed.extend(GUIDANCE_COMPOUNDS.iter().map(|compound| (*compound).to_owned()));
     let mut dangling = Vec::new();
     for skill in shipped_skills() {
         for (file, contents) in skill.files {
-            for token in unresolved_forge_tokens(contents, &skills, &agents) {
+            for token in unresolved_forge_tokens(contents, &allowed) {
                 dangling.push(format!("{}/{} names '{token}'", skill.name, file));
             }
         }
@@ -966,11 +983,11 @@ fn every_skill_neighbour_resolves() {
         "a shipped skill names a neighbour that does not resolve: {dangling:?}",
     );
 
-    let control = format!("{HANDOFF_SKILL}\nSee forge-not-a-skill.\n");
+    let control = format!("{HANDOFF_SKILL}\nSee forge-not-a-skill and forge_code_reviewer.\n");
     assert_eq!(
-        unresolved_forge_tokens(&control, &skills, &agents),
-        vec!["forge-not-a-skill".to_owned()],
-        "an unresolved neighbour is caught",
+        unresolved_forge_tokens(&control, &allowed),
+        vec!["forge-not-a-skill".to_owned(), "forge_code_reviewer".to_owned()],
+        "an unresolved neighbour is caught on either prefix",
     );
 }
 
@@ -1017,6 +1034,9 @@ fn every_workflow_named_skill_exists_and_every_shipped_skill_is_reachable() {
         ["forge-router", "forge-orchestrate", "forge-thread", "forge-build", "forge-review"];
     let skills: Vec<String> = shipped_skills().iter().map(|skill| skill.name.to_owned()).collect();
     let agents: Vec<&str> = shipped_agents().iter().map(|agent| agent.name).collect();
+    let mut allowed: Vec<String> = skills.clone();
+    allowed.extend(agents.iter().map(|agent| (*agent).to_owned()));
+    allowed.extend(GUIDANCE_COMPOUNDS.iter().map(|compound| (*compound).to_owned()));
     let bodies: BTreeMap<&str, &str> = shipped_skills()
         .iter()
         .map(|skill| {
@@ -1031,7 +1051,7 @@ fn every_workflow_named_skill_exists_and_every_shipped_skill_is_reachable() {
 
     for composition in COMPOSITION {
         let body = bodies.get(composition).copied().expect("a composition asset");
-        let dangling = unresolved_forge_tokens(body, &skills, &agents);
+        let dangling = unresolved_forge_tokens(body, &allowed);
         assert!(
             dangling.is_empty(),
             "{composition} names tokens that resolve to no skill or agent: {dangling:?}",
@@ -1062,7 +1082,7 @@ fn every_workflow_named_skill_exists_and_every_shipped_skill_is_reachable() {
     let mut fake = bodies["forge-router"].to_owned();
     fake.push_str("\nSee forge-not-a-skill.\n");
     assert_eq!(
-        unresolved_forge_tokens(&fake, &skills, &agents),
+        unresolved_forge_tokens(&fake, &allowed),
         vec!["forge-not-a-skill".to_owned()],
         "a token that resolves to no skill or agent is caught",
     );
@@ -1409,6 +1429,130 @@ fn the_review_loop_skill_dispatches_the_selected_axes() {
             .contains("Dispatch the family's selected axes in parallel"),
         "the review-loop skill's dispatch no longer defers to the selection",
     );
+}
+
+/// **The review loop carries the implementer routing and the Explore
+/// exception.** The roster and fix ownership name the family and the UI
+/// builder, and the roster allows Explore for read-only research.
+#[test]
+fn the_review_loop_skill_carries_the_implementer_routing() {
+    let review_loop = body("forge-review-loop").expect("the review loop ships SKILL.md");
+    for (clause, why) in [
+        (
+            "Dispatch only `forge-*` agents, except `Explore` for read-only codebase research",
+            "the roster's Explore exception",
+        ),
+        (
+            "Never substitute a general-purpose agent where a forge agent fits",
+            "the general-purpose ban beyond review",
+        ),
+        (
+            "for an edit dispatch the implementer family (forge-rust-implementer, \
+             forge-ts-implementer, forge-python-implementer, forge-implementer), or \
+             forge-frontend-builder for a visible UI change",
+            "the edit-dispatch types and the UI builder",
+        ),
+        (
+            "dispatches the fixes to implementer-family subagents or to forge-frontend-builder \
+             for a visible UI change",
+            "the review-round fix dispatch types",
+        ),
+    ] {
+        assert!(review_loop.contains(clause), "the review-loop skill drops '{clause}' ({why})");
+    }
+}
+
+/// **The six other edited skills carry their routing text.** Each clause
+/// is the rule the cut added to that asset, so reverting any of them to
+/// base fails here.
+#[test]
+fn the_other_edited_skills_carry_their_dispatch_text() {
+    for (skill, clause, why) in [
+        (
+            "forge-review",
+            "Select the axes by paths and risk with forge-review-loop's Selection by diff and \
+             Selection by risk tables - they are the one axis list; the list below is the \
+             short pointer",
+            "the axis list defers to the loop's tables",
+        ),
+        (
+            "forge-review",
+            "- Docs, config or another language: forge-code-reviewer; a plan, spec or brief: \
+             forge-readiness-reviewer and forge-comprehension-reviewer; factual claims: \
+             forge-claims-auditor.",
+            "the docs, config, plan and claims axes",
+        ),
+        ("forge-review", "- Data layer or migration: forge-data-reviewer.", "the data axis"),
+        ("forge-review", "- CI workflow: forge-ci-reviewer.", "the CI axis"),
+        (
+            "forge-review",
+            "- Operational readiness: forge-sre-reviewer; release go/no-go: \
+             forge-release-auditor; incident diagnosis: forge-incident-diagnoser.",
+            "the SRE, release and incident axes",
+        ),
+        (
+            "forge-receiving-code-review",
+            "The fix owner dispatches the edit to implementer-family subagents or \
+             forge-frontend-builder for a visible UI change (forge-rust-implementer, \
+             forge-ts-implementer, forge-python-implementer or forge-implementer, one per \
+             file-disjoint batch) unless a named inline exception applies.",
+            "the fix owner dispatches the edit by type",
+        ),
+        (
+            "forge-dispatching-parallel-agents",
+            "Name the type on each dispatch: the implementer family for an edit \
+             (forge-rust-implementer, forge-ts-implementer, forge-python-implementer, \
+             forge-implementer) or forge-frontend-builder for a visible UI change, Explore \
+             or forge-source-researcher for read-only research, the forge reviewers for \
+             review; never general-purpose where a forge agent or Explore fits.",
+            "the parallel dispatch type rule",
+        ),
+        (
+            "forge-subagent-driven-development",
+            "Dispatch one fresh implementer-family subagent per slice (forge-rust-implementer, \
+             forge-ts-implementer, forge-python-implementer, or forge-implementer for a mixed \
+             or other slice; forge-frontend-builder for a UI component) with a brief file \
+             holding its exact values",
+            "the slice subagent names its family",
+        ),
+        (
+            "forge-subagent-driven-development",
+            "Name the type on every dispatch; never general-purpose where a forge agent fits.",
+            "the type rule",
+        ),
+        (
+            "forge-improve-animations",
+            "hand execution to the implementer family (forge-rust-implementer, \
+             forge-ts-implementer, forge-python-implementer, forge-implementer; \
+             forge-frontend-builder for a UI change), backgrounded like every subagent \
+             dispatch",
+            "the advisor hands execution to the family",
+        ),
+        (
+            "forge-improve-animations",
+            "Dispatch implementer-family subagents or forge-frontend-builder for a visible UI \
+             change (forge-rust-implementer, forge-ts-implementer, forge-python-implementer \
+             or forge-implementer), backgrounded and one type per slice, to implement the \
+             plan in an isolated worktree",
+            "the execute row dispatches the family",
+        ),
+        (
+            "forge-improve-animations",
+            "Background every dispatch and name its type: Explore for a codebase scan; never \
+             general-purpose where a forge agent or Explore fits.",
+            "the audit-paragraph dispatch line is typed and backgrounded",
+        ),
+        (
+            "forge-pptx",
+            "(a general-purpose subagent works well for this if you have one - image \
+             inspection is not a code edit, fix, review or research, so it is allowed there; \
+             background it like every dispatch)",
+            "image QA allows a general-purpose subagent",
+        ),
+    ] {
+        let text = body(skill).unwrap_or_else(|| panic!("the {skill} skill ships SKILL.md"));
+        assert!(text.contains(clause), "the {skill} skill drops '{clause}' ({why})");
+    }
 }
 
 /// **Every subagent dispatch runs backgrounded.** A foreground dispatch
@@ -2634,6 +2778,7 @@ fn ui_branch_pins_ride_thread_build_and_review() {
     for clause in [
         "prove the rendered states with the forge-design-reviewer agent",
         "enter motion, gesture and platform-polish work through forge-design-eng and forge-animate",
+        "dispatch forge-frontend-builder for the component change",
     ] {
         assert!(thread.contains(clause), "forge-thread drops '{clause}'");
     }
@@ -2651,6 +2796,7 @@ fn ui_branch_pins_ride_thread_build_and_review() {
         "forge-design-reviewer",
         "forge-design-eng",
         "forge-animate",
+        "forge-frontend-builder",
     ] {
         assert!(thread_step2.contains(name), "forge-thread Step 2 drops '{name}': {thread_step2}");
     }
@@ -2659,6 +2805,7 @@ fn ui_branch_pins_ride_thread_build_and_review() {
         "prove the rendered states with the forge-design-reviewer agent",
         "enter motion work through forge-design-eng and forge-animate",
         "forge-docx, forge-pdf, forge-pptx or forge-xlsx",
+        "dispatch forge-frontend-builder for the component change",
     ] {
         assert!(build.contains(clause), "forge-build drops '{clause}'");
     }
@@ -2675,6 +2822,7 @@ fn ui_branch_pins_ride_thread_build_and_review() {
         "forge-dataviz",
         "forge-design-eng",
         "forge-animate",
+        "forge-frontend-builder",
     ] {
         assert!(build_step3.contains(name), "forge-build Step 3 drops '{name}': {build_step3}");
     }

@@ -1,6 +1,6 @@
 ---
 name: forge-rust-concurrency-reviewer
-description: Reviews Rust for concurrency defects - Send/Sync across await, locks, atomics, cancellation safety, spawned-task lifetime and blocking in async - and returns ranked findings with a failure scenario. Use when the user says review for races, deadlocks or async correctness, or on a Rust change touching tasks, locks, atomics or async.
+description: Reviews Rust for concurrency defects - Send/Sync across await, locks, atomics, cancellation safety, spawned-task lifetime and blocking in async - and returns ranked findings with a failure scenario. Use when the user says review for races, deadlocks or async correctness, or on a Rust change touching tasks, locks, atomics or async. Not for Rust soundness (forge-rust-soundness-reviewer), not for Rust API shape (forge-rust-api-reviewer).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

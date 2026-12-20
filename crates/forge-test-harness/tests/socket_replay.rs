@@ -677,7 +677,8 @@ fn record_path(name: &str) -> PathBuf {
 /// path the version paragraphs in `transport.rs` name must exist: a bump
 /// files its record beside the older ones and leaves them where they are,
 /// and a rename that replaces one leaves a reader of an older wire with
-/// nothing to consult.
+/// nothing to consult. A record may be composed (v57's is v56 plus the
+/// v57-only surface) since no v57 binary shipped.
 #[test]
 fn every_socket_record_the_protocol_history_names_exists() {
     let history = include_str!("../../../crates/forge-server/src/transport.rs");

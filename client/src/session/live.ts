@@ -41,6 +41,7 @@ import { git, vcsLine } from '../chat/git.svelte';
 import { forgetRun } from '../composer/landing';
 import { cannotPaint } from '../paint';
 import {
+  isSnapshotPush,
   seatOfSubject,
   slotOf,
   subjectKey,
@@ -2194,6 +2195,16 @@ function createSeat(
           }
           seat.held?.refuse(message.why);
           read();
+          if (cannotPaint()) {
+            // **A hidden page still publishes the refusal above and defers
+            // only the fresh reread() to its return, like the seat_range
+            // refusal branch.** `wake` serves it on the page's return
+            // listeners: `visibilitychange` when visible, `pageshow` and
+            // `focus`.
+            deferredReread = true;
+          } else {
+            reread();
+          }
           return;
         }
         // **A refused subscribe is this seat's own answer only when the socket
@@ -2253,7 +2264,8 @@ function createSeat(
           if (cannotPaint()) {
             // **A hidden page has no paint to wait for and no reader to
             // redraw.** Keep the reset and defer the read to the page's
-            // return, where `wake` serves it on either transport.
+            // return, where `wake` serves it on `visibilitychange` when
+            // visible, `pageshow` and `focus`.
             deferredReread = true;
             return;
           }
@@ -2312,11 +2324,14 @@ function createSeat(
         // thing, so `===` never matches it.
         if (subjectKey(message.subject) !== key) return;
         const reach = reachOf(message.data);
-        // **A wire snapshot carries exactly one of `ask` and `push`.** The
-        // socket reports and drops a both/neither frame; a page listening
+        // **A wire snapshot carries exactly one of `ask` and `push`, and a
+        // push is one of the two known sources.** The socket reports and
+        // drops a both/neither frame or an unknown push; a page listening
         // beside it ignores one too.
-        const pushed = message.push !== undefined;
-        if (pushed === (message.ask !== undefined)) return;
+        const hasPush = message.push !== undefined;
+        if (hasPush && !isSnapshotPush(message.push)) return;
+        if (hasPush === (message.ask !== undefined)) return;
+        const pushed = hasPush;
         if (pushed) {
           // **A pushed record is the server's current full record.** It resets
           // the run to its epoch and count like a fresh replacement answer,
@@ -2328,6 +2343,15 @@ function createSeat(
           // replays onto the pushed record.
           const firstRecord = seat.wire === null;
           const preRecordPatches = firstRecord ? seat.heldPatches.splice(0) : [];
+          // **An epoch move is an occupant change on the push path too.** A
+          // pushed record moving between two known occupants settles the place
+          // and abandons the evicted seat's asks, matching the answer path.
+          const previous = seat.epoch;
+          const next = reach.epoch;
+          if (previous !== null && next !== null && next !== previous) {
+            places.settle(key, next);
+            if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
+          }
           // **Holds tagged with the pushed epoch survive the reset.** A seal
           // opens a new run and the pushed record seeds it; takes, moments and
           // patches buffered for that occupant wait for this record and replay

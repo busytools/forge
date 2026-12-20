@@ -17,12 +17,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { homeWire } from '../dev/fixture.data';
 import type { HomeRead } from '../home/live';
-import { PROTOCOL_VERSION, type Subject } from '../protocol';
-import type { Connection, ConnectionStatus } from '../socket';
-import { Stores } from '../stores';
-import { DEFAULT_SETTINGS } from '../wire/types';
 import type { HomeWire } from '../wire/home';
 import HomeRouter from './testing/HomeRouter.svelte';
+import { connectionStub, reading } from './testing/router-mount';
 
 /**
  * Every wire the home's view was derived from.
@@ -75,43 +72,9 @@ function wireNamed(name: string): HomeWire {
   };
 }
 
-/** A home read carrying `wire`, or the loading state when `wire` is null. */
-function reading(wire: HomeWire | null): HomeRead {
-  return { wire, refused: null, failed: null, report: null };
-}
-
 /** The project names the home's fleet rows draw, in order. */
 function fleetNames(): string[] {
   return [...document.querySelectorAll('.fleet-name')].map((row) => row.textContent ?? '');
-}
-
-/** A connection that answers only what the home route reaches. */
-function connectionStub(): Connection {
-  const stores = new Stores();
-  const quiet = (): (() => void) => () => {};
-  return {
-    subscribe: (what: Subject) => stores.open(what),
-    unsubscribe: (what: Subject) => stores.close(what),
-    holds: () => true,
-    refresh: () => true,
-    relist: () => {},
-    declare: () => {},
-    release: () => {},
-    showing: () => {},
-    dispatch: () => Promise.resolve(null),
-    more: () => false,
-    onMessage: quiet,
-    onStatus: (fn: (status: ConnectionStatus) => void) => {
-      fn('open');
-      return () => {};
-    },
-    store: (what: Subject) => stores.get(what),
-    settings: () => DEFAULT_SETTINGS,
-    skew: () => null,
-    serverProtocol: () => PROTOCOL_VERSION,
-    status: () => 'open' as const,
-    close: () => {},
-  } as unknown as Connection;
 }
 
 it('keeps the leaving home on its last wire until the deferred removal commits', () => {

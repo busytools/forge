@@ -32,18 +32,20 @@ pub fn agent_path(config_dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Refuse an agent file name that is not one safe single path component under
-/// `dir`: the shared path checker runs first for its message, then the
-/// single-component rule keeps agent files flat in the agents directory.
+/// `dir`: the single-component rule runs first, enforcing flatness in the
+/// agents directory so the refusal names the agent file. The shared path
+/// checker then runs for its remaining checks, refusing an absolute, empty,
+/// `.`, `..` or leading-dot component; on its own it would accept a nested
+/// name like `sub/nested.md`.
 fn check_agent_file_name(dir: &Path, name: &str) -> std::io::Result<()> {
-    skill_file_path(dir, name)?;
-    if is_safe_single_component(name) {
-        Ok(())
-    } else {
-        Err(std::io::Error::new(
+    if !is_safe_single_component(name) {
+        return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("unsafe agent file name {name:?}"),
-        ))
+        ));
     }
+    skill_file_path(dir, name)?;
+    Ok(())
 }
 
 /// Install every shipped agent into [`agents_dir`].
@@ -153,7 +155,7 @@ mod tests {
 
     /// The catalogue this release ships. A change here is a decision about
     /// the portfolio, not a typo fix.
-    const EXPECTED: [&str; 30] = [
+    const EXPECTED: [&str; 34] = [
         "forge-claims-auditor",
         "forge-ci-reviewer",
         "forge-comprehension-reviewer",
@@ -164,16 +166,19 @@ mod tests {
         "forge-go-api-reviewer",
         "forge-go-concurrency-reviewer",
         "forge-go-errors-reviewer",
+        "forge-implementer",
         "forge-incident-diagnoser",
         "forge-makefile-reviewer",
         "forge-math-reviewer",
         "forge-performance-reviewer",
+        "forge-python-implementer",
         "forge-readiness-reviewer",
         "forge-release-auditor",
         "forge-requirements-writer",
         "forge-review-judge",
         "forge-rust-api-reviewer",
         "forge-rust-concurrency-reviewer",
+        "forge-rust-implementer",
         "forge-rust-soundness-reviewer",
         "forge-safety-critical-reviewer",
         "forge-security-reviewer",
@@ -182,6 +187,7 @@ mod tests {
         "forge-sre-reviewer",
         "forge-system-designer",
         "forge-test-reviewer",
+        "forge-ts-implementer",
         "forge-ts-logic-reviewer",
         "forge-ts-ui-reviewer",
     ];
@@ -190,7 +196,7 @@ mod tests {
     /// table must fail the checks below rather than pass them vacuously.
     fn agents() -> &'static [ShippedAgent] {
         let agents = shipped_agents();
-        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 30-agent set");
+        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 34-agent set");
         agents
     }
 
@@ -330,6 +336,35 @@ mod tests {
                 error.kind(),
                 std::io::ErrorKind::InvalidInput,
                 "{bad:?} is an invalid input: {error}",
+            );
+        }
+        assert!(!agents_dir(dir.path()).exists(), "nothing is created for a refused name");
+    }
+
+    /// **A bad agent file name is named as an agent file.** The refusal comes
+    /// from the agent-file rule, and the shared path checker also runs behind
+    /// it, so the error a caller reads says which installer refused the name
+    /// rather than reading as a shipped skill file path.
+    #[test]
+    fn an_unsafe_agent_file_name_error_names_an_agent_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for bad in ["../escape.md", "sub/nested.md", ".hidden.md", "..", "", "/abs.md"] {
+            let error = install_agent_files(dir.path(), &[(bad, "contents")], &[])
+                .expect_err("an unsafe file name is refused");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}: {error}");
+            let message = error.to_string();
+            assert!(
+                message.contains("unsafe agent file name") && !message.contains("shipped"),
+                "{bad:?} in the files list: {message}",
+            );
+            let error =
+                install_agent_files(dir.path(), &[("forge-current.md", "contents")], &[bad])
+                    .expect_err("an unsafe retired name is refused");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}: {error}");
+            let message = error.to_string();
+            assert!(
+                message.contains("unsafe agent file name") && !message.contains("shipped"),
+                "{bad:?} in the retired list: {message}",
             );
         }
         assert!(!agents_dir(dir.path()).exists(), "nothing is created for a refused name");

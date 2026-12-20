@@ -1,6 +1,6 @@
 ---
 name: forge-comprehension-reviewer
-description: Reads a change or document as a reader with no prior context, paraphrases what it says, and reports every place it cannot be understood on its own - an undefined term, an unstated assumption, rationale that lives only in the author's head.
+description: Reads a change or document as a reader with no prior context, paraphrases what it says, and reports every place it cannot be understood on its own - an undefined term, an unstated assumption, rationale that lives only in the author's head. Use when a plan, spec, document or prose-bearing diff must be understood on its own by a fresh reader. Not for checking facts (forge-claims-auditor), not for plan actionability (forge-readiness-reviewer).
 tools: Read, Grep, Glob
 model: inherit
 effort: inherit

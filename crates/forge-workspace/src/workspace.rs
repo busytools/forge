@@ -440,13 +440,22 @@ Never slice it into pieces that land one after another. A feature waits for the 
 user's own look before its merge; a fix merges after the review loop, on the \
 user's press. A plan, spec or design the user must review reaches them through \
 `documents__hand_off` with `reviewable: true`, never as a path in chat. Threads \
-build the cut, and their builds fan out to file-disjoint subagents; a \
+build the cut, and their builds fan out to file-disjoint implementer-family \
+subagents (forge-rust-implementer, forge-ts-implementer, \
+forge-python-implementer, forge-implementer; forge-frontend-builder for a \
+visible UI change); a \
 single-slice build - one file, or several that cannot be split - hands the \
-edit to one subagent, and the thread stays the context holder; a build is \
+edit to one implementer-family subagent, and the thread stays the context holder; a build is \
 edited inline only when one of three exceptions is named - a tool a slice's \
 subagent lacks, a shared file that must stay serialized, or a direct \
 conversation in one of the four direct cases - and only the affected slice \
-stays inline; the other slices still fan out. \
+stays inline; the other slices still fan out. The four direct cases are \
+non-convergence, a look door, a fact only the user has, and the brainstorm \
+the thread owns. Review-round fixes are the thread's, dispatched to the \
+implementer family (or forge-frontend-builder for a visible UI change) with \
+one commit per finding. Every dispatch names a \
+`subagent_type`; never dispatch `general-purpose` where a forge agent or \
+`Explore` fits. \
 Reviews fan out as subagent waves, \
 not threads - a long-lived reviewer thread the user keeps is the one sanctioned \
 exception. Every outward-facing write - a PR or issue \
@@ -25982,6 +25991,32 @@ mod thread_respawn_tests {
         assert!(ws.try_claim_respawn(&key), "release makes it claimable again");
     }
 
+    /// The `forge-` and `forge_` tokens in `preamble` that name neither a
+    /// shipped agent nor a shipped skill.
+    fn preamble_token_violations(preamble: &str) -> Vec<String> {
+        let is_token =
+            |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '/' | '~');
+        let agents = forge_skills::shipped_agents();
+        let skills = forge_skills::shipped_skills();
+        let mut violations = Vec::new();
+        for token in preamble.split(|c: char| !is_token(c)) {
+            let token = token.trim_end_matches(':');
+            let forge_prefixed = token.starts_with("forge-") || token.starts_with("forge_");
+            if forge_prefixed
+                && token.len() > "forge-".len()
+                && !agents.iter().any(|agent| agent.name == token)
+                && !skills.iter().any(|skill| skill.name == token)
+                && !matches!(
+                    token,
+                    "forge-driven" | "forge-reserved" | "forge-sdk" | "forge-specific"
+                )
+            {
+                violations.push(format!("the delegation preamble names unknown '{token}'"));
+            }
+        }
+        violations
+    }
+
     /// A thread must not receive the delegation block. It instructs the
     /// reader to call `agents__spawn`, which is orchestrator-only, so a
     /// thread given it would be told to call a tool that refuses it. The
@@ -26039,12 +26074,19 @@ mod thread_respawn_tests {
         assert!(!preamble.contains("truly done"), "the old despawn wording is gone: {preamble}",);
         for (clause, why) in [
             (
-                "Threads build the cut, and their builds fan out to file-disjoint subagents",
+                "Threads build the cut, and their builds fan out to file-disjoint \
+                 implementer-family subagents",
                 "the build fan-out half",
             ),
             (
+                "builds fan out to file-disjoint implementer-family subagents \
+                 (forge-rust-implementer, forge-ts-implementer, forge-python-implementer, \
+                 forge-implementer; forge-frontend-builder for a visible UI change)",
+                "the preamble names the implementer family and the UI builder",
+            ),
+            (
                 "a single-slice build - one file, or several that cannot be split - hands the \
-                 edit to one subagent, and the thread stays the context holder",
+                 edit to one implementer-family subagent, and the thread stays the context holder",
                 "the single-slice hand-off",
             ),
             (
@@ -26053,6 +26095,21 @@ mod thread_respawn_tests {
                  direct conversation in one of the four direct cases - and only the affected \
                  slice stays inline; the other slices still fan out",
                 "the bounded inline exceptions",
+            ),
+            (
+                "The four direct cases are non-convergence, a look door, a fact only the user \
+                 has, and the brainstorm the thread owns",
+                "the four direct cases are defined where the exception names them",
+            ),
+            (
+                "Review-round fixes are the thread's, dispatched to the implementer family (or \
+                 forge-frontend-builder for a visible UI change) with one commit per finding",
+                "review-round fixes are dispatched, not fixed inline",
+            ),
+            (
+                "Every dispatch names a `subagent_type`; never dispatch `general-purpose` where \
+                 a forge agent or `Explore` fits",
+                "the type rule",
             ),
             ("Reviews fan out as subagent waves, not threads", "the review wave half"),
             (
@@ -26065,6 +26122,14 @@ mod thread_respawn_tests {
                 "the delegation preamble does not carry the fan-out sentence ({why}): {clause}"
             );
         }
+        let token_violations = preamble_token_violations(&preamble);
+        assert!(token_violations.is_empty(), "{token_violations:?}");
+        let stale = format!("{preamble} forge-no-such-agent");
+        assert_eq!(
+            preamble_token_violations(&stale),
+            vec!["the delegation preamble names unknown 'forge-no-such-agent'".to_owned()],
+            "a stale name in the preamble is reported",
+        );
         assert!(
             !preamble.contains("subagents review"),
             "the retired split of build and review is gone",

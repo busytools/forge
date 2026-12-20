@@ -88,7 +88,7 @@ interface TakeWiring {
    * How this leg opens its microphone: the browser's own stream, or the
    * shell's native capture. Everything after the open is one path.
    */
-  capture: (device: string | null) => Promise<MicSource>;
+  capture: (device: string | null, seat: SessionSlot) => Promise<MicSource>;
   /** A line for the notice row: a failure the server never saw. */
   onLine: (line: string) => void;
   /** The take is over on this side, whatever the server last said. */
@@ -219,7 +219,7 @@ export class LocalTake {
   static async begin(wiring: TakeWiring): Promise<LocalTake | null> {
     let mic: MicSource;
     try {
-      mic = await wiring.capture(wiring.device);
+      mic = await wiring.capture(wiring.device, wiring.seat);
     } catch (why) {
       wiring.onLine(microphoneLine(why));
       return null;
