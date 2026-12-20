@@ -106,9 +106,10 @@ impl Workspace {
         }
     }
 
-    /// Hand one document to the reader: read it out of `seat`'s own tree,
-    /// ask the clients drawing that seat to open it, and park until the
-    /// reader answers.
+    /// Hand one document to the reader: read it out of `seat`'s session
+    /// tree, its project's configured `document_roots`, or the project's
+    /// derived documents directory, ask the clients drawing that seat to
+    /// open it, and park until the reader answers.
     ///
     /// **The answer is a decision, not the open.** The reader accepts,
     /// reads and comments; the viewer's approve or feedback releases the
