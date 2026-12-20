@@ -203,8 +203,8 @@ describe('the task fields the board marks', () => {
     expect(wait?.on, 'a non-array on reads as none').toEqual([]);
     expect(wait?.verification, 'a non-boolean verification reads as false').toBe(false);
 
-    // A legacy single id on the wire is not an array either: it reads as no
-    // blockers rather than becoming a list of one character.
+    // A legacy single id on the wire is one blocker, not none and not a list
+    // of one character.
     const legacy = parsedTask({
       id: 't-4b',
       project_name: 'proj',
@@ -212,7 +212,7 @@ describe('the task fields the board marks', () => {
       status: 'waiting',
       waiting_on: { kind: 'dependency', detail: null, on: 't-9', verification: false },
     });
-    expect((legacy['waiting_on'] as { on?: string[] } | null)?.on).toEqual([]);
+    expect((legacy['waiting_on'] as { on?: string[] } | null)?.on).toEqual(['t-9']);
 
     // The array keeps its string ids and drops anything else.
     const listed = parsedTask({
