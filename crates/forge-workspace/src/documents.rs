@@ -124,18 +124,27 @@ impl Workspace {
         reviewable: bool,
     ) -> Result<(String, DocumentHandOffEnding), String> {
         let access = self.document_access_for_session(seat);
-        let Some(cwd) = access.cwd.as_deref() else {
+        let roots = access.admitted_roots();
+        let Some(cwd) = access.cwd else {
             return Err(format!("forge holds no session for {}", seat.display()));
         };
-        let roots = access.admitted_roots();
-        let read = crate::env::documents::read_with_documents_root(
-            cwd,
-            &roots,
-            access.documents_root.as_deref(),
-            path,
-            reviewable,
-            self.document_max_bytes(),
-        )
+        let documents_root = access.documents_root;
+        let ceiling = self.document_max_bytes();
+        let path = path.to_owned();
+        // The resolve and whole-file read touch the filesystem; run them on
+        // the blocking pool rather than the runtime thread before the park.
+        let read = tokio::task::spawn_blocking(move || {
+            crate::env::documents::read_with_documents_root(
+                &cwd,
+                &roots,
+                documents_root.as_deref(),
+                &path,
+                reviewable,
+                ceiling,
+            )
+        })
+        .await
+        .map_err(|error| format!("reading the document failed: {error}"))?
         .map_err(|refusal| refusal.to_string())?;
         let resolved = read.path.to_string_lossy().into_owned();
         // The ask carries what the AGENT asked for, not the document's own
@@ -255,7 +264,7 @@ mod tests {
             if pending {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(pending, "the blocked call parked the ask");
 
@@ -306,7 +315,7 @@ mod tests {
                 parked = true;
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(parked, "the read got past containment and the hand-off parked");
         let parked_ask = ws.pending_asks(&seat).into_iter().find_map(|ask| match ask {
@@ -366,7 +375,7 @@ mod tests {
             if parked.is_some() {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let ask = parked.expect("the hand-off parked");
         assert_eq!(
