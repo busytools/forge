@@ -491,9 +491,9 @@ the page draws.
   `Outdated` in the store unless a draft row covers it.
 - **An outdated HTML or SVG draft**: an unplaced draft draws in the same
   `cannot be placed in this version of the document` end section, marked
-  `outdated`, keeping its quote, the reason (`text not found`, `matches 2
-  places`, `its anchor is no longer here`), and its edit and delete acts; it
-  is never dropped and is not aged.
+  `outdated`, keeping its quote, the reason (`text not found` or `matches N
+  places`), and its edit and delete acts; it is never dropped and is not
+  aged.
 - **A wide block**: a `table` or `pre` wider than its column draws
   the `scroll` button named `Scroll <label> sideways`; a press scrolls that
   block alone.
