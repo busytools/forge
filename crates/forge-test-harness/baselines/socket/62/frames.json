@@ -377,15 +377,13 @@
         "project"
       ],
       "/update/chat_appended/msg": [
-        "apiKeySource",
-        "cwd",
-        "mcp_servers",
-        "model",
-        "permissionMode",
+        "hook_event",
+        "hook_id",
+        "hook_name",
         "session_id",
         "subtype",
-        "tools",
-        "type"
+        "type",
+        "uuid"
       ]
     },
     "CommitDiff": {

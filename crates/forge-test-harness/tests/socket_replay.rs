@@ -788,6 +788,7 @@ fn external_tag(encoded: &Value) -> String {
 /// re-sends the decoded `Message` unchanged inside `chat_appended`, so
 /// this pins the key set a fold sees for each sampled shape.
 const CHAT_SAMPLES: &[&str] = &[
+    r#"{"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"u2","session_id":"s"}"#,
     r#"{"type":"system","subtype":"init","session_id":"s","cwd":"/tmp","tools":["Edit","Read"],"mcp_servers":[],"model":"claude-opus-5","permissionMode":"default","apiKeySource":"ANTHROPIC_API_KEY"}"#,
     r#"{"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"session_id":"s","parent_tool_use_id":null}"#,
     r#"{"type":"assistant","message":{"id":"m2","role":"assistant","model":"claude-opus-5","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls","description":"List files"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"session_id":"s","parent_tool_use_id":null}"#,
@@ -800,7 +801,8 @@ const CHAT_SAMPLES: &[&str] = &[
 
 /// One decoded wire message, for the sample that stands for the chat
 /// payload. Taken from [`CHAT_SAMPLES`] so the pinned shape is fixed here
-/// with the rest of the socket contract.
+/// with the rest of the socket contract; the hook lifecycle frame is
+/// first, so the hook keys the chat fold reads stay in the record.
 fn sample_message() -> Message {
     match decode_dispatch(CHAT_SAMPLES[0], 1) {
         DecodedLine::Message(message) => *message,

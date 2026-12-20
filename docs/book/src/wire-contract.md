@@ -114,13 +114,14 @@ not pinned here: they are the CLI's words rather than forge's, and what
 `chat.json` records of a message is the keys of the fields its variants
 carry.
 
-`chat.json` carries the key set of the `Message` payload the chat fold
-reads, drawn from the harness's own representative sample set (`CHAT_SAMPLES`
-in `tests/socket_replay.rs`) rather than from a schema. That is the payload
-`chat_appended` carries, and it is where a renamed field stops matching a
-name a page reads. `frames.json` also carries the path-and-key shape of the
-sampled frames - the `chat_appended` update and a `page` with one turn in it -
-so the paging fields a client reads are pinned rather than declared.
+`chat.json` carries the key set of the `Message` shapes in the harness's
+own representative sample set (`CHAT_SAMPLES` in `tests/socket_replay.rs`),
+not a whole-message schema. That is the payload `chat_appended` carries, so
+a renamed field on a sampled shape stops matching a name a page reads; a
+shape outside the sample set relies on the client's own unit tests.
+`frames.json` also carries the path-and-key shape of the sampled frames - the
+`chat_appended` update and a `page` with one turn in it - so the paging
+fields a client reads are pinned rather than declared.
 
 **Keys and paths only, never a value.** A key that is not an identifier is
 read as a map key and collapsed to its value's shape, because a model name
