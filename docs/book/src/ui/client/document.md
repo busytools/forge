@@ -247,7 +247,10 @@ the next revision against.
 The server skips line placement for these kinds and returns `resolution:
 null`; the viewer resolves each thread's stored `html` anchor itself. A
 non-null stored key matches only an equal non-null key on a target, so a
-kept key re-attaches even when the element's words changed. With no key
+kept key re-attaches even when the element's words changed. When several
+targets share the stored key they are scored by prefix, suffix and
+occurrence the same way: only a unique highest score places, and a tie
+goes stale with `matches N places`. With no key
 match the viewer falls back to the stored quote: one match places it,
 several candidates are scored +1 each on prefix, suffix and occurrence and
 only a unique highest score places it, and anything else goes stale with
