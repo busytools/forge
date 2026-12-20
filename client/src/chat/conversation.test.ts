@@ -3125,6 +3125,93 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A held seat subscription owns the recovery read.** The seat watcher's
+   * fresh read answers the fault, and its snapshot carries the conversation
+   * page the chat takes - so the chat issues no newest-page read of its own.
+   */
+  it('leaves the recovery read to a held seat subscription', () => {
+    const server = fakeConnection();
+    // A held seat subscription, as a live seat watcher keeps on the connection.
+    server.connection.subscribe({ session: ORCHESTRATOR });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('old', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
+    const before = newestReads(server);
+
+    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+
+    expect(newestReads(server), 'the held seat subscription owns the recovery read').toBe(before);
+    server.send(recordOf('next', [turn('n1', 'next words')], 'c1'));
+    expect(words(chat), 'the fresh seat snapshot loads the chat').toContain('next words');
+    expect(get(chat.value).loaded, 'the conversation loaded from the fresh snapshot').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A refused seat recovery folds into the chat.** When the pushed record
+   * faults and the held seat watcher owns the recovery read, a refused
+   * subscribe for that seat is the recovery's answer: the chat must reflect
+   * it so the refused no-row state draws Retry and the retry asks the newest
+   * page.
+   */
+  it('folds a refused seat recovery into the conversation', () => {
+    const server = fakeConnection();
+    server.connection.subscribe({ session: ORCHESTRATOR });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('old', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
+    const before = newestReads(server);
+    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+    expect(newestReads(server), 'precondition: the watcher owns the recovery read').toBe(before);
+
+    const why = 'forge holds no session for TestOrg/proj/orchestrator';
+    server.refuse('subscribe', why, ORCHESTRATOR);
+
+    const held = get(chat.value);
+    expect(held.refused, 'the refused recovery draws on the conversation').toBe(why);
+    expect(held.loaded, 'the refusal loaded the conversation').toBe(true);
+    expect(held.turns, 'the refused state draws no rows, so its Retry control is offered').toEqual(
+      [],
+    );
+    expect(chat.retryRefused(), 'the Retry control asks again').toBe(true);
+    expect(server.more().at(-1), 'the retry asks the newest page').toEqual(
+      expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: null }),
+    );
+    stop();
+  });
+
+  /**
+   * **A fresh seat snapshot clears the owed recovery.** A later subscribe
+   * refusal is unrelated and must not fold a stale refusal over the loaded
+   * conversation.
+   */
+  it('clears the owed seat recovery when a fresh seat snapshot answers', () => {
+    const server = fakeConnection();
+    server.connection.subscribe({ session: ORCHESTRATOR });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('old', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
+
+    server.send(recordOf('next', [turn('n1', 'next words')], 'c1'));
+    expect(get(chat.value).loaded, 'the fresh seat snapshot loaded the conversation').toBe(true);
+    expect(words(chat), 'the fresh seat snapshot page landed').toContain('next words');
+
+    server.refuse('subscribe', 'a later subscribe was refused', ORCHESTRATOR);
+    expect(
+      get(chat.value).refused,
+      'a later subscribe refusal does not fold a stale recovery refusal',
+    ).toBeNull();
+    expect(words(chat), 'the loaded conversation stays').toContain('next words');
+    stop();
+  });
+
+  /**
    * **A newest-page ask the conversation makes on its own is visible on the
    * record.** The zero-turn refusal's Retry control reads it, so an automatic
    * ask (here the `snapshot_push` fault's read) must show while it is out and

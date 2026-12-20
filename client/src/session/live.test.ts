@@ -3548,6 +3548,62 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
+   * **A refused seat recovery folds into the chat beside a live seat.** The
+   * pushed record faults, the seat watcher's recovery subscribe is refused,
+   * and the chat draws that refusal with its Retry instead of staying
+   * unloaded with no way back.
+   */
+  it('folds a refused seat recovery into a chat beside a live seat', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    const chat = new Chat(connection, ORCHESTRATOR);
+    const stopChat = chat.start();
+    try {
+      connection.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], cursor: null, compaction_count: 0 } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+      connection.land({
+        kind: 'error',
+        what: 'snapshot_push',
+        why: 'the pushed record could not be built in time',
+        seat: ORCHESTRATOR,
+      });
+
+      connection.refuse();
+      connection.land({
+        kind: 'error',
+        what: 'subscribe',
+        why: NO_SESSION,
+        seat: ORCHESTRATOR,
+        subject: { session: ORCHESTRATOR },
+        dispatch_id: null,
+      });
+
+      const held = get(chat.value);
+      expect(held.refused, 'the refused recovery did not fold into the chat').toBe(NO_SESSION);
+      expect(held.loaded, 'the refusal did not load the chat').toBe(true);
+      expect(held.turns, 'the refused chat draws no rows, so Retry is offered').toEqual([]);
+
+      const more = vi.spyOn(connection, 'more').mockReturnValue(true);
+      expect(chat.retryRefused(), 'the Retry control asks again').toBe(true);
+      expect(more, 'the retry asks the newest page').toHaveBeenCalledWith(
+        ORCHESTRATOR,
+        null,
+        expect.any(Number),
+      );
+      more.mockRestore();
+    } finally {
+      stopChat();
+      seat.stop();
+    }
+  });
+
+  /**
    * **A respawn redraws the engine stamp.** The value is the record's, so the
    * pushed replacement record carries a `/new` from the CLI back to the
    * built-in engine - there is no frame of the engine's own to hear.
