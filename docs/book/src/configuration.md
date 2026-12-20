@@ -469,7 +469,7 @@ quietly applying nothing.
 | `max_threads`     | integer | `2`     | Cap on this project's concurrently live dynamic threads. The count is per project: threads live in other projects neither consume this project's budget nor raise its cap. A thread between heal attempts still holds its slot until its heal gives up. A spawn over the cap errors instead of queuing; despawning a thread frees its slot. Threads restored by the boot or orchestrator-reconnect respawn of persisted rows are exempt, but still count toward the cap once live. `0` disables dynamic spawns for the project. |
 | `permission_mode` | string  | `auto`  | Stamps the CLI's permission mode onto every session this project spawns, overriding the session default. Absent means `auto`, not the session default, so a project's sessions run one mode however its org's accounts rotate.                                                                                                                                                                                                                                                                                                                                                 |
 | `model`           | string  |         | The project's model. Fills the CLI's model slots at spawn (`ANTHROPIC_DEFAULT_HAIKU_MODEL`, `_OPUS_MODEL`, `_SONNET_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` all carry it) and is the session default a `/model` change overrides. Must be declared by at least one account in the org, or the load fails - a model no account serves would otherwise stamp every slot and 503 each session's first request. Required: the walk that picks a session's account matches on the model an account serves, so a project without one is refused at spawn. |
-| `document_roots`  | array   | `[]`    | Extra roots the document read accepts beyond the session's own tree and the project's derived documents directory (`<config_dir>/projects/<project key>/documents`, always admitted), so a project's documents can live outside its repo (a vault, a shared spec directory). Each entry is an absolute path, `~` or a `~/` path; a relative one fails the load. |
+| `document_roots`  | array   | `[]`    | Extra roots the document read accepts beyond the session's own tree and the project's derived documents directory (`<config_dir>/projects/<project key>/documents`, admitted whenever the config directory is absolute; a relative `$CLAUDE_CONFIG_DIR` yields no derived documents directory), so a project's documents can live outside its repo (a vault, a shared spec directory). Each entry is an absolute path, `~` or a `~/` path; a relative one fails the load. |
 | `handoff`         | table   | none    | Written as `[orgs.projects.handoff]` under its own entry. Sets this project's handoff trigger; every key is optional and falls back to the top-level `[handoff]` section above. |
 | `browser_profile` | string  | the org's | The browser profile's name inside this project's org: a project setting `work` under `Busytools` drives `Busytools/work`. Absent keeps the org's, and a bad name fails the load naming the key and the value. |
 | `engine`          | string  | the org's | The engine this project's sessions launch on unless a thread's own record names one or the spawn states one: `"forge"` (the certified `claude-headless` port, the built-in) or `"cli"` (the `claude` CLI). Absent keeps the org's, and with neither set `forge` runs. An unknown value fails the load naming the key and the accepted values. See [The engine](#the-engine). |
@@ -503,18 +503,23 @@ tool, the viewer's document read and the tree review placement all
 consult the seat's project's roots; the file-index walk does not, because
 it lists the session's tree.
 
-**The derived project documents directory is always admitted alongside
-these roots.** For every loaded project forge derives
-`<config_dir>/projects/<project key>/documents` - the same per-project
-directory that holds the project's transcripts and memory - automatically,
-so a fresh install needs no `document_roots` entry. A relative path
-resolves under the session's tree first and then under the derived
-documents directory: a path that misses under the session tree falls back
-to the derived directory, while an absolute path under it is admitted like
-one under a configured root. The `documents__hand_off` tool, the viewer's
-document read and the tree review placement all consult the derived
-directory and the project's `document_roots` together; configured roots
-still add extra roots beside it.
+**The derived project documents directory is admitted alongside these
+roots whenever `<config_dir>` is absolute.** For every loaded project forge
+derives `<config_dir>/projects/<project key>/documents` - the same
+per-project directory that holds the project's transcripts and memory -
+automatically, so a fresh install needs no `document_roots` entry. A
+relative `$CLAUDE_CONFIG_DIR` is accepted as written but names no absolute
+directory, so it yields no derived documents directory: nothing is stamped
+into the session's system prompt, the derived root is not admitted to the
+read, and only the session's tree and any configured `document_roots`
+remain. With an absolute `<config_dir>`, a relative path resolves under the
+session's tree first and then under the derived documents directory: a path
+that misses under the session tree falls back to the derived directory,
+while an absolute path under it is admitted like one under a configured
+root. The `documents__hand_off` tool, the viewer's document read and the
+tree review placement all consult the derived directory and the project's
+`document_roots` together; configured roots still add extra roots beside
+it.
 
 The check canonicalizes both sides and resolves symlinks before
 comparing, so a symlink whose target exists and sits out of every root
@@ -1393,8 +1398,10 @@ The ceiling on one document a session hands the reader through the
 review page reads for a between-hunk expansion (`file_content`): both read
 under this key. Absent means the default. The directory a project's
 documents default to is derived and needs no key here:
-`<config_dir>/projects/<project key>/documents`, always admitted alongside
-`document_roots` (see [`document_roots`](#document_roots)).
+`<config_dir>/projects/<project key>/documents` - admitted alongside
+`document_roots` whenever the config directory is absolute; a relative
+`$CLAUDE_CONFIG_DIR` yields no derived documents directory (see
+[`document_roots`](#document_roots)).
 
 | Key            | Type    | Default | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | -------------- | ------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
