@@ -42,16 +42,16 @@ PDFs and text.` when the path carries no extension.
 | An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
 | An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) unless inside a `[data-anchor]` ancestor; hover or focus draws the `data-forge-active` outline and the `+` door, and a press on the target or its `+` opens the composer under the host, anchored to that element (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its `<details>`; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
 | Numbered badges | one button per target holding at least one thread or draft, numbered in document order; named `Comment on <label>` or `<N> comments on <label>`, the active one accent-filled; a wide press highlights the target and scrolls its rail card, a narrow press opens the panel on that target | the answer's `threads`, the page's own drafts and the target index |
-| The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide: thread cards and drafts in target order, a thread before a draft at the same target, each with its turns, `moved from N` and the usual resolve, edit and delete acts; a resolved thread collapses to its marker; an unplaced thread is not in the rail but in the end section | the placed threads, the drafts and the page's own opened set |
+| The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide: thread cards and drafts in target order, a thread before a draft at the same target, each thread with its turns, `moved from N` and the usual resolve, edit and delete acts, each draft with `moved from N` and its edit and delete acts; a resolved thread collapses to its marker; an unplaced thread or draft is not in the rail but in the end section | the placed threads, the drafts and the page's own opened set |
 | The narrow panel | when the sheet's content box is below 1100px the rail collapses to a fixed bottom sheet opened by the fixed `N comments` control or a badge; `close`, Escape and hardware Back close it and return focus to the opener | the placed threads, the drafts and the page's own panel state |
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
 | A sideways door | a `table`, `pre` or `svg` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the sheet stays vertical | the measured `scrollWidth` against `clientWidth` |
 | A comment on a line   | the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context                                                                                                       | the target's own source line                                                                                                 |
 | A comment on a section | a press on the target (outside its `+`) opens the composer anchored at the target's first line, its whole span captured                                                                                                                                     | the target's own source span                                                                                                 |
 | Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in; a draft-held echo draws neither, its draft row standing in | each thread's anchor and the answer's `resolution` |
-| A moved thread        | the thread at the line or target its anchor was re-found on, with `moved from N` naming where it was written                                                                                                                                               | the landing's `line` and `moved_from`, or for HTML/SVG the placed ordinal against the stored line                            |
-| An outdated thread    | for markdown and text, the thread at its captured line, marked `outdated` and drawn inline; for HTML and SVG, an unplaced thread is marked `outdated` in the end section with its quote and reason                                                           | the landing's `outdated` state, or the client's failed placement                                                            |
-| Could not be placed   | for markdown and text, only a thread whose captured line is past this version's last line; for HTML and SVG, every thread the client could not place - its quote or captured lines, the thread's turns, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the anchor's line against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
+| A moved thread or draft | the thread at the line or target its anchor was re-found on, or the draft at the target its anchor was re-found on, with `moved from N` naming where it was written                                                                                        | the landing's `line` and `moved_from`, or for HTML/SVG the placed ordinal against the stored line                            |
+| An outdated thread    | for markdown and text, the thread at its captured line, marked `outdated` and drawn inline; for HTML and SVG, an unplaced thread or draft is marked `outdated` in the end section with its quote and reason (a thread with its turns and resolve and delete, a draft with its edit and delete) | the landing's `outdated` state, or the client's failed placement                                                            |
+| Could not be placed   | for markdown and text, only a thread whose captured line is past this version's last line; for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the anchor's line against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
 | The answer            | **approve** and **send feedback**, with one feedback box above them. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and the review's description; either answer files the drafts as one round and answers the parked call | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
@@ -239,7 +239,12 @@ ordinal than its stored line draws as moved, `moved from N` naming the
 ordinal it was written at; a stale thread collects in the end section
 `cannot be placed in this version of the document`, keeping its quote and
 reason, its turns, its resolve and delete acts, marked `outdated` - never
-dropped. Stale open or addressed threads age to `Outdated` through the same
+dropped. **An HTML or SVG draft is anchored and placed the same way**: key
+first, then the scored quote, so a draft placed at a different ordinal draws
+`moved from N` in the rail or panel, and one with nowhere to draw collects
+in the end section marked `outdated` with its quote, the reason, and its
+edit and delete acts - never dropped. Stale open or addressed threads age to
+`Outdated` through the same
 status command a code thread rides; a draft's pending echo - matched by
 draft/thread id, and on HTML/SVG by id alone, so it may be stale or moved -
 is neither drawn beside its draft row, nor collected in the end section, nor
@@ -444,17 +449,25 @@ the page draws.
 - **A moved HTML or SVG thread**: drawn in the rail or panel with `moved
   from N` when its key or quote placed at a different ordinal, its turns
   intact and its badge at the new target.
+- **A moved HTML or SVG draft**: drawn in the rail or panel at the target
+  its key or quote re-found, with `moved from N` when that ordinal differs
+  from the one it was written on, and its badge at the new target.
 - **An outdated HTML or SVG thread**: an unplaced thread draws in the
   `cannot be placed in this version of the document` end section, marked
   `outdated`, keeping its quote and the reason (`text not found`, `matches 2
   places`, `no HTML anchor on this thread`); it is never dropped and ages
   `Outdated` in the store unless a draft row covers it.
+- **An outdated HTML or SVG draft**: an unplaced draft draws in the same
+  `cannot be placed in this version of the document` end section, marked
+  `outdated`, keeping its quote, the reason (`text not found`, `matches 2
+  places`, `its anchor is no longer here`), and its edit and delete acts; it
+  is never dropped and is not aged.
 - **A wide block**: a `table`, `pre` or `svg` wider than its column draws
   the `scroll` button named `Scroll <label> sideways`; a press scrolls that
   block alone.
 - **An HTML composer**: under the host, `comment on this part...` with
   `comment`, `cancel` and the mic; a written comment draws as `drafted` in
-  the rail or panel until an answer files it, and a press on a link inside
+  the rail, panel or end section until an answer files it, and a press on a link inside
   the document is the link's and a press on a `<summary>` toggles its
   `<details>`; neither opens a composer.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
