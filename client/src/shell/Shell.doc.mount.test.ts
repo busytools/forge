@@ -249,7 +249,7 @@ afterEach(async () => {
 describe('the document viewer through the shell', () => {
   it('keeps the handoff route, footer and read across Escape, close and hardware Back', async () => {
     const forge = await openDocument();
-    const baseState = history.state;
+    const baseState: unknown = history.state;
     const back = vi.spyOn(history, 'back').mockImplementation(() => {
       history.replaceState(baseState, '', `${location.pathname}${location.search}`);
       dispatchEvent(new PopStateEvent('popstate'));
