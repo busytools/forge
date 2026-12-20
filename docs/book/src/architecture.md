@@ -164,7 +164,7 @@ Work top-down; the first match wins.
     own, built against the socket in `forge-server` rather than against the
     core, and a read of the core goes through the view surface in
     `forge-server`, never through `forge-workspace`.
-13. **The session socket's recorded contract or the port parity matrix**
+13. **The session socket's recorded contract or the engine parity matrix**
     goes in `forge-test-harness`.
 14. **An integration's MCP family** (its tools, input schemas and the
     facade trait, with its production implementation where the crate can

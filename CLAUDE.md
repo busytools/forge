@@ -386,7 +386,7 @@ Work top-down; first match wins.
     built against the socket in `forge-server` rather than against the
     core: it reads through the view surface in `forge-server` and never
     `forge-workspace`, and starts no subsystem of its own.
-14. **The session socket's recorded contract or the port parity matrix?**
+14. **The session socket's recorded contract or the engine parity matrix?**
     -> `forge-test-harness`.
 15. **Supervision of a long-lived background task?** (its restart policy,
     its stop, the snapshot of what is running) -> `forge-supervise`. A
