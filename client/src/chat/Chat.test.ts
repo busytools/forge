@@ -2150,6 +2150,53 @@ describe('the chat column as it draws', () => {
     );
   });
 
+  it('shows a working state on the refused zero-row retry control until it settles', async () => {
+    const why = 'the conversation is not held yet; asking again may find it';
+    const server = stub();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    await painted();
+    server.send({ kind: 'error', what: 'more', why });
+    await painted();
+
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    expect(drawn(), 'precondition: the refusal sentence drew').toContain(why);
+    const press = retry();
+    expect(press, 'the refused zero-row conversation offered no Retry control').toBeDefined();
+    expect(press?.disabled, 'precondition: the retry control is enabled').toBe(false);
+    press?.click();
+    flushSync();
+
+    expect(retry()?.disabled, 'the retry control stayed enabled while its ask was in flight').toBe(
+      true,
+    );
+    const status = [...document.querySelectorAll<HTMLElement>('.conv [role="status"]')].map(
+      (node) => node.textContent?.trim() ?? '',
+    );
+    expect(status, 'the working state is one announced status line').toEqual(['Retrying…']);
+    expect(drawn(), 'the prior refusal sentence stood beside the working state').not.toContain(why);
+
+    // The same refusal comes back: the control returns and reads as a fresh
+    // answer rather than the prior refusal standing through the ask.
+    server.send({ kind: 'error', what: 'more', why });
+    expect(retry()?.disabled, 'the retry control did not return after the refusal').toBe(false);
+    expect(drawn(), 'the refusal sentence did not return').toContain(why);
+    expect(drawn(), 'the working state outlived the answer').not.toContain('Retrying…');
+
+    // A page answer settles the retried ask instead.
+    retry()?.click();
+    flushSync();
+    expect(retry()?.disabled, 'the repeated retry ask drew no working state').toBe(true);
+    server.answer([{ key: 't-page', messages: [saidWord('the refused page')] }], null);
+    await painted();
+    expect(drawn(), 'the working state outlived the answer').not.toContain('Retrying…');
+    expect(drawn(), 'the refusal outlived the answer').not.toContain(why);
+    expect(drawn(), 'the landing page draws').toContain('the refused page');
+  });
+
   it('keeps a zero-row page open while a cursor remains before its fill asks', () => {
     // Two zero-row turns leave the conversation's own walk.fill out (it only
     // fills a page under two drawn rows), so the cursor-vs-askedFor guard is
