@@ -354,7 +354,7 @@ Work top-down; first match wins.
 8. **Speaks stream-json to the agent subprocess?** (decoder,
    control_request subtype, transport, MCP host, OptionsBuilder)
    -> `forge-sdk`. The CLI wire is tested by forge-sdk's decode tests
-   and the certified port repository's differential probes.
+   and the private port repository's differential probes.
 9. **Live state about the user's environment?** (git watcher, env
    probes, settings IO)
    -> `forge-env` for machine-local reads (`git_diff`, `worktree`,
@@ -603,7 +603,7 @@ share.
   re-implements the agentic loop or hits the Anthropic API directly.
 
 The CLI wire forge-sdk speaks is tested by forge-sdk's decode tests and
-by the certified port repository's own differential probes; forge no
+by the private port repository's own differential probes; forge no
 longer keeps a replay corpus of captured CLI traces. The session
 socket's contract is recorded under
 `crates/forge-test-harness/baselines/socket/`.
@@ -617,7 +617,7 @@ socket's contract is recorded under
    reach the Anthropic API directly.
 2. **Stream-json wire-compatibility with `claude`.** Byte-identical to
    what `claude` expects on stdin and what we decode from its stdout.
-   forge-sdk's decode tests and the certified port repository's
+   forge-sdk's decode tests and the private port repository's
    differential probes are the enforcement mechanism.
 3. **TDD discipline.** Failing test, run it, watch it fail, implement,
    run it, watch it pass, commit. Apply when the test shape is obvious;

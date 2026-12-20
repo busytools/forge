@@ -11,7 +11,7 @@ Wire-conformance harness for forge, covering two subjects:
 **Not a library consumers use.** Dev tooling only.
 
 The CLI wire forge-sdk speaks is tested by forge-sdk's own decode tests,
-and the certified port repository carries its own differential probes. The
+and the private port repository carries its own differential probes. The
 harness no longer keeps a replay corpus of captured CLI traces.
 
 ## The socket contract record
