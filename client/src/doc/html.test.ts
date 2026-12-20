@@ -758,6 +758,19 @@ describe('the HTML sanitizer', () => {
     }
   });
 
+  it('drops CSS with a decoded literal backslash in a string or outside it', () => {
+    const cases = [
+      '<style>.a { content: "\\\\"; }</style>',
+      '<style>.a { color: \\\\red; }</style>',
+    ];
+    for (const source of cases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('active content removed');
+      expect(result.css, source).toBe('');
+    }
+  });
+
   it('drops escaped comment delimiters that hide active CSS', () => {
     const cases = [
       '<style>\\2f\\2a " \\2a\\2f @import url(http://evil.example/x.css);</style>',
