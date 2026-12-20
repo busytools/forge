@@ -3133,14 +3133,12 @@ mod tests_message_extras {
         );
     }
 
-    /// The guard hard rule 9 buys by typing this subtype: a rename of
-    /// either modelled field drops the frame into the generic bucket,
-    /// which `EXPECTED_GENERIC_SYSTEM_SUBTYPES` does not list, so the
-    /// next live capture fails instead of a view quietly losing the
-    /// trigger. `preTokens` is the plausible drift - the transcript
-    /// scan already carries an alias for that spelling - and the frame
-    /// carries every other field, so that rename is the only thing that
-    /// can drop it.
+    /// The guard typing this subtype buys: a rename of either modelled
+    /// field drops the frame into the generic bucket, so a decoder test
+    /// fails instead of a view quietly losing the trigger. `preTokens` is
+    /// the plausible drift - the transcript scan already carries an alias
+    /// for that spelling - and the frame carries every other field, so
+    /// that rename is the only thing that can drop it.
     #[test]
     fn a_renamed_pre_tokens_falls_to_the_generic_bucket() {
         let msg: Message = serde_json::from_value(json!({
@@ -3879,7 +3877,7 @@ mod tests_message_extras {
     /// the dispatch's description, and the frame carries the CLI's request
     /// id. None is modelled. The nested envelope and usage carry keys forge
     /// does not read either, and the tool_use block carries `caller` -
-    /// all verbatim from the live capture.
+    /// all shapes observed on the wire.
     #[test]
     fn a_subagent_inner_assistant_frame_keeps_its_type_description_and_nested_extra() {
         let raw = json!({
@@ -4328,9 +4326,9 @@ mod tests_stamp {
         );
     }
 
-    /// The commit and merge frames below are verbatim from the committed
-    /// `vcs_state_changed` baseline. **`branch` is absent on merge and
-    /// rebase**, measured on the capture - a fold that required it would
+    /// The commit and merge frames below are the wire's own
+    /// `vcs_state_changed` shapes. **`branch` is absent on merge and
+    /// rebase**, as measured on the wire - a fold that required it would
     /// refuse two of the four kinds.
     #[test]
     fn vcs_state_changed_decodes_every_captured_kind() {
@@ -4369,7 +4367,7 @@ mod tests_stamp {
         assert_eq!(branch, None);
     }
 
-    /// Verbatim from the committed `code_change_published` baseline.
+    /// The wire's own `code_change_published` shape.
     #[test]
     fn code_change_published_decodes_the_captured_frame() {
         let raw = json!({
