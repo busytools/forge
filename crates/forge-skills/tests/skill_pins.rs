@@ -1857,6 +1857,15 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         ),
         "forge-brainstorming places its design doc under brainstorms/",
     );
+    let writing_plans = body("forge-writing-plans").expect("forge-writing-plans ships SKILL.md");
+    assert!(
+        writing_plans.contains("following forge-document's plan skeleton"),
+        "forge-writing-plans defers to the full plan skeleton",
+    );
+    assert!(
+        !writing_plans.contains("Global constraints, Task index table, Tasks"),
+        "forge-writing-plans carries no partial skeleton list",
+    );
 }
 
 /// **The document template ships beside its skill and the skill names it.**
