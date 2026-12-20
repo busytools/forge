@@ -2438,6 +2438,20 @@ describe('the HTML and SVG document viewer', () => {
     return page;
   }
 
+  /** The stripped notice draws before the shadow host inside the body. */
+  function expectNoticeBeforeHost(): void {
+    const body = document.querySelector('.doc-body');
+    const notice = body?.querySelector('.doc-html-notice') ?? null;
+    const host = body?.querySelector('.doc-html-host') ?? null;
+    expect(notice, 'the notice draws inside the body').not.toBeNull();
+    expect(host, 'the host draws inside the body').not.toBeNull();
+    if (notice === null || host === null) return;
+    expect(
+      (notice.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      'the notice precedes the host in DOM order',
+    ).toBe(true);
+  }
+
   /** The seat's record for the page's take: idle, a take running, or its words. */
   function dictateSeat(composer: unknown): unknown {
     return { wire: { composer }, refused: null };
@@ -2496,6 +2510,7 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelector('.doc-html-notice')?.textContent).toContain(
       'viewed as a static document; scripts removed',
     );
+    expectNoticeBeforeHost();
     expect(shadowRoot().querySelector('script')).toBeNull();
     expect(document.querySelector('.doc-html-badge')).toBeNull();
     expect(document.querySelector('.doc-html-add')).toBeNull();
@@ -2530,6 +2545,7 @@ describe('the HTML and SVG document viewer', () => {
     const notice = document.querySelector('.doc-html-notice');
     expect(notice?.textContent).toContain('viewed as a static document');
     expect(notice?.textContent).toContain('scripts removed');
+    expectNoticeBeforeHost();
     const root = shadowRoot();
     expect(root.querySelector('script')).toBeNull();
     expect(root.querySelector('svg'), 'the SVG still renders').not.toBeNull();
@@ -2626,6 +2642,7 @@ describe('the HTML and SVG document viewer', () => {
     const notice = document.querySelector('.doc-html-notice');
     expect(notice?.textContent).toContain('viewed as a static document');
     expect(notice?.textContent).toContain('scripts removed');
+    expectNoticeBeforeHost();
     expect(shadowRoot().querySelector('script')).toBeNull();
   });
 
@@ -2642,6 +2659,7 @@ describe('the HTML and SVG document viewer', () => {
     const notice = document.querySelector('.doc-html-notice');
     expect(notice?.textContent).toContain('viewed as a static document');
     expect(notice?.textContent).toContain('scripts removed');
+    expectNoticeBeforeHost();
     expect(root.querySelector('text')?.textContent).toBe('Flow');
   });
 
@@ -2650,6 +2668,7 @@ describe('the HTML and SVG document viewer', () => {
 
     const notice = document.querySelector('.doc-html-notice');
     expect(notice?.textContent).toContain('relative asset blocked');
+    expectNoticeBeforeHost();
     expect(shadowRoot().querySelector('img')?.getAttribute('src')).toBeNull();
   });
 
