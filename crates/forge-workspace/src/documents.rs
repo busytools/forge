@@ -524,8 +524,7 @@ mod tests {
         let epoch = ws.document_handoff_epoch(&seat);
         // The teardown sweep that can land while the read is in flight.
         ws.abandon_document_handoffs(&seat);
-        let refused =
-            ws.register_document_hand_off_at_epoch(&seat, "docs/readme.md", false, epoch);
+        let refused = ws.register_document_hand_off_at_epoch(&seat, "docs/readme.md", false, epoch);
         assert!(refused.is_none(), "the epoch moved, so registration refuses the stale hand-off");
         assert!(ws.document_handoffs.lock().parked.is_empty(), "and parks nothing");
         assert!(ws.pending_asks(&seat).is_empty(), "no ask is raised for the gone seat");
@@ -546,10 +545,13 @@ mod tests {
             .register_document_hand_off_at_epoch(&seat, "docs/readme.md", true, epoch)
             .expect("an unchanged epoch registers");
         assert_eq!(
-            ws.pending_asks(&seat).into_iter().filter_map(|ask| match ask {
-                crate::protocol::PendingAsk::DocumentHandOff(held) => Some(held.id),
-                _ => None,
-            }).collect::<Vec<_>>(),
+            ws.pending_asks(&seat)
+                .into_iter()
+                .filter_map(|ask| match ask {
+                    crate::protocol::PendingAsk::DocumentHandOff(held) => Some(held.id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
             vec![id],
             "the hand-off parked on the seat",
         );

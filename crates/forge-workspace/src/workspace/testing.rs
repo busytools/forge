@@ -487,9 +487,8 @@ impl Workspace {
             Arc::new(forge_tools::vault::VaultAsks::new(Arc::clone(&vault), emit, sink));
         let browser_handoffs = Arc::new(Mutex::new(HashMap::new()));
         let terminal_handoffs = Arc::new(Mutex::new(crate::terminal::TerminalHandOffs::default()));
-        let document_handoffs = Arc::new(parking_lot::Mutex::new(
-            crate::documents::DocumentHandOffRegistry::default(),
-        ));
+        let document_handoffs =
+            Arc::new(parking_lot::Mutex::new(crate::documents::DocumentHandOffRegistry::default()));
         let settings_writes = Arc::new(Mutex::new(HashMap::new()));
         let db: Arc<Mutex<Option<crate::store::Db>>> = Arc::new(Mutex::new(None));
         let (cron, cron_ports) =
