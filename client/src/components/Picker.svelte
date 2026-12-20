@@ -24,6 +24,7 @@
   import Chevron from './Chevron.svelte';
   import Icon from './Icon.svelte';
   import type { PickOption } from './picker';
+  import { withoutPromptState } from '../platform/prompt-state';
 
   let {
     label,
@@ -69,7 +70,7 @@
 
   function openSheet(): void {
     if (disabled || open || closing) return;
-    history.pushState({ ...heldState(), [entry]: true }, '', location.href);
+    history.pushState({ ...withoutPromptState(heldState()), [entry]: true }, '', location.href);
     open = true;
   }
 

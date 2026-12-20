@@ -19,6 +19,7 @@
 
 import { SvelteMap } from 'svelte/reactivity';
 
+import { withoutPromptState } from '../platform/prompt-state';
 import type { BrowserTabList } from '../protocol';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
@@ -203,7 +204,9 @@ function pushHistory(): void {
   // The DOM types `history.state` as any; it is this page's own entry, and a
   // non-object one is replaced by the takeover's alone.
   const held: unknown = history.state;
-  const base = typeof held === 'object' && held !== null ? (held as Record<string, unknown>) : {};
+  const base = withoutPromptState(
+    typeof held === 'object' && held !== null ? (held as Record<string, unknown>) : {},
+  );
   history.pushState({ ...base, forgeTakeover: true, forgeTakeoverToken: token }, '');
 }
 

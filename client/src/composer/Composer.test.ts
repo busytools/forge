@@ -27,7 +27,8 @@ vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: pluginWrite 
  */
 vi.mock('virtua/svelte', async () => {
   const { default: Virtualizer } = await import('./VirtualizerStub.svelte');
-  return { Virtualizer };
+  const { default: VList } = await import('../chat/testing/List.svelte');
+  return { Virtualizer, VList };
 });
 
 /**
@@ -135,6 +136,10 @@ vi.mock('./mic', () => ({
 import FilePrompt from '../components/FilePrompt.svelte';
 import Harness from './Harness.svelte';
 import { encodeFrame } from './capture.svelte';
+import Chat from '../chat/Chat.svelte';
+import Queue from '../chat/Queue.svelte';
+import type { Connection } from '../socket';
+import { Stores } from '../stores';
 import { echoes, type PendingSend } from '../chat/echoes.svelte';
 import { NO_WORD_AFTER_MS } from '../chat/queue';
 import { pinnedRow } from '../chat/pinnedRow.svelte';
@@ -910,6 +915,449 @@ describe('the box', () => {
     type('a draft');
     press('ArrowUp');
     expect(document.activeElement, 'a draft keeps the key for its own lines').toBe(field());
+  });
+
+  const refusedChipAndPile = (): { list: HTMLElement; chip: HTMLButtonElement } => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    // Chat draws the refused conversation before the queue's pile, the order
+    // in which a single selector list would pick the chip first.
+    const conv = document.createElement('div');
+    conv.className = 'conv';
+    const hold = document.createElement('p');
+    hold.className = 'hold off';
+    const chip = document.createElement('button');
+    chip.className = 'chip';
+    chip.type = 'button';
+    chip.textContent = 'Retry';
+    hold.append(chip);
+    conv.append(hold);
+    const pile = document.createElement('div');
+    pile.className = 'pile';
+    const list = document.createElement('div');
+    list.setAttribute('role', 'listbox');
+    list.tabIndex = -1;
+    pile.append(list);
+    column.append(conv, pile);
+    shell.append(column);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    document.body.append(shell);
+    app = mount(Harness, { target, props: { wire: wire(), initial: {}, dictation: false } });
+    flushSync();
+    return { list, chip };
+  };
+
+  /** Run `body` with a layout shim so jsdom's offsetParent reads as visible. */
+  function withLayout<T>(body: () => T): T {
+    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.parentElement;
+      },
+    });
+    try {
+      return body();
+    } finally {
+      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
+    }
+  }
+
+  it('prefers the pile stop over the refused conversation retry chip on ArrowUp', () => {
+    const { list, chip } = refusedChipAndPile();
+    field().focus();
+    press('ArrowUp');
+    expect(document.activeElement, 'the pile stop takes the keyboard first').toBe(list);
+    expect(document.activeElement, 'not the earlier refused retry chip').not.toBe(chip);
+  });
+
+  it('lets Tab leave the pile listbox instead of trapping it in the box', () => {
+    const { list } = refusedChipAndPile();
+    withLayout(() => {
+      field().focus();
+      const inBox = pressWith('Tab', {});
+      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
+        true,
+      );
+      list.focus();
+      const tab = pressWith('Tab', {});
+      expect(tab.defaultPrevented, 'the box trap took Tab from the pile listbox').toBe(false);
+    });
+  });
+
+  const subAgentOnlyTurn = (): unknown[] => {
+    const child = 'call-d74bf265-5fec-4a71-ae75-b1dc45e05123';
+    return [
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 't-in',
+        status: 'completed',
+        output_file: '',
+        summary: 'Test Omada controller API paths directly',
+        uuid: 'n-in',
+        session_id: 's',
+        tool_use_id: 'call-a1a5905e-c544-43cd-b7ae-945c074e5504',
+        parent_tool_use_id: child,
+      },
+      {
+        type: 'user',
+        parent_tool_use_id: child,
+        uuid: 'u-in',
+        session_id: 's',
+        message: { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+      },
+      {
+        type: 'assistant',
+        parent_tool_use_id: child,
+        uuid: 'a-in',
+        session_id: 's',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'still checking' }] },
+      },
+      {
+        type: 'system',
+        subtype: 'task_progress',
+        task_id: 't-in',
+        tool_use_id: child,
+        uuid: 'p-in',
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'thinking_tokens',
+        uuid: 'th-in',
+        estimated_tokens_delta: 12,
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'task_updated',
+        task_id: 't-in',
+        uuid: 'up-in',
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [],
+        uuid: 'bt-in',
+        session_id: 's',
+      },
+    ];
+  };
+
+  const refusedZeroRowChat = async (): Promise<HTMLButtonElement> => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    const body = document.createElement('div');
+    body.className = 'conv-body';
+    const chatHost = document.createElement('div');
+    body.append(chatHost);
+    column.append(body);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    shell.append(column);
+    document.body.append(shell);
+
+    const listeners = new Set<(message: ServerMessage) => void>();
+    const stores = new Stores();
+    const connection = {
+      subscribe: () => ({ state: () => ({ kind: 'loading' }) }),
+      unsubscribe: (what: unknown) => stores.close(what as Subject),
+      holds: (what: Subject) => stores.count(what) > 0,
+      release: (what: unknown) => {
+        while (stores.count(what as Subject) > 0) stores.close(what as Subject);
+      },
+      refresh: () => undefined,
+      dispatch: () => null,
+      more: () => true,
+      onMessage: (fn: (message: ServerMessage) => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      onStatus: () => () => undefined,
+      store: (what: Subject) => stores.get(what),
+      settings: () => null,
+      status: () => 'open',
+      close: () => undefined,
+    } as unknown as Connection;
+
+    second = mount(Chat, { target: chatHost, props: { slot: SLOT, connection } });
+    app = mount(Harness, { target, props: { wire: wire(), initial: {}, dictation: false } });
+    flushSync();
+
+    const send = (message: ServerMessage): void => {
+      for (const fn of listeners) fn(message);
+      flushSync();
+    };
+    const painted = async (): Promise<void> => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+      flushSync();
+    };
+    send({ kind: 'page', conversation: SLOT, turns: [subAgentOnlyTurn()], cursor: '2' });
+    await painted();
+    send({ kind: 'error', what: 'more', why: 'the conversation is not held yet' });
+    await painted();
+
+    const chip = document.querySelector<HTMLButtonElement>('.conv .hold button.chip');
+    if (chip === null) throw new Error('the refused zero-row Chat drew no Retry chip');
+    return chip;
+  };
+
+  it('hands an empty box to the real refused zero-row Chat retry chip', async () => {
+    const chip = await refusedZeroRowChat();
+    expect(
+      document.querySelector('.conv .hold button.chip'),
+      'the real Chat drew the retry chip in its hold box',
+    ).toBe(chip);
+    field().focus();
+    press('ArrowUp');
+    expect(
+      document.activeElement,
+      'the empty box hands the keyboard to the real Chat retry chip',
+    ).toBe(chip);
+  });
+
+  const endingOnlyStop = (): HTMLElement => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    const conv = document.createElement('div');
+    conv.className = 'conv-body';
+    const pileHost = document.createElement('div');
+    conv.append(pileHost);
+    column.append(conv);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    shell.append(column);
+    document.body.append(shell);
+
+    const shared = wire();
+    second = mount(Queue, {
+      target: pileHost,
+      props: {
+        rows: [],
+        ended: {
+          text: 'a lost prompt',
+          state: 'not_sent',
+          reason: 'the session ended before this prompt ran',
+          source: 'you',
+        },
+        slot: SLOT,
+        // The Wire fake carries dispatch, the only Connection member Queue uses, cast past its full prop.
+        connection: shared.connection as never,
+      },
+    });
+    app = mount(Harness, { target, props: { wire: shared, initial: {}, dictation: false } });
+    flushSync();
+
+    const ends = document.querySelector<HTMLElement>('.pile.endings .qends');
+    if (ends === null) throw new Error('the ending-only pile drew no focus stop');
+    return ends;
+  };
+
+  it('hands an empty box up to the ending-only pile focus stop', () => {
+    // With no cards waiting the pile draws only its ending lines, and its
+    // `.qends` group is the tabindex=0 keyboard stop the queue page promises.
+    // The up entry must land on that stop rather than looking only for the
+    // card listbox, which this branch does not draw.
+    const ends = endingOnlyStop();
+    expect(
+      ends.querySelector('button.retry'),
+      'precondition: the ending line offers its retry control',
+    ).not.toBeNull();
+
+    field().focus();
+    press('ArrowUp');
+    expect(
+      document.activeElement,
+      'the empty box hands the keyboard to the ending-only pile focus stop',
+    ).toBe(ends);
+  });
+
+  it('leaves Space to the ending-only retry control the keyboard reaches', () => {
+    const ends = endingOnlyStop();
+    const retry = ends.querySelector<HTMLButtonElement>('button.retry');
+    if (retry === null) throw new Error('the ending-only pile drew no retry control');
+    retry.focus();
+    let reached = 0;
+    retry.addEventListener('keydown', () => {
+      reached += 1;
+    });
+    const key = pressWith(' ', { code: 'Space' });
+    expect(key.defaultPrevented, 'Space is left to the focused retry control').toBe(false);
+    expect(reached, 'the keydown reached the retry control').toBe(1);
+    expect(document.activeElement, 'focus stayed on the retry control').toBe(retry);
+    expect(field().value, 'no space was typed into the box').toBe('');
+  });
+
+  it('types a printable key into the box while the ending-only retry control has focus', () => {
+    const ends = endingOnlyStop();
+    const retry = ends.querySelector<HTMLButtonElement>('button.retry');
+    if (retry === null) throw new Error('the ending-only pile drew no retry control');
+    retry.focus();
+    const key = pressWith('a', {});
+    expect(key.defaultPrevented, 'the printable key is taken for the box').toBe(true);
+    expect(document.activeElement, 'focus moves to the box').toBe(field());
+    expect(field().value, 'the letter landed in the box').toBe('a');
+  });
+
+  it('lets Tab leave the ending-only pile focus stop instead of trapping it in the box', () => {
+    const ends = endingOnlyStop();
+    withLayout(() => {
+      field().focus();
+      const inBox = pressWith('Tab', {});
+      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
+        true,
+      );
+      ends.focus();
+      const tab = pressWith('Tab', {});
+      expect(tab.defaultPrevented, 'the box trap took Tab from the pile').toBe(false);
+    });
+  });
+
+  it('lets Tab leave the ending retry control inside the pile', () => {
+    const ends = endingOnlyStop();
+    const retry = ends.querySelector<HTMLButtonElement>('button.retry');
+    if (retry === null) throw new Error('the ending-only pile drew no retry control');
+    withLayout(() => {
+      field().focus();
+      const inBox = pressWith('Tab', {});
+      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
+        true,
+      );
+      retry.focus();
+      const tab = pressWith('Tab', {});
+      expect(tab.defaultPrevented, 'the box trap took Tab from the ending retry control').toBe(
+        false,
+      );
+    });
+  });
+
+  it('returns to the box on ArrowDown from the ending-only pile focus stop', () => {
+    const ends = endingOnlyStop();
+    ends.focus();
+    press('ArrowDown');
+    expect(document.activeElement, 'ArrowDown hands the keyboard back to the box').toBe(field());
+  });
+
+  it('returns to the box on Escape from the ending-only pile focus stop', () => {
+    const ends = endingOnlyStop();
+    ends.focus();
+    press('Escape');
+    expect(document.activeElement, 'Escape hands the keyboard back to the box').toBe(field());
+  });
+
+  const refusedRetryStop = (disabled = false): HTMLButtonElement => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    const conv = document.createElement('div');
+    conv.className = 'conv';
+    const hold = document.createElement('p');
+    hold.className = 'hold off';
+    const chip = document.createElement('button');
+    chip.className = 'chip';
+    chip.type = 'button';
+    chip.textContent = 'Retry';
+    chip.disabled = disabled;
+    hold.append(chip);
+    conv.append(hold);
+    column.append(conv);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    shell.append(column);
+    document.body.append(shell);
+
+    app = mount(Harness, {
+      target,
+      props: { wire: wire(), initial: {}, dictation: false },
+    });
+    flushSync();
+    return chip;
+  };
+
+  it('hands an empty box to the refused conversation retry chip and lets Tab leave it', () => {
+    const chip = refusedRetryStop();
+    field().focus();
+    press('ArrowUp');
+    expect(
+      document.activeElement,
+      'the empty box hands the keyboard to the refused conversation retry chip',
+    ).toBe(chip);
+
+    withLayout(() => {
+      field().focus();
+      const inBox = pressWith('Tab', {});
+      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
+        true,
+      );
+      chip.focus();
+      const tab = pressWith('Tab', {});
+      expect(tab.defaultPrevented, 'the box trap took Tab from the retry chip').toBe(false);
+    });
+  });
+
+  it('leaves ArrowUp to the box when the refused retry chip is disabled and no pile is drawn', () => {
+    const chip = refusedRetryStop(true);
+    field().focus();
+    const arrow = pressWith('ArrowUp', {});
+    expect(arrow.defaultPrevented, 'no stop drew, so the key is not taken').toBe(false);
+    expect(document.activeElement, 'focus stayed in the field').toBe(field());
+    expect(document.activeElement, 'not the disabled chip').not.toBe(chip);
+  });
+
+  it('returns to the box from the refused retry chip on Escape and ArrowDown', () => {
+    const chip = refusedRetryStop();
+    for (const key of ['Escape', 'ArrowDown']) {
+      chip.focus();
+      const event = pressWith(key, {});
+      expect(event.defaultPrevented, `${key} is taken by the retry chip`).toBe(true);
+      expect(document.activeElement, `${key} hands the keyboard back to the box`).toBe(field());
+    }
+  });
+
+  it('leaves Space to the refused conversation retry chip the keyboard reaches', () => {
+    const chip = refusedRetryStop();
+    chip.focus();
+    let reached = 0;
+    chip.addEventListener('keydown', () => {
+      reached += 1;
+    });
+    const key = pressWith(' ', { code: 'Space' });
+    expect(key.defaultPrevented, 'Space is left to the focused retry chip').toBe(false);
+    expect(reached, 'the keydown reached the retry chip').toBe(1);
+    expect(document.activeElement, 'focus stayed on the retry chip').toBe(chip);
+    expect(field().value, 'no space was typed into the box').toBe('');
+  });
+
+  it('types a printable key into the box while the refused conversation retry chip has focus', () => {
+    const chip = refusedRetryStop();
+    chip.focus();
+    const key = pressWith('a', {});
+    expect(key.defaultPrevented, 'the printable key is taken for the box').toBe(true);
+    expect(document.activeElement, 'focus moves to the box').toBe(field());
+    expect(field().value, 'the letter landed in the box').toBe('a');
   });
 
   it('sends on a plain-http origin, where randomUUID does not exist', () => {

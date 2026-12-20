@@ -6,6 +6,7 @@
   import { SearchAddon } from '@xterm/addon-search';
   import '@xterm/xterm/css/xterm.css';
 
+  import { withoutPromptState } from '../platform/prompt-state';
   import { terminalRecord } from './record.svelte';
   import { terminalLink } from './link';
   import {
@@ -231,8 +232,9 @@
     if (!pushed) {
       pushed = true;
       const held: unknown = history.state;
-      const base =
-        typeof held === 'object' && held !== null ? (held as Record<string, unknown>) : {};
+      const base = withoutPromptState(
+        typeof held === 'object' && held !== null ? (held as Record<string, unknown>) : {},
+      );
       history.pushState({ ...base, forgeTerminal: true }, '');
     }
     return () => {

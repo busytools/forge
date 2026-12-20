@@ -504,6 +504,14 @@
     return holder?.querySelector<HTMLTextAreaElement>('textarea') ?? null;
   }
 
+  /** Escape or ArrowDown on an ending keyboard stop hands the keyboard back to the box. */
+  function onEndsKey(event: KeyboardEvent): void {
+    if (event.key === 'Escape' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      draft()?.focus();
+    }
+  }
+
   /** The composer bar, kept so the box is still reachable after the pile itself unmounts. */
   let holder: HTMLElement | null = null;
   let focused = $state(false);
@@ -675,13 +683,14 @@
       {#if refused.length > 0 || line !== null}
         <!-- The ending region is a keyboard stop so a clipped line or retry
              can be scrolled into view; the pile body is the scroller. -->
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
         <div
           class="qends"
           bind:this={endsEl}
           tabindex="0"
           role="group"
           aria-label="Refused sends and queue endings"
+          onkeydown={onEndsKey}
         >
           {#each refused as ending, at (`refused-${at}`)}
             <!-- **A retry needs words to send.** A refused image-only press has
@@ -730,13 +739,14 @@
     <div class="qbody" bind:this={pile}>
       <!-- The ending region is a keyboard stop so a clipped line or retry
            can be scrolled into view; the pile body is the scroller. -->
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div
         class="qends"
         bind:this={endsEl}
         tabindex="0"
         role="group"
         aria-label="Refused sends and queue endings"
+        onkeydown={onEndsKey}
       >
         {#each refused as ending, at (`refused-${at}`)}
           <!-- A retry needs words to send, here as on the drawn pile above. -->

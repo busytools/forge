@@ -1656,15 +1656,17 @@
       }
     }
     if (event.key === 'ArrowUp' && box.draft === '') {
-      // An empty box hands up to the queue: the pile takes the keyboard, and
-      // its own down comes back here. Only when the box is empty - a draft
-      // uses up and down for its own lines.
-      const queue = field
-        ?.closest('.session-page')
-        ?.querySelector<HTMLElement>('.pile [role="listbox"]');
-      if (queue !== null && queue !== undefined) {
+      // An empty box hands up to the queue's pile stop or, when no pile stop
+      // is drawn, to the refused conversation's Retry chip; the pile's own
+      // down/Escape and the chip's down/Escape return to the box. Only when
+      // the box is empty - a draft uses up and down for its own lines.
+      const page = field?.closest('.session-page');
+      const target =
+        page?.querySelector<HTMLElement>('.pile [role="listbox"], .pile .qends') ??
+        page?.querySelector<HTMLElement>('.conv .hold button.chip:not([disabled])');
+      if (target !== null && target !== undefined) {
         event.preventDefault();
-        queue.focus();
+        target.focus();
         return;
       }
     }
@@ -1897,8 +1899,15 @@
       const at = rootOf();
       if (event.key === 'Tab') {
         // A field outside this box keeps its own Tab; inside it - and from
-        // anywhere else on the page - the keyboard cycles the box.
+        // anywhere else on the page - the keyboard cycles the box. The pile's
+        // ending stop and the hold box's Retry chip keep their own Tab so the
+        // ending retry controls are reachable.
         if (typing && (at === null || !at.contains(active))) return;
+        if (
+          active instanceof Element &&
+          (active.closest('.pile') !== null || active.closest('.conv .hold') !== null)
+        )
+          return;
         const list = tabbables();
         if (list.length === 0) return;
         event.preventDefault();
@@ -1908,6 +1917,29 @@
         list[next]?.focus({ preventScroll: true });
         return;
       }
+      // **The refused conversation's Retry chip hands the keyboard back to the
+      // box** on Escape or ArrowDown, mirroring the pile's ending stop and
+      // keeping Escape from falling through to the running-turn stop.
+      if (
+        active instanceof Element &&
+        active.closest('.conv .hold button.chip') !== null &&
+        (event.key === 'Escape' || event.key === 'ArrowDown')
+      ) {
+        event.preventDefault();
+        field?.focus({ preventScroll: true });
+        return;
+      }
+      // **A keyboard-reached retry control keeps its own Space.** Space
+      // activates a focused button natively, so the printable-key landing
+      // leaves that one key to the pile's ending stop and the refused
+      // conversation's Retry chip; every other printable key still lands in
+      // the box.
+      if (
+        active instanceof HTMLButtonElement &&
+        active.closest('.pile, .conv .hold') !== null &&
+        event.key === ' '
+      )
+        return;
       if (typing || event.key.length !== 1) return;
       const element = field;
       if (element === null) return;

@@ -406,8 +406,10 @@ alert or dialog** (`NSAlert` on macOS, the dialog plugin on Android) and the
 page gets `null`, so no line is drawn in the takeover; a dismissed save is
 silent. **On the web the page draws the refusal line over the picture** when
 the offer carried an error or was dropped before it was read, or when the
-save fails: `the download was not saved`, `a download was dropped before it
-was read`, or the plural for a count. A file past 32 MiB is refused in words
+save fails: `the download was not saved: <reason>` when the offer carried the
+server's reason, `the download was not saved` when the save failed or carried
+no reason, and the dropped wording unchanged - `a download was dropped before
+it was read`, or the plural for a count. A file past 32 MiB is refused in words
 rather than handed over, and **only the controller of that tab is sent one**.
 **A drop the backlog lost names the profile rather than a tab**: that notice
 carries no tab, says how many finished downloads were dropped and that the

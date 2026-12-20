@@ -843,6 +843,36 @@ describe('the browser surface', () => {
   });
 
   /**
+   * **The takeover's entry drops the file prompt's history keys.** Prompt
+   * state on the entry beneath an open must not ride into the takeover's own
+   * entry, or a later prompt can mistake it for its own.
+   */
+  it('strips the file prompt keys from the takeover entry it pushes', async () => {
+    vi.mocked(usesPageHistory).mockReturnValue(true);
+    try {
+      history.replaceState({ base: true, forgeFilePrompt: true, forgeFilePromptToken: 4 }, '', '/');
+      show.mockResolvedValue({ profile: 'hunt', tab: 1 });
+      await openSurface(null);
+      expect(history.state, 'precondition: the takeover pushed its entry').toMatchObject({
+        base: true,
+        forgeTakeover: true,
+      });
+      expect(history.state, 'the takeover carried forgeFilePrompt forward').not.toHaveProperty(
+        'forgeFilePrompt',
+      );
+      expect(history.state, 'the takeover carried forgeFilePromptToken forward').not.toHaveProperty(
+        'forgeFilePromptToken',
+      );
+
+      hide.mockResolvedValue(true);
+      await closeSurface();
+    } finally {
+      vi.mocked(usesPageHistory).mockReturnValue(false);
+      history.replaceState(null, '', '/');
+    }
+  });
+
+  /**
    * **A pop that lands back on the takeover's own entry is an overlay closing
    * above it, not the takeover leaving.** The file prompt pushes its own
    * entry carrying `forgeTakeover` forward; Back must close only the prompt

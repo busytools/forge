@@ -23,6 +23,7 @@ import { report } from '../report';
 import { mintPromptId } from '../wire/ids';
 import type { MicDevice, MicSilence } from '../composer/mic';
 import type { MicSource } from '../composer/take';
+import type { SessionSlot } from '../wire/types';
 
 /**
  * This page load's own id, stated on the hold and the press.
@@ -73,8 +74,13 @@ export class ShellMic implements MicSource {
    * The listener goes up before the shell is asked to start, because the
    * first frames arrive as soon as the device does. The shell answers the
    * start with the input it opened.
+   *
+   * **The seat is the session whose work the take serves.** It rides the
+   * start to the shell's press log; `null` is the default for callers with
+   * no seat (one-argument tests and helpers), and renders `session none`
+   * there. Every take passes its seat through `Platform.openMic`.
    */
-  static async open(device: string | null): Promise<ShellMic> {
+  static async open(device: string | null, seat: SessionSlot | null = null): Promise<ShellMic> {
     const take = mintPromptId();
     const held: { mic: ShellMic | null } = { mic: null };
     const hearing = await listen<number[]>('client://mic', (event) => {
@@ -86,6 +92,7 @@ export class ShellMic implements MicSource {
         device,
         page,
         take,
+        session: seat,
       });
     } catch (why) {
       hearing();
@@ -141,9 +148,15 @@ export class ShellMic implements MicSource {
   }
 }
 
-/** The shell's capture, as a take opens it. */
-export function openShellMic(device: string | null): Promise<MicSource> {
-  return ShellMic.open(device);
+/**
+ * The shell's capture, as a take opens it. `seat` is the session whose work
+ * the take serves; `null` is the default for callers with no seat.
+ */
+export function openShellMic(
+  device: string | null,
+  seat: SessionSlot | null = null,
+): Promise<MicSource> {
+  return ShellMic.open(device, seat);
 }
 
 /** The inputs this machine can record from, through the shell's own list. */

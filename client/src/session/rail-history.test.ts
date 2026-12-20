@@ -12,6 +12,17 @@ describe('the covering rail takes a history step', () => {
     expect(railOnTop({ forgeRail: 'palette' })).toBe('palette');
   });
 
+  it('drops the file prompt history keys while keeping the rest', () => {
+    expect(
+      railEntry({
+        scroll: 12,
+        forgeFilePrompt: true,
+        forgeFilePromptToken: 4,
+      }),
+      'the rail entry copied the file prompt history keys forward',
+    ).toEqual({ scroll: 12, forgeRail: 'left' });
+  });
+
   it('reads back only its own side', () => {
     expect(railOnTop({ forgeRail: 'left' })).toBe('left');
     // A route entry, a foreign flag and a malformed one are all "not ours".

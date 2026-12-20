@@ -45,6 +45,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use forge_primitives::SessionSlot;
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "macos")]
@@ -604,11 +605,17 @@ fn log_reopen(device: Option<&str>, attempts: usize, spent: bool) {
 /// it was not serving the take, so a slow open is explained by the line that
 /// opened it. It is `debug` - one session's own work, not forge's (rule 20) -
 /// and [`crate::DEBUG_TARGETS`] is what keeps it in `forge.log`.
-fn log_press(device: Option<&str>, hold: Option<&Warm>, found: &Found) {
+fn log_press(
+    session: Option<&SessionSlot>,
+    device: Option<&str>,
+    hold: Option<&Warm>,
+    found: &Found,
+) {
+    let session = session.map_or_else(|| "none".to_owned(), SessionSlot::display);
     tauri_plugin_log::log::debug!(
         target: LOG_TARGET,
-        "a press asks for the microphone (event_name client_mic_press, requested {device:?}, \
-         held {held:?}, held_for {held_for:?}, delivering {}, path {})",
+        "a press asks for the microphone (event_name client_mic_press, session {session}, \
+         requested {device:?}, held {held:?}, held_for {held_for:?}, delivering {}, path {})",
         found.delivering,
         found.path.name(),
         held = hold.map(|hold| hold.held.device().id.as_str()),
@@ -804,7 +811,7 @@ impl Mic {
         page: &str,
         take: &str,
     ) -> Result<forge_capture::Device, String> {
-        self.start_inner(device, page, take, None)
+        self.start_inner(device, page, take, None, None)
     }
 
     /// [`Mic::start`], with `abandoned` read as the LAST act - once the take is
@@ -817,6 +824,7 @@ impl Mic {
         device: Option<String>,
         page: &str,
         take: &str,
+        session: Option<&SessionSlot>,
         abandoned: Option<&GivenUp>,
     ) -> Result<forge_capture::Device, String> {
         // **A press races the screen going away, and loses.** The lock can
@@ -846,7 +854,7 @@ impl Mic {
             }
             None => Found { path: PressPath::Cold, delivering: false },
         };
-        log_press(device.as_deref(), warm.as_ref(), &found);
+        log_press(session, device.as_deref(), warm.as_ref(), &found);
         let mut crossed = false;
         if let Some(held) = warm.as_mut() {
             match found.path {
@@ -928,6 +936,7 @@ impl Mic {
         device: Option<String>,
         page: &str,
         take: &str,
+        session: Option<SessionSlot>,
         limit: Duration,
     ) -> Result<forge_capture::Device, String> {
         // The deadline is fixed here, before the open is spawned, because the
@@ -940,7 +949,7 @@ impl Mic {
         let (page, take) = (page.to_owned(), take.to_owned());
         let logged = device.clone();
         let started = guarded("the take's open", logged, move || {
-            mic.start_inner(device, &page, &take, Some(&signal))
+            mic.start_inner(device, &page, &take, session.as_ref(), Some(&signal))
         });
         if let Ok(joined) = tokio::time::timeout(limit, started).await {
             joined?
@@ -1660,6 +1669,119 @@ mod tests {
                     && presses[6].message.contains("path warm"),
                 "the default's hold is named by the device it resolved to, not the pick: {}",
                 presses[6].message,
+            );
+        }
+
+        /// **A press line names the session it serves.** Rule 20 wants the
+        /// session on a line describing one session's own work: the press
+        /// line names the session it serves, and `none` when it serves none.
+        #[test]
+        fn a_press_line_names_the_session_it_serves() {
+            let _kept = crate::log_capture::capture();
+            let rig = Rig::new();
+            let seat = SessionSlot::orchestrator("Busytools", "forge");
+            rig.mic
+                .start_inner(Some("seat-press".to_owned()), "page", "take-1", Some(&seat), None)
+                .expect("a press with no hold opens the device");
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"seat-press\")")
+                })
+                .expect("the press logs a line");
+            assert!(
+                line.message.contains("session Busytools/forge/orchestrator"),
+                "the press line names the session it serves: {}",
+                line.message,
+            );
+            let bare = Rig::new();
+            bare.mic
+                .start_inner(Some("seat-none".to_owned()), "page", "take-2", None, None)
+                .expect("a press with no seat still opens the device");
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"seat-none\")")
+                })
+                .expect("the bare press logs a line");
+            assert!(
+                line.message.contains("session none"),
+                "a press with no seat says so: {}",
+                line.message,
+            );
+        }
+
+        /// **The start command forwards the seat to the press line.** The
+        /// command's body hands the pick, page, take and seat to the bounded
+        /// start and answers the panel's device shape; dropping the seat
+        /// there would keep every mic test green while the line named
+        /// `none`.
+        #[test]
+        fn the_start_command_forwards_the_seat_to_the_press_line() {
+            let _kept = crate::log_capture::capture();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("a runtime");
+
+            let Rig { mic, .. } = Rig::new();
+            let seat = SessionSlot::orchestrator("Busytools", "forge");
+            let opened = runtime
+                .block_on(crate::commands::start_mic_take(
+                    Arc::new(mic),
+                    Some("start-seat".to_owned()),
+                    "page".to_owned(),
+                    "take-1".to_owned(),
+                    Some(seat),
+                ))
+                .expect("the start command opens the device");
+            assert_eq!(
+                opened,
+                serde_json::json!({ "id": "start-seat", "label": "stand-in" }),
+                "the command answers the device it opened in the panel's own shape",
+            );
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"start-seat\")")
+                })
+                .expect("the press logs a line");
+            assert!(
+                line.message.contains("session Busytools/forge/orchestrator"),
+                "the press line names the seat the command forwarded: {}",
+                line.message,
+            );
+
+            let Rig { mic, .. } = Rig::new();
+            let opened = runtime
+                .block_on(crate::commands::start_mic_take(
+                    Arc::new(mic),
+                    Some("start-none".to_owned()),
+                    "page".to_owned(),
+                    "take-2".to_owned(),
+                    None,
+                ))
+                .expect("a start with no seat still opens the device");
+            assert_eq!(
+                opened,
+                serde_json::json!({ "id": "start-none", "label": "stand-in" }),
+                "the command answers the device it opened in the panel's own shape",
+            );
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"start-none\")")
+                })
+                .expect("the bare press logs a line");
+            assert!(
+                line.message.contains("session none"),
+                "a start with no seat says so: {}",
+                line.message,
             );
         }
 
@@ -2867,7 +2989,7 @@ mod tests {
             let rig = Panicking::new();
             let runtime = runtime();
             let err = runtime
-                .block_on(rig.mic.start_within(None, "page", "take-1", SETTLE))
+                .block_on(rig.mic.start_within(None, "page", "take-1", None, SETTLE))
                 .expect_err("a panicking open is answered");
             assert!(
                 err.starts_with("the microphone device layer panicked during the take's open"),
@@ -2885,7 +3007,7 @@ mod tests {
             // scheduling decides what this test reads.
             let (refused, entered) = runtime.block_on(async {
                 tokio::join!(
-                    rig.mic.start_within(None, "page", "take-1", BOUND),
+                    rig.mic.start_within(None, "page", "take-1", None, BOUND),
                     tokio::time::timeout(SETTLE, rig.entered),
                 )
             });
@@ -2928,12 +3050,44 @@ mod tests {
                 Some("one".to_owned()),
                 "page",
                 "take-1",
+                None,
                 SETTLE,
             ));
             assert_eq!(
                 started.expect("an open that answers is the take").id,
                 "one",
                 "the bounded open hands a take that came up its own device back"
+            );
+        }
+
+        /// **A bounded take's press line names the session it serves.** The
+        /// production path opens the take through `start_within`, so the
+        /// session rides that path into the press line too.
+        #[test]
+        fn a_bounded_press_line_names_the_session_it_serves() {
+            let _kept = crate::log_capture::capture();
+            let rig = Open::new();
+            let seat = SessionSlot::orchestrator("Busytools", "forge");
+            runtime()
+                .block_on(rig.mic.start_within(
+                    Some("seat-press".to_owned()),
+                    "page",
+                    "take-1",
+                    Some(seat),
+                    SETTLE,
+                ))
+                .expect("a press with no hold opens the device");
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"seat-press\")")
+                })
+                .expect("the press logs a line");
+            assert!(
+                line.message.contains("session Busytools/forge/orchestrator"),
+                "the bounded press line names the session it serves: {}",
+                line.message,
             );
         }
 
@@ -2944,6 +3098,7 @@ mod tests {
                 Some("gone".to_owned()),
                 "page",
                 "take-1",
+                None,
                 SETTLE,
             ));
             assert_eq!(
@@ -2968,7 +3123,7 @@ mod tests {
         #[test]
         fn an_open_that_answers_past_the_deadline_is_given_up_on_without_the_flag() {
             let rig = Open::new();
-            let opened = rig.mic.start_inner(None, "page", "take-1", Some(&spent_signal()));
+            let opened = rig.mic.start_inner(None, "page", "take-1", None, Some(&spent_signal()));
             assert!(
                 opened.is_err(),
                 "an open answering past the deadline is the caller's lost attempt: {opened:?}"
@@ -2993,7 +3148,7 @@ mod tests {
                 .build()
                 .expect("a runtime");
             let refused = runtime.block_on(async {
-                tokio::join!(rig.mic.start_within(None, "page", "take-1", SETTLE), async {
+                tokio::join!(rig.mic.start_within(None, "page", "take-1", None, SETTLE), async {
                     rig.entered.await.expect("the opener is entered");
                     // Advanced by hand: the open holds a blocking task, and
                     // the clock never auto-advances past one.
@@ -3019,7 +3174,7 @@ mod tests {
         fn a_spent_deadline_does_not_begin_a_warm_take() {
             let rig = Open::new();
             rig.mic.hold(None, "page").expect("the hold opens the device").expect("held");
-            let opened = rig.mic.start_inner(None, "page", "take-1", Some(&spent_signal()));
+            let opened = rig.mic.start_inner(None, "page", "take-1", None, Some(&spent_signal()));
             assert!(
                 opened.is_err(),
                 "a warm capture answers at once, so a spent deadline is a take that waited out \
@@ -3051,7 +3206,7 @@ mod tests {
             let pressing = {
                 let mic = Arc::clone(&rig.mic);
                 std::thread::spawn(move || {
-                    mic.start_inner(Some("two".to_owned()), "page", "take-1", Some(&signal))
+                    mic.start_inner(Some("two".to_owned()), "page", "take-1", None, Some(&signal))
                 })
             };
             rig.letting.recv_timeout(SETTLE).expect("the release is entered");

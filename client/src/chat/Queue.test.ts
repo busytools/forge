@@ -1166,10 +1166,14 @@ describe('the queue pile extent', () => {
  * handbacks are structural about, and the one no mounting test held.
  */
 describe('the walk and the box in one composer', () => {
-  const composed = (initial: QueuedPromptRow[], connection: Connection) => {
+  const composed = (
+    initial: QueuedPromptRow[],
+    connection: Connection,
+    ended: QueueEnding | null = null,
+  ) => {
     const app = mount(Composed, {
       target: host,
-      props: { rows: initial, slot: SLOT, connection },
+      props: { rows: initial, ended, slot: SLOT, connection },
     });
     flushSync();
     const page = pageOf(app);
@@ -1208,6 +1212,59 @@ describe('the walk and the box in one composer', () => {
     harness.page.rows = [];
     flushSync();
     expect(document.activeElement, 'the pile going takes nothing with it').toBe(harness.box());
+  });
+
+  it('returns to the box from a mixed pile ending stop on Escape and ArrowDown', () => {
+    const { connection } = recording();
+    const ended: QueueEnding = {
+      text: 'a lost prompt',
+      state: 'not_sent',
+      reason: 'the session ended before this prompt ran',
+      source: 'you',
+    };
+    const harness = composed(rows('one', 'two'), connection, ended);
+    const ends = host.querySelector<HTMLElement>('.pile .qends');
+    if (ends === null) throw new Error('the mixed pile drew no ending focus stop');
+    ends.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the ending stop holds focus').toBe(ends);
+
+    key(ends, 'Escape');
+    expect(document.activeElement, 'Escape returns to the box').toBe(harness.box());
+
+    ends.focus();
+    flushSync();
+    key(ends, 'ArrowDown');
+    expect(document.activeElement, 'ArrowDown returns to the box').toBe(harness.box());
+  });
+
+  it('keeps the ending retry control a native enabled button whose keys the pile leaves alone', () => {
+    const { connection } = recording();
+    const harness = composed([], connection, {
+      text: 'a lost prompt',
+      state: 'not_sent',
+      reason: 'the session ended before this prompt ran',
+      source: 'you',
+    });
+    expect(harness.page.ended?.text, 'precondition: the ending carries words to retry').toBe(
+      'a lost prompt',
+    );
+    const retry = host.querySelector<HTMLButtonElement>('.qends button.retry');
+    if (retry === null) throw new Error('the ending drew no retry control');
+    expect(retry.tagName, 'the retry is a native button').toBe('BUTTON');
+    expect(retry.type, 'and a plain button').toBe('button');
+    expect(retry.disabled, 'and enabled').toBe(false);
+    retry.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the retry holds focus').toBe(retry);
+
+    for (const name of ['Enter', ' ']) {
+      const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+      retry.dispatchEvent(event);
+      flushSync();
+      expect(event.defaultPrevented, `${name} is left for the button's own activation`).toBe(false);
+    }
+    expect(document.activeElement, 'focus stays on the retry control').toBe(retry);
   });
 
   it('hands focus back to the box when the ending region is replaced by the drawn pile', () => {

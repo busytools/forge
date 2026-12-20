@@ -3307,6 +3307,84 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
+   * **A snapshot with an unknown or null push marker is not a pushed record.**
+   * Only `session` and `replacement` are push sources this client knows; any
+   * other value is ignored rather than adopting a whole record as pushed.
+   */
+  it('ignores a snapshot carrying an unknown push marker instead of adopting it', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    const before = page.read().wire;
+    for (const push of ['bogus', null]) {
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: String(push) } },
+          { epoch: 'B', seq: 1 },
+          { push: push as unknown as SnapshotPush },
+        ),
+      );
+      paint();
+      expect(
+        page.read().wire,
+        `a snapshot with push ${String(push)} was adopted as a pushed record`,
+      ).toEqual(before);
+    }
+    page.stop();
+  });
+
+  /**
+   * **A push marker this client does not know is ignored even when the frame
+   * also names a pending ask.** The wire carries exactly one of `ask` and
+   * `push`, and only `session` and `replacement` are pushes; a malformed
+   * frame naming both must neither adopt its record nor spend the mark its
+   * `ask` names.
+   */
+  it('ignores a snapshot with an unknown push marker and a matching ask', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    const pending = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    expect(pending, 'precondition: the seat subscribe ask is outstanding').toBeDefined();
+    const ask = pending ?? 0;
+
+    for (const push of ['bogus', null]) {
+      page.land({
+        ...snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: String(push) } },
+          { epoch: 'A', seq: 1 },
+          { push: push as unknown as SnapshotPush },
+        ),
+        ask,
+      } as ServerMessage);
+      paint();
+      expect(
+        page.read().wire,
+        `a snapshot with push ${String(push)} and an ask was adopted`,
+      ).toBeNull();
+    }
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'valid' } },
+        { epoch: 'A', seq: 1 },
+        { ask },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the invalid pushes spent the ask mark').toBe('valid');
+    page.stop();
+  });
+
+  /**
    * **A push fault draws on the seat and clears on the next push.** The server
    * names the seat on `snapshot_push`; the seat shows those words until the
    * next pushed record or fresh answer lands.
@@ -3338,6 +3416,183 @@ describe('the record a page holds over an update stream', () => {
     expect(page.read().refused, 'the next push did not clear the fault').toBeNull();
     expect(page.read().wire?.work.branch, 'the next push did not land').toBe('B');
     page.stop();
+  });
+
+  /**
+   * **A snapshot_push fault asks for a fresh seat read.** The refusal is the
+   * seat's own state and clears on a fresh answer; without a read requested
+   * no path asks the server for the whole record again, so the seat stays
+   * refused until some later push happens to arrive.
+   */
+  it('a snapshot_push fault requests a fresh seat read and clears on its answer', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    const before = connection.refreshes.length;
+    const why = 'the pushed record could not be built in time';
+    page.land({ kind: 'error', what: 'snapshot_push', why, seat: ORCHESTRATOR });
+    paint();
+    expect(page.read().refused, 'the push fault did not draw on the seat').toBe(why);
+    expect(
+      connection.refreshes.length,
+      'the faulted push did not ask the server for a fresh seat read',
+    ).toBe(before + 1);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'A', seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().refused, 'the fresh seat answer did not clear the fault').toBeNull();
+    expect(page.read().wire?.work.branch, 'the fresh seat answer did not land').toBe('B');
+    page.stop();
+  });
+
+  /**
+   * **A push fault on a hidden page defers its read to the return.** The
+   * fault still draws on the seat, but a hidden page sends no refresh; the
+   * return asks the one deferred read.
+   */
+  it('a snapshot_push fault on a hidden page sends no refresh until the return', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    const before = connection.refreshes.length;
+    const why = 'the pushed record could not be built in time';
+    hidePage();
+    page.land({ kind: 'error', what: 'snapshot_push', why, seat: ORCHESTRATOR });
+    expect(page.read().refused, 'the fault did not draw on the hidden seat').toBe(why);
+    expect(connection.refreshes, 'a hidden page refreshed on a push fault').toHaveLength(before);
+    delete (document as { hidden?: boolean }).hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(connection.refreshes, 'the return did not ask the deferred read').toHaveLength(
+      before + 1,
+    );
+    page.stop();
+  });
+
+  /**
+   * **A snapshot_push fault issues one recovery read beside a live seat and a
+   * Chat on the connection.** The seat watcher owns the fresh seat read, and
+   * its snapshot answer carries the page for both - the Chat issues no
+   * newest-page read of its own.
+   */
+  it('a snapshot_push fault issues one recovery read beside a live seat and a Chat', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    const chat = new Chat(connection, ORCHESTRATOR);
+    const more = vi.spyOn(connection, 'more');
+    const stopChat = chat.start();
+    try {
+      connection.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], cursor: null, compaction_count: 0 } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      expect(get(chat.value).loaded, 'precondition: the seat snapshot loads the chat').toBe(true);
+      connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+      expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
+      const before = connection.refreshes.length;
+      connection.land({
+        kind: 'error',
+        what: 'snapshot_push',
+        why: 'the pushed record could not be built in time',
+        seat: ORCHESTRATOR,
+      });
+
+      expect(connection.refreshes, 'the one recovery read is the seat refresh').toHaveLength(
+        before + 1,
+      );
+      expect(
+        more,
+        'the chat issued a newest-page read beside the seat refresh',
+      ).not.toHaveBeenCalled();
+
+      connection.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'n1', messages: [spoke('next words')] }],
+              cursor: 'c1',
+              compaction_count: 0,
+            },
+          },
+          { epoch: 'next', seq: 2 },
+        ),
+      );
+      expect(get(chat.value).loaded, 'the fresh seat snapshot loads the chat').toBe(true);
+      expect(JSON.stringify(get(chat.value).turns), 'the page draws').toContain('next words');
+      expect(seat.read().wire, 'the seat also has its fresh record').not.toBeNull();
+    } finally {
+      stopChat();
+      seat.stop();
+    }
+  });
+
+  /**
+   * **A refused seat recovery folds into the chat beside a live seat.** The
+   * pushed record faults, the seat watcher's recovery subscribe is refused,
+   * and the chat draws that refusal with its Retry instead of staying
+   * unloaded with no way back.
+   */
+  it('folds a refused seat recovery into a chat beside a live seat', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    const chat = new Chat(connection, ORCHESTRATOR);
+    const stopChat = chat.start();
+    try {
+      connection.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], cursor: null, compaction_count: 0 } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+      connection.land({
+        kind: 'error',
+        what: 'snapshot_push',
+        why: 'the pushed record could not be built in time',
+        seat: ORCHESTRATOR,
+      });
+
+      refuseSeat(connection, NO_SESSION);
+
+      const held = get(chat.value);
+      expect(held.refused, 'the refused recovery did not fold into the chat').toBe(NO_SESSION);
+      expect(held.loaded, 'the refusal did not load the chat').toBe(true);
+      expect(held.turns, 'the refused chat draws no rows, so Retry is offered').toEqual([]);
+
+      const more = vi.spyOn(connection, 'more').mockReturnValue(true);
+      expect(chat.retryRefused(), 'the Retry control asks again').toBe(true);
+      expect(more, 'the retry asks the newest page').toHaveBeenCalledWith(
+        ORCHESTRATOR,
+        null,
+        expect.any(Number),
+      );
+      more.mockRestore();
+    } finally {
+      stopChat();
+      seat.stop();
+    }
   });
 
   /**
@@ -11991,6 +12246,106 @@ describe('an occupant change settles a saved place with no live Chat', () => {
     seat.stop();
   });
 
+  it('settles a saved place and abandons asks when a pushed snapshot moves the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    places.keep(key, 'first', anchor);
+    const superseded = noteAsk(connection, key);
+    forgetAsk(connection, key, superseded, { direction: 'older', before: 'c0' });
+    const live = noteAsk(connection, key);
+
+    connection.land(
+      snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }, { push: 'replacement' }),
+    );
+
+    expect(places.of(key), 'the pushed occupant is another conversation').toBeUndefined();
+    expect(retireFor(connection, pageOf()), 'the superseded tombstone is forgotten').toEqual({
+      token: superseded,
+      state: 'forgotten',
+      meta: null,
+    });
+    expect(retireFor(connection, pageOf()), 'the live ask is forgotten too').toEqual({
+      token: live,
+      state: 'forgotten',
+      meta: null,
+    });
+    seat.stop();
+  });
+
+  it('keeps a saved place when a pushed snapshot is the first identification', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }, { push: 'session' }));
+    places.keep(key, null, anchor);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }, { push: 'session' }));
+
+    expect(
+      places.of(key)?.session,
+      'the pushed place stays unassigned until a real change',
+    ).toBeNull();
+    expect(places.of(key), 'the first identified epoch is not an occupant change').toMatchObject({
+      session: null,
+      anchor,
+    });
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }, { push: 'session' }));
+    expect(places.of(key), 'a later pushed replacement still settles it').toBeUndefined();
+    seat.stop();
+  });
+
+  it('keeps the place and asks when a pushed snapshot names no occupant id', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }, { push: 'session' }));
+    places.keep(key, 'first', anchor);
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'older', before: 'c0' });
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }, { push: 'session' }));
+
+    expect(places.of(key), 'a pushed record with no id cannot settle the place').toMatchObject({
+      session: 'first',
+      anchor,
+    });
+    expect(
+      retireFor(connection, pageOf()),
+      'a pushed record with no id abandoned the asks',
+    ).toEqual({
+      token,
+      state: 'superseded',
+      meta: { direction: 'older', before: 'c0' },
+    });
+    seat.stop();
+  });
+
+  it('keeps the place and asks when a pushed snapshot keeps the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(
+      snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }, { push: 'replacement' }),
+    );
+    places.keep(key, 'first', anchor);
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'newest', before: null });
+
+    connection.land(
+      snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 2 }, { push: 'replacement' }),
+    );
+
+    expect(places.of(key), 'a same-epoch push cannot settle the place').toMatchObject({
+      session: 'first',
+      anchor,
+    });
+    expect(retireFor(connection, pageOf()), 'a same-epoch push abandoned the asks').toEqual({
+      token,
+      state: 'superseded',
+      meta: { direction: 'newest', before: null },
+    });
+    seat.stop();
+  });
+
   it('keeps an evicted seat asks when the first snapshot names the epoch', () => {
     const connection = drivable();
     const seat = watch(connection);
@@ -12041,6 +12396,29 @@ describe('an occupant change settles a saved place with no live Chat', () => {
 
     try {
       connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+      expect(retireFor(connection, pageOf()), 'the live Chat owns the abandon').toEqual({
+        token,
+        state: 'superseded',
+        meta: { direction: 'newest', before: null },
+      });
+    } finally {
+      stopChat();
+      seat.stop();
+    }
+  });
+
+  it('leaves the abandon to a live Chat when a pushed snapshot moves the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }, { push: 'session' }));
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'newest', before: null });
+    const stopChat = liveChat(connection);
+
+    try {
+      connection.land(
+        snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }, { push: 'replacement' }),
+      );
       expect(retireFor(connection, pageOf()), 'the live Chat owns the abandon').toEqual({
         token,
         state: 'superseded',

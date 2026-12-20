@@ -2049,6 +2049,152 @@ describe('the chat column as it draws', () => {
     );
   });
 
+  it('hands focus from the refused zero-row Retry to the hold box when the refusal clears', async () => {
+    const why = 'the conversation is not held yet; asking again may find it';
+    const server = stub();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    await painted();
+    server.send({ kind: 'error', what: 'more', why });
+    flushSync();
+    expect(drawn(), 'precondition: the zero-row refusal drew').toContain(why);
+
+    const retry = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Retry',
+    );
+    if (retry === undefined) throw new Error('the refused zero-row conversation drew no Retry');
+    retry.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: Retry holds focus').toBe(retry);
+
+    const errors: string[] = [];
+    const onError = (event: ErrorEvent): void => {
+      errors.push(event.message);
+      event.preventDefault();
+    };
+    window.addEventListener('error', onError);
+    try {
+      server.answer([], null);
+      flushSync();
+    } finally {
+      window.removeEventListener('error', onError);
+    }
+
+    expect(errors, 'clearing the zero-row refusal raised an error').toEqual([]);
+    expect(drawn(), 'precondition: the refusal cleared').not.toContain(why);
+    const hold = document.querySelector<HTMLElement>('.conv');
+    if (hold === null) throw new Error('the cleared zero-row state drew no hold box');
+    expect(
+      document.activeElement,
+      'focus on the Retry control hands back to the hold box that replaces it',
+    ).toBe(hold);
+  });
+
+  it('offers a retry control over a refused zero-row held conversation, re-asking its older cursor', async () => {
+    // A refused page over held turns that fold to zero rows draws the refusal
+    // and the hold line; the reader's way back is a Retry control that
+    // re-asks the cursor the refused older read carried, not a newest page
+    // that would serve the same empty tail again.
+    const server = stub();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    await painted();
+
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    if (held === undefined) throw new Error('the column opened no conversation');
+    let value: Conversation | undefined;
+    const stopReading = held.chat.value.subscribe((next) => {
+      value = next;
+    });
+    stopReading();
+    if (value === undefined) throw new Error('the conversation published no record');
+    expect(value.turns.length, 'precondition: a zero-row turn is held').toBeGreaterThan(0);
+
+    const refusedAsk = server.asks
+      .filter((ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more')
+      .at(-1);
+    expect(refusedAsk, 'precondition: the fill asked the page above the zero-row page').toEqual(
+      expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '2' }),
+    );
+
+    server.send({
+      kind: 'error',
+      what: 'more',
+      why: 'the conversation is not held yet; asking again may find it',
+      seat: ORCHESTRATOR,
+    });
+    await painted();
+
+    expect(drawn(), 'the refusal draws above the hold line').toContain(
+      'the conversation is not held yet',
+    );
+    expect(drawn(), 'the zero-row hold line stays').toContain('Nothing to show here');
+    const retry = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Retry',
+    );
+    expect(retry, 'the refused zero-row conversation offered no Retry control').toBeDefined();
+    const before = server.asks.filter((ask) => ask.kind === 'more').length;
+    retry?.click();
+    flushSync();
+
+    const more = server.asks.filter(
+      (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+    );
+    expect(more, 'the retry sends one read').toHaveLength(before + 1);
+    expect(more.at(-1), 'the retry walks the refused older cursor, not the newest page').toEqual(
+      expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '2' }),
+    );
+  });
+
+  it('shows a working state on the refused zero-row retry control until it settles', async () => {
+    const why = 'the conversation is not held yet; asking again may find it';
+    const server = stub();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    await painted();
+    server.send({ kind: 'error', what: 'more', why });
+    await painted();
+
+    const retry = (): HTMLButtonElement | undefined =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Retry',
+      );
+    expect(drawn(), 'precondition: the refusal sentence drew').toContain(why);
+    const press = retry();
+    expect(press, 'the refused zero-row conversation offered no Retry control').toBeDefined();
+    expect(press?.disabled, 'precondition: the retry control is enabled').toBe(false);
+    press?.click();
+    flushSync();
+
+    expect(retry()?.disabled, 'the retry control stayed enabled while its ask was in flight').toBe(
+      true,
+    );
+    const status = [...document.querySelectorAll<HTMLElement>('.conv [role="status"]')].map(
+      (node) => node.textContent?.trim() ?? '',
+    );
+    expect(status, 'the working state is one announced status line').toEqual(['Retrying…']);
+    expect(drawn(), 'the prior refusal sentence stood beside the working state').not.toContain(why);
+
+    // The same refusal comes back: the control returns and reads as a fresh
+    // answer rather than the prior refusal standing through the ask.
+    server.send({ kind: 'error', what: 'more', why });
+    expect(retry()?.disabled, 'the retry control did not return after the refusal').toBe(false);
+    expect(drawn(), 'the refusal sentence did not return').toContain(why);
+    expect(drawn(), 'the working state outlived the answer').not.toContain('Retrying…');
+
+    // A page answer settles the retried ask instead.
+    retry()?.click();
+    flushSync();
+    expect(retry()?.disabled, 'the repeated retry ask drew no working state').toBe(true);
+    server.answer([{ key: 't-page', messages: [saidWord('the refused page')] }], null);
+    await painted();
+    expect(drawn(), 'the working state outlived the answer').not.toContain('Retrying…');
+    expect(drawn(), 'the refusal outlived the answer').not.toContain(why);
+    expect(drawn(), 'the landing page draws').toContain('the refused page');
+  });
+
   it('keeps a zero-row page open while a cursor remains before its fill asks', () => {
     // Two zero-row turns leave the conversation's own walk.fill out (it only
     // fills a page under two drawn rows), so the cursor-vs-askedFor guard is
