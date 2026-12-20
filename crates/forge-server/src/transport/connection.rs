@@ -17431,9 +17431,10 @@ mod tests {
         fixture.state.conversations.apply_at(&fixture.record_b, Some(1), Some(1));
         fixture.state.conversations.consumed(&fixture.seat_b, 1);
         // The second wake's re-read runs off the consumed hold (the hold is
-        // one-shot): at head the wake lands on seat A's pending entry, aborts
-        // the parked read and re-encodes seat A; with per-pending identity it
-        // reads seat B. Either way one snapshot answers here.
+        // one-shot): at the shipped v1.2.38 head the wake lands on seat A's
+        // pending entry, aborts the parked read and re-encodes seat A; with
+        // per-pending identity it reads seat B. Either way one snapshot answers
+        // here.
         until(
             || {
                 answered_snapshots(&fixture.written, &fixture.seat_a, 1)
@@ -17489,10 +17490,10 @@ mod tests {
                 );
             }
         }
-        // A seat whose settling encode was aborted and re-run at head leaks
-        // its encode depth, deferring its patches forever; a correctly routed
-        // pair leaves seat A patchable. The record moves (a compaction the CLI
-        // announced) so the diff is observable.
+        // A seat whose settling encode was aborted and re-run at the shipped
+        // v1.2.38 head leaks its encode depth, deferring its patches forever; a
+        // correctly routed pair leaves seat A patchable. The record moves (a
+        // compaction the CLI announced) so the diff is observable.
         apply_compacting(&fixture.state, &fixture.seat_a);
         fixture.fleet.emit(SessionUpdate::MachineTurn {
             key: fixture.seat_a.clone(),
