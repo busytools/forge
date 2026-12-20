@@ -1961,9 +1961,7 @@ fn project_identities(config: &LoadedConfig) -> Vec<crate::store::sessions::Proj
         .projects
         .iter()
         .map(|project| crate::store::sessions::ProjectIdentity {
-            key: forge_userdata::catalog::scan::project_key_for_directory(Some(
-                &project.path.to_string_lossy(),
-            )),
+            key: project.project_key.clone(),
             org: project.org.clone(),
             name: project.name.clone(),
         })
@@ -3770,9 +3768,7 @@ impl Workspace {
         };
         let mut views = Vec::with_capacity(config.projects.len());
         for project in project_iter {
-            let key = ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(
-                Some(&project.path.to_string_lossy()),
-            ));
+            let key = ProjectKey::new(project.project_key.clone());
 
             let sessions: Vec<SessionView> = catalog
                 .get(&key)
@@ -11815,7 +11811,7 @@ impl Workspace {
     /// Look up a project root path by its `ProjectKey`. Searches
     /// the test overlay first (under `cfg(test)` / `feature =
     /// "testing"`), then `config.projects`. Returns `None` when no
-    /// loaded project's path canonicalises to the given key.
+    /// loaded project's cached catalog key matches the given key.
     ///
     /// Used by [`Self::git_scan_cwd_for_session`] and
     /// [`Self::resume_cwd_for_slot`] to derive the project root
@@ -11828,15 +11824,14 @@ impl Workspace {
     }
 
     /// The registry key for a project, resolved from its `forge.toml`
-    /// name. `None` when the config no longer names it.
+    /// name's cached catalog key. `None` when the config no longer names
+    /// it.
     pub(crate) fn project_key_for_name(&self, name: &str) -> Option<ProjectKey> {
         let project = self.find_project_view_by_name(name)?;
-        Some(ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
-            &project.path.to_string_lossy(),
-        ))))
+        Some(ProjectKey::new(project.project_key))
     }
 
-    /// The project whose path canonicalises to `target`. Consults the
+    /// The project whose cached catalog key matches `target`. Consults the
     /// test overlay, like every other project lookup - a resolution
     /// that saw only `config.projects` would return `None` for a seeded
     /// project and make an absence assertion pass vacuously.
@@ -11847,20 +11842,21 @@ impl Workspace {
 
     /// [`Self::project_for_key`] over a caller's config snapshot, so a caller
     /// resolving several facts from one generation reads the config once.
+    /// Matches each project's cached `project_key` - a pure compare that
+    /// touches no filesystem, safe on async paths.
     fn project_for_key_in(
         &self,
         config: &LoadedConfig,
         target: &ProjectKey,
     ) -> Option<LoadedProject> {
-        let derive_key = |project: &LoadedProject| {
-            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
-                &project.path.to_string_lossy(),
-            )))
-        };
         #[cfg(any(test, feature = "testing"))]
         {
-            if let Some(project) =
-                self.test_extra_projects.lock().iter().find(|p| &derive_key(p) == target).cloned()
+            if let Some(project) = self
+                .test_extra_projects
+                .lock()
+                .iter()
+                .find(|p| p.project_key == target.as_str())
+                .cloned()
             {
                 return Some(project);
             }
@@ -11870,7 +11866,7 @@ impl Workspace {
         // symlinks, so one repo declared under two org scopes collides.
         // Picking either would hand one project's env to the other's
         // sessions; no project env is the failure that cannot leak.
-        let mut matches = config.projects.iter().filter(|p| &derive_key(p) == target);
+        let mut matches = config.projects.iter().filter(|p| p.project_key == target.as_str());
         let first = matches.next()?;
         if matches.next().is_some() {
             tracing::warn!(
@@ -32035,6 +32031,108 @@ base_url = "https://openrouter.ai/api"
         let spelled = project_path.to_string_lossy();
         let key = forge_userdata::catalog::scan::project_key_for_directory(Some(spelled.as_ref()));
         forge_sdk::projects_dir_for(cfg_path).join(key).join("documents")
+    }
+
+    /// A config whose one project is spelled through a symlinked parent
+    /// directory, with its own directory absent until the caller creates
+    /// it. Returns the tempdir, the config directory, the spelled project
+    /// path, and the loaded config.
+    fn load_project_under_a_symlinked_parent_absent_at_load()
+    -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, crate::config::LoadedConfig)
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical base");
+        let real_parent = base.join("real-parent");
+        let alias_parent = base.join("alias-parent");
+        std::fs::create_dir_all(&real_parent).expect("real parent");
+        std::os::unix::fs::symlink(&real_parent, &alias_parent).expect("symlinked parent");
+        let project_path = alias_parent.join("new-project");
+        let cfg = base.join("cfg");
+        let forge_dir = crate::config::ensure_forge_data_dir(&cfg).expect("forge dir");
+        std::fs::write(
+            forge_dir.join("forge.toml"),
+            format!(
+                r#"
+[[orgs]]
+name = "TestOrg"
+accounts = ["acct-a"]
+
+[[orgs.projects]]
+name = "new-project"
+path = "{}"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "acct-a"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+                project_path.display()
+            ),
+        )
+        .expect("write forge.toml");
+        let config = crate::config::load_from_dir(&cfg).expect("config loads");
+        (dir, cfg, project_path, config)
+    }
+
+    /// A project whose parent directory is a symlink and whose own directory
+    /// does not exist yet at load still caches the key the canonical path
+    /// gets once the directory appears, so the derived documents root joins
+    /// the key live catalog derivations see. The key is computed from the
+    /// longest existing ancestor plus the missing tail.
+    #[test]
+    fn document_access_derives_the_canonical_root_when_the_project_dir_appears_after_load() {
+        let (_dir, cfg, project_path, config) =
+            load_project_under_a_symlinked_parent_absent_at_load();
+        let loaded = config.projects[0].clone();
+
+        std::fs::create_dir_all(&project_path).expect("project dir appears");
+        let canonical = project_path.canonicalize().expect("canonical project");
+        let live_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            canonical.to_string_lossy().as_ref(),
+        ));
+        assert_eq!(
+            loaded.project_key, live_key,
+            "the cached key is the canonical key the directory resolves to once it exists",
+        );
+        let ws = ws_with_loaded_projects(&cfg, vec![loaded]);
+        let slot = SessionSlot::orchestrator("TestOrg", "new-project");
+        assert_eq!(
+            ws.documents_root_for_session(&slot),
+            Some(expected_documents_root(&cfg, &canonical)),
+            "the derived documents root uses that same canonical key",
+        );
+    }
+
+    /// `project_for_key_in` matches a project by the key cached on the
+    /// loaded config rather than re-deriving it from the path, so a lookup
+    /// while the directory is still absent resolves the same key the
+    /// documents root carries and touches no filesystem.
+    #[test]
+    fn project_for_key_in_resolves_a_project_by_its_cached_key() {
+        let (_dir, cfg, project_path, config) =
+            load_project_under_a_symlinked_parent_absent_at_load();
+        let loaded = config.projects[0].clone();
+        let cached = ProjectKey::new(loaded.project_key.clone());
+        let lexical = ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(
+            Some(project_path.to_string_lossy().as_ref()),
+        ));
+        assert_ne!(
+            cached, lexical,
+            "the fixture separates the cached key from the uncanonicalized spelling",
+        );
+        let ws = ws_with_loaded_projects(&cfg, vec![loaded]);
+        assert_eq!(
+            ws.project_for_key(&cached).map(|project| project.name),
+            Some("new-project".to_owned()),
+            "the cached key resolves the project",
+        );
+        assert_eq!(
+            ws.project_for_key(&lexical).map(|project| project.name),
+            None,
+            "a key that is not the cached one resolves nothing",
+        );
     }
 
     /// The derived root is `<config_dir>/projects/<key>/documents`, keyed on

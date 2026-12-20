@@ -1148,9 +1148,11 @@ pub(crate) struct LoadedProject {
     /// filesystem access; this for human-readable output.
     pub display_path: String,
     /// The catalog key for the project's path, resolved once at load
-    /// (canonicalized and sanitized the way the CLI's project keys are).
-    /// Documents resolution joins on this instead of canonicalizing on
-    /// every read.
+    /// (canonicalized from the longest existing ancestor when the
+    /// directory is not there yet, so a later-appearing directory still
+    /// resolves to the same key, and sanitized the way the CLI's project
+    /// keys are). Documents resolution joins on this instead of
+    /// canonicalizing on every read.
     pub project_key: String,
     /// Name of the org this project belongs to (matches
     /// `LoadedOrg.name`). The spawn resolves the org's pin and walk
@@ -1479,6 +1481,25 @@ pub(crate) enum GatewayEnvLayer {
 
 pub(crate) const GATEWAY_KEY_ENV_LAYERS: [GatewayEnvLayer; 2] =
     [GatewayEnvLayer::Global, GatewayEnvLayer::Account];
+
+/// The catalog key for a configured project path, stable across the
+/// directory appearing after load: canonicalize the longest existing
+/// ancestor and append the missing tail before deriving the key, so a path
+/// whose ancestor is a symlink (`/tmp` -> `/private/tmp`) hashes the same
+/// now as `project_key_for_directory` will once the directory exists. A
+/// path that already exists canonicalizes whole.
+fn project_key_for_project_path(path: &Path) -> String {
+    let resolved = path.ancestors().find_map(|ancestor| {
+        let canonical = ancestor.canonicalize().ok()?;
+        match path.strip_prefix(ancestor) {
+            Ok(remainder) if remainder.as_os_str().is_empty() => Some(canonical),
+            Ok(remainder) => Some(canonical.join(remainder)),
+            Err(_) => None,
+        }
+    });
+    let resolved = resolved.unwrap_or_else(|| path.to_path_buf());
+    forge_userdata::catalog::scan::project_key_for_directory(Some(&resolved.to_string_lossy()))
+}
 
 /// Load + validate `forge.toml`. Returns the parsed orgs + projects
 /// with `~` expanded.
@@ -1840,9 +1861,7 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                 },
             };
             let project_path = expand_home(&project_entry.path);
-            let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
-                &project_path.to_string_lossy(),
-            ));
+            let project_key = project_key_for_project_path(&project_path);
             projects.push(LoadedProject {
                 name: project_entry.name.clone(),
                 path: project_path,
