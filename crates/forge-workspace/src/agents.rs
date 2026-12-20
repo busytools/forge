@@ -32,9 +32,11 @@ pub fn agent_path(config_dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Refuse an agent file name that is not one safe single path component under
-/// `dir`: the single-component rule runs first so the refusal names the agent
-/// file, then the shared path checker runs for the rest of its checks and
-/// keeps agent files flat in the agents directory.
+/// `dir`: the single-component rule runs first, enforcing flatness in the
+/// agents directory so the refusal names the agent file. The shared path
+/// checker then runs for its remaining checks, refusing an absolute, empty,
+/// `.`, `..` or leading-dot component; on its own it would accept a nested
+/// name like `sub/nested.md`.
 fn check_agent_file_name(dir: &Path, name: &str) -> std::io::Result<()> {
     if !is_safe_single_component(name) {
         return Err(std::io::Error::new(
@@ -335,10 +337,10 @@ mod tests {
         assert!(!agents_dir(dir.path()).exists(), "nothing is created for a refused name");
     }
 
-    /// **A bad agent file name is named as an agent file.** The shared path
-    /// checker still refuses the same names, but the error a caller reads
-    /// says which installer refused them rather than reading as a shipped
-    /// skill file path.
+    /// **A bad agent file name is named as an agent file.** The refusal comes
+    /// from the agent-file rule, and the shared path checker also runs behind
+    /// it, so the error a caller reads says which installer refused the name
+    /// rather than reading as a shipped skill file path.
     #[test]
     fn an_unsafe_agent_file_name_error_names_an_agent_file() {
         let dir = tempfile::tempdir().expect("tempdir");
