@@ -691,6 +691,14 @@
       .doc-html-card {
         cursor: pointer;
       }
+      /* A card whose target sits inside a closed fold keeps its rail place
+         with a dashed muted left edge, so the hidden state is drawn and not
+         only named in the label. */
+      .doc-page .doc-note.doc-html-card-hidden,
+      .doc-page .doc-html-resolved.doc-html-card-hidden .rv-marker {
+        border-left-style: dashed;
+        border-left-color: var(--dim);
+      }
       .doc-html-card.is-active {
         border-left-color: var(--accent);
         background: var(--s2);
@@ -2052,8 +2060,9 @@ max_size_mib = 10</pre>
         <div class="state">
           <div class="cap">
             a card for a target in a closed details: no badge or + door draws
-            for the target, its card is labelled (hidden in this view), and a
-            press opens the details, marks the target and scrolls to it
+            for the target, its card is labelled (hidden in this view) and keeps
+            a dashed muted left edge, and a press opens the details, marks the
+            target and scrolls to it
           </div>
           <div class="doc-html-host">
             <div class="doc">
