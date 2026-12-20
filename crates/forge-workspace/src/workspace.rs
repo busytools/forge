@@ -26556,7 +26556,7 @@ mod thread_respawn_tests {
             ..SessionLaunchSettings::default()
         };
         ws.stamp_engine(&other_slot, Some(&project), &mut settings);
-        assert_eq!(settings.engine, None, "a project naming another slot is treated as absent",);
+        assert_eq!(settings.engine, None, "a project naming another slot is treated as absent");
     }
 
     /// The role a spawn carries is the role it gets, and the slot's label
