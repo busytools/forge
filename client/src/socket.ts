@@ -1770,7 +1770,10 @@ export function connect(
         // **A wire snapshot carries exactly one of `ask` and `push`.** A
         // both/neither frame is reported and dropped: it is not the read that
         // gap asked for, not a push, and nothing here can say which ask or
-        // store it belonged to.
+        // store it belonged to. A push marker that is neither `session` nor
+        // `replacement` is unknown and dropped here too, before `noteSnapshot`
+        // and delivery, so it is never marked as a snapshot or handed on; the
+        // stream gate and the live seat each pass or ignore it on their own.
         if (message.kind === 'snapshot') {
           const hasAsk = message.ask !== undefined;
           const hasPush = message.push !== undefined;
