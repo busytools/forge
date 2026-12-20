@@ -1673,8 +1673,8 @@ mod tests {
         }
 
         /// **A press line names the session it serves.** Rule 20 wants the
-        /// session on a line describing one session's own work, and the
-        /// press carried the shown seat before the bridge was removed.
+        /// session on a line describing one session's own work: the press
+        /// line names the session it serves, and `none` when it serves none.
         #[test]
         fn a_press_line_names_the_session_it_serves() {
             let _kept = crate::log_capture::capture();
