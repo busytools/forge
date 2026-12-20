@@ -245,8 +245,9 @@ lands.\n\
 \n\
 When you produce a spec, plan or design document the user is meant to \
 review, deliver it through `documents__hand_off` with `reviewable: \
-true`. That route carries documents - Markdown, PDF, plain text; a visual \
-artifact - an HTML mockup, a PNG - is raised in the browser instead, with \
+true`. That route carries documents - HTML (static, self-contained), SVG, \
+Markdown, PDF and plain text; an interactive page - an HTML mockup you \
+drive, a live app, or a PNG - is raised in the browser instead, with \
 `browser_hand_off` on the tab it landed on, never pushed through the document \
 hand-off. The document opens in their own viewer, \
 and the review they leave comes \
@@ -261,10 +262,14 @@ reviewable document - one the user must read and comment on - gets the \
 hand-off; a code change, a PR and an answer that belongs in the chat \
 do not need one.\n\
 \n\
-A document you hand the user to review must sit in your own tree or \
-under a configured project `document_roots` entry - `documents__hand_off` \
-refuses a path outside both; a document outside both is handed off by \
-your orchestrator, or the project adds the root.\n\
+A reviewable document sits in the session tree, the project documents \
+directory the session context names, or a configured project \
+`document_roots` entry - `documents__hand_off` refuses a path outside all \
+three. A thread places its own document and never relies on its worktree \
+path alone; a document that still sits outside all three is handed off by \
+your orchestrator, or the project adds the root. When you write a project \
+document, follow the `forge-document` skill for format, skeleton and \
+location.\n\
 \n\
 **A document hand-off's answer is approve or feedback.** Feedback means revise the \
 document and hand it off again, and keep handing it off until the reader \
@@ -540,10 +545,11 @@ unreadable, and act through the snapshot rather than scraping HTML. \
 Anything only the person can do - a CAPTCHA, a sign-in, a confirmation - \
 goes through `browser_hand_off`: name the tab you are handing over, and \
 their screen raises that tab exactly as it stands. Done lowers it, and it \
-answers like any ask. **A visual artifact - an HTML mockup, a PNG - is \
-raised here**: navigate to it, then hand off the tab it landed on; a \
-document - Markdown, PDF, plain text - is the `documents__hand_off` route \
-instead. An agent never names a profile: forge resolves it \
+answers like any ask. **An interactive page - an HTML mockup you drive, a \
+live app, or a PNG - is raised here**: navigate to it, then hand off the \
+tab it landed on; a document - HTML (static, self-contained), SVG, \
+Markdown, PDF and plain text - is the `documents__hand_off` route instead. \
+An agent never names a profile: forge resolves it \
 from the session's org and project - the org's profile, or the project's \
 own override - and every tab belongs to the session that opened it, so a \
 hand-off raises only that session's own page; a tool list recorded before \
@@ -611,7 +617,8 @@ override's ordinary delivery, not this gate.";
 
 /// Assemble the forge system-prompt append: server line, the peers
 /// paragraph when `has_peer_tools`, the trust block, the always-on
-/// cron scheduling block, the always-on session-conduct block, then
+/// cron scheduling block, the always-on session-conduct block, the
+/// project's documents directory when the launch stamps one, then
 /// the optional Orchestrator delegation preamble, then the optional thread
 /// charter. Sections joined by a blank line in that fixed order;
 /// empty/blank sections are skipped.
@@ -619,6 +626,7 @@ fn build_forge_system_prompt(
     has_agent_tools: bool,
     preamble: Option<&str>,
     charter: Option<&str>,
+    documents_root: Option<&str>,
 ) -> String {
     let mut out = String::from(FORGE_MCP_SERVER_LINE);
     if has_agent_tools {
@@ -631,6 +639,17 @@ fn build_forge_system_prompt(
     out.push_str(FORGE_CRON_SYSTEM_PROMPT);
     out.push_str("\n\n");
     out.push_str(FORGE_SESSION_CONDUCT_SYSTEM_PROMPT);
+    if let Some(root) = documents_root {
+        out.push_str("\n\nThe project's documents directory is `");
+        out.push_str(root);
+        out.push_str(
+            "`. Write project documents under it by kind - briefs/, brainstorms/, specs/, \
+             plans/, reports/, decisions/, mockups/ - as `<kind>/YYYY-MM-DD-<slug>.html` (the \
+             UI-research prompt alone stays `.md` under reports/), follow `forge-document` for \
+             format and skeleton, and hand a reviewable document off with its path relative to \
+             that directory or its absolute path under it.",
+        );
+    }
     for section in [preamble, charter] {
         if let Some(text) = section.map(str::trim).filter(|s| !s.is_empty()) {
             out.push_str("\n\n");
@@ -2003,6 +2022,7 @@ fn build_options_with_callback(
             has_agent_tools,
             launch_settings.delegation_preamble.as_deref(),
             launch_settings.charter.as_deref(),
+            launch_settings.documents_root.as_deref(),
         );
         b = b.system_prompt(forge_sdk::SystemPromptKind::Preset {
             append: Some(append),
@@ -4121,7 +4141,7 @@ mod tests {
     /// call, and the failure is silent until someone tries.
     #[test]
     fn the_always_on_block_advertises_only_forge_owned_tools() {
-        let prompt = build_forge_system_prompt(true, Some("CATALOG"), Some("CHARTER"));
+        let prompt = build_forge_system_prompt(true, Some("CATALOG"), Some("CHARTER"), None);
         for tool in [
             "CronCreate",
             "CronDelete",
@@ -4152,7 +4172,7 @@ mod tests {
     /// here rather than teaching every session to misread a forge bug.
     #[test]
     fn the_base_append_does_not_claim_a_missing_tool_is_a_missing_list() {
-        let out = build_forge_system_prompt(false, None, None);
+        let out = build_forge_system_prompt(false, None, None, None);
         assert!(
             !out.contains("not on this session's list"),
             "the retracted rule is absent from the base append: {out}",
@@ -4160,6 +4180,40 @@ mod tests {
         assert!(
             !out.contains("tool surface is fixed when this session starts"),
             "nor its premise: {out}",
+        );
+    }
+
+    /// The resolved documents directory reaches the session through the
+    /// launch settings and the prompt builder names it, with the layout and
+    /// hand-off path form; a launch with none omits the sentence.
+    #[test]
+    fn system_prompt_names_the_documents_directory_when_given() {
+        let out = build_forge_system_prompt(true, None, Some("CHARTER"), Some("/tmp/x/documents"));
+        assert!(
+            out.contains("The project's documents directory is `/tmp/x/documents`."),
+            "the resolved directory is named: {out}",
+        );
+        assert!(
+            out.contains(
+                "Write project documents under it by kind - briefs/, brainstorms/, specs/, \
+                 plans/, reports/, decisions/, mockups/ - as `<kind>/YYYY-MM-DD-<slug>.html` \
+                 (the UI-research prompt alone stays `.md` under reports/), follow \
+                 `forge-document` for format and skeleton, and hand a reviewable document off \
+                 with its path relative to that directory or its absolute path under it."
+            ),
+            "the directory sentence carries the layout and the hand-off path form: {out}",
+        );
+        let directory_at = out.find("The project's documents directory is").expect("directory");
+        let charter_at = out.find("CHARTER").expect("charter");
+        assert!(
+            directory_at < charter_at,
+            "the directory follows the conduct block and precedes the charter",
+        );
+
+        let bare = build_forge_system_prompt(true, None, None, None);
+        assert!(
+            !bare.contains("The project's documents directory is"),
+            "without a stamped directory the sentence is absent: {bare}",
         );
     }
 
@@ -4452,7 +4506,7 @@ mod tests {
 
     #[test]
     fn system_prompt_orders_trust_cron_catalog_charter() {
-        let out = build_forge_system_prompt(true, Some("CATALOG"), Some("CHARTER"));
+        let out = build_forge_system_prompt(true, Some("CATALOG"), Some("CHARTER"), None);
         let trust_at = out.find("in-process forge MCP").expect("trust present");
         let cron_at = out.find("cron__create").expect("cron present");
         let cat_at = out.find("CATALOG").expect("catalog present");
@@ -4462,7 +4516,7 @@ mod tests {
             "order: trust, cron, catalog, charter"
         );
 
-        let bare = build_forge_system_prompt(true, None, None);
+        let bare = build_forge_system_prompt(true, None, None, None);
         assert!(bare.contains("in-process forge MCP"));
         assert!(bare.contains("cron__create"), "cron scheduling is always present");
         let conduct_at = out.find("`description`").expect("conduct present");
@@ -4694,13 +4748,16 @@ mod tests {
             "the hand-off names its tab",
         );
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("**A visual artifact - an HTML mockup, a PNG - is raised here**"),
-            "the visual artifact's route is stated",
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "**An interactive page - an HTML mockup you drive, a live app, or a PNG - is \
+                 raised here**"
+            ),
+            "the interactive page's route is stated",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "a document - Markdown, PDF, plain text - is the `documents__hand_off` route"
+                "a document - HTML (static, self-contained), SVG, Markdown, PDF and plain text - \
+                 is the `documents__hand_off` route"
             ),
             "and the document's own route is named beside it",
         );
@@ -5513,11 +5570,32 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "a visual artifact - an HTML mockup, a PNG - is raised in the browser instead, \
-                 with `browser_hand_off` on the tab it landed on, never pushed through the \
-                 document hand-off"
+                "an interactive page - an HTML mockup you drive, a live app, or a PNG - is \
+                 raised in the browser instead, with `browser_hand_off` on the tab it landed \
+                 on, never pushed through the document hand-off"
             ),
-            "the documents route names the artifacts that do not belong to it",
+            "the documents route names the interactive pages that do not belong to it",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A reviewable document sits in the session tree, the project documents \
+                 directory the session context names, or a configured project `document_roots` \
+                 entry"
+            ),
+            "the three places a reviewable document may sit are pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A thread places its own document and never relies on its worktree path alone"
+            ),
+            "a thread places its own document rather than trusting its worktree path",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "When you write a project document, follow the `forge-document` skill for \
+                 format, skeleton and location."
+            ),
+            "the project-document format skill is named",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
@@ -5771,7 +5849,7 @@ mod tests {
     /// crons sends a session looking for a set it cannot query.
     #[test]
     fn cron_block_scopes_to_the_session_not_the_project() {
-        let out = build_forge_system_prompt(true, None, None);
+        let out = build_forge_system_prompt(true, None, None, None);
         assert!(
             out.contains("crons you registered"),
             "the cron block must name the session's own crons: {out}",
@@ -5787,7 +5865,7 @@ mod tests {
     /// block cannot promise an unconditional re-spawn either.
     #[test]
     fn cron_block_qualifies_the_spawn_promise() {
-        let out = build_forge_system_prompt(true, None, None);
+        let out = build_forge_system_prompt(true, None, None, None);
         assert!(
             out.contains("unless it can no longer be started"),
             "the cron block's re-spawn promise must carry that case: {out}",
@@ -5798,7 +5876,7 @@ mod tests {
     /// the block must not send a thread looking in the project.
     #[test]
     fn cron_block_names_the_registering_session_as_the_fire_target() {
-        let out = build_forge_system_prompt(true, None, None);
+        let out = build_forge_system_prompt(true, None, None, None);
         assert!(
             out.contains("fires into this session"),
             "the cron block must say where the prompt lands: {out}",
@@ -5811,7 +5889,7 @@ mod tests {
 
     #[test]
     fn system_prompt_names_agents_tools_only_when_registered() {
-        let with_tools = build_forge_system_prompt(true, None, None);
+        let with_tools = build_forge_system_prompt(true, None, None, None);
         for tool in ["agents__whoami", "agents__list", "agents__send_message"] {
             assert!(with_tools.contains(tool), "the append names {tool}: {with_tools}");
         }
@@ -5831,7 +5909,7 @@ mod tests {
             "the append no longer promises the full list unasked: {with_tools}",
         );
 
-        let prompt = build_forge_system_prompt(false, None, None);
+        let prompt = build_forge_system_prompt(false, None, None, None);
         assert!(
             !prompt.contains("agent-coordination tools"),
             "the append must not claim agent tools it lacks: {prompt}"

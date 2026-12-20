@@ -4357,6 +4357,9 @@ impl Workspace {
                     }
                 })?;
                 Self::apply_orchestrator_delegation(&mut settings, session_kind);
+                settings.documents_root = self
+                    .documents_root_for_session(&session_slot)
+                    .map(|root| root.to_string_lossy().into_owned());
                 let cwd = project.path.to_string_lossy().to_string();
                 if resuming {
                     handle.resume_or_new_session(session_id.clone(), cwd, settings)?;
@@ -5635,6 +5638,11 @@ impl Workspace {
         // here: the thread's own record when it names one, else the config
         // as it stands now.
         self.stamp_engine(slot, launch_settings);
+        // The documents directory rides every respawn, not just an
+        // orchestrator's, so a thread's `/new` and `/resume` keep the
+        // directory its cold spawn named.
+        launch_settings.documents_root =
+            self.documents_root_for_session(slot).map(|root| root.to_string_lossy().into_owned());
         // The seat's record moves with the stamp. The successor's
         // `SessionReplaced` already makes every client re-read the record,
         // so the header redraws the engine from this field with no frame of
@@ -11702,11 +11710,31 @@ impl Workspace {
         Some(crate::threads::thread_tag_dir(&root, &label, is_git).to_string_lossy().into_owned())
     }
 
-    /// The extra document roots the seat's project declares: its
-    /// `document_roots` entries, `~` expanded at load. Empty for a project
-    /// that declares none, and for a slot whose project is not loaded.
+    /// The project's documents directory: `<config_dir>/projects/<key>/documents`,
+    /// keyed the way the project's transcripts and memory are keyed (hard rule 14:
+    /// pass `Some(project.path)`, never `None`).
+    pub fn documents_root_for_session(&self, session_key: &SessionSlot) -> Option<PathBuf> {
+        let project = self.project_for_slot(session_key)?;
+        let path = project.path.to_string_lossy();
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(path.as_ref()));
+        Some(forge_sdk::projects_dir_for(self.config_dir()).join(key).join("documents"))
+    }
+
+    /// The document roots the seat resolves against: its project's
+    /// configured `document_roots` entries, `~` expanded at load, plus the
+    /// project's derived documents directory when it is not already listed.
+    /// Empty only for a slot whose project is not loaded.
     pub fn document_roots_for_session(&self, session_key: &SessionSlot) -> Vec<PathBuf> {
-        self.project_for_slot(session_key).map(|project| project.document_roots).unwrap_or_default()
+        let mut roots = self
+            .project_for_slot(session_key)
+            .map(|project| project.document_roots)
+            .unwrap_or_default();
+        if let Some(derived) = self.documents_root_for_session(session_key)
+            && !roots.contains(&derived)
+        {
+            roots.push(derived);
+        }
+        roots
     }
 
     /// The cwd to pass `claude --resume` for the session at
@@ -26287,6 +26315,40 @@ mod thread_respawn_tests {
         );
     }
 
+    /// A thread's respawn keeps the documents directory its project derives:
+    /// `/new`, `/resume` and a handoff re-spawn through `stamp_respawn_overrides`
+    /// rather than the cold spawn, so the directory is stamped before the
+    /// kind branch and reaches a thread as well as its orchestrator.
+    #[test]
+    fn thread_respawn_keeps_documents_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("docraft", "/tmp/doc-craft-respawn-project");
+        let expected = forge_sdk::projects_dir_for(dir.path())
+            .join(forge_userdata::catalog::scan::project_key_for_directory(Some(
+                "/tmp/doc-craft-respawn-project",
+            )))
+            .join("documents");
+
+        let thread = SessionSlot::thread("TestOrg", "docraft", "handoff-cut");
+        let mut settings = SessionLaunchSettings::default();
+        ws.stamp_respawn_overrides(&thread, "new-id", &mut settings);
+        assert_eq!(
+            settings.documents_root.as_deref(),
+            expected.to_str(),
+            "a thread respawn keeps the project's documents directory",
+        );
+
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "docraft");
+        let mut orchestrator_settings = SessionLaunchSettings::default();
+        ws.stamp_respawn_overrides(&orchestrator, "new-id", &mut orchestrator_settings);
+        assert_eq!(
+            orchestrator_settings.documents_root.as_deref(),
+            expected.to_str(),
+            "and so does the orchestrator's",
+        );
+    }
+
     /// A respawn starts on the engine the config names now. `/new`,
     /// `/resume` and a handoff re-spawn on a pooled handle, where the
     /// cold-spawn stamp never runs; a stale engine arriving on the command
@@ -31854,6 +31916,140 @@ base_url = "https://openrouter.ai/api"
             found.iter().map(|info| info.session_id.as_str()).collect::<Vec<_>>(),
             ["alpha-new", "alpha-old"],
             "its own label's runs in its own directory, newest first, and nothing else",
+        );
+    }
+
+    /// A loaded project literal for the documents-root tests.
+    fn loaded_project_with_roots(
+        org: &str,
+        name: &str,
+        path: &std::path::Path,
+        document_roots: Vec<PathBuf>,
+    ) -> crate::config::LoadedProject {
+        crate::config::LoadedProject {
+            name: name.to_owned(),
+            path: path.to_path_buf(),
+            connector: None,
+            display_path: path.to_string_lossy().into_owned(),
+            org: org.to_owned(),
+            accounts: Vec::new(),
+            fallback_accounts: Vec::new(),
+            model: None,
+            env: std::collections::HashMap::new(),
+            env_file: None,
+            max_threads: None,
+            permission_mode: forge_primitives::permission::PermissionMode::Auto,
+            document_roots,
+            handoff: None,
+            browser_profile: forge_primitives::browser::ProfileKey::of(org, "default")
+                .expect("a profile key"),
+            slack_workspace: None,
+            engine: forge_agent::client::EngineSetting::built_in(),
+        }
+    }
+
+    /// A stub workspace over `cfg_path` carrying exactly these projects.
+    fn ws_with_loaded_projects(
+        cfg_path: &std::path::Path,
+        projects: Vec<crate::config::LoadedProject>,
+    ) -> Arc<Workspace> {
+        let mut config = crate::config::LoadedConfig::empty_for_test();
+        config.projects = projects;
+        let (ws, _rx) = Workspace::testing_stub_with_config(cfg_path.to_owned(), config)
+            .expect("the stub builds");
+        ws
+    }
+
+    /// The expected derived documents root for a project path.
+    fn expected_documents_root(
+        cfg_path: &std::path::Path,
+        project_path: &std::path::Path,
+    ) -> PathBuf {
+        let spelled = project_path.to_string_lossy();
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(spelled.as_ref()));
+        forge_sdk::projects_dir_for(cfg_path).join(key).join("documents")
+    }
+
+    /// The derived root is `<config_dir>/projects/<key>/documents`, keyed on
+    /// the loaded project's own path: two projects under different paths get
+    /// different roots, and a thread slot resolves through its project.
+    #[test]
+    fn documents_root_for_session_derives_from_the_projects_own_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = dir.path().join("cfg");
+        let alpha = dir.path().join("alpha");
+        let beta = dir.path().join("beta");
+        std::fs::create_dir_all(&alpha).expect("alpha dir");
+        std::fs::create_dir_all(&beta).expect("beta dir");
+        let ws = ws_with_loaded_projects(
+            &cfg,
+            vec![
+                loaded_project_with_roots("TestOrg", "alpha", &alpha, Vec::new()),
+                loaded_project_with_roots("TestOrg", "beta", &beta, Vec::new()),
+            ],
+        );
+        let alpha_slot = SessionSlot::orchestrator("TestOrg", "alpha");
+        let beta_slot = SessionSlot::orchestrator("TestOrg", "beta");
+        let alpha_root = ws.documents_root_for_session(&alpha_slot).expect("alpha root");
+        let beta_root = ws.documents_root_for_session(&beta_slot).expect("beta root");
+
+        assert_eq!(
+            alpha_root,
+            expected_documents_root(&cfg, &alpha),
+            "derived under the config dir's projects/<key>/documents",
+        );
+        assert_eq!(beta_root, expected_documents_root(&cfg, &beta));
+        assert_ne!(alpha_root, beta_root, "two projects get two roots");
+        assert_eq!(
+            ws.documents_root_for_session(&SessionSlot::thread("TestOrg", "alpha", "impl")),
+            Some(alpha_root),
+            "a thread slot resolves through its loaded project",
+        );
+        assert_eq!(
+            ws.documents_root_for_session(&SessionSlot::orchestrator("TestOrg", "ghost")),
+            None,
+            "a slot naming no loaded project has no derived root",
+        );
+    }
+
+    /// `document_roots_for_session` carries the derived root for a project
+    /// declaring no roots, and appends it once when a configured entry
+    /// already names the same path.
+    #[test]
+    fn document_roots_for_session_dedupes_the_derived_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+
+        let fresh_cfg = dir.path().join("cfg-fresh");
+        let fresh = ws_with_loaded_projects(
+            &fresh_cfg,
+            vec![loaded_project_with_roots("TestOrg", "fresh", &project_path, Vec::new())],
+        );
+        let fresh_slot = SessionSlot::orchestrator("TestOrg", "fresh");
+        assert_eq!(
+            fresh.document_roots_for_session(&fresh_slot),
+            vec![expected_documents_root(&fresh_cfg, &project_path)],
+            "a project declaring no roots still resolves documents",
+        );
+
+        let rooted_cfg = dir.path().join("cfg-rooted");
+        let derived = expected_documents_root(&rooted_cfg, &project_path);
+        let extra = dir.path().join("shared");
+        let rooted = ws_with_loaded_projects(
+            &rooted_cfg,
+            vec![loaded_project_with_roots(
+                "TestOrg",
+                "rooted",
+                &project_path,
+                vec![extra.clone(), derived.clone()],
+            )],
+        );
+        let rooted_slot = SessionSlot::orchestrator("TestOrg", "rooted");
+        assert_eq!(
+            rooted.document_roots_for_session(&rooted_slot),
+            vec![extra, derived],
+            "configured roots keep their order and the derived root appears once",
         );
     }
 }

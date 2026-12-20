@@ -1960,6 +1960,9 @@ pub(crate) fn handle_spawn_thread(
             workspace.vault.read().is_some(),
         )),
         extra_args: build_thread_extra_args(is_git, label, interactive),
+        documents_root: workspace
+            .documents_root_for_session(&slot)
+            .map(|root| root.to_string_lossy().into_owned()),
         ..Default::default()
     };
     let target = if is_resume {

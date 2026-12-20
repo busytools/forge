@@ -402,9 +402,10 @@ impl ViewSurface {
     /// `reviewable` is what the hand-off flagged; both go to the read in
     /// `forge_env::documents`, whose refusals are the sentences a
     /// route draws and a refused hand-off returns. The seat's project's
-    /// `document_roots` go with them, so a document the hand-off accepted
-    /// opens here too. The read is blocking (a file off disk), so a
-    /// caller offloads it rather than running it in a handler.
+    /// `document_roots` and derived documents directory go with them, so a
+    /// document the hand-off accepted opens here too. The read is blocking
+    /// (a file off disk), so a caller offloads it rather than running it in
+    /// a handler.
     pub fn read_document(
         &self,
         seat: &SessionSlot,
@@ -414,9 +415,11 @@ impl ViewSurface {
         let Some(cwd) = self.roster().cwd_for(seat) else {
             return Err(format!("forge holds no session for {}", seat.display()));
         };
-        forge_workspace::env::documents::read(
+        let documents_root = self.roster().documents_root_for(seat);
+        forge_workspace::env::documents::read_with_documents_root(
             &cwd,
             &self.roster().document_roots_for(seat),
+            documents_root.as_deref(),
             path,
             reviewable,
             self.workspace.document_max_bytes(),
@@ -980,6 +983,30 @@ mod tests {
             refusal.contains("resolves outside the session's tree"),
             "the refusal sentence, unchanged: {refusal}"
         );
+    }
+
+    /// The viewer's route resolves a relative path under the seat's derived
+    /// documents directory too, the same way the hand-off read does.
+    #[test]
+    fn the_viewer_route_reads_a_relative_document_under_the_derived_documents_root() {
+        let tree = tempfile::tempdir().expect("tempdir");
+        let configured = tempfile::tempdir().expect("tempdir");
+        let (workspace, _dir) =
+            crate::surface::testing::workspace_with_document_roots(tree.path(), configured.path());
+        let surface = ViewSurface::new(Arc::clone(&workspace));
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
+        let documents_root = workspace
+            .documents_root_for_session(&seat)
+            .expect("the project derives a documents root");
+        std::fs::create_dir_all(documents_root.join("specs")).expect("specs dir");
+        std::fs::write(documents_root.join("specs/2026-12-20-x.html"), b"<p>x</p>")
+            .expect("the document");
+
+        let document = surface
+            .read_document(&seat, "specs/2026-12-20-x.html", false)
+            .expect("the derived documents root resolves it");
+        assert_eq!(document.bytes, b"<p>x</p>");
+        assert_eq!(document.kind, forge_primitives::document::DocumentKind::Html);
     }
 }
 

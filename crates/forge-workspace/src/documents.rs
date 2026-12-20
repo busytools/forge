@@ -125,9 +125,11 @@ impl Workspace {
         let Some(cwd) = self.cwd_for_session(seat) else {
             return Err(format!("forge holds no session for {}", seat.display()));
         };
-        let read = crate::env::documents::read(
+        let documents_root = self.documents_root_for_session(seat);
+        let read = crate::env::documents::read_with_documents_root(
             std::path::Path::new(&cwd),
             &self.document_roots_for_session(seat),
+            documents_root.as_deref(),
             path,
             reviewable,
             self.document_max_bytes(),
@@ -182,6 +184,16 @@ mod tests {
     /// an orchestrator's cwd comes from `project_for_slot`, which reads
     /// `config.projects`.
     fn ws_with_project(cwd: &str, roots: Vec<PathBuf>) -> (Arc<Workspace>, SessionSlot) {
+        ws_with_project_in(PathBuf::from("/tmp/forge-document-roots-test"), cwd, roots)
+    }
+
+    /// [`ws_with_project`] over a caller-owned config directory, so the
+    /// derived documents root lands under a tempdir.
+    fn ws_with_project_in(
+        cfg_dir: PathBuf,
+        cwd: &str,
+        roots: Vec<PathBuf>,
+    ) -> (Arc<Workspace>, SessionSlot) {
         let mut config = crate::config::LoadedConfig::empty_for_test();
         config.projects.push(crate::config::LoadedProject {
             name: "myproj".to_owned(),
@@ -203,11 +215,8 @@ mod tests {
             slack_workspace: None,
             engine: forge_agent::client::EngineSetting::built_in(),
         });
-        let (ws, _rx) = Workspace::testing_stub_with_config(
-            PathBuf::from("/tmp/forge-document-roots-test"),
-            config,
-        )
-        .expect("the stub builds");
+        let (ws, _rx) =
+            Workspace::testing_stub_with_config(cfg_dir, config).expect("the stub builds");
         (ws, SessionSlot::orchestrator("TestOrg", "myproj"))
     }
 
@@ -297,11 +306,14 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert!(parked, "the read got past containment and the hand-off parked");
-        assert!(
-            ws.pending_asks(&seat)
-                .iter()
-                .any(|ask| matches!(ask, crate::protocol::PendingAsk::DocumentHandOff(_))),
-            "and a client that attaches later reads it from the seat",
+        let parked_ask = ws.pending_asks(&seat).into_iter().find_map(|ask| match ask {
+            crate::protocol::PendingAsk::DocumentHandOff(held) => Some(*held),
+            _ => None,
+        });
+        assert_eq!(
+            parked_ask.as_ref().map(|ask| ask.path.as_str()),
+            Some(plan.as_str()),
+            "a configured-root hand-off keeps resolving the absolute path as given",
         );
         handed.abort();
         let _ = handed.await;
@@ -315,5 +327,83 @@ mod tests {
             refusal.contains("resolves outside the session's tree"),
             "the control is the refusal sentence: {refusal}"
         );
+    }
+
+    /// A relative path handed off from a seat resolves under the derived
+    /// documents directory when the session tree does not hold it, and the
+    /// parked ask carries the resolved absolute path.
+    #[tokio::test]
+    async fn a_relative_hand_off_resolves_under_the_seats_documents_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let tree = base.join("tree");
+        std::fs::create_dir_all(&tree).expect("the session tree");
+        let cfg_dir = base.join("cfg");
+        let (ws, seat) = ws_with_project_in(cfg_dir, &tree.to_string_lossy(), Vec::new());
+        let documents_root = ws.documents_root_for_session(&seat).expect("derived root");
+        std::fs::create_dir_all(documents_root.join("specs")).expect("specs dir");
+        std::fs::write(documents_root.join("specs/2026-12-20-x.html"), b"<!doctype html><p>x</p>")
+            .expect("the document");
+        let expected =
+            documents_root.canonicalize().expect("canonical").join("specs/2026-12-20-x.html");
+
+        let handed = {
+            let ws = Arc::clone(&ws);
+            let seat = seat.clone();
+            tokio::spawn(async move {
+                ws.hand_off_document(&seat, "specs/2026-12-20-x.html", true).await
+            })
+        };
+        let mut parked = None;
+        for _ in 0..400 {
+            parked = ws.pending_asks(&seat).into_iter().find_map(|ask| match ask {
+                crate::protocol::PendingAsk::DocumentHandOff(held) => Some(*held),
+                _ => None,
+            });
+            if parked.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let ask = parked.expect("the hand-off parked");
+        assert_eq!(
+            ask.path,
+            expected.to_string_lossy(),
+            "the ask carries the resolved absolute path under the documents directory",
+        );
+        assert!(ask.reviewable, "and the hand-off's own reviewable flag");
+        handed.abort();
+        let _ = handed.await;
+    }
+
+    /// A relative path that `..`-walks out of the derived documents
+    /// directory is refused with the outside-tree sentence naming the path
+    /// as given, and parks nothing.
+    #[tokio::test]
+    async fn a_relative_hand_off_escaping_the_documents_root_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let tree = base.join("tree");
+        std::fs::create_dir_all(&tree).expect("the session tree");
+        let cfg_dir = base.join("cfg");
+        let (ws, seat) = ws_with_project_in(cfg_dir, &tree.to_string_lossy(), Vec::new());
+        let documents_root = ws.documents_root_for_session(&seat).expect("derived root");
+        std::fs::create_dir_all(&documents_root).expect("documents root");
+        std::fs::write(
+            documents_root.parent().expect("projects key dir").join("escape.html"),
+            b"<p>secret</p>",
+        )
+        .expect("the escaped document");
+
+        let refusal = ws
+            .hand_off_document(&seat, "../escape.html", false)
+            .await
+            .expect_err("the escape is refused");
+        assert!(
+            refusal.contains("resolves outside the session's tree"),
+            "the existing outside-tree sentence: {refusal}",
+        );
+        assert!(refusal.contains("../escape.html"), "naming the path as given: {refusal}");
+        assert!(ws.document_handoffs.lock().is_empty(), "and nothing parks");
     }
 }
