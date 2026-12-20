@@ -55,6 +55,7 @@ impl Workspace {
     /// **The park is unconditional.** Whether a client is attached when the
     /// ask is raised does not decide it: the ask waits for the person, and a
     /// client that attaches later reads it from the seat's `pending_asks`.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn register_document_hand_off(
         &self,
         seat: &SessionSlot,
@@ -74,8 +75,8 @@ impl Workspace {
         (id, receiver)
     }
 
-    /// [`Self::register_document_hand_off`], but only while `epoch` is still
-    /// the seat's current epoch: `None` when the seat's asks were abandoned
+    /// Park a document hand-off only while `epoch` is still the seat's
+    /// current epoch: `None` when the seat's asks were abandoned
     /// since `epoch` was captured (a teardown while the document was being
     /// read), so the caller parks nothing and no later occupant inherits an
     /// ask it never raised.
