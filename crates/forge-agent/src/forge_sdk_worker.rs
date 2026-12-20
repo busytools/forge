@@ -89,9 +89,10 @@ for any tool whose name starts with mcp__forge__.";
 const DOCUMENTS_DIRECTORY_PROMPT: &str = "\
 The project's documents directory is `{root}`. Write project documents under it by kind - \
 briefs/, brainstorms/, specs/, plans/, reports/, decisions/, mockups/ - as \
-`<kind>/YYYY-MM-DD-<slug>.html` (the UI-research prompt alone stays `.md` under reports/), \
-follow `forge-document` for format and skeleton, and hand a reviewable document off with \
-its path relative to that directory or its absolute path under it.";
+`<kind>/YYYY-MM-DD-<slug>.html` (plain-text notes under reports/ stay `.md`: the \
+UI-research prompt and the portfolio ledger), follow `forge-document` for format and \
+skeleton, and hand a reviewable document off with its path relative to that directory or \
+its absolute path under it.";
 
 /// Append-text advertising the durable-cron tools upfront so every
 /// forge session knows it can schedule work rather than discovering the
@@ -4217,9 +4218,10 @@ mod tests {
             out.contains(
                 "Write project documents under it by kind - briefs/, brainstorms/, specs/, \
                  plans/, reports/, decisions/, mockups/ - as `<kind>/YYYY-MM-DD-<slug>.html` \
-                 (the UI-research prompt alone stays `.md` under reports/), follow \
-                 `forge-document` for format and skeleton, and hand a reviewable document off \
-                 with its path relative to that directory or its absolute path under it."
+                 (plain-text notes under reports/ stay `.md`: the UI-research prompt and the \
+                 portfolio ledger), follow `forge-document` for format and skeleton, and hand \
+                 a reviewable document off with its path relative to that directory or its \
+                 absolute path under it."
             ),
             "the directory sentence carries the layout and the hand-off path form: {out}",
         );
