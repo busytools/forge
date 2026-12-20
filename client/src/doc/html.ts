@@ -210,13 +210,26 @@ const FORBID_TAGS = [
 ];
 
 /**
- * The URI allowlist the guard depends on: `http(s)`, the one base64 image
- * `data:` arm, and relative-looking starts including `//`. Everything else
- * (`javascript:`, `vbscript:`, `data:text/html`, `ftp:`, `mailto:`, `tel:`)
- * fails the regexp and DOMPurify removes it before the guard sees it.
+ * The admitted base64 image data URIs: the five image types, with optional
+ * MIME parameters (`;charset=utf-8`) before `;base64,`. Shared by the
+ * DOMPurify URI allowlist and the post-sanitize image guard so both admit
+ * the same set.
  */
-const ALLOWED_URI_REGEXP =
-  /^(?:(?:https?):|data:image\/(?:png|jpeg|gif|webp|svg\+xml);base64,|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i;
+const DATA_IMAGE_URI =
+  'data:image\\/(?:png|jpeg|gif|webp|svg\\+xml)(?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*;base64,';
+const DATA_IMAGE_SRC_PATTERN = new RegExp(`^${DATA_IMAGE_URI}`, 'i');
+/**
+ * The URI allowlist DOMPurify applies to URI attributes: `http(s)`, the
+ * admitted base64 image `data:` URIs, and relative-looking starts including
+ * `//`. Everything else (`javascript:`, `vbscript:`, `data:text/html`,
+ * `ftp:`, `mailto:`, `tel:`) fails the regexp and DOMPurify removes it,
+ * except that DOMPurify treats `img` as a data-URI tag and lets any `data:`
+ * source through to `guardUrls`, which classifies it.
+ */
+const ALLOWED_URI_REGEXP = new RegExp(
+  `^(?:(?:https?):|${DATA_IMAGE_URI}|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))`,
+  'i',
+);
 
 const PURIFY_CONFIG = {
   ALLOWED_TAGS,
@@ -956,18 +969,20 @@ function attributeReasons(rawValue: string): string[] {
 
 /**
  * Classifies every surviving URL after DOMPurify let it through: images keep
- * only base64 `data:` sources, links keep only absolute `http(s)` (with
- * `target` and `rel` set), an `href` or `xlink:href` outside an anchor keeps
- * only a local `#fragment`, and the URL-bearing and SVG presentation
- * attributes drop any value that fetches or carries an active scheme. Only a
- * real removal counts as a change; an inert link is not one.
+ * only base64 `data:` sources for the admitted image types (with optional
+ * MIME parameters), links keep only absolute `http(s)` (with `target` and
+ * `rel` set), an `href` or `xlink:href` outside an anchor keeps only a local
+ * `#fragment`, and the URL-bearing and SVG presentation attributes drop any
+ * value that fetches or carries an active scheme. Only a real removal counts
+ * as a change; an inert link is not one.
  */
 function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
   for (const img of Array.from(body.querySelectorAll('img[src]'))) {
     const src = trimUrlAttribute(img.getAttribute('src') ?? '');
-    if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) continue;
+    if (DATA_IMAGE_SRC_PATTERN.test(src)) continue;
     img.removeAttribute('src');
-    if (/^https?:/i.test(src) || src.startsWith('//')) note('remote fetch blocked');
+    if (/^data:/i.test(src)) note('active content removed');
+    else if (/^https?:/i.test(src) || src.startsWith('//')) note('remote fetch blocked');
     else note('relative asset blocked');
   }
   for (const a of Array.from(body.querySelectorAll('a[href]'))) {

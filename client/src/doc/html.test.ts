@@ -518,6 +518,42 @@ describe('the HTML sanitizer', () => {
     expect(img?.getAttribute('alt')).toBe('dot');
   });
 
+  it('keeps parameterised base64 data images and classifies rejected data sources', () => {
+    const sources = [
+      'data:image/png;charset=utf-8;base64,iVBORw0KGgo=',
+      'data:image/jpeg;charset=utf-8;base64,AAAA',
+      'data:image/gif;name=dot;base64,AAAA',
+      'data:image/webp;charset=utf-8;base64,AAAA',
+      'data:image/svg+xml;charset=utf-8;base64,AAAA',
+    ];
+    for (const src of sources) {
+      const result = sanitizeDocument(`<img src="${src}" alt="dot">`, 'html');
+      expectClean(result);
+      const img = bodyOf(result).querySelector('img');
+      expect(img?.getAttribute('src'), src).toBe(src);
+      expect(img?.getAttribute('alt'), src).toBe('dot');
+    }
+
+    const active = sanitizeDocument('<img src="data:text/html,<b>x</b>" alt="x">', 'html');
+    const activeImg = bodyOf(active).querySelector('img');
+    expect(activeImg).not.toBeNull();
+    expect(activeImg?.getAttribute('src')).toBeNull();
+    expect(active.stripped).toBe(true);
+    expect(active.reasons).toContain('active content removed');
+    expect(active.reasons).not.toContain('relative asset blocked');
+
+    const unadmitted = sanitizeDocument('<img src="data:image/bmp;base64,AAAA" alt="x">', 'html');
+    expect(bodyOf(unadmitted).querySelector('img')?.getAttribute('src')).toBeNull();
+    expect(unadmitted.stripped).toBe(true);
+    expect(unadmitted.reasons).toContain('active content removed');
+    expect(unadmitted.reasons).not.toContain('relative asset blocked');
+
+    const relative = sanitizeDocument('<img src="relative.png" alt="x">', 'html');
+    expect(bodyOf(relative).querySelector('img')?.getAttribute('src')).toBeNull();
+    expect(relative.stripped).toBe(true);
+    expect(relative.reasons).toContain('relative asset blocked');
+  });
+
   it('keeps an absolute https link and sets target and rel', () => {
     const without = sanitizeDocument('<a href="https://example.com/x">site</a>', 'html');
     expectClean(without);
