@@ -248,6 +248,9 @@ export const webPlatform: Platform = {
     try {
       return await webBiometric.release(purpose);
     } catch (why) {
+      // The Platform contract returns the Release union, while
+      // webBiometric.release deliberately rethrows a non-focus refusal; catch
+      // it here and map it into the union's refused outcome.
       return { outcome: 'refused', reason: reasonOf(why) };
     }
   },
