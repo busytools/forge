@@ -1724,7 +1724,7 @@
   }
 </script>
 
-{#snippet draftEditor(draft: DocDraft)}
+{#snippet draftEditor()}
   <WordsBox
     class="doc-note doc-editbox"
     rows={2}
@@ -1860,7 +1860,7 @@
       </div>
     </div>
     {#if edit.draftId === draft.id}
-      {@render draftEditor(draft)}
+      {@render draftEditor()}
     {/if}
   {/if}
 {/snippet}
@@ -2103,7 +2103,7 @@
                   <span class="doc-cc">drafted</span>
                 </div>
                 {#if edit.draftId === draft.id}
-                  {@render draftEditor(draft)}
+                  {@render draftEditor()}
                 {/if}
               {/each}
             </section>
