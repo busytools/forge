@@ -410,13 +410,14 @@ impl ViewSurface {
         path: &str,
         reviewable: bool,
     ) -> Result<DocumentRead, String> {
-        let Some(cwd) = self.roster().cwd_for(seat) else {
+        let roster = self.roster();
+        let Some(cwd) = roster.cwd_for(seat) else {
             return Err(format!("forge holds no session for {}", seat.display()));
         };
-        let documents_root = self.roster().documents_root_for(seat);
+        let documents_root = roster.documents_root_for(seat);
         forge_workspace::env::documents::read_with_documents_root(
             &cwd,
-            &self.roster().document_roots_for(seat),
+            &roster.document_roots_for(seat),
             documents_root.as_deref(),
             path,
             reviewable,
