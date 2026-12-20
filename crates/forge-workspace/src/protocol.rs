@@ -1938,10 +1938,6 @@ pub enum SessionUpdate {
     /// session counts appear when the scan lands rather than on the next
     /// unrelated frame.
     CatalogLoaded,
-    /// A claude version probe landed and moved what the views draw. The
-    /// snapshot itself is not carried, so this is only the wake-up: a view
-    /// re-reads through the surface's `cli_version` verb.
-    CliVersionChanged,
     /// The account pool moved: an account's loading state, its last probe
     /// failure, its cached usage snapshot, or the gateway listener's
     /// readiness.
@@ -2446,7 +2442,6 @@ impl SessionUpdate {
             | Self::SlackMessageAppended { key, .. } => Some(key),
             Self::ServiceStatus { .. }
             | Self::CatalogLoaded
-            | Self::CliVersionChanged
             | Self::AccountsChanged { .. }
             | Self::ThreadStatusChanged { .. }
             | Self::ReviewsChanged { .. }
@@ -2504,7 +2499,6 @@ impl SessionUpdate {
             Self::FileIndexChanged { .. } => "file_index_changed",
             Self::ServiceStatus { .. } => "service_status",
             Self::CatalogLoaded => "catalog_loaded",
-            Self::CliVersionChanged => "cli_version_changed",
             Self::AccountsChanged { .. } => "accounts_changed",
             Self::ThreadStatusChanged { .. } => "thread_status_changed",
             Self::PeerEnvelopeAppended { .. } => "peer_envelope_appended",
@@ -2936,7 +2930,6 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("branch", branch)
                 .finish(),
             Self::CatalogLoaded => f.write_str("CatalogLoaded"),
-            Self::CliVersionChanged => f.write_str("CliVersionChanged"),
             Self::AccountsChanged { accounts } => f
                 .debug_struct("AccountsChanged")
                 .field("loading", &accounts.loading.len())
@@ -3842,7 +3835,7 @@ mod session_update_kind_tests {
             let tag = object.keys().next().expect("the frame has a tag");
             assert_eq!(tag, update.kind(), "{update:?} carries its wire tag as its kind");
         }
-        for update in [SessionUpdate::CatalogLoaded, SessionUpdate::CliVersionChanged] {
+        for update in [SessionUpdate::CatalogLoaded, SessionUpdate::DictateAvailability] {
             let encoded = serde_json::to_value(&update).expect("a unit frame encodes");
             assert_eq!(
                 encoded.as_str(),

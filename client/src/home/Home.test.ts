@@ -14,11 +14,6 @@ import Home from './Home.svelte';
 const draw = (props: Record<string, unknown> = {}) =>
   render(Home, { props: { wire: homeWire, ...props } }).body;
 
-const withCli = (installed: string | null, latest: string | null): HomeWire => ({
-  ...homeWire,
-  cli_version: { installed, latest },
-});
-
 /**
  * The fixture's one agent, with its own work read answering the given gate.
  *
@@ -114,12 +109,6 @@ describe('the home page as it draws', () => {
   });
 
   /**
-   * The notice is a thing to act on, so it is drawn only when npm has a
-   * newer version than the installed CLI. Drawn whenever `latest` resolved,
-   * an ordinary machine whose CLI is current reads `claude 2.1.280 · up
-   * v2.1.280 available`.
-   */
-  /**
    * The socket protocol reads with the two builds it binds: the client and a
    * server that disagrees on it refuse each other (`socket.ts` checks the
    * greeting), so the number belongs where a mismatch would be looked for.
@@ -128,8 +117,8 @@ describe('the home page as it draws', () => {
     // A distinctive server build, so a template that copied the client's line
     // into the server slot cannot pass on two identical versions.
     const body = draw({ wire: { ...homeWire, forge_version_short: '9.8.7' } });
-    // Each build is a labelled pair, which is what tells server, client and
-    // claude apart: a bare version beside another build cannot be read.
+    // Each build is a labelled pair, which is what tells server and client
+    // apart: a bare version beside another build cannot be read.
     expect(body, 'the server is named with its own build').toContain(
       '<span class="k">server</span> <b>v9.8.7</b>',
     );
@@ -137,20 +126,6 @@ describe('the home page as it draws', () => {
     expect(body, 'the protocol is named').toMatch(
       new RegExp(`class="k">socket</span> <b>v${PROTOCOL_VERSION}</b>`),
     );
-    expect(body, 'the CLI is named').toMatch(/class="k">claude<\/span> <b>v1\.0\.0<\/b>/);
-  });
-
-  it('announces an update only when the published version is newer', () => {
-    expect(draw({ wire: withCli('2.1.280', '2.1.290') })).toContain('available');
-    expect(
-      draw({ wire: withCli('2.1.280', '2.1.280') }),
-      'the CLI is current and the page still claims an update',
-    ).not.toContain('available');
-    expect(
-      draw({ wire: withCli(null, '2.1.290') }),
-      'the installed probe failed, so available is unanswerable',
-    ).not.toContain('available');
-    expect(draw({ wire: withCli('2.1.290', '2.1.280') })).not.toContain('available');
   });
 
   /**

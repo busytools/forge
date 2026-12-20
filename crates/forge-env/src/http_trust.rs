@@ -3,7 +3,7 @@
 //! to match native `claude`'s TLS trust behaviour.
 //!
 //! Forge makes outbound HTTPS from several call sites (oauth usage
-//! probe, service-status check, CLI-version probe).
+//! probe, service-status check).
 //! These use reqwest, which by default trusts webpki-roots + system
 //! roots only - neither covers a mitmproxy / Zscaler / Palo Alto /
 //! corporate CA setup that the user has wired up via

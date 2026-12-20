@@ -72,11 +72,6 @@ pub struct Options {
     /// Orthogonal permission-prompt tool. When set, passed as
     /// `--permission-prompt-tool <name>`.
     pub permission_prompt_tool_name: Option<String>,
-    /// Minimum `claude` binary version required. Default `>= 2.0.0`.
-    /// When `Some`, `Client::spawn` runs `<binary> --version` once
-    /// and checks the reported major version is at least the first
-    /// component.
-    pub minimum_cli_version: Option<String>,
     /// System prompt configuration. `None` = inherit CLI default.
     /// `Some` emits `--system-prompt`, `--system-prompt-file`, or
     /// `--append-system-prompt` depending on variant.
@@ -93,10 +88,9 @@ pub struct Options {
     pub extra_args: HashMap<String, Option<String>>,
     /// Inbound wire tee. When set, the SDK invokes
     /// `callback(line)` for every stream-json line read from the
-    /// subprocess stdout BEFORE decoding. Used by
-    /// `forge-test-harness` to capture the raw wire bytes for
-    /// conformance baselines. The callback receives lines without a
-    /// trailing newline.
+    /// subprocess stdout BEFORE decoding. Used by `forge-test-harness`'s
+    /// engine parity matrix to capture the raw wire bytes. The callback
+    /// receives lines without a trailing newline.
     pub tee_inbound: Option<WireTee>,
     /// Outbound wire tee. When set, the SDK invokes
     /// `callback(line)` for every stream-json line about to be
@@ -142,7 +136,6 @@ impl Default for Options {
             hooks: Hooks::default(),
             allowed_tools: Vec::new(),
             permission_prompt_tool_name: None,
-            minimum_cli_version: Some("2.0.0".into()),
             system_prompt: None,
             max_turns: None,
             session_id: None,
@@ -172,7 +165,6 @@ impl std::fmt::Debug for Options {
             .field("hooks", &self.hooks)
             .field("allowed_tools", &self.allowed_tools)
             .field("permission_prompt_tool_name", &self.permission_prompt_tool_name)
-            .field("minimum_cli_version", &self.minimum_cli_version)
             .field("system_prompt", &self.system_prompt)
             .field("max_turns", &self.max_turns)
             .field("session_id", &self.session_id)
@@ -321,7 +313,7 @@ impl OptionsBuilder {
     /// Attach an inbound wire-tee callback. Receives every
     /// stream-json line read from the subprocess stdout (without
     /// trailing newline) before the SDK decodes it. Used by
-    /// `forge-test-harness` to capture conformance baselines.
+    /// `forge-test-harness`'s engine parity matrix.
     pub fn tee_inbound(mut self, cb: impl Fn(&str) + Send + Sync + 'static) -> Self {
         self.inner.tee_inbound = Some(Arc::new(cb));
         self

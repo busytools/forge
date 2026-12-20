@@ -29,28 +29,32 @@ pub enum Error {
         path: String,
     },
 
-    /// The probed binary answered `--version` below the floor the SDK
-    /// requires. A distinct variant rather than a rendered `Connection`
-    /// reason: a caller that picked the binary has to name it and the
-    /// choice that picked it, and searching the prose is the wrong door.
-    #[error("claude CLI version {reported} below minimum required {minimum}")]
-    VersionTooOld {
-        /// The version the binary reported.
-        reported: String,
-        /// The floor it fell below.
-        minimum: String,
+    /// The subprocess's working directory exists but cannot be entered:
+    /// permissions, a path that is not a directory, or a symlink loop.
+    ///
+    /// Separate from [`Error::SpawnFailed`] because the process could not
+    /// change into the directory before it ever tried to start the binary.
+    #[error("claude subprocess working directory `{path}` cannot be entered: {source}")]
+    CwdInaccessible {
+        /// The working directory that was attempted.
+        path: String,
+        /// The OS's own reason the directory could not be entered.
+        #[source]
+        source: io::Error,
     },
 
-    /// The `--version` probe failed in a way that is neither "not found"
-    /// nor a below-floor answer: a non-zero exit, an unparseable version,
-    /// or a spawn failure. Carries the binary so a caller that chose it can
-    /// name it and the choice behind it.
-    #[error("claude version probe for `{binary}` failed: {reason}")]
-    VersionProbe {
-        /// The binary the probe ran.
+    /// The binary was found but could not be started: not executable, a
+    /// directory, or a format the OS refuses to run.
+    ///
+    /// Separate from [`Error::Io`] so the failure still names the binary,
+    /// which the OS error alone does not.
+    #[error("claude CLI binary `{binary}` could not be started: {source}")]
+    SpawnFailed {
+        /// The binary path or name that was attempted.
         binary: String,
-        /// What the probe reported.
-        reason: String,
+        /// The OS's own reason the launch failed.
+        #[source]
+        source: io::Error,
     },
 
     /// The subprocess exited with a non-zero status or was terminated by a signal.

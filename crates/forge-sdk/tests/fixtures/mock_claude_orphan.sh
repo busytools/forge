@@ -5,11 +5,6 @@
 # a test asserts on the pid rather than on a process-name pattern.
 set -euo pipefail
 
-if [[ ${1:-} == "--version" ]]; then
-    printf "%s\n" "2.1.116 (anthropic-mock)"
-    exit 0
-fi
-
 : "${FORGE_TEST_ORPHAN_MARKER:?the test must name its pid marker}"
 
 # Job control is off in a non-interactive shell, so this sleeper stays

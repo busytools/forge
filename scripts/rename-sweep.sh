@@ -20,7 +20,7 @@
 #
 # Exclusions encoded here, each an 04 section 6 row:
 # - the script itself, whose own patterns and prose name the old words
-# - the recorded old-version captures under crates/forge-test-harness/baselines
+# - the recorded socket contract archive under crates/forge-test-harness/baselines
 # - the migration code that must name the old forms to rewrite them
 # - the client's spawn-failure parser, which reads the old prefix on purpose
 # - the pre-cut tag reads in forge-userdata (old transcripts as old data)

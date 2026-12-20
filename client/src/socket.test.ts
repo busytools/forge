@@ -347,12 +347,12 @@ describe('the connection', () => {
     server.send({ kind: 'snapshot', subject: HOME, ask: 2, data: { projects: [] } });
     // Unit variants cross as their name alone, not as a `kind` field.
     server.send({ kind: 'update', update: 'catalog_loaded' });
-    server.send({ kind: 'update', update: 'cli_version_changed' });
+    server.send({ kind: 'update', update: 'dictate_availability' });
 
     const store = conn.store(HOME);
     await until(() => (store?.updates().length ?? 0) === 2, 'both updates');
     expect(store?.snapshot()).toEqual({ projects: [] });
-    expect(store?.updates()).toEqual(['catalog_loaded', 'cli_version_changed']);
+    expect(store?.updates()).toEqual(['catalog_loaded', 'dictate_availability']);
     expect(store?.state()).toEqual({ kind: 'ready' });
   });
 

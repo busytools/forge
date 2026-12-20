@@ -32,7 +32,6 @@ function aHome(): HomeWire {
     connectors: { gotify: { connected: false }, slack: { connected_workspaces: [] } },
     dictate: { enabled: false, snapshot: null },
     voice: { enabled: false },
-    cli_version: null,
     forge_version: '1',
     forge_version_short: 'abc',
     boot_id: 'b',
@@ -191,18 +190,18 @@ describe('applying a patch', () => {
   it('replaces whole fields and clears an optional one', () => {
     const home = aHome();
     const patched = applyPatchFor(HOME, home, {
-      cli_version: { installed: '2', latest: '2' },
+      forge_version_short: '2',
       service_status: null,
     }) as HomeWire;
-    expect(patched.cli_version).toEqual({ installed: '2', latest: '2' });
+    expect(patched.forge_version_short).toBe('2');
     expect(patched.service_status).toBeNull();
 
     const cleared = applyPatchFor(
       HOME,
-      { ...home, cli_version: { installed: '1', latest: '1' } },
-      { cli_version: null },
+      { ...home, service_status: { severity: 'warning', message: 'down' } },
+      { service_status: null },
     ) as HomeWire;
-    expect(cleared.cli_version).toBeNull();
+    expect(cleared.service_status).toBeNull();
   });
 
   /** **The board's rows travel by task id inside their project's entry**, and
@@ -319,7 +318,7 @@ describe('applying a patch', () => {
   /** **A patch this client cannot read comes back `null`**, so the socket can
    * hold it and ask for one whole read rather than dropping it (rule 25). */
   it('refuses a shape it cannot read', () => {
-    expect(applyPatchFor(HOME, null, { cli_version: null })).toBeNull();
+    expect(applyPatchFor(HOME, null, { service_status: null })).toBeNull();
     expect(applyPatchFor(BOARD, aBoard(), { projects: 'not a list' })).toBeNull();
     expect(applyPatchFor(HOME, aHome(), { agents: [{ op: 'set' }] })).toBeNull();
     expect(applyPatchFor(HOME, aHome(), { projects: [{ op: 'weird' }] })).toBeNull();

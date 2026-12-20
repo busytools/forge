@@ -6,11 +6,6 @@
 
 set -euo pipefail
 
-if [[ ${1:-} == "--version" ]]; then
-    printf "%s\n" "2.1.116 (anthropic-mock)"
-    exit 0
-fi
-
 if [[ -n "${FORGE_TEST_ENV_DUMP:-}" ]]; then
     env > "$FORGE_TEST_ENV_DUMP"
 fi

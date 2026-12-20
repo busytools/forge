@@ -441,9 +441,8 @@ pub mod wire;
 /// open onto it, the same shape a tool result's image already crosses as; a
 /// document's block stays stripped with its measured size, and an image the
 /// wire sent without a payload draws the mime-and-size line it always did.
-/// The record's corpus grows with the image-only user-message capture
-/// (`baselines/sdk/2.1.280/user_message_image_only.jsonl`), whose frames also
-/// enumerate the reference CLI's own tool-result image metadata:
+/// The shape comes from the reference CLI's image-only user message, whose
+/// frames also enumerate that CLI's own tool-result image metadata:
 /// `/tool_use_result/file` gains `base64`, `dimensions`, `originalSize` and
 /// `type` with a nested `dimensions` block, and a tool result's nested image
 /// adds `/message/content[]/content[]/source`. The page reads that nested
@@ -613,10 +612,20 @@ pub mod wire;
 /// `resolution: null`: the client viewer places them against its rendered
 /// DOM. `baselines/socket/61/` is the record a v61 server emits.
 ///
+/// **v62 removes the CLI version view.** The home snapshot's `cli_version`
+/// field and the unit `SessionUpdate` `cli_version_changed` are gone, with
+/// the core's local `claude --version` and npm `latest` probes and the two
+/// readouts they fed (the home header's `claude` build pair and the session
+/// rail footer's CLI version line). A v61 client reading the v62 snapshot
+/// draws neither (an absent field reads as no version), and a v62 client
+/// hearing a v61 server's `cli_version_changed` treats it as an unknown
+/// update under the existing skew notice. `baselines/socket/62/` is the
+/// record a v62 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 61;
+pub const PROTOCOL_VERSION: u32 = 62;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

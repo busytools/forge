@@ -317,9 +317,8 @@ const saidWord = (text: string): unknown => ({
 
 /**
  * The live carrier of a background completion: the CLI's own
- * `system/task_notification`, which is what the wire sends (`see
- * crates/forge-test-harness/baselines/sdk/2.1.280/backgrounded_bash_lifecycle.jsonl`).
- * The read's carrier of the same event is the user notice row the CLI persists.
+ * `system/task_notification`, which is what the wire sends. The read's carrier
+ * of the same event is the user notice row the CLI persists.
  */
 const completed = (call: string, task: string): unknown => ({
   type: 'system',
@@ -1328,10 +1327,9 @@ describe('the chat column as it draws', () => {
   it('opens a turn at the live carrier of a background completion', async () => {
     // **One event, two carriers.** The CLI persists a completion as a user row
     // holding the notice XML, and the read fold opens its turn there. Live, the
-    // wire sends `system/task_notification` and no user row at all (captured in
-    // `crates/forge-test-harness/baselines/sdk/2.1.280/backgrounded_bash_lifecycle.jsonl`),
-    // so the live fold has to open at that frame or the two paths disagree
-    // about where the turn begins - the disagreement #3054 is about.
+    // wire sends `system/task_notification` and no user row at all, so the live
+    // fold has to open at that frame or the two paths disagree about where the
+    // turn begins - the disagreement #3054 is about.
     const server = stub();
     draw({}, server);
     server.answer([{ key: 't1', messages: [prose('armed the watch', 'a1')] }]);

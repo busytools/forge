@@ -306,20 +306,6 @@
       {#if foot.versions.engine !== null}
         <div class="v">engine {engineLabel(foot.versions.engine)}</div>
       {/if}
-      {#if foot.versions.claude !== null}
-        <div class="v">
-          <!-- The space between the version and the arrow is part of the row,
-               not something the two nodes happen to be laid out with: written
-               as a space at all it survives, and omitted it is the run-together
-               pair the row drew before. The line names the CLI's own version:
-               the seat's engine may be the port, and the footer has no row
-               for that binary's version. -->
-          claude CLI v{foot.versions.claude}
-          {#if foot.versions.update !== null}<span class="up"
-              >{'\u{2192}'} v{foot.versions.update}</span
-            >{/if}
-        </div>
-      {/if}
     </div>
   </div>
 </aside>

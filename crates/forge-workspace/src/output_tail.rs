@@ -1,12 +1,11 @@
 //! A command's own output: the tail of the file the CLI streams it to.
 //!
 //! The CLI's local-bash tasks write the command's stdout to a file on disk
-//! rather than sending it over the wire (confirmed in
-//! `~/Projects/forge/.claude/skills/claude-cli-upgrade/reference-captures/monitor.jsonl`),
-//! so the tail is a file read. The readers are the transport - which
-//! resolves the path from its held conversation and answers a view's
-//! `ReadCallOutput` with the result - and the views that hold a path already
-//! (a view tails a Monitor's file on its own tick).
+//! rather than sending it over the wire, so the tail is a file read. The
+//! readers are the transport - which resolves the path from its held
+//! conversation and answers a view's `ReadCallOutput` with the result - and
+//! the views that hold a path already (a view tails a Monitor's file on its
+//! own tick).
 //!
 //! Two ways a path is found, and the ending frame's own word wins when both
 //! exist: `task_notification.output_file` names the file when the task ends,

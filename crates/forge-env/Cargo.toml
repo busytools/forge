@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Live environment probes: git context and diffs, CLI version, config watch, file index, processes, token usage, worktrees, and the TLS trust a probe inherits."
+description = "Live environment probes: git context and diffs, config watch, file index, processes, token usage, worktrees, and the TLS trust a probe inherits."
 publish = false
 
 [lints]
@@ -20,7 +20,6 @@ testing = []
 
 [dependencies]
 forge-primitives = { workspace = true }
-forge-sdk = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }

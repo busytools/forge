@@ -39,7 +39,9 @@ use forge_primitives::{PermissionMode, PermissionOutcome, QuestionOutcome};
 /// consumer never has to infer it from the rendered message.
 fn spawn_failure_kind(err: &anyhow::Error) -> SpawnFailureKind {
     match err.downcast_ref::<forge_sdk::Error>() {
-        Some(forge_sdk::Error::CwdNotFound { .. }) => SpawnFailureKind::WorkingDirMissing,
+        Some(forge_sdk::Error::CwdNotFound { .. } | forge_sdk::Error::CwdInaccessible { .. }) => {
+            SpawnFailureKind::WorkingDirMissing
+        }
         _ => SpawnFailureKind::Unclassified,
     }
 }
@@ -1220,6 +1222,18 @@ mod tests {
             SpawnFailureKind::WorkingDirMissing,
             "the SDK error has to reach the kind through the anyhow wrapper \
              spawn_session hands back",
+        );
+
+        let inaccessible = anyhow::Error::new(forge_sdk::Error::CwdInaccessible {
+            path: "/repo/.claude/worktrees/reviewer".into(),
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        });
+        assert_eq!(
+            spawn_failure_kind(&inaccessible),
+            SpawnFailureKind::WorkingDirMissing,
+            "a worktree directory that exists but cannot be entered is the same \
+             working-directory class, not an unnamed failure the worktree heuristic \
+             would route to WorktreeCreationFailed",
         );
 
         let unnamed = anyhow::Error::new(forge_sdk::Error::CliNotFound { binary: "claude".into() });
