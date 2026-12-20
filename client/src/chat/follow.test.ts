@@ -7500,9 +7500,10 @@ describe('the remembered row heights and the resized viewport', () => {
     // element is removed, before the node disconnects (Queue's pile handback
     // carries the same note). jsdom does not, so this models that event on the
     // removal Svelte actually performs: destroy_effect removes the branch DOM
-    // before it runs the attachment teardown. The handback still lands here,
-    // but the synchronous state write in holdBoxAttach's focusout listener
-    // throws Svelte's state_unsafe_mutation during the block effect's run.
+    // before it runs the attachment teardown. The handback still lands here;
+    // without the microtask deferral, the synchronous state write in
+    // holdBoxAttach's focusout listener would throw Svelte's
+    // state_unsafe_mutation during the block effect's run.
     const server = stub();
     await parkedWith(server, 's1');
     const circle = document.querySelector<HTMLButtonElement>('button.follow');
