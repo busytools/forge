@@ -1897,8 +1897,10 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     }
     let plan_audit = body("forge-plan-audit").expect("forge-plan-audit ships SKILL.md");
     assert!(
-        plan_audit.contains("readiness also checks the TLDR and task index exist"),
-        "forge-plan-audit pins the TLDR and task index readiness check",
+        plan_audit.contains(
+            "readiness also checks the TLDR block exists and, for a plan, the task index table"
+        ),
+        "forge-plan-audit pins the TLDR and plan task-index readiness check",
     );
 }
 
@@ -1928,9 +1930,11 @@ fn the_forge_document_skill_names_its_template_asset() {
     );
 }
 
-/// **Readiness checks the document's opening and its task map.** A plan
-/// missing its TLDR block or its task index table is not ready even when
-/// every step names a file, an action and an acceptance.
+/// **Readiness checks the document's opening and a plan's task map.** Any
+/// document missing its TLDR block is not ready, and a plan missing its
+/// task index table is not ready either, even when every step names a file,
+/// an action and an acceptance; a spec follows the forge-document skeleton
+/// and carries no task index.
 #[test]
 fn the_readiness_reviewer_checks_the_tldr_and_task_index() {
     let reviewer =
@@ -1938,6 +1942,8 @@ fn the_readiness_reviewer_checks_the_tldr_and_task_index() {
     for clause in [
         "A missing TLDR block.",
         "A missing task index table.",
+        "a missing task index table is a finding on a plan",
+        "for a plan, the task index table is too",
         "a plan missing either is not Ready to execute",
     ] {
         assert!(reviewer.contains(clause), "forge-readiness-reviewer drops '{clause}'");

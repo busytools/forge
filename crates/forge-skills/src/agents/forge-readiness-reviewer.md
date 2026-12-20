@@ -46,7 +46,7 @@ Return exactly these sections:
 | # | Severity | Location | Defect | Failure scenario | Fix direction |
 |---|---|---|---|---|---|
 
-Severity: Critical (executing the plan produces the wrong system or blocks), Important (the implementer must guess and may guess wrong), Minor (a gap a careful implementer closes without a decision). Cap at 15 findings and end with "Not reached: ..." when the cap cuts the review. A missing TLDR block or a missing task index table is a finding like any other; a plan missing either is not Ready to execute.
+Severity: Critical (executing the plan produces the wrong system or blocks), Important (the implementer must guess and may guess wrong), Minor (a gap a careful implementer closes without a decision). Cap at 15 findings and end with "Not reached: ..." when the cap cuts the review. A missing TLDR block is a finding like any other on any document, and a missing task index table is a finding on a plan; a plan missing either is not Ready to execute.
 
 ## What I checked
 
@@ -54,7 +54,7 @@ The plan against the tree: which files exist, which steps you checked, and what 
 
 ## Verdict
 
-Ready to execute only when the TLDR block and the task index table are present; otherwise needs decisions settled or needs a rewrite as appropriate.
+Ready to execute only when the TLDR block is present and, for a plan, the task index table is too; otherwise needs decisions settled or needs a rewrite as appropriate.
 
 ## Bounds
 

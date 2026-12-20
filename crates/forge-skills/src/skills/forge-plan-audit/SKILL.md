@@ -11,7 +11,7 @@ Board: the audit result.
 
 ## Step 1
 
-Dispatch forge-readiness-reviewer; readiness also checks the TLDR and task index exist.
+Dispatch forge-readiness-reviewer; readiness also checks the TLDR block exists and, for a plan, the task index table.
 
 writes: the readiness report.
 
