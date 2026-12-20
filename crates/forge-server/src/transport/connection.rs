@@ -23705,7 +23705,8 @@ mod tests {
 
         // **A read whose bytes are not text carries no landing.** The PDF's
         // bytes fail UTF-8, so there are no source lines to place against and
-        // every thread answers `resolution: null` - what socket.md promises.
+        // every thread answers `resolution: null`. HTML and SVG are
+        // client-side placement for the same reason and never line-placed.
         // A lossy decode would keep every test above green while placing a
         // thread against replacement characters.
         let pdf_path = "/proj/docs/scan.pdf";
