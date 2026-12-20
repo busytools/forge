@@ -1866,6 +1866,13 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         !writing_plans.contains("Global constraints, Task index table, Tasks"),
         "forge-writing-plans carries no partial skeleton list",
     );
+    let cut_brief = body("forge-cut-brief").expect("forge-cut-brief ships SKILL.md");
+    assert!(
+        cut_brief.contains(
+            "TLDR, ASK (the user's words, dated), What the user gets, Acceptance criteria (outcome level), Scope boundary, Non-goals, Constraints, Thread owns"
+        ),
+        "forge-cut-brief matches the forge-document brief field set",
+    );
 }
 
 /// **The document template ships beside its skill and the skill names it.**
