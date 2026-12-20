@@ -453,6 +453,7 @@ describe('the connection', () => {
       await until(() => server.received.length === 1, 'the subscribe');
       const seen: ServerMessage[] = [];
       conn.onMessage((message) => seen.push(message));
+      mockSnapshot.mockClear();
 
       server.send({
         kind: 'snapshot',
@@ -489,6 +490,10 @@ describe('the connection', () => {
       expect(store.state(), 'the store was seeded by a snapshot with an invalid push').toEqual({
         kind: 'loading',
       });
+      expect(
+        mockSnapshot,
+        'a snapshot with an invalid push wrote a perf mark',
+      ).not.toHaveBeenCalled();
     } finally {
       warned.mockRestore();
     }
