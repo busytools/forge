@@ -329,7 +329,8 @@ export interface Conversation {
    * Whether a newest-page ask is in flight - or any page ask answering a
    * standing refusal, including a zero-turn window's below-floor retry.
    *
-   * **The zero-turn refusal's Retry control reads this.** Re-asks the
+   * **The Retry control of a refused conversation that draws no rows reads
+   * this** (zero turns, or held turns that fold to no rows). Re-asks the
    * conversation issues on its own - a reopen's return read, a
    * `snapshot_push` fault's read - are not column asks, so the column's own
    * count is blind to them; without this the control would stay enabled and
@@ -3678,9 +3679,10 @@ export class Chat {
    * Publish whether a newest-page ask (or a refusal's floor-cursor retry) is
    * in flight, when that changed.
    *
-   * **Kept on the record for the zero-turn Retry control**: a reopen's return
-   * read and a `snapshot_push` fault's read are conversation asks rather than
-   * column asks, so the column's own count cannot see them.
+   * **Kept on the record for the Retry control of a refused conversation that
+   * draws no rows** (zero turns, or held turns that fold to no rows): a
+   * reopen's return read and a `snapshot_push` fault's read are conversation
+   * asks rather than column asks, so the column's own count cannot see them.
    */
   private noteAskingNewest(asking: boolean): void {
     if (this.held.newestAskInFlight === asking) return;

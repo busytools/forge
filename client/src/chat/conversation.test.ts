@@ -3213,7 +3213,8 @@ describe('the conversation the chat draws', () => {
 
   /**
    * **A newest-page ask the conversation makes on its own is visible on the
-   * record.** The zero-turn refusal's Retry control reads it, so an automatic
+   * record.** The Retry control of a refused conversation that draws no rows
+   * (zero turns, or held turns that fold to no rows) reads it, so an automatic
    * ask (here the `snapshot_push` fault's read) must show while it is out and
    * clear when the page answers.
    */
