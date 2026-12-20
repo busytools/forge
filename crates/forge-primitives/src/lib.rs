@@ -81,7 +81,6 @@ pub mod options;
 pub mod permission;
 pub mod permission_interaction;
 pub mod permissions;
-pub mod plugins;
 pub mod project_key;
 pub mod public_types;
 pub mod question;

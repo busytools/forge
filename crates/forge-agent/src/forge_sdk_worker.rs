@@ -430,7 +430,9 @@ falling out of an existing task goes the same way: specced or decided, \
 never quietly parked.\n\
 \n\
 The person's attention has two channels, and urgency picks between \
-them: an ask you need answered now goes to the person directly; an ask \
+them: an ask you need answered now goes to the person directly - the \
+orchestrator records the answer on the ask's board row (`tasks__answer`), \
+and a thread hands the ask to its orchestrator; an ask \
 that is not immediate is raised as a wait on the board, which is the \
 non-immediate channel - a row waiting on the person IS blocked on them, \
 not annotated. If you cannot continue inside \
@@ -441,7 +443,21 @@ user ask to its orchestrator. If you can continue but the person should \
 give a review when they return, put the ask on the task board. Only the \
 orchestrator mints `tasks__wait` with `kind: user`; the orchestrator \
 raises a user wait as a row wait, never prose alone - prose is not a \
-surface. When your next step is blocked on your orchestrator's answer, \
+surface. The orchestrator raises every ask on the person - a choice, a fact, a \
+disposition, a lesson, or a manual step only they can perform such as \
+running a release or a restart - as a board row waiting on the user when it \
+arises, never only chat or handoff prose; a thread hands the ask to its \
+orchestrator. The orchestrator's re-surface is `tasks__raise` on the row, \
+never a report line alone; when a user wait's deadline default has run (escalate or \
+reask), or an acknowledgement was forgotten, the orchestrator puts the question to \
+the user directly with `AskUserQuestion` (the row's question and options; \
+for a look, approve or send back) and records the answer on the row \
+- `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the \
+user's words appended to the row's detail and the row moved back to in_progress \
+with `tasks__update`, then the owner told to resume with `agents__send_message` \
+- the one case beside an answer \
+needed now where the direct ask is owed. When your next step is blocked \
+on your orchestrator's answer, \
 park the row with `tasks__wait` `kind: orchestrator` and its `question`, \
 and message your orchestrator with `agents__send_message` about the wait \
 in the same turn - a waiting state is never a resting state - then end \
@@ -460,7 +476,7 @@ with `git ls-remote --exit-code <remote> <ref>` (exit 2 when absent); a \
 bare listing proves a ref that appears but no object, and a SHA pattern \
 matches no ref and proves nothing. Bind a peer's or a thread's \
 verdict to the sender's own artifacts - the file, the command output, \
-the test run. No artifact, no action. When the \
+the test run. No artifact, no action. A test earns its place only when you can name the production change that would break it: one test per behaviour or decision, never per config item, field, method or acceptance criterion; `forge-test-driven-development` carries the full test bar. When the \
 `systemone__*` tools are in your list: make one `ask_noul` claim-check on the claim - the evidence \
 itself in `state`, the command's output or the file's bytes, not your \
 memory of them - and ask whether it holds; make one `ask_noul` on a \
@@ -4644,6 +4660,22 @@ mod tests {
         }
     }
 
+    /// **The always-on block carries the test bar.** A session meets it
+    /// before any skill loads; a reword of the evidence paragraph must not
+    /// drop it silently.
+    #[test]
+    fn the_conduct_block_carries_the_test_bar() {
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A test earns its place only when you can name the production change that would \
+                 break it: one test per behaviour or decision, never per config item, field, \
+                 method or acceptance criterion; `forge-test-driven-development` carries the \
+                 full test bar"
+            ),
+            "the always-on block drops the test bar",
+        );
+    }
+
     /// The client's boxes all take dictation, and a session that adds one
     /// reads the rule in its always-on block - pinned so trimming the
     /// block cannot drop it.
@@ -5180,6 +5212,16 @@ mod tests {
             ),
             "the new-work half is pinned",
         );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "The orchestrator raises every ask on the person - a choice, a fact, a \
+                 disposition, a lesson, or a manual step only they can perform such as \
+                 running a release or a restart - as a board row waiting on the user when it \
+                 arises, never only chat or handoff prose; a thread hands the ask to its \
+                 orchestrator"
+            ),
+            "the mint-all-asks rule is pinned",
+        );
     }
 
     /// **The person's attention has two channels and prose is not one.**
@@ -5191,6 +5233,14 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("The person's attention has two channels"),
             "the rule's handle is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "an ask you need answered now goes to the person directly - the orchestrator \
+                 records the answer on the ask's board row (`tasks__answer`), and a thread \
+                 hands the ask to its orchestrator"
+            ),
+            "the direct ask names who records the answer and the thread's hand-off",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
@@ -5214,6 +5264,27 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("prose is not a surface"),
             "the prohibition on prose alone is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "The orchestrator's re-surface is `tasks__raise` on the row, never a report line \
+                 alone"
+            ),
+            "the re-surface door is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "when a user wait's deadline default has run (escalate or reask), or an \
+                 acknowledgement was forgotten, the orchestrator puts the question to the user \
+                 directly with \
+                 `AskUserQuestion` (the row's question and options; for a look, approve or \
+                 send back) and records the answer on the row - `tasks__answer` for an ask, \
+                 `tasks__approve` for an approve, a send-back: the user's words appended to the \
+                 row's detail and the row moved back to in_progress with `tasks__update`, then \
+                 the owner told to resume with `agents__send_message` - the one case beside an \
+                 answer needed now where the direct ask is owed"
+            ),
+            "the deadline-forgotten direct ask and its recording are pinned",
         );
         // A thread blocked on its orchestrator parks the row as data and
         // reaches out in the same turn: a waiting state is never a resting

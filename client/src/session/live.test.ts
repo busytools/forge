@@ -3121,15 +3121,16 @@ describe('the record a page holds over an update stream', () => {
   });
 
   it('asks no read for a replacement frame', () => {
-    // The four names are one property - a seat that wakes, connects, takes a
-    // new occupant, or is spawned cannot be answered by the record the last
-    // one left - and the server now answers each with a pushed record rather
-    // than a page read.
+    // The two names are one property - a seat that connects or takes a new
+    // occupant cannot be answered by the record the last one left - and the
+    // server answers each with a pushed record rather than a page read.
+    // `spawning` is a lifecycle announcement that replaces nothing and pushes
+    // nothing.
     //
     // **The names are written out rather than read off `REPLACES`.** A loop
     // over the list under test cannot see the list change: a name dropped from
     // it takes its own coverage with it.
-    const replacing = ['spawning', 'connected', 'session_replaced'];
+    const replacing = ['connected', 'session_replaced'];
     expect(
       [...REPLACES].sort(),
       'the list the page reads is not the list this test covers',

@@ -173,12 +173,6 @@ fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
         | Command::DictateReadAloudDelete { .. }
         | Command::DictateBenchDelete { .. }
         | Command::DictateUninstall { .. }
-        | Command::PluginInstall { .. }
-        | Command::PluginUpdate { .. }
-        | Command::PluginUpdateAll
-        | Command::PluginCheckUpdates
-        | Command::MarketplaceAdd { .. }
-        | Command::MarketplaceRepair { .. }
         | Command::SpawnProject { .. }
         | Command::TaskVerdict { .. }
         | Command::TaskAnswer { .. }

@@ -24,7 +24,7 @@ Select the axes by paths and risk with the axis table below; invoke forge-review
 - TypeScript or Svelte: the TS logic and UI agents; `forge-ux-review`, `forge-accessibility` and `forge-touch-and-mobile` for UI; the `forge-design-reviewer` agent for rendered states; `forge-review-animations`, `forge-interrupt-ui` and `forge-animation-performance` for motion findings.
 - Shell or Nix: forge-shell-reviewer.
 - Makefile or justfile: forge-makefile-reviewer.
-- Tests: forge-test-reviewer; `forge-mutation-testing` on a test-strength pass.
+- Tests: forge-test-reviewer (criteria, gaps and over-testing); `forge-mutation-testing` on a test-strength pass.
 - Error or control-flow change: none specific; `forge-error-patterns`.
 - Manifest or lockfile: none specific; `forge-supply-chain-advisory`.
 - Security surface: forge-security-reviewer; `forge-harden` for the remediation pass.

@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 60;
+export const PROTOCOL_VERSION = 61;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -151,9 +151,8 @@ export function skewMessage(skew: Skew): string {
  *
  * `board` is ONE project's read: its rows, schedules and connector sets, and
  * nothing of any other project (#2517, scoped per project by #3384).
- * `dictate_models` and `extensions` are their pages' own reads: the pins and
- * catalogue only the models page draws, and the plugin inventory only the
- * extensions page draws.
+ * `dictate_models` is the models page's own read: the pins and catalogue only
+ * the models page draws.
  *
  * `dictate` is the connection's own rather than a seat's: one subscription per
  * client, taken when it opens, carrying the take frames of that connection and
@@ -168,7 +167,6 @@ export type Subject =
   | 'archived'
   | { session: SessionSlot }
   | 'dictate_models'
-  | 'extensions'
   | 'dictate';
 
 /**
@@ -204,13 +202,7 @@ export function seatOfSubject(subject: Subject): SessionSlot | null {
 }
 
 /** The subjects whose key is the subject itself, which is what the wire sends. */
-const NAMED_SUBJECTS: readonly string[] = [
-  'home',
-  'archived',
-  'dictate_models',
-  'extensions',
-  'dictate',
-];
+const NAMED_SUBJECTS: readonly string[] = ['home', 'archived', 'dictate_models', 'dictate'];
 
 /**
  * The subject a store key names, or `null` for a key this client does not

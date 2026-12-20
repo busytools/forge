@@ -453,15 +453,15 @@ export const HANDLERS: Record<string, Apply> = {
  * a client through the read it makes, never as an update payload - so a page
  * answers them with a read.
  */
-export const REPLACES: readonly string[] = ['spawning', 'connected', 'session_replaced'];
+export const REPLACES: readonly string[] = ['connected', 'session_replaced'];
 
 /**
  * The variants that touch nothing on this record.
  *
  * They are the rest of the stream: the fleet's own news, the composer's
- * queued-send echoes, the connector echoes, the plugin and account catalogue.
- * A page hears them because a connection carries every subject's frames, and
- * the record has no field for most of them.
+ * queued-send echoes, the connector echoes, the account catalogue. A page
+ * hears them because a connection carries every subject's frames, and the
+ * record has no field for most of them.
  */
 export const IGNORED: readonly string[] = [
   'accounts_changed',
@@ -482,11 +482,6 @@ export const IGNORED: readonly string[] = [
   // acts on, and no row is drawn from this frame.
   'handoff',
   'peer_envelope_appended',
-  'plugins_cli_action_failed',
-  'plugins_cli_action_succeeded',
-  'plugins_inventory_refresh_failed',
-  'plugins_update_run_finished',
-  'plugins_update_run_progress',
   // The seat is being released: the record has no field for it, and what a
   // release draws - the row's going-to-sleep mark and the reader's landing -
   // belongs to `session/close.ts`, fed off the same stream.
@@ -498,6 +493,11 @@ export const IGNORED: readonly string[] = [
   'service_status',
   'set_mode_failed',
   'set_model_failed',
+  // The spawn's heads-up: it names no occupant and carries no record. The
+  // server pushes nothing on it, and a spawn failing before `connected` sends
+  // `connection_failed` (and no record-replacing frame), so wiping the seat
+  // here would strand a watched seat's store in loading with no read or push.
+  'spawning',
   /**
    * **The conversation this record carries is not the one the page draws.**
    * The page's is `chat/conversation.ts`'s, fed by the live stream, so a line
@@ -530,6 +530,58 @@ export const IGNORED: readonly string[] = [
   // this record has no field for it.
   'vault_lock_changed',
 ];
+
+/**
+ * The update variants a whole record rebuilds.
+ *
+ * A frame naming one of these needs no replay while a seat's record is stale,
+ * whatever its envelope number, and none from a missed-range replay: the
+ * fresh record already carries its effect, so the variant is frozen by
+ * variant. Record-ignored variants and `voice_audio` are skipped
+ * unconditionally (other listeners on the connection receive frames from the
+ * connection fanout independently, so nothing is dropped for them); only
+ * non-record-backed moments (`mcp_operation_error`) and unknown variants are
+ * held for replay in `publish` or applied from a missed-range answer.
+ */
+export const RECORD_BACKED: ReadonlySet<string> = new Set([
+  'machine_turn',
+  'chat_appended',
+  'connection_failed',
+  'hook_observation',
+  'context_usage_snapshot',
+  'mcp_snapshot',
+  'work_changed',
+  'monitors_changed',
+  'background_tasks_changed',
+  'processes_changed',
+  'slash_commands_changed',
+  'subagents_changed',
+  'subagent_cards_changed',
+  'file_index_changed',
+  'permission_request',
+  'question_request',
+  'slack_post_pending',
+  'browser_hand_off_pending',
+  'terminal_hand_off_pending',
+  'document_hand_off_pending',
+  'terminal_changed',
+  'settings_write_pending',
+  'vault_ask_pending',
+  'vault_batch_ask_pending',
+  'prompt_queued',
+  'prompt_lifecycle',
+  'prompt_cancel_resolved',
+  'pending_interaction_resolved',
+  'slack_draft_resolved',
+  'browser_hand_off_resolved',
+  'terminal_hand_off_resolved',
+  'document_hand_off_resolved',
+  'settings_write_resolved',
+  'vault_ask_resolved',
+  'turn_complete',
+  'turn_cancelled',
+  'turn_error',
+]);
 
 /** Fold one update into the record. A variant it has nothing to do with leaves it alone. */
 export function applyUpdate(held: SessionRecord, update: SessionUpdate): SessionRecord {

@@ -26,6 +26,7 @@
   import { panelStyle, portaledFrom, portal } from '../chat/strip-panel';
   import { subagents } from '../chat/subagents.svelte';
   import { tasks } from '../chat/tasks.svelte';
+  import { modalOpen } from '../modal';
   import { hrefFor } from '../routes';
   import type { TurnInfo } from '../chat/units';
   import type { SessionSlot } from '../wire/types';
@@ -267,8 +268,10 @@
   /** Escape closes the panel from anywhere inside it, not only from the button. */
   $effect(() => {
     if (!open) return;
+    // An open modal owns Escape.
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
+      if (event.key !== 'Escape' || modalOpen()) return;
+      close();
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
@@ -459,7 +462,8 @@
         aria-label={`${hidden.length} more`}
         onclick={toggle}
         onkeydown={(event) => {
-          if (event.key !== 'Escape') return;
+          // An open modal owns Escape.
+          if (event.key !== 'Escape' || modalOpen()) return;
           close();
         }}
       >

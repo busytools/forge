@@ -827,7 +827,8 @@ describe("the board's controls", () => {
       wireWith([
         row(
           task('w1', 'the row subject', 'waiting', {
-            // A look parks with no wait detail: its ask is the row's own.
+            // A look leads with its approve sentence; the row detail is not
+            // the ask.
             detail: 'Which mock should ship?',
             verify: 'user',
             waiting_on: {
@@ -844,10 +845,14 @@ describe("the board's controls", () => {
 
     const card = document.querySelector('.b-ask');
     const words = card?.textContent ?? '';
-    expect(words, 'the ask is on the card').toContain('Which mock should ship?');
-    expect(words.indexOf('Which mock should ship?'), 'the subject leads over the ask').toBeLessThan(
-      words.indexOf('the row subject'),
+    expect(words, 'the look leads with its approve sentence').toContain(
+      'Approve the mock or say what to change',
     );
+    expect(
+      words.indexOf('Approve the mock or say what to change'),
+      'the subject rides under the ask',
+    ).toBeLessThan(words.indexOf('the row subject'));
+    expect(words, 'the row detail is not the look ask').not.toContain('Which mock should ship?');
     expect(
       card?.querySelectorAll('a[href="https://example.invalid/mock"]').length,
       'the artifact reference is presented once',
@@ -867,8 +872,11 @@ describe("the board's controls", () => {
     expect(words, 'the look names its artifact').toContain('look at');
   });
 
-  /** A seeded or legacy wait with no ask keeps the state's own sentence. */
-  it('keeps the state sentence for a wait with no detail', () => {
+  /**
+   * A seeded or legacy wait with no ask leads with its trimmed subject (the
+   * server words it there too); a blank subject keeps the state's sentence.
+   */
+  it('words a bare wait from its subject, else keeps the state sentence', () => {
     summon(
       wireWith([
         row(
@@ -885,15 +893,45 @@ describe("the board's controls", () => {
             waiting_on: { kind: 'user', detail: null, on: [], verification: false },
           }),
         ),
+        row(
+          task('q2', '', 'waiting', {
+            links: [
+              {
+                kind: 'pr',
+                label: 'PR #2426',
+                target: 'https://example.invalid/pull/2426',
+              },
+            ],
+            waiting_on: { kind: 'user', detail: null, on: [], verification: false },
+          }),
+        ),
       ]),
     );
-    const card = document.querySelector('.b-ask');
-    expect(card?.textContent).toContain('A decision is waiting on you.');
+    const cards = [...document.querySelectorAll('.b-ask')];
+    const asks = cards.map((card) => card.querySelector('.b-q')?.textContent?.trim());
+    expect(asks, 'a subject-only wait leads with the subject').toContain('a bare question');
+    expect(asks, 'a wait with no detail and no subject keeps the state sentence').toContain(
+      'A decision is waiting on you.',
+    );
+    const bare = cards.find(
+      (card) => card.querySelector('.b-q')?.textContent?.trim() === 'a bare question',
+    );
+    const whys = [...(bare?.querySelectorAll('.b-why') ?? [])].map(
+      (el) => el.textContent?.trim() ?? '',
+    );
+    expect(whys, 'a subject-only wait does not repeat its subject under the ask').not.toContain(
+      'a bare question',
+    );
+    const blank = cards.find(
+      (card) => card.querySelector('.b-q')?.textContent?.trim() === 'A decision is waiting on you.',
+    );
     expect(
-      card?.textContent,
-      'the subject still names the row when the state sentence is the ask',
-    ).toContain('a bare question');
-    expect(card?.querySelector('a.b-door'), 'a decision has no artifact door').toBeNull();
+      blank?.querySelectorAll('.b-why').length,
+      'the blank-subject card keeps its subject and meta lines',
+    ).toBe(2);
+    for (const card of cards) {
+      expect(card.querySelector('a.b-door'), 'a decision has no artifact door').toBeNull();
+    }
   });
 
   it('offers the approve when the row has nothing left to close', () => {
@@ -1147,9 +1185,10 @@ describe("the row's own page", () => {
   });
 
   /**
-   * **The row page leads with the ASK** (#2423 look): the wait's detail,
-   * then the row's links as doors, then a look's artifact. The subject is
-   * context under the ask, not the thing the page says first.
+   * **The row page leads with the ASK** (#2423 look): a look's approve
+   * sentence, then the row's links as doors, then the look's artifact. The
+   * row's detail is the brief, not the ask. The subject is context under the
+   * ask, not the thing the page says first.
    */
   it("leads the row page with the wait's ask, links and artifact", () => {
     const mock = {
@@ -1166,7 +1205,8 @@ describe("the row's own page", () => {
       wireWith([
         row(
           task('w1', 'the row subject', 'waiting', {
-            // A look parks with no wait detail: its ask is the row's own.
+            // A look leads with its approve sentence; the row detail is not
+            // the ask.
             detail: 'Which mock should ship?',
             verify: 'user',
             waiting_on: {
@@ -1185,13 +1225,20 @@ describe("the row's own page", () => {
     press(card);
     const drawer = document.querySelector('.dr');
     const ask = drawer?.querySelector('.dr-ask');
-    expect(ask?.textContent, 'the ask leads the waiting section').toContain(
-      'Which mock should ship?',
+    expect(ask?.textContent, 'the look ask is the approve sentence').toContain(
+      'Approve the mock or say what to change',
     );
     expect(
-      ask?.textContent?.trim().startsWith('Which mock should ship?'),
+      ask
+        ?.querySelector('.q')
+        ?.textContent?.trim()
+        .startsWith('Approve the mock or say what to change'),
       'the ask is the first thing the section says, not the state sentence',
     ).toBe(true);
+    expect(
+      drawer?.querySelector('.dr-detail')?.textContent,
+      "the row's detail renders as the brief, not the ask",
+    ).toBe('Which mock should ship?');
     expect(
       ask?.querySelectorAll('a[href="https://example.invalid/mock"]').length,
       'the artifact reference is presented once in the ask block',
@@ -1244,6 +1291,174 @@ describe("the row's own page", () => {
     expect(ask?.textContent, 'and the state sentence says whose answer it is').toContain(
       "Waiting on the orchestrator's answer.",
     );
+  });
+
+  /**
+   * A look's detail is its brief, not its ask: the ask is the approve
+   * sentence and the detail renders in its own brief block.
+   */
+  it("renders a look's detail as the brief under the approve sentence", () => {
+    summon(
+      wireWith([
+        row(
+          task('w1', 'the vault cache', 'waiting', {
+            detail: 'the whole ledger of what changed',
+            verify: 'user',
+            links: [
+              {
+                kind: 'pr',
+                label: 'PR #3475',
+                target: 'https://example.invalid/pull/3475',
+              },
+            ],
+            waiting_on: {
+              kind: 'user',
+              detail: null,
+              on: [],
+              verification: true,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="w1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    const askEl = drawer?.querySelector('.dr-ask .q') ?? null;
+    const detailEl = drawer?.querySelector('.dr-detail') ?? null;
+    expect(askEl?.textContent?.trim()).toBe('Approve PR #3475 or say what to change');
+    expect(detailEl?.textContent, "the look's detail is its own brief block").toBe(
+      'the whole ledger of what changed',
+    );
+    if (askEl === null || detailEl === null) {
+      throw new Error('the look lacks its ask sentence or brief');
+    }
+    expect(
+      askEl.compareDocumentPosition(detailEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the row's brief sits under the ask it belongs to",
+    ).not.toBe(0);
+  });
+
+  /**
+   * **A non-user waiting row keeps its brief above the wait section.** Its
+   * task detail is not the ask (the wait states its own), so the row's brief
+   * stays with its fields and the wait follows it, rather than the brief
+   * moving under an ask it does not answer.
+   */
+  it('keeps a non-user waiting row brief above the wait section', () => {
+    summon(
+      wireWith([
+        row(
+          task('d1', 'a row blocked on a parser', 'waiting', {
+            detail: 'the row brief',
+            waiting_on: {
+              kind: 'dependency',
+              detail: 'blocked on the parser',
+              on: ['parser'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="d1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    const detailEl = drawer?.querySelector('.dr-detail') ?? null;
+    const askEl = drawer?.querySelector('.dr-ask') ?? null;
+    const heading = [...(drawer?.querySelectorAll('h3') ?? [])].find(
+      (el) => el.textContent?.trim() === 'What it waits on',
+    );
+    expect(detailEl?.textContent, "the row's detail renders as its brief").toBe('the row brief');
+    expect(askEl?.querySelector('.q')?.textContent?.trim(), 'the wait detail is the ask').toBe(
+      'blocked on the parser',
+    );
+    expect(
+      askEl?.querySelector('.dr-detail'),
+      'the brief is not repeated under the ask',
+    ).toBeNull();
+    if (detailEl === null || heading === undefined || askEl === null) {
+      throw new Error('the row page lacks its brief, wait heading or ask');
+    }
+    expect(
+      detailEl.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'the brief sits above the wait heading',
+    ).not.toBe(0);
+    expect(
+      detailEl.compareDocumentPosition(askEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'the brief sits above the ask block',
+    ).not.toBe(0);
+  });
+
+  /**
+   * **A subject-only user wait does not repeat its subject.** The row page
+   * already heads with the subject, so the ask block says the state's own
+   * sentence rather than echoing the header.
+   */
+  it('does not repeat a subject-only wait subject under the ask', () => {
+    summon(
+      wireWith([
+        row(
+          task('q1', 'a bare question', 'waiting', {
+            waiting_on: { kind: 'user', detail: null, on: [], verification: false },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="q1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    expect(
+      drawer?.querySelector('.dr-title .t')?.textContent?.trim(),
+      'the header names the subject',
+    ).toBe('a bare question');
+    expect(
+      drawer?.querySelector('.dr-ask .q')?.textContent?.trim(),
+      'the ask does not repeat the header subject',
+    ).toBe('A decision is waiting on you.');
+    expect(
+      drawer?.querySelector('.dr-ask')?.textContent,
+      'the subject is not said twice in the ask block',
+    ).not.toContain('a bare question');
+  });
+
+  /**
+   * **Only a wait on the user drops an ask that repeats the header
+   * subject.** A non-user wait whose detail equals the subject keeps its
+   * ask block and the state line under it: the subject-repeat rule belongs
+   * to the user ask that falls back to the subject, not to a wait that
+   * states its own ask.
+   */
+  it('keeps a non-user wait ask when it matches the subject', () => {
+    summon(
+      wireWith([
+        row(
+          task('d2', 'blocked on the parser', 'waiting', {
+            waiting_on: {
+              kind: 'dependency',
+              detail: 'blocked on the parser',
+              on: ['parser'],
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="d2"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const drawer = document.querySelector('.dr');
+    expect(
+      drawer?.querySelector('.dr-ask .q')?.textContent?.trim(),
+      'the dependency wait keeps its detail as the ask',
+    ).toBe('blocked on the parser');
+    expect(
+      drawer?.querySelector('.dr-ask .from')?.textContent?.trim(),
+      'the state line under the ask names the blocker',
+    ).toBe('Waiting on parser.');
   });
 
   /**

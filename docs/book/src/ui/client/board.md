@@ -320,8 +320,21 @@ strikes the attestation and parks the row on the user again. The page's
 so the drive never dispatches it, and `release` takes that back.
 
 **A wait leads with its ask.** The row page opens on an orchestrator wait's
-`question` where it carries one, else the wait's own `detail`, else the
-row's `detail`, and a wait with neither falls back to the state sentence.
+`question` where it carries one; a look on
+`Approve <artifact> or say what to change` (the first PR or path link whose
+target is an http(s) URL, by its label or the target's last path segment,
+else the row's subject, else `this row` - the same sentence the window card
+leads with); an ask on the user on its request's `question`; else the
+wait's own `detail`, else the row's `detail`, else the row's subject for a
+wait on the user; a dependency, resource or orchestrator wait with none of
+those falls back to the state sentence the next paragraph gives. On the
+row page an ask on the user that would only repeat the header subject is
+dropped from the ask block and the state sentence draws instead; the
+waiting strip keeps the subject as its ask and hides the subject line
+under it. For a wait on the user the row's `detail` brief sits under the
+ask it belongs to; a non-user waiting row keeps its brief above the wait
+section. When the row's `detail` is itself the ask, it is drawn once as
+the ask and no separate brief appears.
 An `orchestrator` wait is not the person's to answer, so it stays out of the
 waiting strip and draws no card there, while its lane card draws
 `waiting on the orchestrator`. One carrying a `question` is a thread's block
@@ -331,7 +344,12 @@ of the cut held to its merge or close, and the row page says `Handed over to
 the orchestrator, waiting on the cut to land.` A dependency wait says
 `Waiting on <id>.` for one blocker, `Waiting on N tasks.` for more than
 one, and `Waiting on another row.` for an empty blocker set (a wait
-stored before the blocker-set shape; new writes refuse it).
+stored before the blocker-set shape; new writes refuse it). A resource
+wait says `Waiting on a resource.` A wait on the user says
+`A decision is waiting on you.`; a clarification, exception or teaching
+says `A question is waiting on your answer.`, `A fault is waiting on
+your disposition.` or `A recurring trouble is waiting on your lesson.`,
+and a look says `This row is finished and waits on your approval.`
 
 **A dependency wait names its blockers as doors.** Every blocker is a door
 in the drawer's own row grammar - `State · subject`, the owner at the

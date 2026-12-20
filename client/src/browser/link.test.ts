@@ -13,6 +13,7 @@ import {
   keptFrame,
   listTabs,
   navigateBrowser,
+  onNav,
   onTabs,
   onView,
   pageHoldsKeyboard,
@@ -263,14 +264,17 @@ describe('the wire link', () => {
     expect(await keptFrame()).toBe(frame);
   });
 
-  /// **The pushed viewer state and tab list reach the surface's own
-  /// handlers**, so a page is driven by the server exactly as the shell is.
-  it('folds the pushed viewer state and tab list', async () => {
+  /// **The pushed viewer state, tab list and navigation flags reach the
+  /// surface's own handlers**, so a page is driven by the server exactly as
+  /// the shell is.
+  it('folds the pushed viewer state, tab list and navigation flags', async () => {
     const fake = install();
     const seenView: Record<string, unknown>[] = [];
     const seenTabs: unknown[] = [];
+    const seenNav: Record<string, unknown>[] = [];
     await onView((state) => seenView.push(state));
     await onTabs((payload) => seenTabs.push(payload));
+    await onNav((flags) => seenNav.push(flags));
 
     fake.message({ kind: 'browser_nav_state', id: 1, tab: 2, can_back: true, can_forward: false });
     fake.message({
@@ -294,5 +298,8 @@ describe('the wire link', () => {
 
     expect(seenView.map((state) => state['tab'])).toEqual([2]);
     expect(seenTabs).toHaveLength(1);
+    expect(seenNav).toEqual([
+      { kind: 'browser_nav_state', id: 1, tab: 2, can_back: true, can_forward: false },
+    ]);
   });
 });

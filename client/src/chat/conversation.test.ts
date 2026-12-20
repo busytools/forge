@@ -8,7 +8,7 @@ import { MORE_TURNS, subjectKey } from '../protocol';
 import { dropAsks, forgetAsk, forgetAsks, noteAsk } from '../ask-ledger';
 import { pendingAsksFor } from '../ask-ledger.testing';
 import { startPerfProbe, type PerfRecord } from '../perf';
-import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
+import type { ClientMessage, SeatFrame, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import * as fleet from '../wire/fleet';
@@ -10849,6 +10849,123 @@ describe('the conversation the chat draws', () => {
       words(chat).split('early line').length - 1,
       'a forwarded duplicate refolded after the outrun answer',
     ).toBe(1);
+
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('covered by the first record') },
+          },
+        },
+      ],
+    });
+    expect(words(chat), 'a first-record repair below its coverage folded').not.toContain(
+      'covered by the first record',
+    );
+    stop();
+  });
+
+  it('uses the record coverage as the high-water when lower frames are folded', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'low line' } },
+      seq: 2,
+      span: 1,
+    });
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 1));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 5,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('restarted run repair') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a lower folded frame masked the record high-water').toContain(
+      'restarted run repair',
+    );
+    stop();
+  });
+
+  it('folds the first repair after a count-less record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [], 'c1', false));
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 1));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 1, update: { chat_appended: { key: ORCHESTRATOR, msg: said('first repair') } } },
+      ],
+    });
+    expect(words(chat), 'the first repair after a count-less record was skipped').toContain(
+      'first repair',
+    );
+    stop();
+  });
+
+  it('keeps the folded set when an answer matches the high-water', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    for (const [seq, text] of [
+      [2, 'first run two'],
+      [3, 'first run three'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 4));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 3,
+          update: {
+            review_activity_notice: {
+              key: ORCHESTRATOR,
+              branch: 'feat',
+              waiting: 1,
+              message: 'old tally',
+            },
+          },
+        },
+      ],
+    });
+    expect(words(chat), 'an answer at the high-water cleared the folded set').not.toContain(
+      'old tally',
+    );
     stop();
   });
 
@@ -10882,6 +10999,776 @@ describe('the conversation the chat draws', () => {
 
     const drawn = words(chat).split('"u-the same words"').length - 1;
     expect(drawn, 'a live repeat of a carried row drew it twice').toBe(1);
+    stop();
+  });
+
+  /**
+   * **A repaired stretch below the fresh snapshot's record draws no
+   * record-backed row.** On a reconnect whose missed stretch outruns the
+   * snapshot window, the fresh answer covers through its `header.seq` and its
+   * page carries only the newest turns; the missed-range answer that follows
+   * carries older `chat_appended` frames the record already stands for. They
+   * must not append below the newest page - the seat store skips them for the
+   * same reason - while a momentary frame in the same stretch still folds.
+   */
+  it('skips record-backed repairs below the reconnect snapshot record and folds the moments', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c0', false, 2));
+    for (const [seq, text] of [
+      [2, 'live two'],
+      [3, 'live three'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { chat_appended: { key: ORCHESTRATOR, msg: said(text) } },
+        seq,
+        span: 1,
+      });
+    }
+    expect(words(chat), 'precondition: the live frames folded').toContain('live three');
+
+    server.reach('closed');
+    server.reach('open');
+    server.send(page([turn('t1', 'the first page'), turn('t8', 'the newest page')], 'c0'));
+    server.send(
+      recordOf(
+        'occ',
+        [turn('t1', 'the first page'), turn('t8', 'the newest page')],
+        'c1',
+        false,
+        8,
+      ),
+    );
+
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 2,
+          update: {
+            review_activity_notice: {
+              key: ORCHESTRATOR,
+              branch: 'feat',
+              waiting: 1,
+              message: 'old tally',
+            },
+          },
+        },
+        {
+          seq: 4,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('older missed row') } },
+        },
+        {
+          seq: 5,
+          update: {
+            notice: { key: ORCHESTRATOR, severity: 'warning', text: 'missed notice' },
+          },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('after snapshot row') } },
+        },
+      ],
+    });
+
+    expect(
+      words(chat),
+      'an older record-backed repair appended below the newest page',
+    ).not.toContain('older missed row');
+    expect(words(chat), 'the momentary repair was dropped with the record-backed ones').toContain(
+      'missed notice',
+    );
+    expect(words(chat), 'an above-boundary record-backed repair was skipped').toContain(
+      'after snapshot row',
+    );
+    expect(
+      words(chat),
+      'a forward answer cleared the folded set and refolded an old line',
+    ).not.toContain('old tally');
+
+    // Rule 25: an older page still carries history below the skipped stretch.
+    expect(chat.older(), 'precondition: an older page ask goes out for c0').toBe(true);
+    server.send(page([rowAt('t0', 'older missed row', '2026-01-01T00:00:01.000Z')], null));
+    expect(
+      words(chat).split('u-older missed row').length - 1,
+      'the older page carries the row once',
+    ).toBe(1);
+    stop();
+  });
+
+  it('folds the below-boundary repairs the snapshot cannot rebuild', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 9));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: {
+            prompt_queued: {
+              key: ORCHESTRATOR,
+              uuid: 'p-missed',
+              source: 'you',
+              text: 'queued while away',
+            },
+          },
+        },
+        {
+          seq: 5,
+          update: {
+            prompt_lifecycle: {
+              key: ORCHESTRATOR,
+              uuid: 'p-missed',
+              state: 'sent',
+              source: 'cli',
+            },
+          },
+        },
+        {
+          seq: 6,
+          update: {
+            connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
+          },
+        },
+        {
+          seq: 7,
+          update: {
+            turn_error: { key: ORCHESTRATOR, class: 'plan_limit', message: 'out of quota' },
+          },
+        },
+        {
+          seq: 8,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('already carried') },
+          },
+        },
+      ],
+    });
+    expect(words(chat), 'the queued words were dropped below the boundary').toContain(
+      'queued while away',
+    );
+    expect(words(chat), 'the failure line was dropped below the boundary').toContain(
+      'Connection failed: the process exited',
+    );
+    expect(words(chat), 'the plan-limit notice was dropped below the boundary').toContain(
+      'Turn blocked by account or plan limits',
+    );
+    expect(words(chat), 'a record-carried row was folded below the boundary').not.toContain(
+      'already carried',
+    );
+    stop();
+  });
+
+  it('folds a cancelled prompt below the record boundary', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 9));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: {
+            prompt_queued: {
+              key: ORCHESTRATOR,
+              uuid: 'p-cancelled',
+              source: 'you',
+              text: 'cancelled while away',
+            },
+          },
+        },
+        {
+          seq: 5,
+          update: {
+            prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'p-cancelled', cancelled: true },
+          },
+        },
+      ],
+    });
+    const carry = chat.evictCarry();
+    expect(carry.waiting, 'the cancelled prompt stayed held').toEqual([]);
+    expect(carry.drained, 'the cancelled prompt kept a drained row').toEqual([]);
+    expect(words(chat), 'the cancelled prompt drew its words').not.toContain(
+      'cancelled while away',
+    );
+    stop();
+  });
+
+  it('keeps the record boundary when a snapshot answer carries no valid page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 4));
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: { session_id: 'occ', seq: 9 }, conversation: { turns: [] } },
+    });
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 6,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above the old boundary') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a malformed answer raised the record boundary').toContain(
+      'above the old boundary',
+    );
+    stop();
+  });
+
+  it('keeps the folded set and boundary when a malformed snapshot lowers the count', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'early line' } },
+      seq: 2,
+      span: 1,
+    });
+    server.reach('closed');
+    server.reach('open');
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: { session_id: 'occ', seq: 1 }, conversation: { turns: [] } },
+    });
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 2,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('refolded old line') } },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below the old boundary') } },
+        },
+      ],
+    });
+    expect(words(chat), 'the malformed answer rewound the folded set').not.toContain(
+      'refolded old line',
+    );
+    expect(words(chat), 'the malformed answer lowered the record boundary').not.toContain(
+      'below the old boundary',
+    );
+    stop();
+  });
+
+  it('sets the record boundary from a pushed snapshot record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    server.send(pushedOf(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 8)));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below pushed record') } },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above pushed record') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a repair below the pushed record was folded').not.toContain(
+      'below pushed record',
+    );
+    expect(words(chat), 'a repair above the pushed record was skipped').toContain(
+      'above pushed record',
+    );
+    stop();
+  });
+
+  it('sets the record boundary from an occupant change answer', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    server.send(recordOf('occ2', [turn('t9', 'the new occupant page')], 'c1', false, 8));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ2',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below new occupant') } },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above new occupant') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a repair below the new occupant was folded').not.toContain(
+      'below new occupant',
+    );
+    expect(words(chat), 'a repair above the new occupant was skipped').toContain(
+      'above new occupant',
+    );
+    stop();
+  });
+
+  it('keeps the record boundary when a stale occupant answer arrives', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    server.send(recordOf('occ2', [turn('t2', 'the new occupant page')], 'c1', false, 5));
+    server.send(recordOf('occ', [turn('t-stale', 'the stale answer')], 'c1', false, 20));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ2',
+      ask: 0,
+      frames: [
+        {
+          seq: 2,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below the held boundary') } },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above the stale boundary') } },
+        },
+      ],
+    });
+    expect(words(chat), 'the stale answer skipped a row below the held boundary').not.toContain(
+      'below the held boundary',
+    );
+    expect(words(chat), 'the stale answer raised the record boundary').toContain(
+      'above the stale boundary',
+    );
+    stop();
+  });
+
+  it('sets the record boundary from a pushed occupant-change record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    server.send(pushedOf(recordOf('occ2', [turn('t9', 'the new occupant page')], 'c1', false, 8)));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ2',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below pushed occupant') } },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above pushed occupant') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a repair below the pushed occupant record was folded').not.toContain(
+      'below pushed occupant',
+    );
+    expect(words(chat), 'a repair above the pushed occupant record was skipped').toContain(
+      'above pushed occupant',
+    );
+    stop();
+  });
+
+  it('clears the record boundary on a numbered connected seal', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 4, update: { chat_appended: { key: ORCHESTRATOR, msg: said('below load') } } },
+      ],
+    });
+    expect(words(chat), 'precondition: the load boundary skips a row below it').not.toContain(
+      'below load',
+    );
+
+    server.send({
+      kind: 'update',
+      update: { connected: { key: ORCHESTRATOR, session_id: 'occ' } },
+      seq: 2,
+      span: 1,
+    });
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 1, update: { chat_appended: { key: ORCHESTRATOR, msg: said('after the seal') } } },
+      ],
+    });
+    expect(words(chat), 'the seal reset the boundary so the new run repairs fold').toContain(
+      'after the seal',
+    );
+    stop();
+  });
+
+  it('clears the record boundary on an unnumbered session replacement', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occ2' } });
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ2',
+      ask: 0,
+      frames: [
+        {
+          seq: 1,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('new occupant first row') } },
+        },
+      ],
+    });
+    expect(words(chat), 'the old boundary skipped the new occupant first repair').toContain(
+      'new occupant first row',
+    );
+    stop();
+  });
+
+  it('rewinds the record boundary with a lowered reconnect answer', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 5));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 2, update: { chat_appended: { key: ORCHESTRATOR, msg: said('below load') } } },
+      ],
+    });
+    expect(words(chat), 'precondition: the load boundary skips a row below it').not.toContain(
+      'below load',
+    );
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'old run line' } },
+      seq: 5,
+      span: 1,
+    });
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 2));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 1,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('below restarted boundary') },
+          },
+        },
+        {
+          seq: 2,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('restarted run row') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a repair below the restarted boundary was folded').not.toContain(
+      'below restarted boundary',
+    );
+    expect(words(chat), 'a repair above the restarted boundary was skipped').toContain(
+      'restarted run row',
+    );
+    stop();
+  });
+
+  it('keeps the record boundary when an answered snapshot is outrun', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.reach('closed');
+    server.reach('open');
+    for (const [seq, text] of [
+      [10, 'post-ask one'],
+      [11, 'post-ask two'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 5));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below earlier coverage') } },
+        },
+        {
+          seq: 12,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above earlier coverage') } },
+        },
+      ],
+    });
+    expect(words(chat), 'the outrun answer lowered the record boundary').not.toContain(
+      'below earlier coverage',
+    );
+    expect(words(chat), 'an above-boundary row was dropped').toContain('above earlier coverage');
+    stop();
+  });
+
+  it('lowers the record boundary on a restarted run with no folded frames', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 1));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 5,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('new run repair') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a restarted run repair was skipped by the stale boundary').toContain(
+      'new run repair',
+    );
+    stop();
+  });
+
+  it('rewinds the record boundary when the lowered count lands on the pre-ask high-water', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    for (const [seq, text] of [
+      [2, 'first run two'],
+      [3, 'first run three'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 3));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 2,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below retaken count') } },
+        },
+        {
+          seq: 3,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('at retaken count') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a repair below the retaken count was folded').not.toContain(
+      'below retaken count',
+    );
+    expect(words(chat), 'a repair at the retaken count was skipped').toContain('at retaken count');
+    stop();
+  });
+
+  it('clears the folded set when a pushed record lowers the count', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    for (const [seq, text] of [
+      [2, 'first run two'],
+      [3, 'first run three'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
+    server.reach('closed');
+    server.reach('open');
+    server.send(pushedOf(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 3)));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 3,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('after the pushed restart') },
+          },
+        },
+      ],
+    });
+    expect(words(chat), 'a pushed lowered record kept the old folded set').toContain(
+      'after the pushed restart',
+    );
+    stop();
+  });
+
+  it('keeps the record boundary when a snapshot answer carries no sequence', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'early line' } },
+      seq: 2,
+      span: 1,
+    });
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below kept boundary') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a seq-less answer lowered the record boundary').not.toContain(
+      'below kept boundary',
+    );
+    stop();
+  });
+
+  it('keeps the record boundary exact at the first frame and for unnumbered repairs', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 1));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 1,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('first frame repair') } },
+        },
+        {
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('unnumbered repair') } },
+        } as unknown as SeatFrame,
+      ],
+    });
+    expect(words(chat), 'the first repair after a zero-coverage record was skipped').toContain(
+      'first frame repair',
+    );
+    expect(words(chat), 'an unnumbered repair was skipped by the boundary').toContain(
+      'unnumbered repair',
+    );
+    stop();
+  });
+
+  it('sets the record boundary when seeded from the seat store', () => {
+    const server = fakeConnection(() => ({
+      snapshot: () => ({
+        header: { session_id: 'occ', seq: 8 },
+        conversation: { turns: [turn('t1', 'the seeded page')], cursor: 'c1', handoff: null },
+      }),
+      dropped: () => 0,
+      compacted: () => false,
+      updates: () => [],
+    }));
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    expect(words(chat), 'precondition: the store page seeded the chat').toContain(
+      'the seeded page',
+    );
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below seeded page') } },
+        },
+        {
+          seq: 8,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above seeded page') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a repair below the seeded page was folded').not.toContain(
+      'below seeded page',
+    );
+    expect(words(chat), 'a repair above the seeded page was skipped').toContain(
+      'above seeded page',
+    );
     stop();
   });
 

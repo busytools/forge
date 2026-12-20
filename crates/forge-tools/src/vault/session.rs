@@ -176,16 +176,19 @@ impl VaultSession {
 
     /// Clear what an item write can invalidate: that item's entries across
     /// every seat and every search.
+    #[cfg(test)]
     pub(crate) fn invalidate_item_write(&self, item_id: &str) {
         self.approval_cache.clear_item_and_searches(item_id);
     }
 
     /// Clear what a create can invalidate: every search.
+    #[cfg(test)]
     pub(crate) fn invalidate_create_write(&self) {
         self.approval_cache.clear_searches();
     }
 
     /// Clear what a folder write can invalidate: searches and folder lists.
+    #[cfg(test)]
     pub(crate) fn invalidate_folder_write(&self) {
         self.approval_cache.clear_folders();
     }
@@ -1048,8 +1051,6 @@ impl VaultSession {
         revision_date: &str,
     ) {
         let generation = self.approval_generation();
-        let seat_epoch = self.approval_cache.seat_epoch(seat);
-        let clear_epoch = self.approval_cache.clear_epoch();
         let fact = ValidationFact::Item(ItemRevision {
             revision_date: Some(revision_date.to_owned()),
             deleted: false,
@@ -1063,13 +1064,7 @@ impl VaultSession {
             });
         }
         for key in keys {
-            self.approval_cache.remember_for_seat(
-                key,
-                fact.clone(),
-                generation,
-                seat_epoch,
-                clear_epoch,
-            );
+            self.approval_cache.remember_now(key, fact.clone(), generation);
         }
     }
 

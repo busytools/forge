@@ -16,7 +16,7 @@ forge-supervise  ───── leaf (subsystem supervision; depends on no forg
 forge-mcp        ───── leaf (the MCP tool-provider seam; depends on no forge-* crate)
 forge-paths      ───── leaf (machine-local path helpers; depends on no forge-* crate)
 forge-env        ───→ primitives + sdk (live environment probes)
-forge-userdata   ───→ primitives + env + sdk (on-disk Claude user data)
+forge-userdata   ───→ primitives + sdk (on-disk Claude user data)
 forge-gateway    ───→ primitives
 forge-tools      ───→ primitives + mcp
 forge-sdk        ───→ primitives + mcp + paths
@@ -74,7 +74,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   bounded backoff, refuses to resurrect a deliberate stop, and answers a
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
-- **`forge-skills`** - the shipped assets and nothing else: the 98 skills,
+- **`forge-skills`** - the shipped assets and nothing else: the 99 skills,
   the 30 agent definitions, the handoff skill, the wizard's skill and
   template, the review-loop skill and the orchestrator charter, with the
   `ShippedSkill`/`ShippedAgent` tables that name them. Data only - no
@@ -116,10 +116,9 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   `token_usage` rolls up the same transcript tree from the measuring side).
   Depends on primitives and sdk.
 - **`forge-userdata`** - on-disk Claude user data: the sessions catalog
-  and its mutations, settings documents, memory files, plugins and their
-  marketplace, and the transcript replay synthesizer. Depends on
-  primitives, `forge-env` (the git spawn constructor) and sdk (its error
-  type and the `projects/` join). The two crates were split out of
+  and its mutations, settings documents, memory files, and the transcript
+  replay synthesizer. Depends on primitives and sdk (its error type and
+  the `projects/` join). The two crates were split out of
   `forge-agent` so a caller that needs only environment reads or only
   on-disk user data stops dragging the agent in; `forge-agent` keeps
   cloud, translate and tooling.
@@ -356,11 +355,11 @@ Work top-down; first match wins.
    control_request subtype, transport, MCP host, OptionsBuilder)
    -> `forge-sdk`. Pair with a wire-conformance scenario.
 9. **Live state about the user's environment?** (git watcher, env
-   probes, plugin catalog scan, settings IO)
+   probes, settings IO)
    -> `forge-env` for machine-local reads (`git_diff`, `worktree`,
    `processes`, `file_index`, `token_usage`, the TLS trust a probe
    inherits) and `forge-userdata` for `~/.claude*` files (`catalog`,
-   `settings`, `memory`, `plugins`, `transcripts`). Async, may shell out.
+   `settings`, `memory`, `transcripts`). Async, may shell out.
    **OAuth and Anthropic API talk** stay in `forge-agent::cloud`.
 10. **The browser the sessions drive?** (a host process, the driver, a tab, a
     frame, an org profile, the idle clock) -> `forge-browser`, which the
@@ -409,7 +408,7 @@ Work top-down; first match wins.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
-`accounts`, `extensions`, `reviews`, `threads`, `connectors`,
+`accounts`, `reviews`, `threads`, `connectors`,
 `dictate`,
 `dictate_models`, `voices`, `cli_version`, `conversation`, `slash_commands`,
 `subagents`, `subagent_cards`,
@@ -426,8 +425,7 @@ task board's fleet and per-project rows through `board`, the
 account pool, the thread registry, connector subscriptions and dictation
 state, the claude version through `cli_version`, its
 composer's data through `slash_commands`, `subagents`,
-`file_index` and `resumable_sessions`, the plugin inventory, its PATH
-checks and its last update run through `extensions`, and the conversation,
+`file_index` and `resumable_sessions`, and the conversation,
 header, inspector and the asks it answers through
 `conversation`, `header`, `mcp_servers`, `processes`, `monitors` and
 `pending_asks`, and dispatches its composer's send, its prompt answers and
@@ -629,6 +627,11 @@ inspected.
 3. **TDD discipline.** Failing test, run it, watch it fail, implement,
    run it, watch it pass, commit. Apply when the test shape is obvious;
    for exploratory refactors, integration tests are sufficient.
+   A test earns its place only when you can name the production change
+   that would break it: one test per behaviour, never per config item,
+   field or acceptance criterion, and a config value needs no test. Test
+   observable behaviour, not source text; a literal source-substring pin
+   is not coverage. The full bar is in `forge-test-driven-development`.
 4. **One logical unit per commit.** Small and reversible.
 5. **No `mod.rs`.** Module files sit next to their directory
    (`foo.rs` + `foo/`).
@@ -1198,7 +1201,9 @@ inspected.
     skill forge ships follows the same rule: the asset under `crates/` is the
     source of truth and moves in the same change, the installed copy is brought
     to the same bytes in that pass, and any test that pins the shipped text
-    moves with it. **The shipped agent definitions follow the same rule**:
+    moves with it; pins guard clauses that must not silently drop, while new
+    prose is guarded by the shipped-surface and reachability rules or by a
+    behavioural check, not by asserting every sentence. **The shipped agent definitions follow the same rule**:
     `crates/forge-skills/src/agents/*.md` is the source of truth,
     `install_agents` compares `<config_dir>/agents/forge-*.md` byte for byte
     and rewrites what differs at boot, and the install test fails when an

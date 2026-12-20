@@ -329,6 +329,7 @@ const DRAWN_FIELDS: {
                   subject: 'a row',
                   words: 'answer me',
                   at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
+                  raised_at: { secs_since_epoch: 2, nanos_since_epoch: 0 },
                 },
               ],
             }

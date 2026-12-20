@@ -10,8 +10,8 @@
 - **The `claude` CLI.** The `cli` engine spawns it, and forge reads it even
   when every session runs the port: `claude --version` supplies the CLI's
   version row in the rail's footer and the User-Agent the usage probe
-  sends, and the plugin inventory is read through `claude plugin`. forge
-  does not bundle the CLI or talk to the Anthropic API on its own. See
+  sends. forge does not bundle the CLI or talk to the Anthropic API on
+  its own. See
   [The engine](./configuration.md#the-engine) for the two values.
 - **The `claude-headless` binary.** That is the built-in engine's binary: a
   session whose config resolves no other engine spawns the certified port

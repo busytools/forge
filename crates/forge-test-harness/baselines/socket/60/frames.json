@@ -61,11 +61,6 @@
     "PeerEnvelopeAppended": "peer_envelope_appended",
     "PendingInteractionResolved": "pending_interaction_resolved",
     "PermissionRequest": "permission_request",
-    "PluginsCliActionFailed": "plugins_cli_action_failed",
-    "PluginsCliActionSucceeded": "plugins_cli_action_succeeded",
-    "PluginsInventoryRefreshFailed": "plugins_inventory_refresh_failed",
-    "PluginsUpdateRunFinished": "plugins_update_run_finished",
-    "PluginsUpdateRunProgress": "plugins_update_run_progress",
     "ProcessesChanged": "processes_changed",
     "PromptCancelResolved": "prompt_cancel_resolved",
     "PromptLifecycle": "prompt_lifecycle",
@@ -110,7 +105,6 @@
     "Board": "board",
     "Dictate": "dictate",
     "DictateModels": "dictate_models",
-    "Extensions": "extensions",
     "Home": "home",
     "Session": "session",
     "Usage": "usage"
@@ -147,13 +141,7 @@
     "FileUploadEnd": "file_upload_end",
     "FileUploadResume": "file_upload_resume",
     "Handoff": "handoff",
-    "MarketplaceAdd": "marketplace_add",
-    "MarketplaceRepair": "marketplace_repair",
     "NewSession": "new_session",
-    "PluginCheckUpdates": "plugin_check_updates",
-    "PluginInstall": "plugin_install",
-    "PluginUpdate": "plugin_update",
-    "PluginUpdateAll": "plugin_update_all",
     "Prompt": "prompt",
     "PromptUnder": "prompt_under",
     "ReadCallOutput": "read_call_output",
@@ -967,51 +955,6 @@
         "project"
       ]
     },
-    "PluginsCliActionFailed": {
-      "": [
-        "kind",
-        "seq",
-        "span",
-        "update"
-      ],
-      "/update": [
-        "plugins_cli_action_failed"
-      ],
-      "/update/plugins_cli_action_failed": [
-        "cwd_raw",
-        "dispatch_id",
-        "message"
-      ]
-    },
-    "PluginsCliActionSucceeded": {
-      "": [
-        "kind",
-        "seq",
-        "span",
-        "update"
-      ],
-      "/update": [
-        "plugins_cli_action_succeeded"
-      ],
-      "/update/plugins_cli_action_succeeded": [
-        "cwd_raw",
-        "dispatch_id",
-        "result"
-      ],
-      "/update/plugins_cli_action_succeeded/result": [
-        "claude_path",
-        "message",
-        "snapshot"
-      ],
-      "/update/plugins_cli_action_succeeded/result/snapshot": [
-        "components",
-        "installed",
-        "marketplace",
-        "marketplace_health",
-        "marketplaces",
-        "token_costs"
-      ]
-    },
     "SeatFrames": {
       "": [
         "ask",
@@ -1257,6 +1200,7 @@
         "on",
         "parked",
         "question",
+        "raised_at",
         "replan",
         "since",
         "snoozed",
@@ -1365,6 +1309,7 @@
         "on",
         "parked",
         "question",
+        "raised_at",
         "replan",
         "since",
         "snoozed",
@@ -1376,98 +1321,6 @@
       "/subject/board": [
         "name",
         "org"
-      ]
-    },
-    "SnapshotExtensions": {
-      "": [
-        "ask",
-        "data",
-        "kind",
-        "subject",
-        "version"
-      ],
-      "/data": [
-        "lsp",
-        "snapshot",
-        "update_run"
-      ],
-      "/data/lsp[]": [
-        "command",
-        "on_path",
-        "plugin",
-        "server"
-      ],
-      "/data/snapshot": [
-        "components",
-        "installed",
-        "marketplace",
-        "marketplace_health",
-        "marketplaces",
-        "token_costs"
-      ],
-      "/data/snapshot/components[]": [
-        "agents",
-        "auto",
-        "available_version",
-        "commands",
-        "enabled",
-        "hooks",
-        "installed",
-        "load_error",
-        "lsp_servers",
-        "marketplace",
-        "mcp",
-        "plugin",
-        "skills",
-        "version"
-      ],
-      "/data/snapshot/installed[]": [
-        "capability",
-        "enabled",
-        "id",
-        "installed_at",
-        "last_updated",
-        "project_path",
-        "scope",
-        "version"
-      ],
-      "/data/snapshot/marketplace[]": [
-        "description",
-        "install_count",
-        "marketplace_name",
-        "name",
-        "plugin_id",
-        "source",
-        "version"
-      ],
-      "/data/snapshot/marketplace_health[]": [
-        "available",
-        "drifted",
-        "install_location",
-        "load_error",
-        "name",
-        "source"
-      ],
-      "/data/snapshot/marketplaces[]": [
-        "install_location",
-        "name",
-        "repo",
-        "source"
-      ],
-      "/data/update_run": [
-        "finished",
-        "rows",
-        "trigger"
-      ],
-      "/data/update_run/rows[]": [
-        "available_version",
-        "cwd_raw",
-        "detail",
-        "installed_version",
-        "marketplace",
-        "plugin_id",
-        "scope",
-        "status"
       ]
     },
     "SnapshotHome": {
@@ -2133,15 +1986,6 @@
         "label",
         "org",
         "project"
-      ]
-    },
-    "MarketplaceAdd": {
-      "": [
-        "marketplace_add"
-      ],
-      "/marketplace_add": [
-        "dispatch_id",
-        "source"
       ]
     },
     "PromptUnder": {

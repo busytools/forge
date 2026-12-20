@@ -132,6 +132,7 @@ vi.mock('./mic', () => ({
   silenceCause: (): null => null,
 }));
 
+import FilePrompt from '../components/FilePrompt.svelte';
 import Harness from './Harness.svelte';
 import { encodeFrame } from './capture.svelte';
 import { echoes, type PendingSend } from '../chat/echoes.svelte';
@@ -301,12 +302,15 @@ async function opened(): Promise<void> {
 
 let app: Record<string, unknown> | null = null;
 let second: Record<string, unknown> | null = null;
+let promptApp: Record<string, unknown> | null = null;
 
 afterEach(() => {
   if (app !== null) void unmount(app);
   if (second !== null) void unmount(second);
+  if (promptApp !== null) void unmount(promptApp);
   app = null;
   second = null;
+  promptApp = null;
   // **`mockClear` is not enough here**: it drops the call history but keeps
   // both an unconsumed `mockResolvedValueOnce` and a persistent implementation,
   // so either would decide the next case's open or lower. Both doors are reset
@@ -373,6 +377,38 @@ function open(over: Partial<ComposerProps> = {}, on?: Wire) {
     sent: shared.sent,
     say: (message: ServerMessage) => shared.say(message),
   };
+}
+
+/**
+ * Mount the web page's file prompt over the page, as the browser takeover
+ * opens it: a modal dialog that takes the keyboard when it mounts.
+ */
+function openPrompt(): { closed: () => number } {
+  let closed = 0;
+  promptApp = mount(FilePrompt, {
+    target: document.body,
+    props: {
+      id: 7,
+      multiple: false,
+      onpick: () => {},
+      oncancel: () => {
+        closed += 1;
+      },
+    },
+  });
+  flushSync();
+  return { closed: () => closed };
+}
+
+/**
+ * A modal dialog with no key handler of its own: the bare `aria-modal`
+ * marker the composer's Escape handlers stand down for.
+ */
+function bareModal(): void {
+  const modal = document.createElement('div');
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  document.body.append(modal);
 }
 
 /** The phone and the desktop: two composers, one seat, one connection. */
@@ -1001,6 +1037,72 @@ describe('the box', () => {
 
     expect(harness.sent, 'the turn keeps running: the list took the key').toEqual([]);
     expect(document.querySelector('.ac'), 'and the list closed').toBeNull();
+  });
+
+  /**
+   * **An open file prompt owns Escape.** The prompt is a modal over the whole
+   * window, but the composer's turn-stop listener was registered earlier on
+   * the same window; without standing down for the modal, one Escape both
+   * closes the prompt and stops the running turn behind it.
+   */
+  it('gives Escape to an open file prompt rather than stopping the running turn', () => {
+    const harness = open({
+      dictation: true,
+      record: record({ header: { turn_in_flight: true } }),
+    });
+    const prompt = openPrompt();
+    expect(
+      document.querySelector('[aria-modal="true"]'),
+      'precondition: the prompt is up',
+    ).not.toBeNull();
+
+    press('Escape');
+
+    expect(prompt.closed(), 'the prompt closed on Escape').toBe(1);
+    expect(harness.sent, 'the running turn was stopped behind the prompt').toEqual([]);
+  });
+
+  /**
+   * **A live dictation take must not trap Escape from the modal.** The
+   * composer's capture handler consumed Escape for a live take and stopped
+   * its propagation, so the open file prompt never heard it and stayed up.
+   */
+  it('lets Escape close an open file prompt while a live dictation take keeps running', () => {
+    const harness = open({ dictation: true });
+    harness.page.record = record({
+      header: { turn_in_flight: true },
+      composer: { take: take(), notice: null, machine: null },
+    });
+    flushSync();
+    const prompt = openPrompt();
+    expect(
+      document.querySelector('[aria-modal="true"]'),
+      'precondition: the prompt is up',
+    ).not.toBeNull();
+
+    press('Escape');
+
+    expect(prompt.closed(), 'the live take trapped Escape and the prompt stayed open').toBe(1);
+    expect(harness.sent, 'the live take took Escape from the prompt').toEqual([]);
+  });
+
+  it('gives Escape to a bare modal dialog rather than stopping the running turn', () => {
+    const harness = open({ record: record({ header: { turn_in_flight: true } }) });
+    bareModal();
+    press('Escape');
+    expect(harness.sent, 'the running turn was stopped behind a modal dialog').toEqual([]);
+  });
+
+  it('gives Escape to a bare modal dialog rather than dropping a live take', () => {
+    const harness = open({ dictation: true });
+    harness.page.record = record({
+      header: { turn_in_flight: true },
+      composer: { take: take(), notice: null, machine: null },
+    });
+    flushSync();
+    bareModal();
+    press('Escape');
+    expect(harness.sent, 'the live take took Escape from a modal dialog').toEqual([]);
   });
 
   /**
@@ -13328,6 +13430,17 @@ describe('the dictation panel', () => {
 
     expect(document.querySelector('.pop'), 'the panel takes the Escape it is open for').toBeNull();
     expect(document.activeElement, 'and the reader is typing again').toBe(field());
+  });
+
+  it('keeps the panel open when a modal dialog owns Escape', () => {
+    opened();
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.append(modal);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('.pop'), 'the panel closed behind the open modal').not.toBeNull();
   });
 
   it('hides on its own close, which is the way out a touch screen has', () => {

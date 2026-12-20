@@ -22,7 +22,6 @@ place.
 | Board | [board.md](./board.md) | `web-board.html` |
 | Review | [review.md](./review.md) | `web-review.html` |
 | Models | [models.md](./models.md) | `web-models.html` |
-| Extensions | [extensions.md](./extensions.md) | `web-extensions.html` |
 | Files | [files.md](./files.md) | `web-files.html` |
 | A document | [document.md](./document.md) | `web-document.html` |
 | The browser surface | [browser.md](./browser.md) | `web-browser.html` |

@@ -12,7 +12,6 @@ pub mod board;
 pub mod composer;
 pub mod connectors;
 pub mod dictate;
-pub mod extensions;
 pub mod inspector;
 pub mod reviews;
 pub mod roster;
@@ -30,7 +29,6 @@ use forge_workspace::{Command, DispatchError, SeatFillWindow, SeatWindowFront, W
 
 pub use agents::{AgentRow, Agents, PendingKind};
 pub use dictate::DictateView;
-pub use extensions::{ExtensionsView, LspServerCheck};
 pub use forge_primitives::document::DocumentRead;
 // A view compares the values the surface hands it, so it needs their names
 // too - re-exported here rather than reached for in the crates below, which

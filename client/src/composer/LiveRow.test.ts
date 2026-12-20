@@ -457,6 +457,39 @@ describe('the live row', () => {
     expect(document.querySelector('[data-panel-chip]'), 'the panel closed').toBeNull();
   });
 
+  it('keeps the panel open when a modal dialog owns Escape', () => {
+    subagent('a');
+    processFailed();
+    tree();
+    reviewWaiting(false);
+    boardTask();
+    draw(null);
+    measured(300, { subagents: 70, processes: 80, git: 90, review: 60, tasks: 50 }, 30);
+
+    const more = document.querySelector<HTMLButtonElement>('.live-row .live-more');
+    if (more === null) throw new Error('the row drew no +N');
+    more.click();
+    flushSync();
+    expect(
+      document.querySelector('[data-panel-chip]'),
+      'precondition: the panel opened',
+    ).not.toBeNull();
+
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(modal);
+
+    more.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('[data-panel-chip]'),
+      'the panel closed behind a modal that owns Escape',
+    ).not.toBeNull();
+  });
+
   it('leaves a hidden chip its own panel through the pointerdown a click starts with', () => {
     // **The nested panel is portaled to the body, so it is not a child of the
     // `+N` panel** - and a pointerdown landing in it must not read as away, or

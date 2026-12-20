@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "On-disk Claude user data: the sessions catalog and its mutations, settings documents, memory, plugins and their marketplace, and transcript replay."
+description = "On-disk Claude user data: the sessions catalog and its mutations, settings documents, memory files, and transcript replay."
 publish = false
 
 [lints]
@@ -14,7 +14,6 @@ workspace = true
 
 [dependencies]
 forge-primitives = { workspace = true }
-forge-env = { workspace = true }
 forge-sdk = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -24,7 +23,6 @@ thiserror = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true }
 unicode-normalization = { workspace = true }
-which = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

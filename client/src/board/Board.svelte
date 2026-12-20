@@ -1084,12 +1084,16 @@
         <div class="b-asks">
           {#each view.waiting as row (row.id)}
             <div class="b-ask">
-              <!-- The ASK leads: the wait's own detail (else the row's) is what
-                 the reader is being asked, so it is the card's title; a wait
-                 with neither falls back to the state's sentence. The subject
-                 is the line under it, never the title. -->
+              <!-- The ASK leads, in waitAskWords's order: an orchestrator
+                 wait's question; for a wait on the user, a look's approve
+                 sentence and the request's question; the wait's own detail;
+                 the row's detail; for a wait on the user, the trimmed
+                 subject; else the state's sentence. The subject line under
+                 it renders only when the ask is not that trimmed subject. -->
               <div class="b-q" title={row.ask}>{row.ask}</div>
-              <div class="b-why"><span>{row.subject}</span></div>
+              {#if row.ask !== row.subject.trim()}
+                <div class="b-why"><span>{row.subject}</span></div>
+              {/if}
               <div class="b-why">
                 {#if row.owner !== null}<span>{row.owner}</span>{/if}
                 <span>{row.age}</span>

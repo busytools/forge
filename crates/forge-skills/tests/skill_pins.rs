@@ -161,11 +161,19 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         "complete the row at the cut's merge, or cancel it with the close's verdict",
         "a completed row with no children and no epic above it is deleted then",
         "hand-over waits held",
+        "re-raise a user wait (an ask or a look) with `tasks__raise`",
         "Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, \
          withdrawn, parked or snoozed",
+        "a re-surface is `tasks__raise` on the row, never a report line alone",
+        "put the question to the user directly with `AskUserQuestion`",
+        "record the answer on the row",
+        "a send-back: the user's words appended to the row's detail and the row moved back \
+         to in_progress with `tasks__update`, then the owner told to resume with \
+         `agents__send_message`",
         "Advance every unparked dependency or resource wait - move its blocker or blockers or its \
          resource, or say why it stays",
         "waits advanced",
+        "waits re-raised",
     ] {
         assert!(
             body.contains(clause),
@@ -212,10 +220,10 @@ fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
 /// The `forge-*` compounds the shipped-surface guard allows, because they
 /// name the project rather than an agent type. **Every skill asset that
 /// ships in the tree is a `forge-*` name too** - the three pre-existing
-/// bodies and the ninety-eight assets the portfolio registers - and a
+/// bodies and the ninety-nine assets the portfolio registers - and a
 /// shipped skill may name its neighbours; a skill token is not an agent
 /// type, so the surface guard allows the set.
-const GUIDANCE_COMPOUNDS: [&str; 105] = [
+const GUIDANCE_COMPOUNDS: [&str; 106] = [
     "forge-driven",
     "forge-reserved",
     "forge-sdk",
@@ -321,10 +329,11 @@ const GUIDANCE_COMPOUNDS: [&str; 105] = [
     "forge-pdf",
     "forge-pptx",
     "forge-xlsx",
+    "forge-test-cleanup",
 ];
 
 /// The commands forge ships, so a slash reference to one is not foreign.
-const SHIPPED_COMMANDS: [&str; 101] = [
+const SHIPPED_COMMANDS: [&str; 102] = [
     "forge-handoff",
     "forge-wizard",
     "forge-review-loop",
@@ -426,6 +435,7 @@ const SHIPPED_COMMANDS: [&str; 101] = [
     "forge-pdf",
     "forge-pptx",
     "forge-xlsx",
+    "forge-test-cleanup",
 ];
 
 /// The first path segments a shipped skill may name. Without these a
@@ -774,7 +784,7 @@ fn every_shipped_agent_passes_the_surface_rules_and_installs_safely() {
 /// tests that own each: `forge-handoff` is pinned by the judgment-prompt
 /// tests, `forge-wizard` whole by `the_wizard_asset_is_whole`, and
 /// `forge-review-loop` clause by clause by the review-loop tests. The
-/// contract below covers the ninety-eight registered assets.
+/// contract below covers the ninety-nine registered assets.
 const PRE_EXISTING_SKILLS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
 
 /// The user-scope skill names a shipped asset may not carry, bare or
@@ -897,10 +907,10 @@ fn every_new_shipped_skill_has_a_description_and_neighbours() {
         let references = banned_user_scope_references(body);
         assert!(references.is_empty(), "{} names a user-scope skill: {references:?}", skill.name);
     }
-    assert_eq!(checked, 98, "the ninety-eight registered assets are all checked");
+    assert_eq!(checked, 99, "the ninety-nine registered assets are all checked");
 }
 
-/// The ninety-eight registered skill assets that ship in the source tree.
+/// The ninety-nine registered skill assets that ship in the source tree.
 /// A neighbour may name any of them.
 fn skill_asset_names() -> std::io::Result<Vec<String>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skills");
@@ -933,7 +943,7 @@ fn unresolved_forge_tokens(text: &str, skills: &[String], agents: &[&str]) -> Ve
 }
 
 /// **A neighbour a shipped skill names must exist.** Across all
-/// one hundred and one shipped assets, every `forge-*` token resolves to a
+/// one hundred and two shipped assets, every `forge-*` token resolves to a
 /// shipped skill, a skill asset in the tree, or a shipped agent; a
 /// typo'd neighbour is otherwise invisible until a session reaches for
 /// it. The control proves the rule can fire.
@@ -967,7 +977,7 @@ fn every_skill_neighbour_resolves() {
 /// **The workflow composition is checked statically, with no live
 /// dispatch and no CLI.** Every `forge-*` token the five composition
 /// assets name resolves to a shipped skill or agent; a directed graph
-/// from those five over every skill body reaches all one hundred and one
+/// from those five over every skill body reaches all one hundred and two
 /// shipped skills; and no shipped asset names a user-scope skill. Both
 /// controls trip before the clean answer is believed: a name no asset
 /// defines fails resolution, and removing every mention of one leaf
@@ -2017,6 +2027,45 @@ fn folded_leaf_checks_live_in_the_agent_contracts() {
     }
 }
 
+/// **The shipped test bar is load-bearing text.** A few clauses carry the bar
+/// across the skills that plan, write and review tests; a reword that drops
+/// them silently is caught here.
+#[test]
+fn the_test_skills_carry_the_test_bar() {
+    let tdd = body("forge-test-driven-development").expect("the TDD skill ships SKILL.md");
+    for clause in [
+        "A test earns its place only when you can name the production change that would break it",
+        "One test per behaviour or decision, never one per config item",
+        "A literal source-text pin is not a behaviour test",
+    ] {
+        assert!(tdd.contains(clause), "forge-test-driven-development drops '{clause}'");
+    }
+    let cleanup = body("forge-test-cleanup").expect("the cleanup skill ships SKILL.md");
+    for clause in [
+        "KEEP - names a behaviour a plausible production change would break",
+        "a deletion that leaves behaviour uncovered is not TRIM",
+    ] {
+        assert!(cleanup.contains(clause), "forge-test-cleanup drops '{clause}'");
+    }
+    let reviewer = agent_contents("forge-test-reviewer").expect("the test reviewer ships");
+    for clause in
+        ["names the test or tests to delete or merge", "one test may prove several criteria"]
+    {
+        assert!(reviewer.contains(clause), "forge-test-reviewer drops '{clause}'");
+    }
+    assert!(
+        reviewer.lines().any(|line| line.starts_with("12. ") && line.contains("Over-testing")),
+        "forge-test-reviewer drops the over-testing check 12",
+    );
+    let review_loop = body("forge-review-loop").expect("the review loop ships SKILL.md");
+    assert!(
+        review_loop.contains(
+            "KEEP only when the test pins a behaviour a plausible production change would break"
+        ),
+        "forge-review-loop drops the KEEP rule",
+    );
+}
+
 /// **The D2 adaptation pins.** The registered portfolio carries no
 /// `disable-model-invocation` key (the pre-existing forge-handoff and
 /// forge-wizard keep their explicit `disable-model-invocation: false`,
@@ -2249,421 +2298,6 @@ fn office_scripts_keep_their_reviewed_hardening() {
         clean.contains("presentation.xml is missing, unreadable, or has no sldIdLst"),
         "forge-pptx/scripts/clean.py drops the unreadable slide-list refusal"
     );
-}
-
-/// **`add_slide.py` resolves the presentation's prefixes instead of
-/// matching literal `p:` tags.** A deck binding presentationml as the
-/// default namespace is valid, so the script parses presentation.xml
-/// through `defusedxml.ElementTree` and builds its text anchors from the
-/// prefixes the document declares, refusing malformed or namespace-less
-/// files before any write. The literal `p:` match patterns must not come
-/// back, and none of this adds an lxml dependency.
-#[test]
-fn add_slide_parses_presentation_by_namespace() {
-    let add_slide =
-        skill_file("forge-pptx", "scripts/add_slide.py").expect("forge-pptx ships add_slide.py");
-    for needle in [
-        "PRESENTATION_NS",
-        "RELATIONSHIP_NS",
-        "events=(\"start-ns\",)",
-        "import defusedxml.ElementTree as ET",
-        "def _qualify(prefix: str, local: str) -> str:",
-        "def _presentation_prefixes(xml: str) -> tuple[str, str]:",
-        "def _closing_tag(xml: str, tag: str) -> re.Match | None:",
-        "def _self_closing_tag(xml: str, tag: str) -> re.Match | None:",
-        "</{re.escape(tag)}\\s*>",
-        "</{re.escape(sld_id_tag)}\\s*>",
-        "<{re.escape(tag)}\\b[^>]*/>",
-        "def _mask_xml_comments(xml: str) -> str:",
-        "re.sub(r\"<!--.*?-->\", lambda match: \" \" * len(match.group(0)), xml, flags=re.DOTALL)",
-        "\" \" * len(match.group(0))",
-        "has_slot = bool(",
-        "return scope.get(prefix) == uri",
-        "if len(opening) > 1:",
-        "if len(relationship_used) > 1:",
-        "elif len(relationship_candidates) > 1:",
-        "if not _prefix_in_scope(xml, relationship_prefix, RELATIONSHIP_NS, target_local):",
-        "pair[1] == \"precheck\"",
-        "len(updated_lists) != 1",
-        "updated_ids[:probe_index] + updated_ids[probe_index + 1 :] != original_ids",
-        "{{{PRESENTATION_NS}}}sldIdLst",
-        "{pres_path} not found - is this an unpacked PPTX?",
-        "{layout_path} not found",
-        "{source_slide} not found",
-        "presentation.xml has no readable sldIdLst, so the ",
-        "{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing ",
-        "to add a slide - this is a parse failure, not an empty deck.",
-        "presentation.xml is unreadable ({e}); refusing to add a slide - ",
-        "this is a parse failure, not an empty deck",
-        "presentation.xml does not bind the presentationml and relationships namespaces",
-        "presentation.xml has ambiguous presentationml namespace prefixes",
-        "presentation.xml has ambiguous relationship namespace prefixes",
-        "presentation.xml does not keep the relationships namespace prefix in scope for the slide list",
-        "presentation.xml cannot register a new slide in its slide list",
-        "presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)",
-        " is not listed in <p:sldIdLst>",
-        "unclosed <p:sldId> for {after_rid} in presentation.xml",
-        "Created ppt/slides/{dest} from {source_desc}",
-        "Note: {dest} shares its {', '.join(shared_parts)} part(s) with {source} ",
-        "(they are referenced, not copied) - editing those parts changes both slides",
-        "Inserted <p:sldId id=\"{slide_id}\" r:id=\"{rid}\"/> into <p:sldIdLst> ",
-        "at position {pos} of {total}",
-        "is still registered in {' and '.join(stale)} but absent from ppt/slides/ - ",
-        "run clean.py first",
-        "no slide id available in [256, 2147483647] - the deck is full",
-        "presentation.xml already references {rid}; refusing to add a duplicate",
-        "presentation.xml does not list the new slide after insertion - refusing to write it",
-        "{slide_name} has no relationship in presentation.xml.rels",
-        "Wrote {out} - the new slide is ppt/slides/{dest} inside it (unpack to edit its content)",
-        "{target} is neither a directory nor a .pptx/.potx file",
-        "--output is only valid for .pptx/.potx input; a directory is modified in place",
-        "sld_id_lst_tag = _qualify(pres_prefix, \"sldIdLst\")",
-        "sld_master_id_lst_tag = _qualify(pres_prefix, \"sldMasterIdLst\")",
-        "sld_id_tag = _qualify(pres_prefix, \"sldId\")",
-        "rel_id_attr = _qualify(rel_prefix, \"id\")",
-        "tag = _qualify(prefix, local)",
-        "attr = _qualify(prefix, \"id\")",
-        "findall(f\"{{{PRESENTATION_NS}}}sldId\")",
-        "value = sld_id.get(\"id\", \"\")",
-        r#"if re.fullmatch(r"\d+", value):"#,
-        "used.add(int(value))",
-        "pres_prefix, rel_prefix = _presentation_prefixes(xml)",
-        "_pres_prefix, rel_prefix = _presentation_prefixes(pres_xml)",
-        r#"re.findall(rf'\b{re.escape(rel_id_attr)}="rId(\d+)"', pres_xml)"#,
-        r#"rf'<{re.escape(sld_id_tag)}\b[^>]*{re.escape(rel_id_attr)}="{re.escape(rid)}"[^>]*>'"#,
-        "if not has_slot:",
-        "or _self_closing_tag(xml, sld_id_lst_tag)",
-        "or _closing_tag(xml, sld_master_id_lst_tag)",
-        r#"probe = f'<{sld_id_tag} id="0" {rel_id_attr}="precheck"/>'"#,
-        "or probe_index is None",
-        r#"return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")"#,
-        r#"opening = xml[self_closing.start() : self_closing.end() - 2].rstrip() + ">""#,
-        r#"target_local = "sldIdLst" if _sld_id_lst(parsed_root) is not None else "presentation""#,
-        r#"RELATIONSHIP_ID_ATTR = f"{{{RELATIONSHIP_NS}}}id""#,
-        r"if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))",
-        r#"if open_tag.group(0).endswith("/>"):"#,
-        "return end + close.end() if close else None",
-        r#"close = re.search(rf"</{re.escape(sld_id_tag)}\s*>", searchable[end:])"#,
-        "open_tag = _sld_id_open_tag(xml, sld_id_tag, rel_id_attr, rid)",
-        "if not open_tag:\n        return None",
-        "end = open_tag.end()",
-        "if open_tag.group(0).endswith(\"/>\"):\n        return end\n    return _sld_id_close_end(xml, sld_id_tag, end)",
-    ] {
-        assert!(add_slide.contains(needle), "forge-pptx/scripts/add_slide.py drops '{needle}'");
-    }
-    assert_eq!(
-        add_slide.matches("_sld_id_entry_end(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
-        2,
-        "the precheck and insertion share one sldId entry-end predicate"
-    );
-    assert_eq!(
-        add_slide.matches("_sld_id_open_tag(xml, sld_id_tag, rel_id_attr, after_rid)").count(),
-        1,
-        "the insertion helper checks the sldId open tag once"
-    );
-    assert_eq!(
-        add_slide.matches("_mask_xml_comments(xml)").count(),
-        6,
-        "every text scan masks comments through the one helper"
-    );
-    for (needle, count) in [
-        ("sld_id_lst_tag = _qualify(pres_prefix, \"sldIdLst\")", 2),
-        ("sld_master_id_lst_tag = _qualify(pres_prefix, \"sldMasterIdLst\")", 2),
-        ("sld_id_tag = _qualify(pres_prefix, \"sldId\")", 2),
-        ("rel_id_attr = _qualify(rel_prefix, \"id\")", 3),
-        ("pres_prefix, rel_prefix = _presentation_prefixes(xml)", 2),
-        ("findall(f\"{{{PRESENTATION_NS}}}sldId\")", 5),
-        ("tag = _qualify(prefix, local)", 1),
-        ("attr = _qualify(prefix, \"id\")", 1),
-        ("return presentation_prefix, relationship_prefix", 1),
-        ("_closing_tag(xml, sld_id_lst_tag)", 4),
-        ("_self_closing_tag(xml, sld_id_lst_tag)", 2),
-        ("_closing_tag(xml, sld_master_id_lst_tag)", 2),
-        ("RELATIONSHIP_ID_ATTR", 5),
-    ] {
-        assert_eq!(
-            add_slide.matches(needle).count(),
-            count,
-            "add_slide.py must resolve '{needle}' at every call site"
-        );
-    }
-    assert!(
-        add_slide.contains("if prefix else local") || add_slide.contains("if not prefix else"),
-        "_qualify keeps its empty-prefix branch"
-    );
-    let updated_parse = add_slide
-        .find("updated = _parse_presentation(xml)")
-        .expect("add_slide re-parses presentation.xml before writing it");
-    let pres_write = add_slide
-        .find("pres_path.write_text(xml, encoding=\"utf-8\")")
-        .expect("add_slide writes presentation.xml");
-    assert!(
-        updated_parse < pres_write,
-        "add_slide validates the edited presentation.xml before writing it"
-    );
-    let edit_call = add_slide
-        .find("xml = _insert_sld_id_entry(")
-        .expect("add_slide builds the edited presentation.xml through its insertion helper");
-    assert!(
-        edit_call < updated_parse && updated_parse < pres_write,
-        "add_slide edits presentation.xml, validates the edited XML, then writes it"
-    );
-    assert!(
-        !add_slide.contains(".setdefault("),
-        "add_slide.py resolves prefixes by usage, not first declaration"
-    );
-    assert_eq!(
-        add_slide.matches("\n    root = _parse_presentation(xml)").count(),
-        1,
-        "the precheck parses presentation.xml into root once"
-    );
-    assert_eq!(
-        add_slide.matches("parsed_root = _parse_presentation(xml)").count(),
-        1,
-        "the resolver parses presentation.xml into parsed_root once"
-    );
-    let parse_root = add_slide
-        .find("\n    root = _parse_presentation(xml)")
-        .expect("add_slide parses presentation.xml before its structural checks");
-    let slide_list_check = add_slide
-        .find("if on_disk and _listed_slide_rids(root) is None:")
-        .expect("add_slide checks the on-disk slides against the parsed slide list");
-    assert!(
-        parse_root < slide_list_check,
-        "add_slide parses presentation.xml before checking the on-disk slide list"
-    );
-    assert!(
-        add_slide.contains("if sld_id_lst is None:\n        return None"),
-        "_listed_slide_rids returns None when sldIdLst is missing"
-    );
-    let prefix_resolution = add_slide
-        .find("pres_prefix, rel_prefix = _presentation_prefixes(xml)")
-        .expect("add_slide resolves presentation prefixes after parsing presentation.xml");
-    assert!(
-        parse_root < prefix_resolution,
-        "add_slide parses presentation.xml before resolving its namespace prefixes"
-    );
-    let after_rid_call = "after_rid = _precheck_registration(unpacked_dir, after, dest)";
-    let after_rid_calls: Vec<usize> =
-        add_slide.match_indices(after_rid_call).map(|(index, _)| index).collect();
-    assert_eq!(
-        after_rid_calls.len(),
-        2,
-        "the layout and duplicate entry points each call the precheck once"
-    );
-    let layout_write = add_slide
-        .find("(slides_dir / dest).write_text(MINIMAL_SLIDE_XML, encoding=\"utf-8\")")
-        .expect("the layout entry point writes the minimal slide");
-    let duplicate_copy = add_slide
-        .find("shutil.copy2(source_slide, slides_dir / dest)")
-        .expect("the duplicate entry point copies the source slide");
-    assert!(
-        after_rid_calls[0] < layout_write,
-        "the layout entry point prechecks before writing slide1"
-    );
-    assert!(
-        after_rid_calls[1] < duplicate_copy,
-        "the duplicate entry point prechecks before copying the source slide"
-    );
-    for raw in [
-        "</p:sldIdLst>",
-        "</p:sldMasterIdLst>",
-        "</p:sldId>",
-        r"<p:sldId\b",
-        r"<p:sldId[",
-        r"<p:sldId\s",
-        r"<p:sldIdLst\s*/>",
-    ] {
-        assert!(
-            !add_slide.contains(raw),
-            "forge-pptx/scripts/add_slide.py matches the raw p: tag '{raw}'"
-        );
-    }
-    assert!(
-        !add_slide.contains("\"<p:sldIdLst>\" in"),
-        "forge-pptx/scripts/add_slide.py matches the literal open tag in a condition"
-    );
-    assert!(
-        !add_slide.contains("\"<p:sldMasterIdLst>\" in"),
-        "forge-pptx/scripts/add_slide.py matches the literal master open tag in a condition"
-    );
-    for literal in [
-        "\"<p:sldIdLst\" in",
-        "'<p:sldIdLst' in",
-        "\"<p:sldMasterIdLst\" in",
-        "'<p:sldMasterIdLst' in",
-    ] {
-        assert!(
-            !add_slide.contains(literal),
-            "forge-pptx/scripts/add_slide.py matches the literal open tag in a condition: '{literal}'"
-        );
-    }
-    assert_eq!(
-        add_slide.matches("<p:sldIdLst>").count(),
-        7,
-        "the <p:sldIdLst> count is docstring and message wording only, not tag matching"
-    );
-    assert_eq!(
-        add_slide.matches("<p:sldMasterIdLst>").count(),
-        2,
-        "the <p:sldMasterIdLst> count is docstring and message wording only, not tag matching"
-    );
-    assert!(!add_slide.contains("lxml"), "forge-pptx/scripts/add_slide.py adds an lxml dependency");
-}
-
-/// **`thumbnail.py` reads presentation.xml by namespace instead of
-/// matching literal `p:` and `r:` lookups.** A deck binding
-/// presentationml as the default namespace, or under another prefix, is
-/// valid; the script parses through `defusedxml.ElementTree` with
-/// Clark-notation names and builds no prefix resolver.
-#[test]
-fn thumbnail_parses_presentation_by_namespace() {
-    let thumbnail =
-        skill_file("forge-pptx", "scripts/thumbnail.py").expect("forge-pptx ships thumbnail.py");
-    for needle in [
-        r#"PRESENTATION_NS = "http://schemas.openxmlformats.org/presentationml/2006/main""#,
-        r#"RELATIONSHIP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships""#,
-        "PRESENTATION_NS",
-        "RELATIONSHIP_NS",
-        "RELATIONSHIP_ID_ATTR",
-        r#"RELATIONSHIP_ID_ATTR = f"{{{RELATIONSHIP_NS}}}id""#,
-        "from defusedxml import ElementTree",
-        "from defusedxml.common import DefusedXmlException",
-        "def _parse_presentation(xml: str):",
-        "return ElementTree.fromstring(xml)",
-        "def _sld_id_lst(root):",
-        r#"return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")"#,
-        "def _listed_slide_rids(root) -> list[str] | None:",
-        "if sld_id_lst is None:\n        return None",
-        r#"sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId")"#,
-        "if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))",
-        "listed = _listed_slide_rids(_parse_presentation(pres_content))",
-        "def _slide_parts_on_disk(present: set[str]) -> list[str]:",
-        r#"posixpath.dirname(name) == "ppt/slides""#,
-        r#"posixpath.basename(name).startswith("slide")"#,
-        r#"and name.endswith(".xml")"#,
-        "if posixpath.dirname(name) == \"ppt/slides\"\n        and posixpath.basename(name).startswith(\"slide\")\n        and name.endswith(\".xml\")",
-        "on_disk = _slide_parts_on_disk(present)",
-        "for rid in listed or []:",
-    ] {
-        assert!(thumbnail.contains(needle), "forge-pptx/scripts/thumbnail.py drops '{needle}'");
-    }
-    for raw in ["p:sldId", "r:id", "pres_dom", "_presentation_prefixes", "_qualify", "lxml"] {
-        assert!(
-            !thumbnail.contains(raw),
-            "forge-pptx/scripts/thumbnail.py matches the raw literal '{raw}'"
-        );
-    }
-}
-
-/// **`thumbnail.py` refuses a slide list it cannot read or match.** A
-/// deck with slides on disk must not thumbnail as empty: a malformed
-/// presentation.xml, a list-less or empty sldIdLst, or a listed slide
-/// set matching no on-disk slide raises RefusedToThumbnail with the same
-/// class of message as clean.py and add_slide.py.
-#[test]
-fn thumbnail_refuses_slide_lists_it_cannot_match() {
-    let thumbnail =
-        skill_file("forge-pptx", "scripts/thumbnail.py").expect("forge-pptx ships thumbnail.py");
-    for needle in [
-        "class RefusedToThumbnail(Exception):",
-        "except (ElementTree.ParseError, DefusedXmlException, ValueError) as e:",
-        r#"f"presentation.xml is unreadable ({e}); refusing to build thumbnails - ""#,
-        r#""this is a parse failure, not an empty deck""#,
-        "if on_disk and not listed:",
-        r#""presentation.xml has no readable sldIdLst, so the ""#,
-        r#"f"{len(on_disk)} slide(s) on disk cannot be matched against it. Refusing ""#,
-        r#""to build thumbnails - this is a parse failure, not an empty deck.""#,
-        "if on_disk and listed and not slides:",
-        r#"f"sldIdLst lists {len(listed)} slide(s) and none of the ""#,
-        r#"f"{len(on_disk)} slide(s) on disk match any of them. Refusing to ""#,
-        r#""build thumbnails - this is a parse failure, not an empty deck.""#,
-    ] {
-        assert!(thumbnail.contains(needle), "forge-pptx/scripts/thumbnail.py drops '{needle}'");
-    }
-    assert_eq!(
-        thumbnail.matches("raise RefusedToThumbnail(").count(),
-        3,
-        "malformed, list-less, and zero-match slides each refuse through RefusedToThumbnail"
-    );
-    let parse_root = thumbnail
-        .find("listed = _listed_slide_rids(_parse_presentation(pres_content))")
-        .expect("thumbnail parses presentation.xml through its namespace helpers");
-    let guard = thumbnail
-        .find("if on_disk and not listed:")
-        .expect("thumbnail refuses a missing readable slide list when slides exist");
-    let rels_read = thumbnail
-        .find("rels_content = zf.read(\"ppt/_rels/presentation.xml.rels\")")
-        .expect("thumbnail reads the presentation relationship part");
-    let slide_loop = thumbnail
-        .find("for rid in listed or []:")
-        .expect("thumbnail resolves listed slides from the relationship map");
-    let zero_match = thumbnail
-        .find("if on_disk and listed and not slides:")
-        .expect("thumbnail refuses a listed slide set matching no on-disk slide");
-    assert!(parse_root < guard, "thumbnail parses the slide list before refusing it");
-    assert!(
-        parse_root < rels_read,
-        "thumbnail parses presentation.xml before reading the relationship part"
-    );
-    assert!(
-        guard < rels_read,
-        "thumbnail runs the list-less guard before reading the relationship part"
-    );
-    assert!(
-        guard < slide_loop,
-        "thumbnail refuses a missing readable slide list before resolving slides"
-    );
-    assert!(
-        slide_loop < zero_match,
-        "thumbnail resolves listed slides before refusing an empty match"
-    );
-}
-
-#[test]
-fn thumbnail_script_compiles_under_python3() {
-    let thumbnail =
-        skill_file("forge-pptx", "scripts/thumbnail.py").expect("forge-pptx ships thumbnail.py");
-    if let Err(reason) = python3_compiles("thumbnail.py", thumbnail) {
-        panic!("{reason}");
-    }
-}
-
-/// Compile a shipped Python script with the host `python3` (syntax only).
-fn python3_compiles(script_name: &str, source: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("python3")
-        .args(["-c", "import sys; compile(sys.stdin.read(), sys.argv[1], 'exec')", script_name])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("python3 is available to syntax-check shipped scripts: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(source.as_bytes())
-            .map_err(|e| format!("{script_name} feeds python3: {e}"))?;
-    }
-    let output = child.wait_with_output().map_err(|e| format!("python3 exits: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "forge-pptx/scripts/{script_name} does not compile: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ))
-    }
-}
-
-#[test]
-fn add_slide_script_compiles_under_python3() {
-    let add_slide =
-        skill_file("forge-pptx", "scripts/add_slide.py").expect("forge-pptx ships add_slide.py");
-    if let Err(reason) = python3_compiles("add_slide.py", add_slide) {
-        panic!("{reason}");
-    }
 }
 
 /// **The D3 cross-links name the motion, UI-quality and research neighbours

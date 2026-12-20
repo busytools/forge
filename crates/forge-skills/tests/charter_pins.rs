@@ -1001,6 +1001,18 @@ fn orchestrator_charter_carries_the_promoted_sweep_rules() {
             "the orchestrator charter drops '{clause}' ({why})",
         );
     }
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "The exception is a user wait whose deadline default has run (escalate or reask)",
+        ),
+        "the deadline-forgotten exception to the direct-ask session cost is pinned",
+    );
+    assert!(
+        !DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("and nothing else can run. When a recommendation exists"),
+        "the direct-ask rule no longer reads as unconditional-only: the exception now sits \
+         between it and the proceed-on-recommendation route",
+    );
 }
 
 /// **The user presses the merge.** The orchestrator prepares it; only
@@ -1650,9 +1662,42 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         ("a parked wait is left alone", "a parked wait is not re-surfaced"),
         (
-            "Present the user's open asks together in your report line, one item per ask, \
-             and keep each ask on its own board row",
-            "the batch rule",
+            "A re-surface is `tasks__raise` on the row - never a report line alone - and \
+             every open ask stays on its own board row; when a user wait's deadline default \
+             has run (escalate or reask), or an acknowledgement was forgotten, put the \
+             question to the user \
+             directly with `AskUserQuestion` (the row's question and its options; for a \
+             look, approve or send back); record the answer on the row - an ask's with \
+             `tasks__answer`, an approve with `tasks__approve`, and a send-back: the user's \
+             words appended to the row's detail and the row moved back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
+            "the re-raise duty and the condition direct ask on the standing goal",
+        ),
+        (
+            "or re-raise a user wait (an ask or a look) with `tasks__raise` (and when its \
+             deadline default has run (escalate or reask) or an acknowledgement was forgotten, \
+             put it to the user directly with `AskUserQuestion` and record the answer on the \
+             row)",
+            "the sweep's decision door re-raises through the row",
+        ),
+        ("and the waits re-raised to the user.", "the sweep line reports the waits re-raised"),
+        (
+            "Every ask on the person becomes a board row waiting on the user the moment it \
+             arises - a choice, a fact, a disposition, a lesson, or a manual step only they \
+             can perform such as running a release or restarting forge; a manual step is a \
+             `clarification` whose question states the step (record their answer with \
+             `tasks__answer` and complete the row) or a `decision` with its options. A chat \
+             line or a handoff note is never where an ask lives.",
+            "the mint-all-asks rule, manual steps included",
+        ),
+        (
+            "**The channel follows urgency**: every ask, even one needed now, is first \
+             minted with `tasks__wait` as a board row waiting on the user; an ask you need \
+             answered now then goes to the user directly and its row records the answer \
+             (`tasks__answer`, which accepts only a row waiting on a user ask); an ask that \
+             is not immediate is raised as a wait here - a row waiting on the user IS blocked \
+             on them, not annotated.",
+            "the mint-first channel rule before a direct ask",
         ),
         (
             "A hand-over wait shows its cut moving, never merely parked.",
@@ -1758,11 +1803,12 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the brainstorm stage and what it grills are named",
         ),
         (
-            "`forge-spec` (numbered acceptance criteria, the test that proves each, non-goals)",
+            "`forge-spec` (numbered acceptance criteria, the check that proves each, non-goals)",
             "the spec stage and its contents are named",
         ),
         (
-            "`forge-build` (TDD, file-disjoint subagents, targeted checks, GPG commits)",
+            "`forge-build` (TDD where a test earns its place, file-disjoint subagents, targeted \
+             checks, GPG commits)",
             "the build stage and its rules are named",
         ),
         ("`forge-review` (fresh adversarial lenses + judge)", "the review stage is named"),

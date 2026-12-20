@@ -1777,7 +1777,7 @@ describe('applyUpdate', () => {
     it("clears a dead CLI's rows, where no per-row frame ever will", () => {
       // The refuting sequence, on the seat kind it strands: a NON-ORCHESTRATOR seat,
       // a queue the read carried, and the death event - the orchestrator seats
-      // self-heal through the auto-respawn's REPLACES, threads do not, and
+      // self-heal through the auto-respawn's replacement seal, threads do not,
       // the handler is label-blind. The queue died with the process and the
       // core clears its own pile on the same event; without the client doing
       // the same the cards stand until something reads the seat again, which
@@ -1867,11 +1867,6 @@ const EVERY_VARIANT = [
   'catalog_loaded',
   'cli_version_changed',
   'accounts_changed',
-  'plugins_inventory_refresh_failed',
-  'plugins_cli_action_succeeded',
-  'plugins_cli_action_failed',
-  'plugins_update_run_progress',
-  'plugins_update_run_finished',
   'thread_status_changed',
   'peer_envelope_appended',
   'gotify_notification_appended',
@@ -1967,9 +1962,9 @@ describe('the variant list', () => {
     // raise it in the same edit that adds a variant, as the plan says.
     expect(
       EVERY_VARIANT.length,
-      'the census no longer carries every variant the enum declares (80 of them): a truncated ' +
+      'the census no longer carries every variant the enum declares (75 of them): a truncated ' +
         'census leaves the assertions below checking only the names it still has',
-    ).toBe(80);
+    ).toBe(75);
   });
 
   it('classifies every variant the core can send', () => {
@@ -1998,5 +1993,13 @@ describe('the variant list', () => {
     );
 
     expect(twice, 'a variant claimed by two lists is a decision nobody can read').toEqual([]);
+  });
+
+  it('names spawning as an ignored announcement and the two record replacers', () => {
+    expect(IGNORED, 'spawning must be an ignored update').toContain('spawning');
+    expect(REPLACES, 'only connected and session_replaced replace a seat record').toEqual([
+      'connected',
+      'session_replaced',
+    ]);
   });
 });

@@ -120,6 +120,8 @@ interface WaitingWire {
   parked?: boolean;
   /** When the wait began; absent on a row stored before the field existed. */
   since?: WireTime | null;
+  /** When the orchestrator last re-raised the wait; absent on an older server. */
+  raised_at?: WireTime | null;
   /** The deadline that runs its named default if the ask is ignored. */
   due?: DeadlineWire | null;
   /** When the person marked it seen without answering it. */
@@ -398,7 +400,7 @@ export interface FleetRow {
 
 /** One wait that is on the person, as the rail names it. */
 export interface AttentionRow {
-  /** The task's id: the wait's identity. */
+  /** The task's id: the wait's identity is the task plus `raised_at` when present, else `at`. */
   task: string;
   /** The seat that raised it, by its label (`orchestrator` for the project's
    *  own). */
@@ -407,6 +409,8 @@ export interface AttentionRow {
   /** The ask's own words, verbatim. */
   words: string;
   at: WireTime;
+  /** When the orchestrator last re-raised the wait; absent on an older server. */
+  raised_at?: WireTime | null;
 }
 
 /** One wait narrowed where it enters; an unreadable item refuses the read. */
@@ -415,7 +419,7 @@ export function attentionFrom(value: unknown): AttentionRow {
     string,
     unknown
   >;
-  const { task, owner, subject, words, at } = held;
+  const { task, owner, subject, words, at, raised_at } = held;
   if (
     typeof task !== 'string' ||
     typeof owner !== 'string' ||
@@ -439,7 +443,7 @@ export function attentionFrom(value: unknown): AttentionRow {
   ) {
     throw new Error('a decision wait this page cannot read');
   }
-  return { task, owner, subject, words, at: at as WireTime };
+  return { task, owner, subject, words, at: at as WireTime, raised_at: timeAt(raised_at) };
 }
 
 /** One of a project's schedules. */
@@ -1103,6 +1107,7 @@ function waitingFrom(raw: unknown): WaitingWire | null {
     // that guards only the outer key, so a malformed one would throw inside
     // the derivation and take the whole window with it.
     since: timeAt(held.since),
+    raised_at: timeAt(held.raised_at),
     due: deadlineFrom(held.due),
     acknowledged_at: timeAt(held.acknowledged_at),
     snoozed: snoozeFrom(held.snoozed),

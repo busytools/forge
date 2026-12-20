@@ -28,6 +28,7 @@
   import { platform } from '../platform';
   import type { Dictation, RowPhase } from './dictate.svelte';
   import type { Take } from './wire';
+  import { modalOpen } from '../modal';
 
   let {
     title,
@@ -209,11 +210,6 @@
    *  their bar is the only pane and neither the chords nor their hint exist. */
   function pagePaneUp(): boolean {
     return surface.phase === 'live';
-  }
-
-  /** Whether a modal dialog owns the keyboard right now. */
-  function modalOpen(): boolean {
-    return document.querySelector('[aria-modal="true"]') !== null;
   }
 
   onMount(() => {

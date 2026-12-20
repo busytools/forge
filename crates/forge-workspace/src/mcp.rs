@@ -469,41 +469,29 @@ pub fn build_forge_server(
 /// characters, so the critical half leads; the shipped-text gate (rule
 /// 17) covers the wording.
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
-The board is for running \
-work: a landed row with no children and no epic above it is deleted in the same \
-pass, never left completed; a landed \
-child of an epic - open or already terminal - is completed and left terminal so \
-the epic can read `to close` (a verify=user child parks in waiting on the user \
-first). Claim an unassigned row; \
-one in progress per thread. \
-Keep your row true: tasks__update on every \
-change - your alive signal, every write names its version; \
-attach the PR. When blocked or handing over, tasks__wait: `kind` is \
-user (a question for the user, minted only by the orchestrator - a hold they \
-asked for, something ambiguous after the decision model, peers and your \
-own review, or a review they should give when they return), dependency \
-(one or more other tasks - \
-ids in `on`), resource (an account, CI, a machine), or orchestrator (a thread's \
-block on its orchestrator, or a hand-over wait held to the cut's merge or \
-close); a user ask's `ask` \
-is decision, clarification, exception or teaching. Acknowledge and snooze \
-are the person's acts: no tool writes \
-either. An orchestrator who can continue but wants \
-the person's review raises the same wait - prose is not a surface. **Urgency**: \
-an ask needed now goes to the person; anything else is a wait - the row is \
-blocked on them. File findings \
-with tasks__create under your epic, except a \
-defect in the cut's own scope, which the authoring thread or spawned fix \
-thread fixes rather than filing; pre-existing/out-of-scope defects file as \
-issues; nothing else \
-is deferred. A verify=user row's \
-completion waits on the user's look: completing it parks it in waiting, and a \
-move into waiting on a row holding no wait mints the same park; the orchestrator \
-records the quoted look with tasks__approve (never a decision: the user's), \
-and that gate is minted on the row - never inherited from an epic, \
-whose own gate governs only its own completion; completing the ROOT row of an \
-epic closes it and archives the tree. \
-Chase an over-estimate owner once; answer with an update.";
+The board is for running work: a landed row with no children and no epic above it is \
+deleted, never left completed; a landed child of an epic - open or already terminal - is \
+completed and left terminal so the epic can read `to close` (a verify=user child waits). \
+Claim an unassigned row; one in progress per thread. tasks__update each change; attach the PR. \
+tasks__wait `kind`: user (a question for the user, minted only by the orchestrator: a hold \
+they asked for, something ambiguous after the decision model, peers and your own review, or a \
+review they should give when they return), dependency (other tasks - ids in `on`), resource \
+(account/CI/machine), or orchestrator (a thread's block, or a hand-over wait held to the cut's \
+merge or close); a user ask's `ask` is decision, clarification, exception or teaching. \
+Acknowledge and snooze are the person's acts: no tool writes them. An orchestrator who can \
+continue but wants the person's review raises the same wait - prose is not a surface; the \
+orchestrator puts every ask on the person (manual steps too) on a board row; re-surface with \
+`tasks__raise`, never report-line prose; when a deadline default (escalate or reask) ran or \
+an ack was forgotten, ask directly with `AskUserQuestion`; record `tasks__answer` an ask, \
+`tasks__approve` a look; send-back: `tasks__update` detail+in_progress, \
+`agents__send_message` the owner. **Urgency**: mint `tasks__wait` first for every ask; a \
+needed-now ask goes directly (record `tasks__answer`); others wait - blocked, not \
+annotated. Findings: tasks__create, except a defect in the cut's own scope (its thread fixes it); \
+other defects file as issues; nothing else is deferred. A verify=user row's completion waits \
+on the user's look: completing it parks it; a move into waiting mints the same park; record \
+the quoted look with tasks__approve (never a decision); minted on the row, never inherited \
+from an epic (whose gate is its own); completing the ROOT row of an epic closes it and \
+archives the tree. Chase an over-estimate once; answer with an update.";
 
 #[cfg(test)]
 mod tests {
@@ -693,12 +681,27 @@ mod tests {
         );
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "orchestrator (a thread's block on its orchestrator, or a hand-over wait held \
+                "orchestrator (a thread's block, or a hand-over wait held \
                  to the cut's merge or close)"
             ),
             "the wait-kind list names every kind, the hand-over wait included: \
              {TASK_BOARD_INSTRUCTIONS}",
         );
+        for clause in [
+            "the orchestrator puts every ask on the person (manual steps too) on a board row",
+            "re-surface with `tasks__raise`, never report-line prose",
+            "when a deadline default (escalate or reask) ran or an ack was forgotten, ask \
+             directly with `AskUserQuestion`",
+            "record `tasks__answer` an ask, `tasks__approve` a look; send-back: \
+             `tasks__update` detail+in_progress, `agents__send_message` the owner",
+            "**Urgency**: mint `tasks__wait` first for every ask; a needed-now ask goes \
+             directly (record `tasks__answer`); others wait - blocked, not annotated",
+        ] {
+            assert!(
+                TASK_BOARD_INSTRUCTIONS.contains(clause),
+                "the board contract drops '{clause}': {TASK_BOARD_INSTRUCTIONS}",
+            );
+        }
     }
 
     /// The look's sequence is in the always-on block (#3260 review): a
@@ -710,9 +713,8 @@ mod tests {
     fn the_task_instructions_name_the_look_sequence() {
         for clause in [
             "A verify=user row's completion waits on the user's look",
-            "completing it parks it in waiting, and a move into waiting on a row holding no \
-             wait mints the same park",
-            "records the quoted look with tasks__approve",
+            "completing it parks it; a move into waiting mints the same park",
+            "record the quoted look with tasks__approve",
         ] {
             assert!(
                 TASK_BOARD_INSTRUCTIONS.contains(clause),
@@ -730,7 +732,7 @@ mod tests {
     fn the_task_instructions_keep_acknowledge_and_snooze_the_persons() {
         assert!(
             TASK_BOARD_INSTRUCTIONS
-                .contains("Acknowledge and snooze are the person's acts: no tool writes either"),
+                .contains("Acknowledge and snooze are the person's acts: no tool writes them"),
             "the ack and snooze rule is not in the always-on block: {TASK_BOARD_INSTRUCTIONS}",
         );
         assert!(
@@ -747,9 +749,8 @@ mod tests {
     fn the_task_instructions_send_a_cuts_finding_to_its_author() {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "except a defect in the cut's own scope, which the authoring thread or \
-                 spawned fix thread fixes rather than filing; pre-existing/out-of-scope \
-                 defects file as issues"
+                "except a defect in the cut's own scope (its thread fixes it); \
+                 other defects file as issues"
             ),
             "the filing clause carries the authoring-thread carve-out: {TASK_BOARD_INSTRUCTIONS}",
         );
@@ -777,10 +778,9 @@ mod tests {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
                 "The board is for running work: a landed row with no children and no epic above it \
-                 is deleted in the same pass, never left completed; a landed child of an \
-                 epic - open or already terminal - is completed and left terminal so the \
-                 epic can read `to close` (a verify=user child parks in waiting on the user \
-                 first)"
+                 is deleted, never left completed; a landed child of an epic - open or already \
+                 terminal - is completed and left terminal so the epic can read `to close` (a \
+                 verify=user child waits)"
             ),
             "the instructions name the board's shape: {TASK_BOARD_INSTRUCTIONS}",
         );
@@ -802,8 +802,7 @@ mod tests {
     fn the_task_instructions_state_the_minted_gate() {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "that gate is minted on the row - never inherited from an epic, whose own \
-                 gate governs only its own completion"
+                "minted on the row, never inherited from an epic (whose gate is its own)"
             ),
             "the instructions state where the gate lives: {TASK_BOARD_INSTRUCTIONS}",
         );
@@ -825,7 +824,7 @@ mod tests {
     #[test]
     fn the_task_instructions_state_multi_blocker_dependency_waits() {
         assert!(
-            TASK_BOARD_INSTRUCTIONS.contains("dependency (one or more other tasks - ids in `on`)"),
+            TASK_BOARD_INSTRUCTIONS.contains("dependency (other tasks - ids in `on`)"),
             "the instructions state the blocker-set shape: {TASK_BOARD_INSTRUCTIONS}",
         );
     }
@@ -1167,6 +1166,22 @@ mod tests {
         );
         assert!(
             !thread.contains(&"tasks__approve".to_owned()),
+            "a thread is offered the orchestrator's door: {thread:?}",
+        );
+    }
+
+    /// The orchestrator's re-raise door is orchestrator-only: a thread is not
+    /// offered the verb at all, and an orchestrator is.
+    #[test]
+    fn tasks_raise_registers_for_an_orchestrator_only() {
+        let orchestrator = registered_names(SessionKind::Orchestrator);
+        let thread = registered_names(SessionKind::Thread);
+        assert!(
+            orchestrator.contains(&"tasks__raise".to_owned()),
+            "an orchestrator misses the door: {orchestrator:?}"
+        );
+        assert!(
+            !thread.contains(&"tasks__raise".to_owned()),
             "a thread is offered the orchestrator's door: {thread:?}",
         );
     }

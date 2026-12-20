@@ -74,6 +74,7 @@ describe('a decision wait from the wire', () => {
     subject: 'the parser',
     words: 'sign this off',
     at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
+    raised_at: null,
   };
 
   it('narrows a real item and refuses a malformed one', () => {
@@ -85,6 +86,29 @@ describe('a decision wait from the wire', () => {
       () => attentionFrom({ ...wait, at: {} }),
       'an object with no numbers is no time, and would draw NaNd',
     ).toThrow('a decision wait this page cannot read');
+  });
+
+  it('reads a raised stamp off an attention item and tolerates its absence', () => {
+    const raised = { ...wait, raised_at: { secs_since_epoch: 7, nanos_since_epoch: 0 } };
+    expect(attentionFrom(raised).raised_at, 'a raised stamp survives the read').toEqual({
+      secs_since_epoch: 7,
+      nanos_since_epoch: 0,
+    });
+    const older = {
+      task: wait.task,
+      owner: wait.owner,
+      subject: wait.subject,
+      words: wait.words,
+      at: wait.at,
+    };
+    expect(
+      attentionFrom(older).raised_at,
+      'an older server without the field reads as null',
+    ).toBeNull();
+    expect(
+      attentionFrom({ ...wait, raised_at: 'soon' }).raised_at,
+      'a malformed raise stamp reads as null rather than throwing',
+    ).toBeNull();
   });
 
   /// **One unreadable wait does not blank the home.** The bad item is
@@ -123,13 +147,11 @@ describe('a decision wait from the wire', () => {
     expect(parsed.fleet[0]?.attention, 'the readable item survives').toEqual([wait]);
   });
 });
-import { components, extensionsWire } from '../extensions/testing';
 import {
   artifactLabel,
   availableVersion,
   chipFor,
   elapsedLabel,
-  extensionsCard,
   fleetGroups,
   fleetRows,
   gateLine,
@@ -982,7 +1004,7 @@ describe('a row over the fleet', () => {
     const view = homeView(homeWire, 'ws://127.0.0.1:8790/socket');
     // **The server card is a way in** (the maintainer, 2026-10-12): it names the forge
     // this client is on, and the whole card opens the connect screen - the
-    // pattern the dictation and extensions cards share.
+    // pattern the dictation card shares.
     const server = view.band.find((card) => card.title === 'server');
     expect(server?.value).toBe('127.0.0.1:8790');
     expect(server?.detail).toBe('connect elsewhere');
@@ -1759,6 +1781,44 @@ describe('what a row says', () => {
     }
   });
 
+  it('reads raised_at off a waiting block and reads a malformed one as null', () => {
+    const base = boardWire.projects[0];
+    if (base === undefined) throw new Error('the fixture holds no project');
+    const raised = { secs_since_epoch: 7, nanos_since_epoch: 0 };
+    const waiting = (raisedAt: unknown) => ({
+      task: {
+        id: 't-wait',
+        project_name: 'proj',
+        subject: 'a raised wait',
+        status: 'waiting',
+        links: [],
+        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        waiting_on: {
+          kind: 'user',
+          detail: 'sign this off',
+          on: [],
+          verification: false,
+          raised_at: raisedAt,
+        },
+      },
+      worked_secs: 0,
+    });
+    const parsed = boardFrom({
+      ...boardWire,
+      projects: [{ ...base, rows: [waiting(raised), waiting('soon')] }],
+    } as unknown as BoardWire);
+    if (parsed === null) throw new Error('the board record did not parse');
+    expect(
+      parsed.projects[0]?.rows[0]?.task.waiting_on?.raised_at,
+      'a raised stamp survives the read',
+    ).toEqual(raised);
+    expect(
+      parsed.projects[0]?.rows[1]?.task.waiting_on?.raised_at,
+      'a malformed stamp reads as null',
+    ).toBeNull();
+  });
+
   it('reads a project a server sends no rows for as an empty board', () => {
     const first = boardWire.projects[0];
     if (first === undefined) throw new Error('the fixture holds no project');
@@ -1834,53 +1894,5 @@ describe('how long ago a row last wrote', () => {
   it('reads a live session with no transcript as now rather than an absence', () => {
     const row: Row = { ...LEAD_ROW, lastActivity: null };
     expect(whenOf(row)).toBe('now');
-  });
-});
-
-describe('the extensions card', () => {
-  it('opens /extensions and reads the counts off the extensions read', () => {
-    const card = extensionsCard(extensionsWire());
-    expect(card.href).toBe('/extensions');
-    expect(card.tone, 'the fixture carries stale plugins').toBe('warn');
-    expect(card.value).toBe('2 plugins');
-    expect(card.detail).toBe('2 updates waiting');
-  });
-
-  it('reads current as ready, naming the marketplaces it draws nothing of', () => {
-    const read = extensionsWire({
-      snapshot: {
-        installed: [],
-        marketplace: [],
-        marketplaces: [
-          { name: 'one', source: 'github', repo: null, install_location: null },
-          { name: 'two', source: 'github', repo: null, install_location: null },
-        ],
-        components: [components({ available_version: '6.4.1' })],
-        marketplace_health: [],
-      },
-    });
-    const card = extensionsCard(read);
-    expect(card.tone).toBe('ready');
-    expect(card.value).toBe('1 plugin');
-    expect(card.detail).toBe('2 marketplaces');
-  });
-
-  it('draws no read yet, a refused read, and an unreadable inventory as their own states', () => {
-    const reading = extensionsCard(null);
-    expect(reading.value, 'before the read lands').toBe('reading');
-    expect(reading.tone, 'and it is quiet rather than a claim').toBe('off');
-    expect(reading.detail).toBe('plugins · marketplaces');
-
-    const refused = extensionsCard(null, true);
-    expect(refused.value, 'a refused subscription').toBe('unread');
-    expect(refused.tone).toBe('off');
-    expect(refused.detail).toBe('open to see why');
-
-    const unreadable = extensionsCard(extensionsWire({ snapshot: null }));
-    expect(unreadable.tone, 'no plugins root').toBe('bad');
-    expect(unreadable.value).toBe('unread');
-    expect(unreadable.detail, 'and it names what is missing, not the page').toBe(
-      'no plugins root resolves',
-    );
   });
 });

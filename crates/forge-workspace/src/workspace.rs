@@ -777,6 +777,18 @@ pub struct Workspace {
     /// `mcp::threads::facade::ProdThreadFacade`) can probe pool
     /// membership for orchestrator-delivery gating without an extra method
     /// wrapper.
+    ///
+    /// **Lock order.** `settings_write` before `pool`; `pool` before
+    /// `session_teardowns`, `failed_pre_connect_attempts`, the vault
+    /// approval cache, `command_senders`, `domain_handles` and a seat's
+    /// `domain`; `command_senders` before `domain_handles` and a seat's
+    /// `domain` (dispatch). The teardown map, the failed-attempt set, the
+    /// vault approval cache and a seat's `domain` are leaves: a seat's
+    /// `domain` guard is never held across a call that takes `pool`,
+    /// `command_senders` or `settings_write`. Holding it across
+    /// `note_seat_death` let the unhealed-death clear reach `pool` from
+    /// `clear_vault_seat_approvals_on_death` and closed the cycle
+    /// domain -> pool -> command_senders -> domain.
     pub(crate) pool: Mutex<HashMap<SessionSlot, PooledAgent>>,
     /// A stand-in for the handle a cold spawn would create. The settings a
     /// spawn launches with are otherwise unobservable: a pooled slot never
@@ -829,17 +841,6 @@ pub struct Workspace {
     /// `Command::DictateInstall`, read by the models page through
     /// `dictate_install`.
     pub(crate) dictate_install: Mutex<crate::install::InstallState>,
-    /// How a plugin action reaches `claude` plus the disk scan the actions
-    /// and the Extensions read share. Real in production; a test swaps it
-    /// so a whole action runs without shelling out or touching `~/.claude`.
-    pub(crate) plugin_cli: Mutex<crate::plugins::PluginCli>,
-    /// The last plugin update run or check, in flight or finished: what a
-    /// view attaching mid-run reads, and the guard that keeps one run at a
-    /// time (a second press is refused while this is unfinished).
-    pub(crate) plugin_run: Mutex<Option<forge_primitives::plugins::PluginUpdateRun>>,
-    /// One plugin CLI action at a time; cleared when its task ends, panic
-    /// included, so a crashed task never wedges the surface.
-    pub(crate) plugin_action_running: std::sync::atomic::AtomicBool,
     /// Where the last model activation got to. Set by
     /// `Command::DictateActivate`, read by the models page through
     /// `dictate_activate`.
@@ -1001,6 +1002,12 @@ pub struct Workspace {
     /// whole step runs under the pool lock.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) vault_clear_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run inside
+    /// [`Self::clear_vault_seat_approvals_on_death`] before it takes the
+    /// pool lock, so a test can observe which locks the unhealed death still
+    /// holds at the pool-lock threshold.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) death_clear_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// A test probe run inside [`Self::get_agent_handle_at_key`] after the
     /// seat's slot is resolved and before the seat lookup, so a test can
     /// drive a dying occupant's release in the admission window a fresh
@@ -2153,8 +2160,8 @@ impl crate::ConversationEvictor for WorkspaceRingEvictor {
 /// `forge` for a project the config still declares resolves it too; a row
 /// for a project no longer in the config cannot launch and is not counted.
 /// Those seats' spawns all fail on such a machine, and the first spawn's
-/// error is a poor place to learn it. The check reuses the extensions
-/// page's PATH scan, so a non-executable file does not suppress the
+/// error is a poor place to learn it. The check reuses the PATH scan helper
+/// in `forge_env::path_lookup`, so a non-executable file does not suppress the
 /// warning; the spawn's own error stays the authority on whether the
 /// binary runs.
 fn warn_if_built_in_engine_binary_is_absent(workspace: &Workspace) {
@@ -2171,7 +2178,7 @@ fn warn_engine_binary_absent(workspace: &Workspace, path: Option<&std::ffi::OsSt
         return;
     }
     let path = path.map(|path| path.to_string_lossy());
-    if crate::env::lsp_path::lsp_binary_on_path(binary, path.as_deref()) {
+    if crate::env::path_lookup::binary_on_path(binary, path.as_deref()) {
         return;
     }
     tracing::warn!(
@@ -2954,9 +2961,6 @@ impl Workspace {
             document_handoffs,
             dictate_catalogue: Mutex::new(crate::catalogue::CatalogueState::default()),
             dictate_install: Mutex::new(crate::install::InstallState::default()),
-            plugin_cli: Mutex::new(crate::plugins::PluginCli::real()),
-            plugin_run: Mutex::new(None),
-            plugin_action_running: std::sync::atomic::AtomicBool::new(false),
             dictate_activate: Mutex::new(crate::install::ActivateState::default()),
             dictate_bench: Mutex::new(crate::bench::BenchState::default()),
             dictate_bench_cancel: std::sync::atomic::AtomicBool::new(false),
@@ -2999,6 +3003,8 @@ impl Workspace {
             sweep_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             vault_clear_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            death_clear_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             spawn_lookup_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
@@ -3646,33 +3652,6 @@ impl Workspace {
     /// absent every Cmd chord would otherwise pop an error.
     pub fn dictate_enabled(&self) -> bool {
         self.config_arc().dictate.enabled
-    }
-
-    /// Remember plugin updates applied by a pane run: the visible record
-    /// of what moved, from where. One transaction for the whole batch. A
-    /// no-op with a warn when the store is closed.
-    pub fn record_plugin_updates(&self, records: &[forge_primitives::plugins::PluginUpdateRecord]) {
-        if let Some(db) = self.db.lock().as_ref()
-            && let Err(error) = crate::store::plugins::record_updates(db, records)
-        {
-            tracing::warn!(
-                target: "forge_workspace::workspace",
-                count = records.len(),
-                error = %error,
-                "failed to persist the plugin update records",
-            );
-        }
-    }
-
-    /// Every remembered plugin update, latest write per installed
-    /// entry. Empty when the store is closed or unreadable.
-    pub fn plugin_update_records(&self) -> Vec<forge_primitives::plugins::PluginUpdateRecord> {
-        self.db
-            .lock()
-            .as_ref()
-            .and_then(|db| crate::store::plugins::update_records(db).ok())
-            .map(|records| records.into_values().collect())
-            .unwrap_or_default()
     }
 
     /// The projects a boot opens, in forge.toml order.
@@ -8317,24 +8296,6 @@ impl Workspace {
                 }
                 Command::DictateCatalogueCheck => {
                     return self.check_dictate_catalogue();
-                }
-                Command::PluginInstall { plugin_id, scope, project } => {
-                    return self.start_plugin_install(plugin_id, scope, project.as_deref());
-                }
-                Command::PluginUpdate { plugin_id, scope } => {
-                    return self.start_plugin_update(plugin_id, scope);
-                }
-                Command::PluginUpdateAll => {
-                    return self.start_plugin_update_all();
-                }
-                Command::PluginCheckUpdates => {
-                    return self.start_plugin_check();
-                }
-                Command::MarketplaceAdd { source, dispatch_id } => {
-                    return self.start_marketplace_add(source, dispatch_id);
-                }
-                Command::MarketplaceRepair { name } => {
-                    return self.start_marketplace_repair(name);
                 }
                 Command::DictateInstall { variant } => {
                     return self.start_install(variant);
@@ -14304,6 +14265,7 @@ mod tests {
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -14702,6 +14664,7 @@ path = "{}"
             parked: false,
             replan: false,
             since: None,
+            raised_at: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,

@@ -702,11 +702,11 @@ describe('the connection', () => {
     });
 
     // Off unless said otherwise, so a read-only client cannot hang a turn.
-    conn.subscribe('extensions');
+    conn.subscribe('archived');
     await until(() => server.received.length === 2, 'the second subscribe');
     expect(server.received[1]).toEqual({
       kind: 'subscribe',
-      what: 'extensions',
+      what: 'archived',
       answering: false,
       review: false,
       ask: 3,
@@ -2273,7 +2273,7 @@ describe('the connection', () => {
     // a visited one is not re-asked by the connection at all.
     const first: Subject = 'home';
     const second: Subject = 'dictate_models';
-    const third: Subject = 'extensions';
+    const third: Subject = 'archived';
 
     const home = conn.subscribe(first); // ask 2
     const models = conn.subscribe(second); // ask 3
@@ -2290,16 +2290,16 @@ describe('the connection', () => {
     server.send({ kind: 'snapshot', subject: second, ask: 6, data: { who: 'dictate_models' } });
     await until(() => models.state().kind === 'ready', 'the models read to be answered');
 
-    const extensions = conn.subscribe(third); // ask 7
+    const archived = conn.subscribe(third); // ask 7
     await until(() => server.received.length >= 5, 'the third subscribe');
     server.send({
       kind: 'error',
       what: 'subscribe',
-      why: 'no plugin catalogue here',
+      why: 'no archived read here',
       ask: 7,
     });
 
-    await until(() => extensions.state().kind === 'refused', 'the refusal to land on extensions');
+    await until(() => archived.state().kind === 'refused', 'the refusal to land on archived');
     expect(models.state(), 'the refusal went to a subscription already answered').toEqual({
       kind: 'ready',
     });

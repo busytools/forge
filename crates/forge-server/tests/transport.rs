@@ -4380,12 +4380,11 @@ async fn an_answer_off_the_read_loop_carries_its_reply_to() {
 
 /// **A refused dispatch answers the press that made it.** The connection
 /// reads the dispatch id off the command and echoes it on the refusal, which
-/// is the whole of the attribution: a page holding a draft until its own
-/// dispatch answers compares this against the id it minted, so a sibling
-/// action's refusal - naming its own or none - never disposes of that draft.
+/// is what lets a composer with sends out on two seats mark the one the core
+/// refused rather than both (#1583).
 ///
 /// This is the protocol-mismatch arm (`reply_to` on a command that has no
-/// reply). The arm a page's own add press travels is the one below.
+/// reply). The arm a fire-and-forget press travels is the one below.
 #[tokio::test]
 async fn a_refusal_echoes_the_dispatch_its_press_named() {
     let (url, fleet) = a_server().await;
@@ -4395,8 +4394,12 @@ async fn a_refusal_echoes_the_dispatch_its_press_named() {
     send(
         &mut socket,
         ClientMessage::Command {
-            command: Box::new(Command::MarketplaceAdd {
-                source: "owner/repo".to_owned(),
+            command: Box::new(Command::PromptUnder {
+                key: orchestrator_seat(),
+                text: "hi".to_owned(),
+                attachments: Vec::new(),
+                uuid: "u1".to_owned(),
+                source: forge_workspace::protocol::PromptSource::You,
                 dispatch_id: Some(41),
             }),
             reply_to: Some(7),
@@ -4404,10 +4407,11 @@ async fn a_refusal_echoes_the_dispatch_its_press_named() {
     )
     .await;
 
-    let ServerMessage::Error { what, dispatch_id, .. } = next_server(&mut socket).await else {
+    let ServerMessage::Error { what, why, dispatch_id, .. } = next_server(&mut socket).await else {
         panic!("a refused dispatch is answered with an error");
     };
     assert_eq!(what, "reply_to", "the refusal names what was wrong");
+    assert!(why.contains("without `reply_to`"), "and says what the frame carried wrongly: {why}");
     assert_eq!(dispatch_id, Some(41), "and the dispatch the press named rides it back");
     assert!(fleet.dispatched().is_empty(), "the refused command did not run");
 }
@@ -4425,7 +4429,7 @@ async fn a_dispatched_command_is_logged_with_its_connection_and_variant() {
 
     send(
         &mut socket,
-        ClientMessage::Command { command: Box::new(Command::PluginUpdateAll), reply_to: None },
+        ClientMessage::Command { command: Box::new(Command::VaultLock), reply_to: None },
     )
     .await;
     // The dispatch runs behind the read that answers it, so the read is
@@ -4441,7 +4445,7 @@ async fn a_dispatched_command_is_logged_with_its_connection_and_variant() {
     let Some(line) = records.lines().find(|line| line.contains("command_dispatched")) else {
         panic!("a dispatched command is logged with its connection: {records}");
     };
-    assert!(line.contains("PluginUpdateAll"), "the command variant is named: {line}");
+    assert!(line.contains("VaultLock"), "the command variant is named: {line}");
     assert!(line.contains("client="), "and the connection that sent it: {line}");
 }
 
@@ -4459,7 +4463,7 @@ async fn a_refused_command_is_not_logged_as_dispatched() {
     // dispatch.
     send(
         &mut socket,
-        ClientMessage::Command { command: Box::new(Command::PluginUpdateAll), reply_to: Some(3) },
+        ClientMessage::Command { command: Box::new(Command::VaultLock), reply_to: Some(3) },
     )
     .await;
     let ServerMessage::Error { .. } = next_server(&mut socket).await else {
@@ -4473,36 +4477,25 @@ async fn a_refused_command_is_not_logged_as_dispatched() {
     assert!(fleet.dispatched().is_empty(), "and nothing was dispatched");
 }
 
-/// **The refusal a page's own add press actually gets.** The add is
-/// fire-and-forget - sent without `reply_to`, the way the page sends it - so
-/// its refusals travel the fire-and-forget arm, not the mismatch arm above: a
-/// regression that dropped the echo from that arm alone would leave this file
-/// green while the page lost its attribution.
+/// **The refusal a fire-and-forget press gets.** The frame is sent without
+/// `reply_to`, the way a page sends one, so its refusals travel the
+/// fire-and-forget arm, not the mismatch arm above: a regression that dropped
+/// the echo from that arm alone would leave this file green while the page
+/// lost its attribution.
 #[tokio::test]
 async fn a_fire_and_forget_refusal_echoes_the_dispatch_its_press_named() {
-    let (url, fleet) = a_server().await;
-    // Hold the single-action gate: a run whose scan blocks until this test
-    // releases it, so the add below is refused while the gate is held. The
-    // gate is taken at dispatch, before the scan starts, so the refusal does
-    // not race the release.
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let held = Mutex::new(held);
-    fleet.workspace().set_plugin_scan_for_test(move || {
-        let _ = held.lock().expect("the scan's lock").recv();
-        None
-    });
+    let (url, _fleet) = a_server().await;
     let mut socket = connect(&url).await;
 
     send(
         &mut socket,
-        ClientMessage::Command { command: Box::new(Command::PluginUpdateAll), reply_to: None },
-    )
-    .await;
-    send(
-        &mut socket,
         ClientMessage::Command {
-            command: Box::new(Command::MarketplaceAdd {
-                source: "owner/repo".to_owned(),
+            command: Box::new(Command::PromptUnder {
+                key: SessionSlot::for_label("TestOrg", "proj", Some("missing")),
+                text: "hi".to_owned(),
+                attachments: Vec::new(),
+                uuid: "u1".to_owned(),
+                source: forge_workspace::protocol::PromptSource::You,
                 dispatch_id: Some(41),
             }),
             reply_to: None,
@@ -4514,11 +4507,8 @@ async fn a_fire_and_forget_refusal_echoes_the_dispatch_its_press_named() {
         panic!("a refused dispatch is answered with an error");
     };
     assert_eq!(what, "dispatch", "the tag a page routes a refused press by");
-    assert!(why.contains("already running"), "in the core's own words: {why}");
+    assert!(why.contains("TestOrg/proj/missing"), "in the core's own words: {why}");
     assert_eq!(dispatch_id, Some(41), "and the dispatch the press named rides it back");
-
-    // Let the held run finish rather than leaving its scan blocked for good.
-    release.send(()).expect("the held scan is released");
 }
 
 /// Answering a prompt that is not waiting - already answered on another
@@ -4802,6 +4792,72 @@ async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
     send(&mut socket, ClientMessage::Ping).await;
     let ServerMessage::Pong = next_server(&mut socket).await else {
         panic!("the connection stayed open after the unknown message");
+    };
+}
+
+/// **A v59 client's extensions subscribe is refused as an unknown message.**
+/// The subject is gone at v60, so the frame decodes as nothing this server
+/// knows: the refusal names `client_message`, echoes the ask it carried, and
+/// the connection stays up for the next frame.
+#[tokio::test]
+async fn a_v59_extensions_subscribe_is_answered_as_an_unknown_client_message() {
+    let (url, _fleet) = a_server().await;
+    let mut socket = connect(&url).await;
+    let sent = serde_json::json!({
+        "kind": "subscribe",
+        "what": "extensions",
+        "answering": false,
+        "review": false,
+        "ask": 1,
+    });
+    socket.send(Message::Text(sent.to_string().into())).await.expect("send");
+
+    let ServerMessage::Error { what, why, ask, .. } = next_server(&mut socket).await else {
+        panic!("an unknown client message is answered, not dropped");
+    };
+    assert_eq!(what, "client_message", "the refusal a client console reports: {why}");
+    assert_eq!(ask, Some(1), "the ask the subscribe carried is echoed");
+    assert_eq!(
+        why,
+        "that is not a message this server knows; if this client's build is older than the \
+         server's, restart the client so both speak the same protocol",
+    );
+
+    send(&mut socket, ClientMessage::Ping).await;
+    let ServerMessage::Pong = next_server(&mut socket).await else {
+        panic!("the connection stayed open after the unknown message");
+    };
+}
+
+/// **A v59 client's plugin command is refused as an unreadable command.**
+/// `marketplace_add` is gone at v60, so the frame fails to decode as a
+/// command; the refusal is the dispatch one that names the restart, drawn
+/// where the answer would have come from.
+#[tokio::test]
+async fn a_v59_plugin_command_is_answered_as_a_dispatch_refusal() {
+    let (url, _fleet) = a_server().await;
+    let mut socket = connect(&url).await;
+    let sent = serde_json::json!({
+        "kind": "command",
+        "command": { "marketplace_add": { "source": "owner/repo", "dispatch_id": 1 } },
+        "reply_to": null,
+    });
+    socket.send(Message::Text(sent.to_string().into())).await.expect("send");
+
+    let ServerMessage::Error { what, why, .. } = next_server(&mut socket).await else {
+        panic!("an unreadable command is answered, not dropped");
+    };
+    assert_eq!(what, "dispatch", "the refusal a client draws where the answer came from: {why}");
+    assert_eq!(
+        why,
+        "this server could not read that command; if this client's build is older than the \
+         server's, restart the client so both speak the same protocol - the prompt it answered \
+         is still waiting",
+    );
+
+    send(&mut socket, ClientMessage::Ping).await;
+    let ServerMessage::Pong = next_server(&mut socket).await else {
+        panic!("the connection stayed open after the unreadable command");
     };
 }
 
