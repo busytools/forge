@@ -975,9 +975,28 @@ describe('the box', () => {
 
   it('lets Tab leave the ending-only pile focus stop instead of trapping it in the box', () => {
     const ends = endingOnlyStop();
-    ends.focus();
-    const tab = pressWith('Tab', {});
-    expect(tab.defaultPrevented, 'the box trap took Tab from the pile').toBe(false);
+    // jsdom measures no layout, so every element's offsetParent is null: the
+    // shim is what lets the visibility filter see the box's controls, making
+    // the field Tab control prove the trap is active before the pile's Tab.
+    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.parentElement;
+      },
+    });
+    try {
+      field().focus();
+      const inBox = pressWith('Tab', {});
+      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
+        true,
+      );
+      ends.focus();
+      const tab = pressWith('Tab', {});
+      expect(tab.defaultPrevented, 'the box trap took Tab from the pile').toBe(false);
+    } finally {
+      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
+    }
   });
 
   it('returns to the box on ArrowDown from the ending-only pile focus stop', () => {
