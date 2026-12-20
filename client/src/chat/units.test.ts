@@ -3351,9 +3351,9 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('draws what a user turn attached', () => {
-    // The live capture's own frame (user_message_blocks.jsonl, the scenario
-    // that sends a one-pixel PNG with its words): a user turn's attachment has
-    // no inbound route, so this is the shape it reaches the page as.
+    // A user turn's attachment as the wire sends it (a one-pixel PNG with the
+    // turn's words): it has no inbound route, so this is the shape it reaches
+    // the page as.
     const attached = heard([
       { type: 'text', text: 'Reply with the single word DONE.' },
       {
@@ -3382,9 +3382,8 @@ describe('one turn folded into the units a view draws', () => {
     // A document, with no words beside it: the same arm, and a turn of the
     // reader's own rather than a row dropped. **Its payload is not kept**: a
     // document's row draws its name, and nothing opens onto its bytes - so
-    // even a block that carried one leaves `data` null. Its payload is
-    // redacted in the capture this shape comes from, so only the name is
-    // asserted.
+    // even a block that carried one leaves `data` null. The fixture carries a
+    // placeholder where the payload was, so only the name is asserted.
     const pdf = fold([
       heard([
         {
@@ -3570,13 +3569,11 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('says a failed turn failed, and finalizes the call it left open', () => {
-    // The result frame is the interrupt capture's own (interrupt.jsonl) for
-    // every field the turn's verdict rides on - its subtype, `is_error`, its
-    // clock, its `terminal_reason` and its errors - and the usage block is the
-    // mockup's, because the capture's is all zeroes and this row has to draw
-    // figures. Its prompt carries no tool call either: the calls here are what
-    // an interrupt catches, which is the shape the capture shows rather than
-    // one it carries.
+    // The result frame carries every field the turn's verdict rides on - its
+    // subtype, `is_error`, its clock, its `terminal_reason` and its errors -
+    // and a usage block with figures this row has to draw. Its prompt carries
+    // no tool call either: the calls here are what an interrupt catches, which
+    // is the shape an interrupt shows.
     //
     // **And an answered call rides beside the open one**, because that is the
     // ordinary interrupt: a turn that finished three calls and was killed in
@@ -3737,9 +3734,9 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('ends a backgrounded call on the update alone, on the call it belongs to', () => {
-    // **The frame the commit names as the ending, alone.** Every live capture
-    // follows a `task_updated` with a `task_notification` carrying the same
-    // tool_use_id, so a fold that resolved only the notification would pass
+    // **The frame the commit names as the ending, alone.** On the wire a
+    // `task_notification` carries the same tool_use_id as the `task_updated`
+    // before it, so a fold that resolved only the notification would pass
     // every other test here - and a task ending on a bare update would draw as
     // running forever. `task_started` is the only frame that names the call a
     // task id belongs to, which is what the update resolves through.
@@ -4114,7 +4111,7 @@ describe('one turn folded into the units a view draws', () => {
     // A foreground call's own result is already on the row, and a dispatched
     // agent's report is the row's own body: the harness's summary under either
     // one repeats what the row already says - the subagent's report twice, and
-    // a foreground command's own title. Both shapes are in the captures.
+    // a foreground command's own title. Both shapes come from the wire.
     const launch = said([
       {
         type: 'tool_use',
