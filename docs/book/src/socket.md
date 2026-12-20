@@ -1563,11 +1563,12 @@ answers file-gone. **A running row watches instead of polling.**
 the connection, with no reply; `call_id` is the call's `tool_use_id` - the id
 `read_call_output` takes and the task's `task_started` and
 `task_notification` frames carry. `watch: true` is accepted only once the
-seat's first snapshot has been written on this connection - not while the
+seat's current subscription has written its first snapshot on this connection
+(its stream seeded, until the subscription's last release) - not while the
 subscribe is queued, encoding its first answer, or waiting in the settling
-wait; a watch naming a seat whose first snapshot has not been written is
-silently ignored - the server logs `call_output_watch_unwatched` and sends
-nothing. An accepted `watch: true`
+wait; a watch naming a seat whose current subscription has not written its
+first snapshot is silently ignored - the server logs
+`call_output_watch_unwatched` and sends nothing. An accepted `watch: true`
 pushes the current tail promptly (or no-path while the file has not appeared),
 then each change, then one final tail when the call's ending frame is folded,
 and stops; a repeated `watch: true` for a live watch adds nothing. A
@@ -1762,16 +1763,18 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   pruning, caps and byte budget) and with no cursor: it replaces the
   newest-page `more` a turn end used to ask for. `more` remains for history
   paging - the below-floor walk of a tail window, and the retry a refused
-  conversation's control sends: the floor cursor (a zero-turn window above a
-  floor, or a rows window that took on an empty newest tail's floor cursor and
-  still owes its below-floor read) or the refused older cursor when the
-  refused read was older - and the newest-page reads that recover or repair
-  the column: the reconnect's missed read (a newest-page read except on a
-  floor-waiting seat or one whose taken-on floor cursor still owes its
-  below-floor read, where it is a below-floor read with the floor cursor), a
-  deferred ask for a hidden seat, a trim or cut re-fetch,
-  the reader's retry control on a refused conversation that draws no rows when
-  the refused read retries the newest page, and a settled-turn reread cue. **A refused subscribe is not
+  conversation's control or its seat return sends: the floor cursor (a
+  zero-turn window above a floor, or a rows window that took on an empty
+  newest tail's floor cursor and still owes its below-floor read) or the
+  refused older cursor when the refused read was older - and the newest-page
+  reads that recover or repair the column: the reconnect's missed read (a
+  newest-page read except on a floor-waiting seat or one whose taken-on floor
+  cursor still owes its below-floor read, where it is a below-floor read with
+  the floor cursor), a deferred ask for a hidden seat (the floor cursor while
+  a floor-waiting or adopted-floor state holds), a trim or cut re-fetch, the
+  retry of a refused conversation that draws no rows when the refused read
+  retries the newest page (from its control or a seat return), and a
+  settled-turn reread cue. **A refused subscribe is not
   answered by a page read.** A sessionless seat's refusal is non-terminal and
   stays live: when its session appears the server pushes its full record on
   the same subscription (`push: "session"`), with no newest-page `more` and no
