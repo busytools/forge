@@ -389,12 +389,12 @@
     placed.filter((spot) => spot.line !== null).length + placedDrafts.length,
   );
 
-  /** **A rail appears or leaves with its cards.** The body's width does not
-   *  change when the rail column is added or removed, so the body's
-   *  ResizeObserver stays silent; re-measure the overlay from here. */
+  /** **A rail appears or leaves with its cards and the wide layout.** The
+   *  body's width does not change when the rail column is added or removed,
+   *  so the body's ResizeObserver stays silent; re-measure from here. */
   let railShown = false;
   $effect(() => {
-    const shown = htmlCards.length > 0;
+    const shown = layoutWide && htmlCards.length > 0;
     if (shown === railShown) return;
     railShown = shown;
     queueMeasure();
@@ -2146,14 +2146,14 @@
               viewed as a static document; {htmlResult.reasons.join(', ')}
             </p>
           {/if}
-          <div class="doc-html-layout" class:no-rail={htmlCards.length === 0}>
+          <div class="doc-html-layout" class:no-rail={!layoutWide || htmlCards.length === 0}>
             <div class="doc-html-main">
               <div class="doc-html-host" bind:this={htmlHost}></div>
               {#if composing !== null && composingHtml !== null}
                 {@render docComposer(true, writeHtmlComment, `comment on ${composingHtml.label}`)}
               {/if}
             </div>
-            {#if htmlCards.length > 0}
+            {#if layoutWide && htmlCards.length > 0}
               <aside class="doc-html-rail" aria-label="document comments">
                 {#each htmlCards as card (card.key)}
                   {@render htmlCard(card)}
@@ -2296,7 +2296,7 @@
             >{htmlCommentCount} {htmlCommentCount === 1 ? 'comment' : 'comments'}</button
           >
         {/if}
-        {#if panelOpen}
+        {#if !layoutWide && panelOpen}
           <div
             class="doc-html-panel"
             role="dialog"

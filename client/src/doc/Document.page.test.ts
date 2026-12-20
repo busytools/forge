@@ -2403,8 +2403,16 @@ describe('the HTML and SVG document viewer', () => {
       threads?: unknown[];
       handoff?: string | null;
       dictation?: boolean;
+      wide?: boolean;
     } = {},
   ): ReturnType<typeof fakeDoc> {
+    if (options.wide === true) {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 1600,
+      });
+    }
     const path = options.path ?? HTML_PATH;
     const reviewable = options.reviewable ?? true;
     const page = fakeDoc({
@@ -2597,6 +2605,7 @@ describe('the HTML and SVG document viewer', () => {
         kind: 'svg',
         path: SVG_PATH,
         threads: [htmlThread('s-1', anchor, { path: SVG_PATH })],
+        wide: true,
       },
     );
 
@@ -2667,7 +2676,7 @@ describe('the HTML and SVG document viewer', () => {
     mountHtml(
       '<h1 data-anchor="title">Pricing</h1><p data-anchor="intro">Intro.</p>' +
         '<p data-anchor="pricing-model">The model bills per seat.</p>',
-      { threads: [htmlThread('m-1', anchor, { line: 1 })] },
+      { threads: [htmlThread('m-1', anchor, { line: 1 })], wide: true },
     );
 
     const card = document.querySelector('.doc-html-card');
@@ -2729,7 +2738,7 @@ describe('the HTML and SVG document viewer', () => {
       '<h2 data-anchor="pricing">Pricing</h2>' +
         '<p data-anchor="pricing-model">The model bills per seat.</p>' +
         '<p data-anchor="support">Support is extra.</p>',
-      { threads: [other, later, earlier] },
+      { threads: [other, later, earlier], wide: true },
     );
 
     const cards = [...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card')];
@@ -2911,7 +2920,7 @@ describe('the HTML and SVG document viewer', () => {
 
   it('reaches an HTML rail card from the keyboard and highlights its target', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
-    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
     const card = document.querySelector<HTMLElement>('.doc-html-rail .doc-html-card');
     expect(card?.getAttribute('role')).toBe('group');
     expect(card?.getAttribute('tabindex')).toBe('0');
@@ -3047,7 +3056,7 @@ describe('the HTML and SVG document viewer', () => {
       context: [anchor.quote],
       html: anchor,
     });
-    mountHtml(SAMPLE_HTML, { dictation: true });
+    mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
     push(dictateSeat(DICTATE_IDLE));
     flushSync();
 
@@ -3097,6 +3106,7 @@ describe('the HTML and SVG document viewer', () => {
         '<p data-anchor="support">Support is extra.</p>',
       {
         handoff: 'h-1',
+        wide: true,
         threads: [
           htmlThread('open-1', model, { line: 2, text: 'from before' }),
           htmlThread('res-1', support, { line: 3, status: 'Resolved', text: 'settled before' }),
@@ -3269,7 +3279,7 @@ describe('the HTML and SVG document viewer', () => {
   });
 
   it('keeps the shadow content when a re-read has the same content and replaces it when it changes', () => {
-    const page = mountHtml(SAMPLE_HTML);
+    const page = mountHtml(SAMPLE_HTML, { wide: true });
     const before = shadowRoot().querySelector('article');
     expect(before).not.toBeNull();
 
@@ -3604,7 +3614,7 @@ describe('the HTML and SVG document viewer', () => {
     if (app !== null) await unmount(app);
     app = null;
     document.body.innerHTML = '';
-    const second = mountHtml(SAMPLE_HTML, { threads: [echo] });
+    const second = mountHtml(SAMPLE_HTML, { threads: [echo], wide: true });
 
     expect(document.querySelectorAll('.doc-html-card.doc-draft')).toHaveLength(1);
     expect(
@@ -3631,6 +3641,7 @@ describe('the HTML and SVG document viewer', () => {
     const existing = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, {
       threads: [htmlThread('existing-1', existing, { line: 2, text: 'from before' })],
+      wide: true,
     });
 
     expect(
@@ -3652,7 +3663,7 @@ describe('the HTML and SVG document viewer', () => {
       context: [anchor.quote],
       html: anchor,
     });
-    const page = mountHtml(SAMPLE_HTML);
+    const page = mountHtml(SAMPLE_HTML, { wide: true });
     const card = (): HTMLElement | null =>
       document.querySelector<HTMLElement>('.doc-html-rail .doc-html-card.doc-draft');
     expect(card()?.getAttribute('data-ordinal'), 'the draft starts on target 2').toBe('2');
@@ -3756,6 +3767,7 @@ describe('the HTML and SVG document viewer', () => {
         htmlThread('echo-stale', stale, { line: 9, text: 'stale words' }),
         htmlThread('echo-moved', moved, { line: 1, text: 'moved words' }),
       ],
+      wide: true,
     });
 
     expect(
@@ -4120,6 +4132,41 @@ describe('the HTML and SVG document viewer', () => {
       panel?.closest('.doc-body'),
       'the fixed panel is not a descendant of the container-type body',
     ).toBeNull();
+  });
+
+  it('renders one draft editor in the narrow panel and focuses it', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-narrow',
+      line: 2,
+      text: 'a narrow draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML);
+
+    expect(document.querySelector('.doc-html-rail'), 'no hidden rail at narrow width').toBeNull();
+    expect(
+      document.querySelectorAll('.doc-html-card'),
+      'no cards draw while the panel is closed',
+    ).toHaveLength(0);
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    expect(control?.textContent?.trim()).toBe('1 comment');
+    control?.click();
+    flushSync();
+    expect(
+      document.querySelectorAll('.doc-html-card'),
+      'the panel draws the card once',
+    ).toHaveLength(1);
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    expect(document.querySelectorAll('.doc-editbox'), 'one editor instance exists').toHaveLength(1);
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea');
+    expect(document.activeElement, 'the editor takes focus').toBe(box);
   });
 
   it('moves focus into the narrow panel, contains Tab, and returns focus on close', () => {
