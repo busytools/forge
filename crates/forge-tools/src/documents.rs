@@ -86,8 +86,9 @@ impl ToolProvider for DocumentTools {
 /// What the model reads about the tool before calling it: what it hands
 /// over, when `reviewable` earns its place, and which moment this answers.
 const DESCRIPTION: &str = "\
-Hand the reader a document from this session's working tree, or from one of \
-the project's document roots, opened in their own viewer. This tool is for \
+Hand the reader a document from this session's working tree, its project's \
+derived documents directory, or one of the project's document roots, opened \
+in their own viewer. This tool is for \
 documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
 an interactive page - an HTML mockup you drive, a live app or a form - or a \
 PNG goes to the browser instead: navigate to it and hand off that tab with \
@@ -120,8 +121,9 @@ the reader decides this call, so never pre-ask the same decision in chat first."
 /// the orchestrator's to read, so the plain description would promise it back. The
 /// paragraphs it shares with `DESCRIPTION` change in both.
 const DESCRIPTION_WITHOUT_REVIEW: &str = "\
-Hand the reader a document from this session's working tree, or from one of \
-the project's document roots, opened in their own viewer. This tool is for \
+Hand the reader a document from this session's working tree, its project's \
+derived documents directory, or one of the project's document roots, opened \
+in their own viewer. This tool is for \
 documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
 an interactive page - an HTML mockup you drive, a live app or a form - or a \
 PNG goes to the browser instead: navigate to it and hand off that tab with \
@@ -226,8 +228,9 @@ impl HandOffTool {
     async fn hand_off(&self, args: Value) -> Result<String, String> {
         let Some(path) = args.get("path").and_then(Value::as_str) else {
             return Err("documents__hand_off needs `path`: the document's path, relative to this \
-                 session's working directory, the project documents directory, or absolute under \
-                 one of the project's document_roots"
+                 session's working directory or its project's derived documents directory, or \
+                 absolute under one of the project's document_roots or that derived documents \
+                 directory"
                 .to_owned());
         };
         let reviewable = match args.get("reviewable") {
