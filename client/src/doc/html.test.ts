@@ -1858,6 +1858,43 @@ describe('placing HTML threads', () => {
     }
   });
 
+  const DUPLICATE_KEY_HTML = `<p data-anchor="dup">First paragraph.</p>
+<p data-anchor="dup">Second paragraph.</p>`;
+
+  it('scopes a duplicate key to the candidate its quote and context match', () => {
+    const targets = targetsOf(DUPLICATE_KEY_HTML);
+    const second = targets[1];
+    if (second === undefined) throw new Error('expected the second duplicate-key target');
+    const captured = captureAnchor(second, targets);
+    const thread = threadOf(captured, 2);
+    const [placed] = placeHtmlThreads([thread], targets);
+    expect(placed).toEqual({ thread, ordinal: 2, movedFrom: null, stale: false, why: '' });
+  });
+
+  it('marks a duplicate key with an indistinguishable quote stale with the match count', () => {
+    const targets = targetsOf(
+      '<p data-anchor="dup">Same text.</p>\n<p data-anchor="dup">Same text.</p>',
+    );
+    const anchor: HtmlAnchor = {
+      key: 'dup',
+      quote: 'Same text.',
+      prefix: '',
+      suffix: '',
+      occurrence: 99,
+      label: 'Document · p',
+      path: 'p[data-anchor="dup"]',
+    };
+    const thread = threadOf(anchor, 1);
+    const [placed] = placeHtmlThreads([thread], targets);
+    expect(placed).toEqual({
+      thread,
+      ordinal: null,
+      movedFrom: null,
+      stale: true,
+      why: 'matches 2 places',
+    });
+  });
+
   const DUPLICATE_HTML = `<p data-anchor="first">Intro sentence.</p>
 <p data-anchor="target-one">Same text.</p>
 <p data-anchor="middle">Middle words here.</p>

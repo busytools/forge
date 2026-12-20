@@ -1452,9 +1452,11 @@ export function resolveHtmlTarget(
 
 /**
  * Places each HTML thread against the rendered targets: a non-null stored
- * key matches only an equal non-null key; otherwise quote candidates are
- * scored by prefix, suffix and occurrence, and only a unique highest score
- * places. Everything else stays stale with its reason.
+ * key matches only an equal non-null key, and several targets carrying the
+ * same key are resolved by the same prefix, suffix and occurrence scorer
+ * with the same unique-highest rule; otherwise quote candidates are scored
+ * by prefix, suffix and occurrence, and only a unique highest score places.
+ * Everything else stays stale with its reason.
  */
 export function placeHtmlThreads(
   threads: readonly ReviewThreadRecord[],
@@ -1465,8 +1467,16 @@ export function placeHtmlThreads(
     if (html === null) return staleAt(thread, 'no HTML anchor on this thread');
     const storedKey = nonEmptyString(html.key);
     if (storedKey !== null) {
-      const keyed = targets.find((target) => target.key !== null && target.key === storedKey);
-      if (keyed !== undefined) return placedAt(thread, keyed.ordinal);
+      const keyed = targets.filter((target) => target.key !== null && target.key === storedKey);
+      if (keyed.length === 1) {
+        const only = keyed[0];
+        if (only !== undefined) return placedAt(thread, only.ordinal);
+      } else if (keyed.length > 1) {
+        const resolution = resolveHtmlTarget(targets, keyed, html);
+        if (resolution.kind === 'matched') return placedAt(thread, resolution.target.ordinal);
+        if (resolution.kind === 'missing') return staleAt(thread, 'text not found');
+        return staleAt(thread, `matches ${keyed.length} places`);
+      }
     }
     const candidates = targets.filter((target) => target.quote === html.quote);
     const resolution = resolveHtmlTarget(targets, candidates, html);
