@@ -922,8 +922,8 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
             "a resource wait on another repository's PR is a hold, not a stall",
         ),
         (
-            "whenever a thread's hand-over did not name its PRs, ask it for that list before \
-             you despawn it",
+            "whenever a thread's hand-over did not name its existing PRs, ask it for that \
+             list before you despawn it",
             "the hand-over's PR list is asked for before despawn",
         ),
         (
@@ -966,7 +966,7 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
             "the despawn step names the project and another-repository PRs",
         ),
         (
-            "The thread's hand-over names every PR its cut produced and which are still open;",
+            "The thread's hand-over names every PR its cut produced that already exists and which are still open;",
             "the hand-over's PR list is named at the despawn step",
         ),
         (

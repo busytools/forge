@@ -1,6 +1,6 @@
 ---
 name: forge-land
-description: "Puts the deferred findings to the user and merges the anchored cut when the user presses (or under the push-and-merge override the user granted), then closes the row and despawns the thread once the purpose it was spawned for is finished. Use when the anchor is clean and a feature's look is recorded. Not for the push or the anchor (forge-anchor), not for opening the thread (forge-thread-lifecycle)."
+description: "Puts the deferred findings to the user and merges the anchored cut when the user presses (or under the push-and-merge override the user granted), then closes the row and despawns the thread once the purpose it was spawned for is finished (or the cut closes - refused or abandoned, which releases its thread even while a PR is open). Use when the anchor is clean and a feature's look is recorded. Not for the push or the anchor (forge-anchor), not for opening the thread (forge-thread-lifecycle)."
 ---
 
 # forge-land

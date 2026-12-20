@@ -801,10 +801,11 @@ socket's contract is recorded under
     was text #717 never decided - #750 settled it, and #820 carried the
     same structure into `agents__despawn`. The purpose rule - a thread is
     despawned only once the purpose it was spawned for is finished,
-    including every PR its cut produced - replaced that wording on all
-    four surfaces in the despawn-until-merged cut. An odd phrasing is not
-    evidence it was overlooked; check each site's history rather than its
-    wording.
+    including every PR its cut produced, unless its cut closes (refused or
+    abandoned, which releases its thread even while a PR is open) - replaced
+    that wording on all four surfaces in the despawn-until-merged cut. An odd
+    phrasing is not evidence it was overlooked; check each site's history
+    rather than its wording.
 
     **Placement decides whether the text fires at all**, and the
     audience is a forge SESSION at runtime. The shipped surfaces are a

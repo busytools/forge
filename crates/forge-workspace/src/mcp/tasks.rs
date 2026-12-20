@@ -1555,7 +1555,7 @@ impl Tool for Wait {
          them to park work the decision model, your peers or the review can settle. A thread \
          whose next step is blocked on its orchestrator's answer parks the row with `kind: orchestrator` and \
          its `question`, and messages its orchestrator about the wait in the same turn - a waiting \
-         state is never a resting state; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A thread waiting on an open PR from its cut can hold a row it owns with `kind: resource`, naming the PR's repository and number or link in `detail`; the thread moves the row off waiting once the PR merges or closes, checking on its next turn or when the orchestrator says it has landed. A dependency wait is on the task or tasks it names, not on the user. A blocker parked on \
+         state is never a resting state; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A thread waiting on an open PR from its cut can hold a row it owns with `kind: resource`, naming the PR's repository and number or link in `detail`; the thread moves the row off waiting once the PR merges or closes, when the orchestrator messages it that the PR merged or closed or on its next turn. A dependency wait is on the task or tasks it names, not on the user. A blocker parked on \
          the user's look has not ended, so the chain keeps waiting until the user approves it. \
          The waiting row is not itself waiting on the user: a row's `verify: user` gates its own \
          completion, not its dependency wait, so the row stays movable and deletable. A \
@@ -6852,8 +6852,8 @@ mod tests {
             "the thread instructions carry the rest",
             "A thread waiting on an open PR from its cut can hold a row it owns with `kind: \
              resource`, naming the PR's repository and number or link in `detail`; the thread \
-             moves the row off waiting once the PR merges or closes, checking on its next turn \
-             or when the orchestrator says it has landed.",
+             moves the row off waiting once the PR merges or closes, when the orchestrator \
+             messages it that the PR merged or closed or on its next turn.",
             "an open PR from a cut, waited on until the PR merges or closes",
         ] {
             assert!(
