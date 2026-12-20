@@ -1629,7 +1629,7 @@ mod tests {
              in `detail` or without a row, unless the cut closes - refused or abandoned.\
              {BOARD_SKILL_SUFFIX}"
         );
-        assert_eq!(seen[0].1, expected, "the unaccounted naming states the full purpose condition",);
+        assert_eq!(seen[0].1, expected, "the unaccounted naming states the full purpose condition");
     }
 
     /// A thread that accounts resets its slate, durably: the naming goes

@@ -26071,7 +26071,7 @@ mod thread_respawn_tests {
                 "the delegation preamble does not carry the purpose rule ({why}): {clause}"
             );
         }
-        assert!(!preamble.contains("truly done"), "the old despawn wording is gone: {preamble}",);
+        assert!(!preamble.contains("truly done"), "the old despawn wording is gone: {preamble}");
         for (clause, why) in [
             (
                 "Threads build the cut, and their builds fan out to file-disjoint \
