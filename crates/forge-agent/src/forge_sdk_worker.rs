@@ -2145,8 +2145,8 @@ fn build_options_with_callback(
         applied_effort = applied_effort.as_deref().unwrap_or("(none)"),
         effort_source,
         // The engine and the binary it names: a spawn that fails because
-        // the binary is missing or too old has to be identifiable from the
-        // line that says this launch was built.
+        // the binary is missing or cannot start has to be identifiable from
+        // the line that says this launch was built.
         engine = engine.as_stored(),
         engine_binary = engine.binary().unwrap_or("claude"),
         cwd_present = !cwd.is_empty(),
@@ -6628,9 +6628,9 @@ mod tests_reader_terminal {
     }
 
     /// A stub whose normal argv runs the shared stream-json mock, and whose
-    /// `--version` is the unknown-option error the trimmed port answers with
-    /// and records the call. A spawn that probes the version fails loudly and
-    /// leaves the marker behind.
+    /// `--version` writes the marker file and exits with the unknown-option
+    /// error the trimmed port answers with. A spawn that probes the version
+    /// therefore fails loudly and leaves the marker behind.
     fn version_probe_trap(dir: &std::path::Path, marker: &std::path::Path) -> String {
         use std::os::unix::fs::PermissionsExt as _;
         let real = sdk_mock_binary();
@@ -6651,8 +6651,9 @@ mod tests_reader_terminal {
 
     /// **No engine spawn asks the binary for its version.** The trimmed
     /// `claude-headless` answers `--version` with an unknown-option error, and
-    /// the floor was removed for every engine, so a spawn on the built-in,
-    /// explicit `forge` and `cli` alike succeeds and never invokes the flag.
+    /// the 2.0.0 version floor was removed for every engine, so a spawn on
+    /// the built-in, explicit `forge` and `cli` alike succeeds and never
+    /// invokes the flag.
     #[tokio::test]
     async fn a_spawn_never_probes_the_engine_binary_version() {
         use crate::client::{Engine, EngineScope, EngineSetting, SessionLaunchSettings};
