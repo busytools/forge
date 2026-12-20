@@ -970,13 +970,24 @@ function attributeReasons(rawValue: string): string[] {
 /**
  * Classifies every surviving URL after DOMPurify let it through: images keep
  * only base64 `data:` sources for the admitted image types (with optional
- * MIME parameters), links keep only absolute `http(s)` (with `target` and
- * `rel` set), an `href` or `xlink:href` outside an anchor keeps only a local
- * `#fragment`, and the URL-bearing and SVG presentation attributes drop any
- * value that fetches or carries an active scheme. Only a real removal counts
- * as a change; an inert link is not one.
+ * MIME parameters), anchors keep only absolute `http(s)` on `href` or
+ * `xlink:href` (with `target` and `rel` set), an `href` or `xlink:href`
+ * outside an anchor keeps only a local `#fragment`, and the URL-bearing and
+ * SVG presentation attributes drop any value that fetches or carries an
+ * active scheme. Only a real removal counts as a change; an inert link is
+ * not one.
  */
 function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
+  const guardAnchorUrl = (anchor: Element, name: string, rawValue: string): void => {
+    const value = trimUrlAttribute(rawValue);
+    if (/^https?:\/\//i.test(value)) {
+      anchor.setAttribute('target', '_blank');
+      anchor.setAttribute('rel', 'noopener noreferrer');
+      return;
+    }
+    anchor.removeAttribute(name);
+    if (value.startsWith('//')) note('remote fetch blocked');
+  };
   for (const img of Array.from(body.querySelectorAll('img[src]'))) {
     const src = trimUrlAttribute(img.getAttribute('src') ?? '');
     if (DATA_IMAGE_SRC_PATTERN.test(src)) continue;
@@ -986,21 +997,17 @@ function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
     else note('relative asset blocked');
   }
   for (const a of Array.from(body.querySelectorAll('a[href]'))) {
-    const href = trimUrlAttribute(a.getAttribute('href') ?? '');
-    if (/^https?:\/\//i.test(href)) {
-      a.setAttribute('target', '_blank');
-      a.setAttribute('rel', 'noopener noreferrer');
-      continue;
-    }
-    a.removeAttribute('href');
-    if (href.startsWith('//')) note('remote fetch blocked');
+    guardAnchorUrl(a, 'href', a.getAttribute('href') ?? '');
   }
   for (const el of Array.from(body.querySelectorAll('*'))) {
     const tag = el.localName.toLowerCase();
     for (const attr of Array.from(el.attributes)) {
       const name = attr.name.toLowerCase();
       if (!URL_BEARING_ATTRS.has(name)) continue;
-      if (tag === 'a' && name === 'href') continue;
+      if (tag === 'a' && (name === 'href' || name === 'xlink:href')) {
+        guardAnchorUrl(el, attr.name, attr.value);
+        continue;
+      }
       if (tag === 'img' && name === 'src') continue;
       if (name === 'href' || name === 'xlink:href') {
         // href is a URL attribute, not CSS: CSS escapes carry no meaning

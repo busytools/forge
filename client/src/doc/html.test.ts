@@ -984,6 +984,44 @@ describe('the HTML sanitizer', () => {
     expect(remoteSvg.reasons).toContain('remote fetch blocked');
   });
 
+  it('applies anchor rules to an SVG anchor xlink:href', () => {
+    const keptSvg = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+        '<a xlink:href="https://example.com/x"><text x="1" y="8">site</text></a></svg>',
+      'svg',
+    );
+    expectClean(keptSvg);
+    const keptLink = bodyOf(keptSvg).querySelector('a');
+    expect(keptLink?.getAttribute('xlink:href')).toBe('https://example.com/x');
+    expect(keptLink?.getAttribute('target')).toBe('_blank');
+    expect(keptLink?.getAttribute('rel')).toBe('noopener noreferrer');
+
+    const remote = sanitizeDocument(
+      '<svg><a xlink:href="//evil.example/x"><text>go</text></a></svg>',
+      'html',
+    );
+    expect(bodyOf(remote).querySelector('a')?.getAttribute('xlink:href')).toBeNull();
+    expect(remote.stripped).toBe(true);
+    expect(remote.reasons).toContain('remote fetch blocked');
+
+    const relative = sanitizeDocument(
+      '<svg><a xlink:href="other.svg"><text>go</text></a></svg>',
+      'html',
+    );
+    expectClean(relative);
+    expect(bodyOf(relative).querySelector('a')?.getAttribute('xlink:href')).toBeNull();
+
+    const nonAnchor = sanitizeDocument(
+      '<svg><defs><linearGradient id="g" xlink:href="#h"></linearGradient>' +
+        '<linearGradient id="other" xlink:href="https://example.com/g.svg#x"></linearGradient></defs></svg>',
+      'html',
+    );
+    expect(bodyOf(nonAnchor).querySelector('#g')?.getAttribute('xlink:href')).toBe('#h');
+    expect(bodyOf(nonAnchor).querySelector('#other')?.getAttribute('xlink:href')).toBeNull();
+    expect(nonAnchor.stripped).toBe(true);
+    expect(nonAnchor.reasons).toContain('remote fetch blocked');
+  });
+
   it('removes escaped SVG presentation attributes and non-anchor remote hrefs', () => {
     const escapedFill = sanitizeDocument('<svg><rect fill="u\\72l(http://x)"/></svg>', 'html');
     const rect = bodyOf(escapedFill).querySelector('rect');
