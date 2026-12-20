@@ -10849,6 +10849,123 @@ describe('the conversation the chat draws', () => {
       words(chat).split('early line').length - 1,
       'a forwarded duplicate refolded after the outrun answer',
     ).toBe(1);
+
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 4,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('covered by the first record') },
+          },
+        },
+      ],
+    });
+    expect(words(chat), 'a first-record repair below its coverage folded').not.toContain(
+      'covered by the first record',
+    );
+    stop();
+  });
+
+  it('uses the record coverage as the high-water when lower frames are folded', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'low line' } },
+      seq: 2,
+      span: 1,
+    });
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 1));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 5,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('restarted run repair') } },
+        },
+      ],
+    });
+    expect(words(chat), 'a lower folded frame masked the record high-water').toContain(
+      'restarted run repair',
+    );
+    stop();
+  });
+
+  it('folds the first repair after a count-less record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [], 'c1', false));
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 1));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 1, update: { chat_appended: { key: ORCHESTRATOR, msg: said('first repair') } } },
+      ],
+    });
+    expect(words(chat), 'the first repair after a count-less record was skipped').toContain(
+      'first repair',
+    );
+    stop();
+  });
+
+  it('keeps the folded set when an answer matches the high-water', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+    for (const [seq, text] of [
+      [2, 'first run two'],
+      [3, 'first run three'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
+    server.reach('closed');
+    server.reach('open');
+    server.send(recordOf('occ', [], 'c1', false, 4));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 3,
+          update: {
+            review_activity_notice: {
+              key: ORCHESTRATOR,
+              branch: 'feat',
+              waiting: 1,
+              message: 'old tally',
+            },
+          },
+        },
+      ],
+    });
+    expect(words(chat), 'an answer at the high-water cleared the folded set').not.toContain(
+      'old tally',
+    );
     stop();
   });
 
