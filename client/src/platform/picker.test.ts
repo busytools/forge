@@ -344,7 +344,7 @@ describe('the web file picker', () => {
 });
 
 describe('the web download save', () => {
-  it('names the refusal for a dropped offer', () => {
+  it('names the refusal for a dropped offer and a refused save', () => {
     expect(
       saveDownloadOnWeb({
         tab: 1,
