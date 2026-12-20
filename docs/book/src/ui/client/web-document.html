@@ -131,8 +131,8 @@
         position: relative;
         border-radius: 6px;
         cursor: pointer;
-        padding: 0 10px 0 0;
-        margin: 0 -10px 0 0;
+        padding: 0 12px;
+        margin: 0 -12px;
       }
       .doc-block:hover,
       .doc-block.target,
@@ -143,7 +143,7 @@
          focus and always on a finger-driven surface */
       .doc-add {
         position: absolute;
-        left: -2.2rem;
+        left: -1.4rem;
         top: 0.15rem;
         width: 1.4rem;
         height: 1.4rem;
@@ -182,10 +182,6 @@
         inset: -10px 0;
         border-radius: 6px;
       }
-      .doc-block:has(> .doc-block-body > hr):hover::before,
-      .doc-block:has(> .doc-block-body > hr).target::before {
-        box-shadow: inset 2px 0 0 var(--accent);
-      }
       .doc-blocks > .doc-block:first-child > .doc-block-body > :first-child {
         margin-top: 0;
       }
@@ -223,6 +219,12 @@
       .doc-hint.warn {
         color: var(--warn);
       }
+      /* A refusal in the answer row draws where the buttons are, left-aligned,
+         not centred 40px below them. */
+      .doc-exit .doc-said {
+        margin: 0;
+        text-align: left;
+      }
       .rv-finishacts {
         display: flex;
         gap: 8px;
@@ -239,9 +241,13 @@
         background: var(--s1);
         color: var(--muted);
       }
-      .doc-answer-btn:hover {
+      .doc-answer-btn:not(:disabled):hover {
         color: var(--text);
         border-color: var(--text);
+      }
+      .doc-answer-btn:disabled {
+        color: var(--dim);
+        cursor: default;
       }
       /* a comment under the block its placed line lives in: every turn the
          thread carries, with its acts on a line of their own */
@@ -382,6 +388,7 @@
       .doc-html-host {
         display: block;
         min-width: 0;
+        contain: layout paint;
         background: var(--s1);
         color: var(--text);
         --doc-text: var(--text);
@@ -543,8 +550,9 @@
         position: absolute;
         pointer-events: auto;
         transform: translate(-50%, -50%);
-        min-width: 22px;
-        height: 22px;
+        min-width: 24px;
+        min-height: 24px;
+        height: 24px;
         padding: 0 5px;
         display: inline-grid;
         place-items: center;
@@ -565,8 +573,8 @@
         position: absolute;
         pointer-events: auto;
         transform: translate(-50%, -50%);
-        width: 1.4rem;
-        height: 1.4rem;
+        width: 24px;
+        height: 24px;
         display: grid;
         place-items: center;
         padding: 0;
@@ -693,23 +701,26 @@
         color: var(--text);
         border-color: var(--text);
       }
-      /* The wide sheet state this drawing holds: a two-column layout with the
-         sticky rail beside the shadow host. In the live page the same rules
-         sit behind the body's `@container (min-width: 1100px)` query. */
-      .doc-html-body.wide-sheet .doc-html-layout {
-        grid-template-columns: minmax(0, 1fr) 320px;
-      }
-      .doc-html-body.wide-sheet .doc-html-rail {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        position: sticky;
-        top: 16px;
-        max-height: calc(100dvh - 32px);
-        overflow-y: auto;
-      }
-      .doc-html-body.wide-sheet .doc-html-comments {
-        display: none;
+      /* The wide sheet layout breaks on the body's own container query, not
+         the window, exactly as web.css's `@container (min-width: 1100px)`
+         does: at a 430 window the body's content box is below 1100, so the
+         layout stays one column and the rail is hidden. */
+      @container (min-width: 1100px) {
+        .doc-page .doc-html-layout {
+          grid-template-columns: minmax(0, 1fr) 320px;
+        }
+        .doc-page .doc-html-rail {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          position: sticky;
+          top: 16px;
+          max-height: calc(100dvh - 32px);
+          overflow-y: auto;
+        }
+        .doc-page .doc-html-comments {
+          display: none;
+        }
       }
       /* The states strip draws the same pieces as specimens. */
       .strip .doc-html-panel {
@@ -727,18 +738,10 @@
         display: block;
         margin: 8px 0 0 auto;
       }
-      .strip .doc-html-overlay {
-        position: static;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-top: 10px;
-      }
-      .strip .doc-html-badge,
-      .strip .doc-html-add,
-      .strip .doc-html-scroll {
-        position: static;
-        transform: none;
+      /* Each specimen's doors sit on their targets: the frame is the overlay's
+         positioning context, as the body is in the live page. */
+      .strip .spec-frame {
+        position: relative;
       }
       .strip .doc-html-add {
         opacity: 1;
@@ -757,6 +760,13 @@
       }
       .strip .doc-html-host .doc {
         padding: 12px 4px;
+      }
+      .strip .wide-pre {
+        white-space: pre;
+      }
+      .strip .doc-answers .doc-said {
+        margin: 0;
+        text-align: left;
       }
       .narrow-demo {
         max-width: 430px;
@@ -977,8 +987,7 @@
         display: block;
       }
       .strip .doc-block.target {
-        background: var(--s1);
-        box-shadow: inset 2px 0 0 var(--accent);
+        background: var(--s2);
       }
       .strip .doc-block h1 {
         font-size: calc(var(--fs-base) * 1.6);
@@ -1114,6 +1123,85 @@
         color: var(--ok);
         font-family: var(--ui);
         font-size: var(--fs-base);
+      }
+      /* A resolved thread collapsed to one line, the shared marker every
+         surface draws (`ResolvedMarker.svelte`, web.css `.rv-marker`). */
+      .rv-marker {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin: 0;
+        max-width: 100%;
+        min-width: 0;
+        box-sizing: border-box;
+        padding: 5px 10px;
+        border: 1px solid var(--ctl);
+        border-radius: 8px;
+        background: var(--s1);
+        font-family: var(--mono);
+        font-size: var(--fs-label);
+        color: var(--dim);
+      }
+      .rv-mk-word {
+        color: var(--muted);
+        flex: none;
+      }
+      .rv-mk-first {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .rv-mk {
+        width: 10px;
+        height: 10px;
+        flex: 0 0 10px;
+      }
+      .rv-mk.resolved {
+        border-radius: 50%;
+        background: var(--ok);
+      }
+      .rv-where {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .strip .doc-answer-btn:disabled {
+        color: var(--dim);
+        cursor: default;
+      }
+      /* The phone's page rules, copied from web.css: the sheet keeps its
+         padding, the `+` moves inside it, and the answer row aligns to it. */
+      @media (max-width: 760px) {
+        .wrap {
+          padding: 18px 16px 56px;
+        }
+        .doc-body {
+          padding: 28px 20px 30px;
+        }
+        .doc-exit {
+          padding-inline: 20px;
+        }
+        .doc-block {
+          padding-left: 2.1rem;
+          margin-left: 0;
+        }
+        .doc-add {
+          left: 0;
+        }
+      }
+      @media (pointer: coarse) and (max-width: 760px) {
+        .doc-block {
+          padding-left: 3rem;
+        }
+        .doc-add {
+          width: 44px;
+          height: 44px;
+          left: 0;
+          top: 0.1rem;
+        }
       }
     </style>
   </head>
@@ -1322,7 +1410,7 @@ max_size_mib = 10</pre>
       <h2 class="doc-demo-head">
         an HTML document - sanitized in a shadow host, badge-numbered and commented
       </h2>
-      <article class="doc-body doc-html-body wide-sheet">
+      <article class="doc-body doc-html-body">
         <p class="doc-html-notice">
           viewed as a static document; scripts removed, relative asset blocked
         </p>
@@ -1442,7 +1530,8 @@ max_size_mib = 10</pre>
             class="doc-html-add is-active"
             type="button"
             aria-label="comment on Overview &middot; p"
-            style="top: 41.4%; left: 68.5%"
+            data-kind="add"
+            data-target='[data-anchor="overview-p"]'
           >
             +
           </button>
@@ -1450,7 +1539,8 @@ max_size_mib = 10</pre>
             class="doc-html-badge is-active"
             type="button"
             aria-label="Comment on Overview &middot; p"
-            style="top: 43.3%; left: 68.5%"
+            data-kind="badge"
+            data-target='[data-anchor="overview-p"]'
           >
             1
           </button>
@@ -1458,7 +1548,8 @@ max_size_mib = 10</pre>
             class="doc-html-badge"
             type="button"
             aria-label="Comment on Details &middot; p"
-            style="top: 67.7%; left: 68.5%"
+            data-kind="badge"
+            data-target='[data-anchor="details-p"]'
           >
             2
           </button>
@@ -1488,6 +1579,14 @@ max_size_mib = 10</pre>
             draws for a parked call
           </div>
           <p class="doc-said">no document at /Users/me/proj/docs/plan.md</p>
+          <div class="doc-answers">
+            <div class="doc-exitbox">feedback on the document...</div>
+            <p class="doc-hint">approve may carry this empty; send feedback needs words</p>
+            <div class="doc-answeracts">
+              <button class="doc-answer-btn">approve</button>
+              <button class="doc-answer-btn">send feedback</button>
+            </div>
+          </div>
         </div>
         <div class="state">
           <div class="cap">a kind the viewer does not draw - as itself</div>
@@ -1571,8 +1670,8 @@ max_size_mib = 10</pre>
           <div class="doc-answers">
             <div class="doc-exitbox">feedback on the document...</div>
             <div class="doc-answeracts">
-              <button class="doc-answer-btn">approving...</button>
-              <button class="doc-answer-btn">send feedback</button>
+              <button class="doc-answer-btn" disabled>approving...</button>
+              <button class="doc-answer-btn" disabled>send feedback</button>
             </div>
           </div>
         </div>
@@ -1583,6 +1682,8 @@ max_size_mib = 10</pre>
             answer keeps the filed review and its id
           </div>
           <div class="doc-answers">
+            <div class="doc-exitbox">feedback on the document...</div>
+            <p class="doc-hint">approve may carry this empty; send feedback needs words</p>
             <div class="doc-answeracts">
               <button class="doc-answer-btn">approve</button>
               <button class="doc-answer-btn">send feedback</button>
@@ -1597,9 +1698,31 @@ max_size_mib = 10</pre>
           <p class="doc-left">approved - review left (R4) - the agent has it.</p>
         </div>
         <div class="state">
+          <div class="cap">sent back: one line, and the agent has it</div>
+          <p class="doc-left">sent back - review left (R4) - the agent has it.</p>
+        </div>
+        <div class="state">
           <div class="cap">
-            read-only HTML - sanitized in the shadow host, no comment chrome; clean
-            HTML draws no notice
+            done (a deep link): the round is filed and the page returns
+          </div>
+          <p class="doc-left">done - review left (R4).</p>
+        </div>
+        <div class="state">
+          <div class="cap">
+            a resolved thread collapses to its marker; a press opens the full
+            thread, where reopen and collapse sit
+          </div>
+          <button class="rv-marker" type="button">
+            <span class="rv-mk resolved" aria-hidden="true"></span>
+            <span class="rv-mk-word">resolved</span>
+            <span class="rv-mk-first">name which document this is</span>
+            <span class="rv-where">plan.md &middot; line 3</span>
+          </button>
+        </div>
+        <div class="state">
+          <div class="cap">
+            read-only HTML - sanitized in the shadow host, no comment chrome,
+            reached by a deep-link read; clean HTML draws no notice
           </div>
           <div class="doc-html-host">
             <div class="doc">
@@ -1610,6 +1733,24 @@ max_size_mib = 10</pre>
                   One sentence saying what this document is and what it settles.
                 </p>
               </header>
+            </div>
+          </div>
+        </div>
+        <div class="state">
+          <div class="cap">
+            read-only SVG - sanitized in the shadow host with one svg root,
+            reached by a deep-link read; body and notice only
+          </div>
+          <p class="doc-html-notice">viewed as a static document; active content removed</p>
+          <div class="doc-html-host">
+            <div class="diagram">
+              <svg viewBox="0 0 360 100" role="img" aria-label="Flow diagram">
+                <rect class="node" x="20" y="25" width="110" height="50" rx="8" />
+                <rect class="node-accent" x="210" y="25" width="130" height="50" rx="8" />
+                <path class="arrow" d="M130 50 H210" />
+                <text x="75" y="55" text-anchor="middle">Before</text>
+                <text x="275" y="55" text-anchor="middle">After</text>
+              </svg>
             </div>
           </div>
         </div>
@@ -1628,24 +1769,38 @@ max_size_mib = 10</pre>
             reviewable SVG - one svg root drawn; SVG text and anchored groups are
             comment targets with badges and + doors
           </div>
-          <div class="doc-html-host">
-            <div class="diagram">
-              <svg viewBox="0 0 360 100" role="img" aria-label="Flow diagram">
-                <rect class="node" x="20" y="25" width="110" height="50" rx="8" />
-                <rect class="node-accent" x="210" y="25" width="130" height="50" rx="8" />
-                <path class="arrow" d="M130 50 H210" />
-                <text data-anchor="before" x="75" y="55" text-anchor="middle">Before</text>
-                <text data-anchor="after" x="275" y="55" text-anchor="middle">After</text>
-              </svg>
+          <div class="spec-frame">
+            <div class="doc-html-host">
+              <div class="diagram">
+                <svg viewBox="0 0 360 100" role="img" aria-label="Flow diagram">
+                  <rect class="node" x="20" y="25" width="110" height="50" rx="8" />
+                  <rect class="node-accent" x="210" y="25" width="130" height="50" rx="8" />
+                  <path class="arrow" d="M130 50 H210" />
+                  <text data-anchor="before" x="75" y="55" text-anchor="middle">Before</text>
+                  <text id="svg-after" data-anchor="after" x="275" y="55" text-anchor="middle">After</text>
+                </svg>
+              </div>
             </div>
-          </div>
-          <div class="doc-html-overlay">
-            <button class="doc-html-add is-active" type="button" aria-label="comment on Document &middot; text">
-              +
-            </button>
-            <button class="doc-html-badge is-active" type="button" aria-label="Comment on Document &middot; text">
-              1
-            </button>
+            <div class="doc-html-overlay">
+              <button
+                class="doc-html-add is-active"
+                type="button"
+                aria-label="comment on Document &middot; text"
+                data-kind="add"
+                data-target="#svg-after"
+              >
+                +
+              </button>
+              <button
+                class="doc-html-badge is-active"
+                type="button"
+                aria-label="Comment on Document &middot; text"
+                data-kind="badge"
+                data-target="#svg-after"
+              >
+                1
+              </button>
+            </div>
           </div>
         </div>
         <div class="state">
@@ -1724,7 +1879,7 @@ max_size_mib = 10</pre>
                 </p>
               </div>
             </div>
-            <button class="doc-html-comments" type="button">3 comments</button>
+            <button class="doc-html-comments" type="button">2 comments</button>
             <div class="doc-html-panel" role="dialog" aria-label="document comments">
               <button class="doc-cancel-btn doc-html-panel-close" type="button">
                 close
@@ -1755,25 +1910,57 @@ max_size_mib = 10</pre>
             scroll door named Scroll &lt;label&gt; sideways; the press scrolls that
             block alone
           </div>
-          <div class="doc-html-host">
-            <div class="doc">
-              <pre>seat_id    plan     billed
-0          pro      yes
-1          pro      yes
-2          team     no</pre>
+          <div class="spec-frame">
+            <div class="doc-html-host">
+              <div class="doc">
+                <pre id="wide-pre" class="wide-pre">seat_id    plan     billed     meter            renewal    owner          invoice_contact
+0          pro      yes        users to seats   annual     finance-team   accounts-payable@example.com
+1          pro      yes        users to seats   annual     finance-team   accounts-payable@example.com
+2          team     no         users to seats   monthly    account-team   accounts-payable@example.com</pre>
+              </div>
             </div>
-          </div>
-          <div class="doc-html-overlay">
-            <button
-              class="doc-html-scroll"
-              type="button"
-              aria-label="Scroll Details &middot; pre sideways"
-            >
-              scroll
-            </button>
+            <div class="doc-html-overlay">
+              <button
+                class="doc-html-scroll"
+                type="button"
+                aria-label="Scroll Details &middot; pre sideways"
+                data-kind="scroll"
+                data-target="#wide-pre"
+              >
+                scroll
+              </button>
+            </div>
           </div>
         </div>
       </section>
     </main>
+    <script>
+      /* The doors sit on their targets the way the live viewer measures them:
+         the `+` centred on the target's top-right corner, its numbered badge
+         28px below it, and the sideways door at the block's top-left. */
+      (function () {
+        function place(overlay) {
+          var box = overlay.getBoundingClientRect();
+          overlay.querySelectorAll('[data-target]').forEach(function (btn) {
+            var scope = btn.closest('.doc-html-body, .strip .state') || document;
+            var target = scope.querySelector(btn.getAttribute('data-target'));
+            if (!target) return;
+            var rect = target.getBoundingClientRect();
+            var kind = btn.getAttribute('data-kind');
+            btn.style.left = (kind === 'scroll' ? rect.left : rect.right) - box.left + 'px';
+            btn.style.top =
+              (kind === 'scroll' ? rect.top : rect.top + (kind === 'badge' ? 28 : 0)) - box.top +
+              'px';
+          });
+        }
+        function placeAll() {
+          document.querySelectorAll('.doc-html-overlay').forEach(place);
+        }
+        window.addEventListener('resize', placeAll);
+        window.addEventListener('load', placeAll);
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(placeAll);
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(placeAll);
+      })();
+    </script>
   </body>
 </html>
