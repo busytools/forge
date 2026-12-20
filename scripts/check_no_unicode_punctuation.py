@@ -4,8 +4,8 @@ Forbid em-dash / en-dash / horizontal-bar / curly quotes in
 forge-authored source, docs and config. Ellipsis U+2026 is ALLOWED
 (a legitimate truncation glyph a view draws). The feed's own per-model doc
 fixtures are excluded - they are upstream's bytes kept verbatim, and the
-parser tests are about their punctuation. Nothing else is: forge-authored
-prose that happens to sit beside those fixtures is still scanned. Files git
+parser tests parse these documents. Nothing else is: forge-authored prose
+that happens to sit beside those fixtures is still scanned. Files git
 ignores (.gitignore / .git/info/exclude, e.g. local audit scratch) are
 skipped too: the gate polices committable forge files, not whatever scratch
 happens to sit in the working tree.
@@ -75,9 +75,8 @@ EXCLUDE_DIRS_ANY_DEPTH = {
 
 # Somebody else's bytes, which this repo cannot fix and does not author.
 #
-# Repo-relative, and matched as a path prefix rather than a substring: these
-# entries began with a leading `/` and were tested with `in`, so neither half
-# could ever match what `git ls-files` returns.
+# Repo-relative path prefixes, matched against the paths `git ls-files`
+# returns.
 EXCLUDE_PATH_PREFIXES = (
     # The feed's own per-model docs, kept verbatim as fixtures: upstream's
     # bytes, which this repo cannot fix and whose punctuation the parser
