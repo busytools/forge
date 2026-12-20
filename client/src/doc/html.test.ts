@@ -465,6 +465,24 @@ describe('the HTML sanitizer', () => {
     expect(bodyOf(active).querySelector('rect')?.getAttribute('fill')).toBeNull();
     expect(active.reasons).toContain('active content removed');
   });
+
+  it('keeps local fragment url(#id) references in SVG attributes and CSS', () => {
+    const svg = sanitizeDocument(
+      '<svg><defs><linearGradient id="grad"></linearGradient></defs><rect fill="url(#grad)" stroke="url( #grad )"/></svg>',
+      'html',
+    );
+    expectClean(svg);
+    const rect = bodyOf(svg).querySelector('rect');
+    expect(rect?.getAttribute('fill')).toBe('url(#grad)');
+    expect(rect?.getAttribute('stroke')).toBe('url( #grad )');
+
+    const styled = sanitizeDocument(
+      '<style>.a { fill: url(#grad); }</style><svg><path class="a" d="M0 0"/></svg>',
+      'html',
+    );
+    expectClean(styled);
+    expect(styled.css).toContain('fill: url(#grad);');
+  });
 });
 
 describe('the SVG parse and refusals', () => {
