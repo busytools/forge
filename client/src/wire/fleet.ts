@@ -198,47 +198,21 @@ export const HOME_WAKES: ReadonlyMap<string, string> = new Map([
  * The slot-less updates a home subscriber can be sent whose data no field of
  * the snapshot carries.
  *
- * The `Plugins*` family is the set: the plugin inventory is the `extensions`
- * subject's whole read, and the home's snapshot has never carried it. They
- * are keyless, so before this table each one bought a full home read for an
- * answer that could not differ - the Extensions page's own subscription is
- * where they belong.
- *
- * The six other kinds are here for their own reasons. The keyed pair is here
- * for history: `fleetNews` redraws for them because the board's row draws
- * their sets, and a cron or a connector set left the home's snapshot with the
- * board (#2517). `reviews_changed` is here because a review row draws on the
- * seat record the server patches, and no home field carries one.
- * `vault_rotated` is here because the vault consumer listens on its own. The
- * two vault updates the enrol path left (`biometric_enrolments_changed`,
- * `vault_lock_changed`) are slot-less but carry data no field of the snapshot
- * holds any more - the vault consumer follows both on its own - so a home read
- * could not come back different for them.
+ * The keyed pair is here for history: `fleetNews` redraws for them because
+ * the board's row draws their sets, and a cron or a connector set left the
+ * home's snapshot with the board (#2517). `reviews_changed` is here because a
+ * review row draws on the seat record the server patches, and no home field
+ * carries one. `vault_rotated` is here because the vault consumer listens on
+ * its own. The two vault updates the enrol path left
+ * (`biometric_enrolments_changed`, `vault_lock_changed`) are slot-less but
+ * carry data no field of the snapshot holds any more - the vault consumer
+ * follows both on its own - so a home read could not come back different for
+ * them.
  *
  * Naming them in a table keyed by home coverage, rather than by the server's
  * slot-less arm, is what keeps one decision in one place.
  */
 export const HOME_IGNORES: ReadonlyMap<string, string> = new Map([
-  [
-    'plugins_inventory_refresh_failed',
-    'the failed refresh is the extensions subject, and no HomeWire field carries it',
-  ],
-  [
-    'plugins_cli_action_succeeded',
-    'an action outcome is the extensions subject, and no HomeWire field carries it',
-  ],
-  [
-    'plugins_cli_action_failed',
-    'an action refusal is the extensions subject, and no HomeWire field carries it',
-  ],
-  [
-    'plugins_update_run_progress',
-    'the update run is the extensions subject, and no HomeWire field carries it',
-  ],
-  [
-    'plugins_update_run_finished',
-    'the finished run is the extensions subject, and no HomeWire field carries it',
-  ],
   ['cron_schedules_changed', 'the schedules left the home for the board (#2517)'],
   ['connector_subscriptions_changed', 'the subscriptions left the home for the board (#2517)'],
   [
@@ -268,9 +242,9 @@ export const HOME_IGNORES: ReadonlyMap<string, string> = new Map([
  * client SPENDS a read on. A read is a full encode on the server, so it is
  * owed only when the answer can come back different - which is the union of
  * the fleet's own table and the keyless facts above, and is deliberately
- * narrower than the server's delivery: the plugin family reaches a home
+ * narrower than the server's delivery: a keyless frame reaches a home
  * subscriber because it names no seat, and no field of the snapshot carries
- * it.
+ * most of them.
  *
  * **Gating a reader on `fleetNews` alone throws the keyless facts away**, and
  * the symptom is not an error: it is a page that read them once and never
@@ -282,7 +256,7 @@ export const HOME_IGNORES: ReadonlyMap<string, string> = new Map([
 export function coversHome(update: SessionUpdate): boolean {
   const variant = typeof update === 'string' ? update : Object.keys(update)[0];
   // The ignore wins over the fleet's own arm: the board pair redraws a row
-  // the home does not carry, and a plugin frame reaches a home subscriber
+  // the home does not carry, and a keyless frame reaches a home subscriber
   // because it names no seat rather than because the home draws it.
   if (variant !== undefined && HOME_IGNORES.has(variant)) return false;
   if (fleetNews(update).kind !== 'nothing') return true;

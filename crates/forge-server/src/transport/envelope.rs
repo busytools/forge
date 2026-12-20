@@ -67,14 +67,6 @@ pub enum Subject {
     /// them. Unlike `Usage` it does hear updates: a check landing, boot's
     /// or a page's own, arrives as `SessionUpdate::DictateModelsChanged`.
     DictateModels,
-    /// The Extensions page's read: the plugin inventory, the marketplace
-    /// health and the last update run.
-    ///
-    /// A subject of its own for `DictateModels`' reason - only the
-    /// Extensions page draws any of it - and it hears the whole `Plugins*`
-    /// family: an action's outcome, a failed refresh, and a run's progress
-    /// and finish are all news about what this subscription is showing.
-    Extensions,
     /// One client's dictation: the take frames of the connection that
     /// subscribed, and nothing else.
     ///
@@ -116,13 +108,6 @@ impl Subject {
     /// subscribe for the life of the connection. The account pool is a home
     /// field too, but its announcement is also a fleet redraw, so it
     /// arrives through the first arm.
-    ///
-    /// **That arm is wider than the client's read rule, by the plugin
-    /// family.** The plugin records cross to a home subscriber only because
-    /// they name no seat; no field of the home snapshot carries them, their
-    /// reader is the `extensions` subject, and `coversHome`
-    /// (`client/src/wire/fleet.ts`) declines the home read for them on
-    /// purpose. Delivery here is the superset.
     pub fn covers(&self, update: &SessionUpdate) -> bool {
         match self {
             // **The board's own variants are not the home's.** A cron or a
@@ -199,18 +184,6 @@ impl Subject {
             Self::DictateModels => matches!(
                 update,
                 SessionUpdate::DictateModelsChanged { .. } | SessionUpdate::DictateAvailability
-            ),
-            // The whole `Plugins*` family: every one is news about what
-            // this subscription draws - an action's outcome, a run's rows
-            // moving, a failed refresh. The family belongs to no seat, so
-            // nothing else routes here.
-            Self::Extensions => matches!(
-                update,
-                SessionUpdate::PluginsInventoryRefreshFailed { .. }
-                    | SessionUpdate::PluginsCliActionSucceeded { .. }
-                    | SessionUpdate::PluginsCliActionFailed { .. }
-                    | SessionUpdate::PluginsUpdateRunProgress { .. }
-                    | SessionUpdate::PluginsUpdateRunFinished { .. }
             ),
         }
     }
@@ -933,8 +906,8 @@ pub enum ServerMessage {
         /// no seat is read the way it always was.
         seat: Option<SessionSlot>,
         /// The dispatch a refused command answered by, echoed from what the
-        /// press minted: a client that holds a draft until its own dispatch
-        /// answers tells this refusal from any other by it.
+        /// press minted: a composer with sends out on two seats marks the one
+        /// the core refused rather than both (#1583).
         dispatch_id: Option<u64>,
         /// Echoed for a subscribe error (refusal, `RELEASED_BEFORE_ANSWER`,
         /// bound refusal) and for a `seat_range` error; a `client_message`
@@ -1748,70 +1721,6 @@ mod tests {
         );
     }
 
-    /// **The Extensions page hears the whole `Plugins` family and nothing
-    /// else.** A variant dropped from the arm leaves the page drawing a run
-    /// that ended, or an inventory an action already moved, with no way to
-    /// tell it has fallen behind; a variant added to the arm would hand the
-    /// page a seat's own news.
-    #[test]
-    fn extensions_covers_the_plugins_family_and_no_seat_news() {
-        for update in [
-            SessionUpdate::PluginsInventoryRefreshFailed {
-                cwd_raw: "/tmp/proj".to_owned(),
-                message: "no".to_owned(),
-                trigger: forge_primitives::plugins::PluginUpdateTrigger::Manual,
-            },
-            SessionUpdate::PluginsCliActionSucceeded {
-                cwd_raw: "/tmp/proj".to_owned(),
-                result: forge_primitives::plugins::PluginsCliActionSuccess {
-                    snapshot: forge_primitives::plugins::PluginsInventorySnapshot::default(),
-                    message: "done".to_owned(),
-                    claude_path: std::path::PathBuf::from("claude"),
-                },
-                dispatch_id: Some(1),
-            },
-            SessionUpdate::PluginsCliActionFailed {
-                cwd_raw: "/tmp/proj".to_owned(),
-                message: "no".to_owned(),
-                dispatch_id: None,
-            },
-            SessionUpdate::PluginsUpdateRunProgress {
-                cwd_raw: "/tmp/proj".to_owned(),
-                run: forge_primitives::plugins::PluginUpdateRun {
-                    trigger: forge_primitives::plugins::PluginUpdateTrigger::Manual,
-                    finished: false,
-                    rows: Vec::new(),
-                },
-            },
-            SessionUpdate::PluginsUpdateRunFinished {
-                cwd_raw: "/tmp/proj".to_owned(),
-                run: forge_primitives::plugins::PluginUpdateRun {
-                    trigger: forge_primitives::plugins::PluginUpdateTrigger::Manual,
-                    finished: true,
-                    rows: Vec::new(),
-                },
-                snapshot: None,
-                claude_path: None,
-            },
-        ] {
-            assert!(
-                Subject::Extensions.covers(&update),
-                "the Extensions page must hear {update:?}; a dropped arm leaves it stale",
-            );
-        }
-
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        let session_news = SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None };
-        assert!(
-            !Subject::Extensions.covers(&session_news),
-            "a seat's own news is not the Extensions page's",
-        );
-        assert!(
-            !Subject::Extensions.covers(&SessionUpdate::CatalogLoaded),
-            "and neither is the catalog's",
-        );
-    }
-
     /// A parked draft is home news on its own: the seat's row moves into the
     /// needs-you group while the draft is held and back out when it resolves,
     /// so a home-ONLY subscriber that was never sent the pair reads the fleet
@@ -2366,6 +2275,125 @@ mod tests {
             serde_json::to_string(&decoded).expect("the watch frame re-encodes"),
             frame,
             "the frame re-encodes to the client's exact bytes",
+        );
+    }
+
+    /// serde's own rule for this enum's `rename_all`, for a variant with no
+    /// explicit rename over it.
+    fn snake_case(name: &str) -> String {
+        let mut out = String::new();
+        for (at, c) in name.chars().enumerate() {
+            if c.is_ascii_uppercase() {
+                if at != 0 {
+                    out.push('_');
+                }
+                out.push(c.to_ascii_lowercase());
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The wire names of [`Subject`] in declaration order, honouring an
+    /// explicit `#[serde(rename = "...")]` on a variant.
+    fn subject_wire_names() -> Vec<String> {
+        let source = include_str!("envelope.rs");
+        assert!(
+            source.contains("#[serde(rename_all = \"snake_case\")]\npub enum Subject {"),
+            "Subject no longer declares rename_all = \"snake_case\"; update this scanner",
+        );
+        let mut names = Vec::new();
+        let mut inside = false;
+        let mut closed = false;
+        let mut pending_rename: Option<String> = None;
+        for line in source.lines() {
+            if !inside {
+                inside = line.starts_with("pub enum Subject {");
+                continue;
+            }
+            if line == "}" {
+                closed = true;
+                break;
+            }
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("#[serde(rename = \"") {
+                pending_rename = rest.split('"').next().map(str::to_owned);
+                continue;
+            }
+            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("#[") {
+                continue;
+            }
+            let variant: String =
+                trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if variant.starts_with(|c: char| c.is_ascii_uppercase()) {
+                let wire = pending_rename.take().unwrap_or_else(|| snake_case(&variant));
+                names.push(wire);
+            } else {
+                pending_rename = None;
+            }
+        }
+        assert!(closed, "the Subject parse never reached the closing brace");
+        assert!(names.len() > 1, "the enum parse read no Subject variants");
+        names
+    }
+
+    /// **The book's Subjects section names every subject and nothing else.**
+    /// The list is compared against the enum as an ordered set, so a missing
+    /// name, a stale extra or a reordering fails here.
+    #[test]
+    fn the_book_subject_list_matches_the_enum() {
+        let book = include_str!("../../../../docs/book/src/socket.md");
+        let start = book.find("## Subjects").expect("the book has a Subjects section");
+        let rest = &book[start..];
+        let end = rest[3..].find("\n## ").map_or(rest.len(), |at| at + 3);
+        let section = rest[..end].split_whitespace().collect::<Vec<_>>().join(" ");
+        let listed = section
+            .split_once("there are ")
+            .and_then(|(_, after)| after.split_once(": "))
+            .map(|(_, list)| list.split_once(". ").map_or(list, |(sentence, _)| sentence))
+            .expect("the Subjects section states its count and list");
+        let spans: Vec<&str> = listed.split('`').skip(1).step_by(2).collect();
+        let names: Vec<String> = spans
+            .iter()
+            .filter_map(|span| {
+                let name: String =
+                    span.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
+                let whole = name.len() == span.len();
+                let with_arg = span[name.len()..].starts_with(' ');
+                (name.starts_with(|c: char| c.is_ascii_lowercase()) && (whole || with_arg))
+                    .then_some(name)
+            })
+            .collect();
+        for span in &spans {
+            let wire_example = span.starts_with('{');
+            let known = names.iter().any(|name| {
+                *span == name
+                    || span.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with(' '))
+            });
+            assert!(
+                wire_example || known,
+                "the Subjects list carries a token that is not a subject: `{span}`",
+            );
+        }
+        assert!(
+            !section.to_ascii_lowercase().contains("extensions"),
+            "the removed subject stays off the list",
+        );
+        let words =
+            ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+        let spelled = words
+            .get(names.len())
+            .map_or_else(|| names.len().to_string(), |word| (*word).to_owned());
+        assert!(
+            section.contains(&format!("there are {spelled}: ")),
+            "the Subjects count is not the list's length: {} names",
+            names.len(),
+        );
+        assert_eq!(
+            names,
+            subject_wire_names(),
+            "the book's Subjects list is not the enum's, in order",
         );
     }
 }

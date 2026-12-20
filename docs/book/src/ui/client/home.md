@@ -22,7 +22,7 @@ nothing to draw, and the client never falls back to bundled data.
 |---|---|---|
 | Upstream | the core's held service status, above the band and only when there is one: `claude status` and the status line's own words, in the warn tone or the bad one an error report takes | `service_status` |
 | Header | the brand mark, `forge`, and the three builds as labelled pairs - `server` (the forge serving the socket), `client` (this app) and `claude` (the CLI both drive) - with `socket` and its protocol beside them; each update notice sits on the build it belongs to (in a browser, the latest published), and the fleet totals close the line | `ClientSettings.mark` from the greeting; `forge_version_short`; `CLIENT_VERSION`; `PROTOCOL_VERSION`; `cli_version`; the Tauri host's update check, or the served `latest.json`; `agents`, `fleet` and `projects` counted |
-| Band | five cards: the gateway listener, the client's own address, dictation, the account pool, and the extensions | `accounts.gateway`, the connection the client made, `dictate.snapshot`, `accounts.loading`, the `extensions` subject |
+| Band | four cards: the gateway listener, the client's own address, dictation, and the account pool | `accounts.gateway`, the connection the client made, `dictate.snapshot`, `accounts.loading` |
 | Fleet sections | up to three sections, the rail's own: `needs you`, `working` and `asleep`, each appearing when it holds a project and carrying its count; the asleep section starts expanded here but folds behind its count when closed, so the page can put the quiet half away | the same rank the rail groups by, read from each project's strongest seat - an ask first, then a run, then a sleep; an ask on the user is a mark on the row and never a rank |
 | Fleet row | one per project: the strongest seat mark, the project, its branch and changed-file count, when it last moved (the newest `last_activity` among its seats and the sessions its catalog of on-disk transcripts remembers, `now`/`3h`/`2d`, or `never` for a project with neither a seat nor a session behind it), its seats, `live of cap slots · queue`, the named misses, and the ways in - the row itself, each seat, and the board | `fleet` for the counts and the misses; `projects` for the tree; `agents` and `projects[].project.last_activity` for the seats and the age |
 | Ask mark | a glyph and a count on a project row and on each seat row that holds an ask on the user, never colour alone. Opening it lists the wait's seat, its row's subject, the ask's own words - a look's `Approve <artifact> or say what to change` sentence (the first PR or path link whose target is an http(s) URL, by its label or the target's last path segment, else the row's subject, else `this row`), else an ask's question, else the wait's detail, the row's detail, the subject when the ask carries none, or the board's sentence when even the subject is blank - and its age, and each item opens the project's board, where the row waits and can be answered. Opening a seat does not clear a wait: it ends when the row leaves waiting, and the mark goes with the read that drops it | `fleet[].attention` |
@@ -51,27 +51,14 @@ while a seat chip opens its own seat and `open board` opens the
 [board](./board.md). A project with no live seat is started by that same
 click, as a sleeping seat is from a session page's rail.
 
-**Three cards are ways in.** The dictation card opens the
+**Two cards are ways in.** The dictation card opens the
 [models page](./models.md), where the pins, the catalogue check and
-the feed are drawn; the extensions card opens the
-[extensions page](./extensions.md), where the plugin inventory, its
-components and the marketplaces are; and the server card opens the connect
-screen (below). All are
-links at rest - a chevron on the card's title line, drawn dim rather than
-uncovered by the pointer, because an affordance only the hover uncovers is
-one a touch reader cannot find - and all take Enter and Space. **The other
-two cards, the gateway listener and the account pool, open nothing.**
-
-**The extensions card reads its own subject.** What a reader wants on it -
-how many plugins are installed, and whether any is behind its marketplace -
-is in the `extensions` read and nowhere on the home's own wire (the home
-snapshot carries only the update records), so the card subscribes that
-subject from the home and takes it with the page. Its states are its own:
-**reading** before the read lands, **unread** for a refused subscription or
-an inventory with no plugins root to scan (with the core's own reason on
-the page behind it), **a warning** when something is stale, naming how many
-updates wait, and **quiet** when nothing is, naming the marketplaces the
-card draws nothing of.
+the feed are drawn; and the server card opens the connect screen (below).
+Both are links at rest - a chevron on the card's title line, drawn dim
+rather than uncovered by the pointer, because an affordance only the hover
+uncovers is one a touch reader cannot find - and both take Enter and Space.
+**The other two cards, the gateway listener and the account pool, open
+nothing.**
 
 **The header names each build it draws.** `server` is the forge serving the
 socket (the build in `forge_version_short`), `client` is this app's own build,
@@ -82,7 +69,7 @@ notice sits beside the build it belongs to.
 **The band's server card is the way back to the connect screen** (the maintainer,
 2026-10-12): the card names the forge this client is on - `host:port`, as a
 reader recognises it - and the whole card is a link to `/connect`, the
-other door cards' own pattern. It is how the client is pointed at another
+other door card's own pattern. It is how the client is pointed at another
 forge - a scratch stack, a second machine - without a relaunch.
 
 **The row's tree cell is the project's own read.** It carries the branch

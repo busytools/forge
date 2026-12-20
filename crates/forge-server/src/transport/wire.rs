@@ -18,7 +18,6 @@ use std::time::SystemTime;
 
 use anyhow::Result;
 use forge_primitives::git_diff::LayerState;
-use forge_primitives::plugins::{PluginUpdateRun, PluginsInventorySnapshot};
 use forge_primitives::review::{ReviewAnchor, ReviewSet, ReviewSide, ReviewThread};
 use forge_primitives::runtime::{AvailableAgent, AvailableCommand, MonitorRecord};
 use forge_primitives::slack::SlackSubscription;
@@ -169,37 +168,6 @@ pub struct HomeWire {
     /// by it, so no two runs can be confused.
     pub boot_id: String,
     pub service_status: Option<Value>,
-}
-
-/// The Extensions page's read: the plugin inventory, the PATH checks the
-/// scan cannot carry, and the last update run.
-///
-/// **`snapshot` and `update_run` are the same shapes the live frames
-/// carry.** `PluginsCliActionSucceeded`, `PluginsUpdateRunProgress` and
-/// `PluginsUpdateRunFinished` each embed these objects, so a client that
-/// takes one off the stream and a client that read the snapshot are
-/// drawing the same bytes (rule 25: the read path and the live path are
-/// one obligation). `lsp` is read-only - no frame carries it, and a page
-/// re-reads to refresh it.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct ExtensionsWire {
-    /// `None` when no plugins root resolves (`CLAUDE_CONFIG_DIR` or
-    /// `HOME`): the inventory is unknowable, which is its own state rather
-    /// than an empty one.
-    pub snapshot: Option<PluginsInventorySnapshot>,
-    pub update_run: Option<PluginUpdateRun>,
-    pub lsp: Vec<LspCheckWire>,
-}
-
-/// One declared LSP server and whether its binary resolves on PATH.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct LspCheckWire {
-    pub plugin: String,
-    pub server: String,
-    pub command: String,
-    pub on_path: bool,
 }
 
 /// One project on the home wire.
@@ -3499,32 +3467,10 @@ pub(crate) async fn encode_subject_timed_at(
         Subject::DictateModels => {
             Ok((other(serde_json::to_value(surface.dictate_models()))?, timings))
         }
-        // The Extensions page's read: one disk scan of the plugin
-        // inventory per read, plus the PATH checks and the last run.
-        Subject::Extensions => Ok((other(serde_json::to_value(extensions(state).await))?, timings)),
         // **A dictate subscription has no read state.** The take's phases
         // arrive as updates; answering `null` clears the client's read bound
         // at once, so it never re-asks for a snapshot nothing fills.
         Subject::Dictate => Ok((Value::Null, timings)),
-    }
-}
-
-/// The Extensions page's read, as the wire carries it.
-async fn extensions(state: &TransportState) -> ExtensionsWire {
-    let view = state.surface.extensions().await;
-    ExtensionsWire {
-        snapshot: view.snapshot,
-        update_run: view.update_run,
-        lsp: view
-            .lsp
-            .into_iter()
-            .map(|check| LspCheckWire {
-                plugin: check.plugin,
-                server: check.server,
-                command: check.command,
-                on_path: check.on_path,
-            })
-            .collect(),
     }
 }
 
@@ -5433,21 +5379,6 @@ pub struct DictateModelsPatch {
     pub read_aloud: Option<ReadAloudState>,
 }
 
-/// One extensions-page change: only the fields that moved.
-///
-/// The inventory and the update run are the same objects the live frames
-/// carry, so a patch that moves either carries what the frame carried.
-#[derive(Serialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub struct ExtensionsPatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<Option<PluginsInventorySnapshot>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub update_run: Option<Option<PluginUpdateRun>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lsp: Option<Vec<LspCheckWire>>,
-}
-
 /// The patch that carries `new` over `old`, or `None` when nothing moved.
 ///
 /// **The record's own serialised keys are the patch's fields.** A change is
@@ -5462,9 +5393,7 @@ pub(crate) fn patch_for_record(subject: &Subject, old: &Value, new: &Value) -> O
     match subject {
         Subject::Home => home_patch(old, new),
         Subject::Board { .. } => board_patch(old, new),
-        Subject::Session(_) | Subject::DictateModels | Subject::Extensions => {
-            whole_fields(old, new)
-        }
+        Subject::Session(_) | Subject::DictateModels => whole_fields(old, new),
         // **Three subjects have no patch, for their own reasons.**
         //
         // A take is not a record: its frames are the deltas, and a subscribe
@@ -6060,11 +5989,6 @@ mod patches {
         }
     }
 
-    fn whole_extensions(record: ExtensionsWire) -> ExtensionsPatch {
-        let ExtensionsWire { snapshot, update_run, lsp } = record;
-        ExtensionsPatch { snapshot: Some(snapshot), update_run: Some(update_run), lsp: Some(lsp) }
-    }
-
     #[test]
     fn the_home_patch_carries_every_home_field() {
         let _: fn(HomeWire) -> HomePatch = whole_home;
@@ -6098,11 +6022,6 @@ mod patches {
         let _: fn(DictateModelsSnapshot) -> DictateModelsPatch = whole_dictate_models;
     }
 
-    #[test]
-    fn the_extensions_patch_carries_every_extensions_field() {
-        let _: fn(ExtensionsWire) -> ExtensionsPatch = whole_extensions;
-    }
-
     /// Every subject states whether its deltas are a patch or its own frames:
     /// a variant added to the wire fails to compile here until that is decided.
     #[test]
@@ -6114,7 +6033,6 @@ mod patches {
                 Subject::Session(_) => "session patch",
                 Subject::Usage => "no push: one scan on the ask, and its version never moves",
                 Subject::DictateModels => "dictate models patch",
-                Subject::Extensions => "extensions patch",
                 Subject::Dictate => "no record: its own frames are the deltas",
                 Subject::Archived => {
                     "no patch: read once per opening, and nothing stays subscribed"
@@ -6136,7 +6054,6 @@ mod patches {
                 "dictate models",
                 serde_json::to_value(DictateModelsPatch::default()).expect("dictate models"),
             ),
-            ("extensions", serde_json::to_value(ExtensionsPatch::default()).expect("extensions")),
         ];
         for (subject, patch) in patches {
             assert_eq!(
@@ -6240,10 +6157,6 @@ mod patches {
         })
     }
 
-    fn an_extensions() -> Value {
-        serde_json::json!({ "snapshot": null, "update_run": null, "lsp": [] })
-    }
-
     fn dictate_models() -> Value {
         serde_json::json!({ "enabled": false, "models_dir": null, "bench": null, "rows": [] })
     }
@@ -6265,7 +6178,6 @@ mod patches {
             (Subject::Home, a_home()),
             (board_subject(), a_board()),
             (Subject::Session(fixture_seat()), a_session()),
-            (Subject::Extensions, an_extensions()),
             (Subject::DictateModels, dictate_models()),
             (Subject::Usage, usage()),
         ] {
@@ -6941,14 +6853,6 @@ mod patches {
     /// table knows about still crosses - the rule-25 control.
     #[test]
     fn the_small_records_carry_any_moved_field() {
-        let old = an_extensions();
-        let mut new = old.clone();
-        new["lsp"] = serde_json::json!([{ "server": "rust-analyzer", "on_path": true }]);
-        assert_eq!(
-            patch_for_record(&Subject::Extensions, &old, &new),
-            Some(serde_json::json!({ "lsp": new["lsp"] })),
-        );
-
         let old = dictate_models();
         let mut new = old.clone();
         new["bench"] = serde_json::json!({ "kind": "running" });
@@ -13161,74 +13065,6 @@ provider = "anthropic"
             "the conversation total EXCLUDES the seed, so a read that took real time must \
              dominate the lookup around it - the two overlapping is the bug this pins: {timings:?}"
         );
-    }
-
-    /// The Extensions read crosses with the inventory, the PATH checks and
-    /// the run, and the inventory half is **the same shape the live frames
-    /// carry** - a client that took either would be drawing the same bytes
-    /// (rule 25).
-    #[tokio::test]
-    async fn an_extensions_subscription_is_answered_with_the_inventory() {
-        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("fleet");
-        let mut components = forge_primitives::plugins::PluginComponents {
-            plugin: "demo@probe-market".to_owned(),
-            marketplace: "probe-market".to_owned(),
-            installed: true,
-            enabled: true,
-            version: Some("1.0.0".to_owned()),
-            available_version: Some("1.1.0".to_owned()),
-            skills: vec!["one".to_owned()],
-            ..forge_primitives::plugins::PluginComponents::default()
-        };
-        components.lsp_servers.insert("absent-server".to_owned(), "not-a-binary-xyz".to_owned());
-        let snapshot = forge_primitives::plugins::PluginsInventorySnapshot {
-            components: vec![components],
-            ..forge_primitives::plugins::PluginsInventorySnapshot::default()
-        };
-        let pinned = snapshot.clone();
-        fleet.workspace().set_plugin_scan_for_test(move || Some(pinned.clone()));
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
-
-        let encoded = encode_subject(&state, &Subject::Extensions).await.expect("encode");
-
-        assert_eq!(
-            encoded["snapshot"]["components"][0]["plugin"], "demo@probe-market",
-            "the inventory crosses: {encoded}"
-        );
-        assert_eq!(
-            encoded["snapshot"]["components"][0]["available_version"], "1.1.0",
-            "with the version the marketplace reports"
-        );
-        assert_eq!(
-            encoded["snapshot"],
-            serde_json::to_value(&snapshot).expect("value"),
-            "the snapshot half is byte-for-byte the object the Plugins frames embed"
-        );
-        assert_eq!(
-            encoded["lsp"][0]["server"], "absent-server",
-            "the PATH check crosses beside it"
-        );
-        assert_eq!(
-            encoded["lsp"][0]["on_path"], false,
-            "and reflects this machine rather than guessing"
-        );
-        assert!(encoded["update_run"].is_null(), "no run has happened this process");
-
-        // The read's own type accepts its own bytes back.
-        let wire: ExtensionsWire = serde_json::from_value(encoded).expect("round trip");
-        assert_eq!(wire.snapshot.expect("snapshot").components.len(), 1);
-        assert_eq!(wire.lsp.len(), 1);
     }
 
     /// What one fixture pins, and what it only appears to.

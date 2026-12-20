@@ -16,7 +16,7 @@
 //! identities ([`sessions`]), review threads ([`review`]), forge state
 //! ([`state`], the account-usage cache), the
 //! usage scan's per-file token summaries ([`token_usage`]), cached
-//! model pricing ([`pricing`]), plugin update history ([`plugins`]),
+//! model pricing ([`pricing`]),
 //! and the catalog's per-file thread-tag scans ([`session_tags`]).
 //!
 //! The tables this build retired - the thread table from before threads
@@ -26,6 +26,11 @@
 //! is [`reserved_label`]'s two migrations, the one-time first pass and the
 //! follow-up that runs until it stamps; they must run before the drop. The
 //! other two tables have no reader at all.
+//!
+//! A fourth table, `plugin_updates`, was retired when the plugin host module
+//! was deleted (2026-12-20). It is deliberately left orphaned and unread in
+//! existing stores with no boot drop, and its name stays reserved: a future
+//! tenant must pick another name rather than reuse it.
 
 use std::path::Path;
 
@@ -41,7 +46,6 @@ pub mod cron_names;
 pub mod dictate_models;
 pub mod gotify;
 pub mod handoffs;
-pub mod plugins;
 pub mod policy;
 pub mod pricing;
 pub mod reserved_label;

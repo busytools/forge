@@ -13,8 +13,7 @@ use std::collections::HashMap;
 use std::process::Command;
 
 /// A `git` / `gh` spawn with the ambient repo-location env scrubbed,
-/// for synchronous callers anywhere in this crate or `forge-userdata`
-/// (the plugin update's marketplace-clone HEAD read included).
+/// for synchronous callers anywhere in this crate.
 pub fn command(program: &str) -> Command {
     let mut command = Command::new(program);
     command.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_COMMON_DIR");
@@ -57,8 +56,7 @@ pub(super) enum SshCommand {
 /// not open a terminal.
 ///
 /// This is the network children's alone, not the shared constructor's (#2668):
-/// a local scan has nothing to prompt for, and a plugin's clone still belongs
-/// to whoever asked for it.
+/// a local scan has nothing to prompt for.
 pub(super) fn network_tokio_git_command(
     cwd: &std::path::Path,
     ssh: SshCommand,
@@ -273,7 +271,7 @@ mod tests {
         );
 
         // And the shared constructor carries none of it: this is the network
-        // children's, so a local scan and a plugin's clone are untouched.
+        // children's, so a local scan is untouched.
         let local = command("git");
         assert!(set(&local, "GIT_TERMINAL_PROMPT").is_none(), "a local git is not reshaped");
         assert!(

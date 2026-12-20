@@ -592,10 +592,20 @@ pub mod wire;
 /// waits and derived blocks; the two moved in parallel and share no shape.
 /// `baselines/socket/59/` is the record a v59 server emits.
 ///
+/// **v60 removes the Extensions surface.** The `extensions` subject, the
+/// six plugin and marketplace commands (`plugin_install`, `plugin_update`,
+/// `plugin_update_all`, `plugin_check_updates`, `marketplace_add`,
+/// `marketplace_repair`) and the five `Plugins*` updates are gone, with
+/// their server, workspace, primitive and on-disk plugin host code. A
+/// v59 client gets the existing skew notice and, on use, the server's
+/// existing unknown-client-message or dispatch refusal. Nothing a client
+/// reads in the home snapshot changes shape. `baselines/socket/60/` is
+/// the record a v60 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 59;
+pub const PROTOCOL_VERSION: u32 = 60;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

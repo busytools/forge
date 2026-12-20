@@ -1867,11 +1867,6 @@ const EVERY_VARIANT = [
   'catalog_loaded',
   'cli_version_changed',
   'accounts_changed',
-  'plugins_inventory_refresh_failed',
-  'plugins_cli_action_succeeded',
-  'plugins_cli_action_failed',
-  'plugins_update_run_progress',
-  'plugins_update_run_finished',
   'thread_status_changed',
   'peer_envelope_appended',
   'gotify_notification_appended',
@@ -1967,9 +1962,9 @@ describe('the variant list', () => {
     // raise it in the same edit that adds a variant, as the plan says.
     expect(
       EVERY_VARIANT.length,
-      'the census no longer carries every variant the enum declares (80 of them): a truncated ' +
+      'the census no longer carries every variant the enum declares (75 of them): a truncated ' +
         'census leaves the assertions below checking only the names it still has',
-    ).toBe(80);
+    ).toBe(75);
   });
 
   it('classifies every variant the core can send', () => {

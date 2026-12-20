@@ -3735,19 +3735,15 @@ where
                         }
                         last_settings = current;
                         // **A config reload moves records and announces no
-                        // update.** The roster, the dictation switch and the
-                        // plugin checks all come off the loaded document, and
-                        // the core emits no `SessionUpdate` for a reload - so
-                        // without this a project added in `forge.toml` would
-                        // reach no subscriber until its next cold read, which
-                        // no longer exists. The diff drops the ones the reload
-                        // did not move.
+                        // update.** The roster and the dictation switch both
+                        // come off the loaded document, and the core emits no
+                        // `SessionUpdate` for a reload - so without this a
+                        // project added in `forge.toml` would reach no
+                        // subscriber until its next cold read, which no longer
+                        // exists. The diff drops the ones the reload did not
+                        // move.
                         let now = Instant::now();
-                        for subject in [
-                            Subject::Home,
-                            Subject::DictateModels,
-                            Subject::Extensions,
-                        ] {
+                        for subject in [Subject::Home, Subject::DictateModels] {
                             watching.mark_dirty(subject, now);
                         }
                         // **The board's subjects are per project**, so a
@@ -4469,7 +4465,6 @@ fn subject_label(subject: &Subject) -> String {
         Subject::Archived => "archived".to_owned(),
         Subject::Usage => "usage".to_owned(),
         Subject::DictateModels => "dictate_models".to_owned(),
-        Subject::Extensions => "extensions".to_owned(),
         Subject::Dictate => "dictate".to_owned(),
     }
 }
@@ -22372,23 +22367,23 @@ mod tests {
     /// carries the dispatch id that press minted, which is what lets a page
     /// tell its own refused press from a sibling's; with nothing to name,
     /// the refusal would have to be attributed by "whoever pressed last",
-    /// and the add's own refusal landing after a sibling's press would be
-    /// handed to the sibling.
+    /// and a refusal landing after a sibling's press would be handed to the
+    /// sibling.
     #[test]
     fn a_refused_dispatch_echoes_the_dispatch_its_press_made() {
-        let refused = dispatch_refusal(&DispatchError::PluginActionRunning, Some(41));
+        let refused = dispatch_refusal(&DispatchError::NoActiveSession, Some(41));
         let ServerMessage::Error { what, why, seat, dispatch_id, .. } = refused else {
             panic!("a refusal is an error frame")
         };
         assert_eq!(what, "dispatch", "the tag a client routes a refusal by");
         assert!(
-            why.contains("already running"),
+            why.contains("no active session"),
             "in the core's own words, not this layer's: {why}"
         );
-        assert_eq!(seat, None, "a plugin refusal belongs to no seat");
+        assert_eq!(seat, None, "a refusal with no slot belongs to no seat");
         assert_eq!(dispatch_id, Some(41), "and it names the dispatch the press made");
 
-        let refused = dispatch_refusal(&DispatchError::PluginActionRunning, None);
+        let refused = dispatch_refusal(&DispatchError::NoActiveSession, None);
         let ServerMessage::Error { dispatch_id, .. } = refused else {
             panic!("a refusal is an error frame")
         };
@@ -26258,7 +26253,7 @@ mod tests {
     }
 
     /// **A patch encode past its bound answers as a failure, retries once at
-    /// the next coalesce, and frees the flight.** A seat or extensions read
+    /// the next coalesce, and frees the flight.** A seat read
     /// parked in a blocking await would otherwise hold the one flight for the
     /// connection's life, keeping `patches_due` gated and `patching` set with
     /// no later mark patched. The one-shot encode hold is consumed by the

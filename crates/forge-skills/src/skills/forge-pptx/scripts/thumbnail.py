@@ -15,6 +15,8 @@ Examples:
     # Creates: grid.jpg (or grid-1.jpg, grid-2.jpg for large decks)
 """
 
+from __future__ import annotations
+
 import argparse
 import posixpath
 import subprocess
@@ -26,9 +28,8 @@ from pathlib import Path
 import defusedxml.minidom
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
-from office.helpers import SLIDE_REL_TYPE, opc_target
+from office.helpers import SLIDE_REL_TYPE, opc_target, slide_list_rids
 from office.soffice import run_soffice
-from PIL import Image, ImageDraw, ImageFont
 
 
 THUMBNAIL_WIDTH = 300
@@ -124,19 +125,8 @@ def _parse_presentation(xml: str):
         ) from e
 
 
-def _sld_id_lst(root):
-    return root.find(f"{{{PRESENTATION_NS}}}sldIdLst")
-
-
 def _listed_slide_rids(root) -> list[str] | None:
-    sld_id_lst = _sld_id_lst(root)
-    if sld_id_lst is None:
-        return None
-    return [
-        rid
-        for sld_id in sld_id_lst.findall(f"{{{PRESENTATION_NS}}}sldId")
-        if (rid := sld_id.get(RELATIONSHIP_ID_ATTR))
-    ]
+    return slide_list_rids(root, PRESENTATION_NS, RELATIONSHIP_ID_ATTR)
 
 
 def _slide_parts_on_disk(present: set[str]) -> list[str]:
@@ -200,6 +190,8 @@ def build_slide_list(
     visible_images: list[Path],
     temp_dir: Path,
 ) -> list[tuple[Path, str]]:
+    from PIL import Image
+
     visible_count = sum(1 for info in slide_info if not info["hidden"])
     rendered_hidden = len(visible_images) == len(slide_info) != visible_count
 
@@ -233,6 +225,8 @@ def build_slide_list(
 
 
 def create_hidden_placeholder(size: tuple[int, int]) -> Image.Image:
+    from PIL import Image, ImageDraw
+
     img = Image.new("RGB", size, color="#F0F0F0")
     draw = ImageDraw.Draw(img)
     line_width = max(5, min(size) // 100)
@@ -315,6 +309,8 @@ def create_grid(
     cols: int,
     width: int,
 ) -> Image.Image:
+    from PIL import Image, ImageDraw, ImageFont
+
     font_size = int(width * FONT_SIZE_RATIO)
     label_padding = int(font_size * LABEL_PADDING_RATIO)
 

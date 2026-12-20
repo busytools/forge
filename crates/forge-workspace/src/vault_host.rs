@@ -419,6 +419,13 @@ impl Workspace {
         seat: &SessionSlot,
         owner: Option<&tokio::sync::watch::Sender<bool>>,
     ) {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let probe = self.death_clear_probe.lock().clone();
+            if let Some(probe) = probe {
+                probe();
+            }
+        }
         let _pool = self.pool.lock();
         if !self.is_current_task(seat, owner) {
             return;

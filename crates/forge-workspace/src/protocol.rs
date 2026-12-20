@@ -23,15 +23,10 @@
 //! envelope minimal at its respective boundary. The translation
 //! happens in `session_task::execute_command_via_handle`.
 
-use std::path::PathBuf;
-
 use forge_agent::client::SessionLaunchSettings;
 use forge_primitives::cloud::service_status::ServiceSeverity;
 use forge_primitives::permission::PermissionMode;
 use forge_primitives::permission_interaction::{PermissionOutcome, PermissionRequest};
-use forge_primitives::plugins::{
-    PluginUpdateRun, PluginUpdateTrigger, PluginsCliActionSuccess, PluginsInventorySnapshot,
-};
 use forge_primitives::question::{QuestionOutcome, QuestionRequest};
 use forge_primitives::review::{ReviewStatus, ReviewThread};
 use forge_primitives::runtime::{AvailableModel, CurrentModel, ModeState, TerminalReason};
@@ -234,10 +229,9 @@ pub enum Command {
         uuid: String,
         /// Who dispatched it, for the queued row's label.
         source: PromptSource,
-        /// The pressing view's own token for this press, like
-        /// [`Self::MarketplaceAdd`]'s: a refusal of this prompt echoes it, so
-        /// a composer with sends out on two seats marks the one that failed
-        /// (#1583). `None` from a view that minted none.
+        /// The pressing view's own token for this press: a refusal of this
+        /// prompt echoes it, so a composer with sends out on two seats marks
+        /// the one that failed (#1583). `None` from a view that minted none.
         #[serde(default)]
         dispatch_id: Option<u64>,
     },
@@ -500,49 +494,6 @@ pub enum Command {
     /// a sweep that scored a candidate it did not adopt leaves behind.
     DictateUninstall {
         file: String,
-    },
-    // --- Plugins / marketplaces (app-level; the Extensions page) ---
-    //
-    // These variants carry the work through the command bus so a view
-    // can act. Every one is app-level (`key()` returns `None`), serialized
-    // one at a time, and reports through the `Plugins*` updates a view
-    // already listens to.
-    /// Install one plugin at a scope. `project` names a declared project
-    /// for the `project`/`local` scopes and is ignored for `user`, which
-    /// runs in the home dir; it is a NAME rather than a path so the
-    /// working directory always comes from `forge.toml`.
-    PluginInstall {
-        plugin_id: String,
-        scope: String,
-        project: Option<String>,
-    },
-    /// Update one installed plugin in its own scope and project, which the
-    /// registry lookup resolves - the caller states no cwd.
-    PluginUpdate {
-        plugin_id: String,
-        scope: String,
-    },
-    /// Update exactly the stale installed plugins, one CLI call per entry,
-    /// continuing past failures. The set is computed from a fresh scan at
-    /// dispatch, so it is what the marketplace reports NOW.
-    PluginUpdateAll,
-    /// Refresh the inventory through the CLI and report which installed
-    /// plugins have a newer marketplace version, applying nothing.
-    PluginCheckUpdates,
-    /// Add a marketplace by `owner/repo` or URL, at user scope.
-    ///
-    /// `dispatch_id` is the pressing view's own token for this press - the
-    /// add is the one plugin action whose answer disposes a draft a page is
-    /// holding - and it rides back on the refusal of this dispatch and on
-    /// the outcome frames that answer it, so the press can attribute its own
-    /// answer to itself.
-    MarketplaceAdd {
-        source: String,
-        dispatch_id: Option<u64>,
-    },
-    /// Repair a drifted marketplace with the CLI's remove-and-re-add pair.
-    MarketplaceRepair {
-        name: String,
     },
     /// User clicked an inactive project to wake it. No `key` - the
     /// session doesn't exist yet; workspace resolves the id it will run
@@ -1050,12 +1001,6 @@ impl Command {
             | Self::TaskReserve { .. }
             | Self::TaskRestore { .. }
             | Self::TaskDetail { .. }
-            | Self::PluginInstall { .. }
-            | Self::PluginUpdate { .. }
-            | Self::PluginUpdateAll
-            | Self::PluginCheckUpdates
-            | Self::MarketplaceAdd { .. }
-            | Self::MarketplaceRepair { .. }
             | Self::BiometricRelease { .. }
             | Self::BiometricRewrite { .. }
             | Self::VaultLock => None,
@@ -1063,12 +1008,13 @@ impl Command {
     }
 
     /// The dispatch id the press that made this command minted, when it
-    /// named one: what a refusal echoes and the outcome frames carry back.
+    /// named one: what a refusal echoes.
+    ///
+    /// Only [`Self::PromptUnder`] carries one; the wildcard arm is the rule,
+    /// so a command that gains a dispatch id must add its arm here.
     pub fn dispatch_id(&self) -> Option<u64> {
         match self {
-            Self::MarketplaceAdd { dispatch_id, .. } | Self::PromptUnder { dispatch_id, .. } => {
-                *dispatch_id
-            }
+            Self::PromptUnder { dispatch_id, .. } => *dispatch_id,
             _ => None,
         }
     }
@@ -1362,27 +1308,6 @@ impl std::fmt::Debug for Command {
                 .field("project", project)
                 .field("id", id)
                 .finish_non_exhaustive(),
-            Self::PluginInstall { plugin_id, scope, project } => f
-                .debug_struct("PluginInstall")
-                .field("plugin_id", plugin_id)
-                .field("scope", scope)
-                .field("project", project)
-                .finish(),
-            Self::PluginUpdate { plugin_id, scope } => f
-                .debug_struct("PluginUpdate")
-                .field("plugin_id", plugin_id)
-                .field("scope", scope)
-                .finish(),
-            Self::PluginUpdateAll => f.write_str("PluginUpdateAll"),
-            Self::PluginCheckUpdates => f.write_str("PluginCheckUpdates"),
-            Self::MarketplaceAdd { source, dispatch_id } => f
-                .debug_struct("MarketplaceAdd")
-                .field("source", source)
-                .field("dispatch_id", dispatch_id)
-                .finish(),
-            Self::MarketplaceRepair { name } => {
-                f.debug_struct("MarketplaceRepair").field("name", name).finish()
-            }
             Self::VoiceMode { key, on, .. } => {
                 f.debug_struct("VoiceMode").field("key", key).field("on", on).finish()
             }
@@ -2033,41 +1958,6 @@ pub enum SessionUpdate {
         #[serde(flatten)]
         accounts: crate::views::AccountPoolView,
     },
-    PluginsInventoryRefreshFailed {
-        cwd_raw: String,
-        message: String,
-        /// The trigger the failed refresh served.
-        trigger: PluginUpdateTrigger,
-    },
-    PluginsCliActionSucceeded {
-        cwd_raw: String,
-        result: PluginsCliActionSuccess,
-        /// The dispatch this outcome answers, when the press that made it
-        /// named one - `None` for an internal dispatch no press owns.
-        dispatch_id: Option<u64>,
-    },
-    PluginsCliActionFailed {
-        cwd_raw: String,
-        message: String,
-        /// As on the succeeded frame above: the dispatch this failure
-        /// answers, when the press that made it named one.
-        dispatch_id: Option<u64>,
-    },
-    /// A section-level update run or check moved: one or more rows
-    /// changed state. Carries the whole run so the pane replaces its
-    /// copy wholesale.
-    PluginsUpdateRunProgress {
-        cwd_raw: String,
-        run: PluginUpdateRun,
-    },
-    /// The run (or check) is over. The record batch is persisted by
-    /// the run task itself; this event is reporting only.
-    PluginsUpdateRunFinished {
-        cwd_raw: String,
-        run: PluginUpdateRun,
-        snapshot: Option<PluginsInventorySnapshot>,
-        claude_path: Option<PathBuf>,
-    },
     /// Workspace pushed a change to `live_threads[project_key]`. A
     /// view's reducer updates the projects pane's tree-children based
     /// on `action`. `status` is the snapshot at the moment of the
@@ -2485,8 +2375,8 @@ pub enum SessionUpdate {
 
 impl SessionUpdate {
     /// The [`SessionSlot`] this update routes to, or `None` for
-    /// updates that target App-level state (`ServiceStatus`, catalog,
-    /// plugin). Every identity-carrying variant names a slot, so
+    /// updates that target App-level state (`ServiceStatus`, catalog).
+    /// Every identity-carrying variant names a slot, so
     /// nothing is synthesized here.
     pub fn slot(&self) -> Option<&SessionSlot> {
         match self {
@@ -2558,11 +2448,6 @@ impl SessionUpdate {
             | Self::CatalogLoaded
             | Self::CliVersionChanged
             | Self::AccountsChanged { .. }
-            | Self::PluginsInventoryRefreshFailed { .. }
-            | Self::PluginsCliActionSucceeded { .. }
-            | Self::PluginsCliActionFailed { .. }
-            | Self::PluginsUpdateRunProgress { .. }
-            | Self::PluginsUpdateRunFinished { .. }
             | Self::ThreadStatusChanged { .. }
             | Self::ReviewsChanged { .. }
             | Self::DictateAvailability { .. }
@@ -2621,11 +2506,6 @@ impl SessionUpdate {
             Self::CatalogLoaded => "catalog_loaded",
             Self::CliVersionChanged => "cli_version_changed",
             Self::AccountsChanged { .. } => "accounts_changed",
-            Self::PluginsInventoryRefreshFailed { .. } => "plugins_inventory_refresh_failed",
-            Self::PluginsCliActionSucceeded { .. } => "plugins_cli_action_succeeded",
-            Self::PluginsCliActionFailed { .. } => "plugins_cli_action_failed",
-            Self::PluginsUpdateRunProgress { .. } => "plugins_update_run_progress",
-            Self::PluginsUpdateRunFinished { .. } => "plugins_update_run_finished",
             Self::ThreadStatusChanged { .. } => "thread_status_changed",
             Self::PeerEnvelopeAppended { .. } => "peer_envelope_appended",
             Self::GotifyNotificationAppended { .. } => "gotify_notification_appended",
@@ -2892,28 +2772,6 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("count", &tasks.len())
                 .finish(),
             Self::ServiceStatus { .. } => f.debug_struct("ServiceStatus").finish_non_exhaustive(),
-            Self::PluginsInventoryRefreshFailed { cwd_raw, .. } => f
-                .debug_struct("PluginsInventoryRefreshFailed")
-                .field("cwd_raw", cwd_raw)
-                .finish_non_exhaustive(),
-            Self::PluginsCliActionSucceeded { cwd_raw, .. } => f
-                .debug_struct("PluginsCliActionSucceeded")
-                .field("cwd_raw", cwd_raw)
-                .finish_non_exhaustive(),
-            Self::PluginsCliActionFailed { cwd_raw, .. } => f
-                .debug_struct("PluginsCliActionFailed")
-                .field("cwd_raw", cwd_raw)
-                .finish_non_exhaustive(),
-            Self::PluginsUpdateRunProgress { cwd_raw, run } => f
-                .debug_struct("PluginsUpdateRunProgress")
-                .field("cwd_raw", cwd_raw)
-                .field("rows", &run.rows.len())
-                .finish(),
-            Self::PluginsUpdateRunFinished { cwd_raw, run, .. } => f
-                .debug_struct("PluginsUpdateRunFinished")
-                .field("cwd_raw", cwd_raw)
-                .field("rows", &run.rows.len())
-                .finish(),
             Self::ThreadStatusChanged { project_key, action, status } => f
                 .debug_struct("ThreadStatusChanged")
                 .field("project_key", project_key)
@@ -3224,23 +3082,6 @@ pub enum DispatchError {
     /// and a second fetch would answer the same thing twice.
     #[error("a catalogue check is already running")]
     CatalogueChecking,
-    /// A plugin action is already running: the CLI serializes one at a
-    /// time, so a second press waits rather than racing the first.
-    #[error("a plugin action is already running; wait for it to finish")]
-    PluginActionRunning,
-    /// No home directory resolves, so a plugin call with no project
-    /// context has nowhere to run. Refused rather than substituting a
-    /// cwd-derived directory (hard rule 14).
-    #[error("no home directory resolves; plugin actions with no project context cannot run")]
-    PluginHomeUnavailable,
-    /// A `project`/`local` install named no project; those scopes install
-    /// into a project's own config, so the project is the caller's to say.
-    #[error("a project-scoped plugin install needs a project")]
-    PluginProjectRequired,
-    /// A project-named install or update names a project `forge.toml`
-    /// does not declare.
-    #[error("no project named '{name}' is declared in forge.toml")]
-    ProjectNotFound { name: String },
 }
 
 #[cfg(test)]
@@ -3608,6 +3449,41 @@ mod session_update_variants {
             )),
             "the book's SessionUpdate count is not the enum's: {update_total} total, {update_struct} struct, {update_unit} unit",
         );
+
+        // The unit variants the page names are compared as sets: a stale
+        // plugin command or update name left beside the right count fails
+        // here.
+        let mut command_units = unit_variant_names(source, "pub enum Command {");
+        command_units.sort();
+        let mut listed_command_units: Vec<String> = flat
+            .split_once("unit variants, ")
+            .and_then(|(_, rest)| rest.split_once(", cross as the name alone"))
+            .map(|(list, _)| list.split('`').skip(1).step_by(2).map(str::to_owned).collect())
+            .expect("the book names the Command unit variants");
+        listed_command_units.sort();
+        assert_eq!(
+            listed_command_units, command_units,
+            "the book's Command unit variants are not the enum's",
+        );
+
+        let mut update_units = unit_variant_names(source, "pub enum SessionUpdate {");
+        update_units.sort();
+        let mut listed_update_units: Vec<String> = flat
+            .split_once("cross as the name alone - ")
+            .and_then(|(_, rest)| rest.split_once(". ").map(|(list, _)| list))
+            .map(|list| {
+                list.split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .map(|span| span.trim_matches('"').to_owned())
+                    .collect()
+            })
+            .expect("the book names the SessionUpdate unit variants");
+        listed_update_units.sort();
+        assert_eq!(
+            listed_update_units, update_units,
+            "the book's SessionUpdate unit variants are not the enum's",
+        );
     }
 
     /// A small count as the book spells it.
@@ -3660,6 +3536,31 @@ mod session_update_variants {
             }
         }
         (total, structs, units)
+    }
+
+    /// The wire names of an enum's unit variants, in declaration order.
+    fn unit_variant_names(source: &str, header: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut inside = false;
+        for line in source.lines() {
+            if !inside {
+                inside = line.starts_with(header);
+                continue;
+            }
+            if line == "}" {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("#[") {
+                continue;
+            }
+            let variant: String =
+                trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if variant.starts_with(|c: char| c.is_ascii_uppercase()) && !trimmed.contains('{') {
+                names.push(snake_case(&variant));
+            }
+        }
+        names
     }
 
     /// serde's own rule for this enum's `rename_all`, for a variant with no
@@ -4005,27 +3906,6 @@ mod threads_command_tests {
         }
     }
 
-    /// The add's dispatch id crosses, and a press that named none still
-    /// parses: the accessor is what a refusal echoes and the outcome frames
-    /// carry, which is the identity a page keys its own answer on.
-    #[test]
-    fn a_marketplace_add_names_the_dispatch_its_press_made() {
-        let named: Command =
-            serde_json::from_str(r#"{"marketplace_add":{"source":"owner/repo","dispatch_id":41}}"#)
-                .expect("a press that names its dispatch");
-        assert_eq!(named.dispatch_id(), Some(41), "the accessor reads the press's own id");
-
-        let bare: Command = serde_json::from_str(r#"{"marketplace_add":{"source":"owner/repo"}}"#)
-            .expect("a press that named none still parses");
-        assert_eq!(bare.dispatch_id(), None, "and answers none");
-
-        assert_eq!(
-            Command::PluginCheckUpdates.dispatch_id(),
-            None,
-            "a command no press names a dispatch for carries none",
-        );
-    }
-
     /// **A prompt's press names itself too** (#1583). The refusal of a
     /// prompt echoes the dispatch id it carried, so a composer with sends
     /// out on two seats marks the one the core refused rather than both -
@@ -4044,6 +3924,12 @@ mod threads_command_tests {
         )
         .expect("a press that named none still parses");
         assert_eq!(bare.dispatch_id(), None, "and answers none");
+
+        assert_eq!(
+            Command::VaultLock.dispatch_id(),
+            None,
+            "the wildcard arm answers None for a command that carries no dispatch id",
+        );
     }
 
     /// A move WITHOUT a place parses: the keyboard's lane step sends the

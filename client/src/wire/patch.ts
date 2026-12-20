@@ -28,7 +28,6 @@ export function applyPatchFor(subject: Subject, snapshot: unknown, patch: unknow
     case 'home':
       return homePatch(snapshot, patch);
     case 'dictate_models':
-    case 'extensions':
       return wholeFields(snapshot, patch);
     // Dictation's subscribe answer carries no record - its take frames are its
     // deltas - so a patch for it is a shape neither half should send.
@@ -55,8 +54,7 @@ function projectIdentity(project: unknown): unknown {
  * Every field the patch carries, written over the record.
  *
  * This is the whole rule for the subjects whose lists have no ids (the seat,
- * the models page, extensions), and for every whole field of home and the
- * board.
+ * the models page), and for every whole field of home and the board.
  */
 function wholeFields(snapshot: unknown, patch: unknown): unknown {
   if (!isBag(snapshot) || !isBag(patch)) return null;

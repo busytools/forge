@@ -309,13 +309,11 @@ describe('applying a patch', () => {
     expect(patched.reviews).toEqual(record.reviews);
 
     const small = applyPatchFor(
-      'extensions',
-      { snapshot: null, update_run: null, lsp: [] },
-      {
-        lsp: [{ server: 'rust-analyzer', on_path: true }],
-      },
-    ) as { lsp: unknown[] };
-    expect(small.lsp).toHaveLength(1);
+      'dictate_models',
+      { enabled: false, models_dir: null, bench: null, rows: [] },
+      { bench: { kind: 'running' } },
+    ) as { bench: unknown };
+    expect(small.bench).toEqual({ kind: 'running' });
   });
 
   /** **A patch this client cannot read comes back `null`**, so the socket can

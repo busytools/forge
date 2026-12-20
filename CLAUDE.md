@@ -16,7 +16,7 @@ forge-supervise  ───── leaf (subsystem supervision; depends on no forg
 forge-mcp        ───── leaf (the MCP tool-provider seam; depends on no forge-* crate)
 forge-paths      ───── leaf (machine-local path helpers; depends on no forge-* crate)
 forge-env        ───→ primitives + sdk (live environment probes)
-forge-userdata   ───→ primitives + env + sdk (on-disk Claude user data)
+forge-userdata   ───→ primitives + sdk (on-disk Claude user data)
 forge-gateway    ───→ primitives
 forge-tools      ───→ primitives + mcp
 forge-sdk        ───→ primitives + mcp + paths
@@ -116,10 +116,9 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   `token_usage` rolls up the same transcript tree from the measuring side).
   Depends on primitives and sdk.
 - **`forge-userdata`** - on-disk Claude user data: the sessions catalog
-  and its mutations, settings documents, memory files, plugins and their
-  marketplace, and the transcript replay synthesizer. Depends on
-  primitives, `forge-env` (the git spawn constructor) and sdk (its error
-  type and the `projects/` join). The two crates were split out of
+  and its mutations, settings documents, memory files, and the transcript
+  replay synthesizer. Depends on primitives and sdk (its error type and
+  the `projects/` join). The two crates were split out of
   `forge-agent` so a caller that needs only environment reads or only
   on-disk user data stops dragging the agent in; `forge-agent` keeps
   cloud, translate and tooling.
@@ -356,11 +355,11 @@ Work top-down; first match wins.
    control_request subtype, transport, MCP host, OptionsBuilder)
    -> `forge-sdk`. Pair with a wire-conformance scenario.
 9. **Live state about the user's environment?** (git watcher, env
-   probes, plugin catalog scan, settings IO)
+   probes, settings IO)
    -> `forge-env` for machine-local reads (`git_diff`, `worktree`,
    `processes`, `file_index`, `token_usage`, the TLS trust a probe
    inherits) and `forge-userdata` for `~/.claude*` files (`catalog`,
-   `settings`, `memory`, `plugins`, `transcripts`). Async, may shell out.
+   `settings`, `memory`, `transcripts`). Async, may shell out.
    **OAuth and Anthropic API talk** stay in `forge-agent::cloud`.
 10. **The browser the sessions drive?** (a host process, the driver, a tab, a
     frame, an org profile, the idle clock) -> `forge-browser`, which the
@@ -409,7 +408,7 @@ Work top-down; first match wins.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
-`accounts`, `extensions`, `reviews`, `threads`, `connectors`,
+`accounts`, `reviews`, `threads`, `connectors`,
 `dictate`,
 `dictate_models`, `voices`, `cli_version`, `conversation`, `slash_commands`,
 `subagents`, `subagent_cards`,
@@ -426,8 +425,7 @@ task board's fleet and per-project rows through `board`, the
 account pool, the thread registry, connector subscriptions and dictation
 state, the claude version through `cli_version`, its
 composer's data through `slash_commands`, `subagents`,
-`file_index` and `resumable_sessions`, the plugin inventory, its PATH
-checks and its last update run through `extensions`, and the conversation,
+`file_index` and `resumable_sessions`, and the conversation,
 header, inspector and the asks it answers through
 `conversation`, `header`, `mcp_servers`, `processes`, `monitors` and
 `pending_asks`, and dispatches its composer's send, its prompt answers and
@@ -1295,6 +1293,28 @@ inspected.
     This does not repeal rule 26: the cut still lands whole. It decides
     what the cut contains - the cause, plus only those behaviours that
     stand on their own.
+
+34. **Every release gets a regression sweep, and every regression finding
+    carries its reproduction.** After a release ships, sweep every commit
+    in the range from the previous release to the shipped head before the
+    next release. Only a release too small to carry a regression skips the
+    sweep, and the skip is stated on the board. The sweep is read-only and
+    runs with fresh lenses - reviewers holding no context from the cuts'
+    own reviews - over the code, the tests, the claims in pull requests
+    and commits, and live probes of what the release shipped: the
+    installed server and client, the release assets, the running log and
+    the wire. Each finding is checked against the shipped head by the
+    sweep itself; one that cannot be anchored is labelled speculative
+    rather than reported as a regression.
+
+    **No finding is a regression until its reproduction proves it.** The
+    reproduction is the failing test, command or probe output that shows
+    the defect at the shipped head and not at the previous release. A
+    finding that cannot be reproduced stays labelled speculative. A
+    regression's fix cut starts from that reproduction as its
+    failing-first test and lands through its own cut; the sweep itself
+    edits nothing. Nothing found is dropped: each finding opens a fix cut
+    or is filed on the board.
 
 ## Claude Code worktree interop
 
