@@ -89,8 +89,8 @@ const DESCRIPTION: &str = "\
 Hand the reader a document from this session's working tree, or from one of \
 the project's document roots, opened in their own viewer. This tool is for \
 documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
-an interactive page - an HTML mockup you drive, a live app or a form - goes \
-to the browser instead: navigate to it and hand off that tab with \
+an interactive page - an HTML mockup you drive, a live app or a form - or a \
+PNG goes to the browser instead: navigate to it and hand off that tab with \
 `browser_hand_off`, never this tool. Use it when a \
 document is the thing the reader should see - a plan, a report, a spec - \
 rather than part of the conversation; a document the reader is meant to \
@@ -122,8 +122,8 @@ const DESCRIPTION_WITHOUT_REVIEW: &str = "\
 Hand the reader a document from this session's working tree, or from one of \
 the project's document roots, opened in their own viewer. This tool is for \
 documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
-an interactive page - an HTML mockup you drive, a live app or a form - goes \
-to the browser instead: navigate to it and hand off that tab with \
+an interactive page - an HTML mockup you drive, a live app or a form - or a \
+PNG goes to the browser instead: navigate to it and hand off that tab with \
 `browser_hand_off`, never this tool. Use it when a \
 document is the thing the reader should see - a plan, a report, a spec - \
 rather than part of the conversation; a document the reader is meant to \
@@ -603,7 +603,7 @@ mod tests {
             let description = tool.description();
             for phrase in [
                 "This tool is for documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text",
-                "an interactive page - an HTML mockup you drive, a live app or a form - goes to the browser instead",
+                "an interactive page - an HTML mockup you drive, a live app or a form - or a PNG goes to the browser instead",
                 "hand off that tab with `browser_hand_off`, never this tool",
                 "one self-contained file (inline CSS and SVG, `data:` URIs only)",
                 "with `data-anchor=\"<stable-key>\"` on every section, paragraph, figure, table or SVG group a reader may comment on",
