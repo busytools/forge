@@ -590,9 +590,11 @@ a floor-waiting window draws the loading column rather than either. A
 return to such a seat may show rows a moment later than a held seat, and
 scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
 flight or owed, while a refused read still stands (reopening the seat re-asks
-it when nothing is in flight, a zero-turn refused conversation draws a retry
-control that re-asks it - the floor cursor for a zero-turn window above a
-floor, the newest page otherwise - the reader's next scroll or pull asks again
+it when nothing is in flight, a refused conversation that draws no rows - zero
+turns, or held turns that fold to no rows - draws a retry control that re-asks
+it: the floor cursor for a zero-turn window above a floor, the refused older
+cursor when the refused read was older, the newest page otherwise - the
+reader's next scroll or pull asks again
 only while it holds an older cursor or a newest-page trim cut stands (whose
 re-fetch asks the newest page with no cursor), and a reconnect asks again -
 never a timed retry), or while older pages remain loadable, and restored once
@@ -909,8 +911,9 @@ applies while that read is out. A push never triggers the missed-range
 replay; a reconnect's fresh answer in the same epoch does, once. **A push that faults** sends an `error`
 with `what: "snapshot_push"`, `seat` naming the seat and no `ask`: the seat's
 column draws its refusal line, `This forge would not answer for the seat:
-<why>`, and the refusal clears on the next push or fresh answer - no timer
-re-asks it.
+<why>`, and asks one fresh seat read - a single one-shot read, which a hidden
+page defers to its return. The refusal clears when that fresh answer or the
+next push lands; never a timer.
 
 - **A seat with a conversation**, which is the ordinary case.
 - **Waking**: a seat nothing has started. Opening an orchestrator's page starts it,
@@ -934,27 +937,29 @@ re-asks it.
   words are drawn. A seat read gets its one answer or its refusal; no client
   re-ask follows a slow answer or a quiet link. A refused conversation is
   re-asked by reopening the seat when nothing is in flight, by a retry control
-  drawn when it has no turns (asking the floor cursor - a below-floor read via
-  the same cursor - for a zero-turn window above a floor, and the newest page
-  otherwise), by the reader's next scroll or pull only while it holds an older
-  cursor or a newest-page trim cut stands (whose re-fetch asks the newest page
-  with no cursor), or by a reconnect - never by a timer. A dropped connection
+  drawn when it draws no rows - zero turns, or held turns that fold to no rows
+  (re-asking the refused read: the floor cursor - a below-floor read via the
+  same cursor - for a zero-turn window above a floor, the refused older cursor
+  when the refused read was older, and the newest page otherwise), by the
+  reader's next scroll or pull only while it holds an older cursor or a
+  newest-page trim cut stands (whose re-fetch asks the newest page with no
+  cursor), or by a reconnect - never by a timer. A dropped connection
   reconnects and re-subscribes the shown seat itself.
-- **A zero-turn refused conversation**: a conversation with no turns yet and a
-  standing refusal draws the refusal line `This forge would not answer for
-  this conversation: <why>` at the column's foot with a **Retry** control
-  beside it, rather than an empty list. The control asks the page again: for a
-  zero-turn window carrying a cursor above a floor, the floor cursor - a
-  below-floor read via the same cursor (`more` with `before=<floor cursor>`),
-  rather than the newest page that would answer the same empty tail window
-  again - and for a zero-turn conversation with no cursor, the newest page.
-  While that ask is in flight the button is disabled and the line gives way to
-  a working status line (`Retrying…`, `role="status"`), so the standing
-  refusal clears as the ask goes out and a repeated refusal lands as a new
-  answer rather than reading as unchanged. Reopening the seat when nothing is
-  in flight asks again too, and a reconnect re-subscribes the shown seat
-  itself. The control keeps the 44px touch target on a coarse pointer like
-  every other control.
+- **A refused conversation that draws no rows**: a conversation drawing no rows
+  under a standing refusal - zero turns, or held turns that fold to no rows -
+  draws the refusal line `This forge would not answer for this conversation:
+  <why>` at the column's foot with a **Retry** control beside it, rather than
+  an empty list or the empty-state copy. The control asks the page again,
+  re-asking the refused read: the floor cursor - a below-floor read via the
+  same cursor (`more` with `before=<floor cursor>`) - for a zero-turn window
+  carrying a cursor above a floor, the refused older cursor when the refused
+  read was older, and the newest page otherwise. While that ask is in flight
+  the button is disabled and the line gives way to a working status line
+  (`Retrying…`, `role="status"`), so the standing refusal clears as the ask
+  goes out and a repeated refusal lands as a new answer rather than reading as
+  unchanged. Reopening the seat when nothing is in flight asks again too, and
+  a reconnect re-subscribes the shown seat itself. The control keeps the 44px
+  touch target on a coarse pointer like every other control.
 - **A connection that dropped, or one that stopped answering**: the Svelte
   app shell (`client/src/shell/Shell.svelte`) computes the line from the page
   socket's status and hands it to this page's rail footer, where the build
