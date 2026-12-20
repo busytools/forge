@@ -316,7 +316,7 @@
          board subject for its rows; the home snapshot beside it supplies the
          seats and the counters. -->
     <Board
-      wire={home.wire}
+      wire={home.wire ?? lastHomeWire}
       {board}
       org={route.org}
       project={route.project}
@@ -370,7 +370,7 @@
     <Session
       slot={route.slot}
       {connection}
-      wire={home.wire}
+      wire={home.wire ?? lastHomeWire}
       {board}
       mark={settings.mark}
       notice={sessionNotice}
@@ -431,7 +431,7 @@
     {#key $pendingShare}
       <Share
         {connection}
-        seats={home.wire.agents.map((agent) => agent.slot)}
+        seats={(home.wire ?? lastHomeWire).agents.map((agent) => agent.slot)}
         shared={$pendingShare ?? noShare}
         {dictate}
         preselect={$lastSeat}
