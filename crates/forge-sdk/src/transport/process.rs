@@ -1211,6 +1211,32 @@ mod tests {
         }
     }
 
+    /// A cwd that is a symlink loop fails `chdir` with ELOOP; the error
+    /// names the directory path, not the binary.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cwd_that_loops_is_reported_as_the_working_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let looped = dir.path().join("loop");
+        std::os::unix::fs::symlink(&looped, &looped).expect("symlink the loop");
+        let options = Options {
+            binary: "/bin/sh".to_owned(),
+            cwd: Some(looped.clone()),
+            ..Options::default()
+        };
+        let err = Subprocess::spawn(&options).expect_err("a cwd symlink loop must fail");
+        match &err {
+            Error::CwdInaccessible { path, .. } => {
+                assert_eq!(
+                    path,
+                    &looped.to_string_lossy().into_owned(),
+                    "the error names the cwd: {err}"
+                );
+            }
+            other => panic!("expected CwdInaccessible, got {other:?}"),
+        }
+    }
+
     /// The spawn record must not render a credential. Two carriers
     /// reach it independently: the child environment, and argv.
     #[tokio::test]
