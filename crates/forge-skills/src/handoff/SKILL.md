@@ -44,9 +44,9 @@ write it to /tmp (invisible to a fresh session and wiped on reboot) and never in
 workspace's tracked tree (it is a generated doc; committing it pollutes git - the memory dir is
 the gitignored home for exactly this).
 
-Durable project documents - briefs, specs, plans, reports, decisions - do not live here: they
-live under the project documents directory by `forge-document`; `handoff.md` and `threads/` stay
-here in the memory directory.
+Durable project documents - briefs, brainstorms, specs, plans, reports, decisions, mockups - do
+not live here: they live under the project documents directory by `forge-document`; `handoff.md`
+and `threads/` stay here in the memory directory.
 
 A long-running multi-round thread's round hand-off report is a different document: the thread
 writes it under `reports/` in the project documents directory at the end of each round, when it

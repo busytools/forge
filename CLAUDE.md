@@ -1454,7 +1454,9 @@ shape belongs in its own cut's review.
   the current assets, runs the parity test for any
   changed agent, and records every decision in
   `reports/agent-portfolio-ledger.md` under the project documents
-  directory. The
+  directory (the derived per-project directory beside the transcripts and
+  memory, defined in `docs/book/src/configuration.md` under
+  `document_roots`). The
   orchestrator owns the monthly cron created with `cron__create` and recreates it
   when the skill's own check finds it missing or stale.
 - `.claude/skills/claude-cli-upgrade/` - CLI version bumps, baseline

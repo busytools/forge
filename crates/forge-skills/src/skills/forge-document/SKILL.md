@@ -11,7 +11,7 @@ Board: none.
 
 ## Step 1 - Where it goes
 
-The project's documents directory is the one the system prompt names. Create the kind folder if it is missing (`mkdir -p`), write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`, and hand a reviewable document off with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the documents root). Kinds: `briefs/`, `brainstorms/`, `specs/`, `plans/`, `reports/`, `decisions/`, `mockups/`. A design doc goes to `brainstorms/`; `mockups/` holds HTML visual specimens - static mockups and visual companions - not design prose. Two named exceptions: `decisions/YYYY-MM-DD-<slug>-decisions.html` (forge-decision-journal) and `reports/YYYY-MM-DD-<slug>-prompt.md` (forge-ui-research, plain-text prompt).
+The project's documents directory is the one the system prompt names. Create the kind folder if it is missing (`mkdir -p`), write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`, and hand a reviewable document off with the path relative to that directory (e.g. `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the documents root). Kinds: `briefs/`, `brainstorms/`, `specs/`, `plans/`, `reports/`, `decisions/`, `mockups/`. A design doc goes to `brainstorms/`; `mockups/` holds HTML visual specimens (static mockups), not design prose. Three named exceptions: `decisions/YYYY-MM-DD-<slug>-decisions.html` (forge-decision-journal), `reports/YYYY-MM-DD-<slug>-prompt.md` (forge-ui-research, plain-text prompt) and `reports/agent-portfolio-ledger.md` (the monthly agent portfolio review ledger, a plain-text note).
 
 ## Step 2 - Format
 
@@ -19,7 +19,7 @@ One self-contained static HTML file: inline CSS, inline SVG, `data:` URIs only; 
 
 ## Step 3 - First screen
 
-Every document opens with its TLDR block: 2-4 lines plus one table saying what this is, what changes and what the reader decides or does next. Refresh the TLDR at the top each round: the document is the settled set; in-flight discussion and explanations stay in chat.
+Every document except a plain-text note or a ledger file opens with its TLDR block: 2-4 lines plus one table saying what this is, what changes and what the reader decides or does next. Refresh the TLDR at the top each round: the document is the settled set; in-flight discussion and explanations stay in chat.
 
 ## Step 4 - Anchors
 
@@ -27,15 +27,15 @@ Put `data-anchor="<stable-slug>"` on every section, paragraph, list item, figure
 
 ## Step 5 - Skeletons
 
-- Brief: TLDR table / ASK (the user's words, dated) / What the user gets / Acceptance criteria (outcome level) / Scope boundary / Non-goals / Constraints / Thread owns.
+- Brief: TLDR table / ASK (the user's words, dated) / What the user gets / Acceptance criteria (outcome level) / Scope boundary / Non-goals / Constraints / Thread owns (what the thread decides and delivers - the design, the plan, the code and the review).
 - Brainstorm or design (goes to `brainstorms/`): TLDR / What the user asked / What happens today (diagram) / Direction (options table, recommendation) / Agreed decisions (dated) / Out of scope / Success criteria.
 - Spec: TLDR table / Problem / Users and outcome / Agreed direction (dated) / Acceptance criteria (each with its proving test or command) / Non-goals / Target scope and file boundary / Blast radius table (when >3 files or 2 crates) / Risks / Blocking open questions. Split child specs under the main spec as the index when detail does not fit one sitting.
 - Plan: TLDR table / Global constraints (verbatim) / Settled decisions / Task index table (Task | Files | Proves | Commit | Parallel) / Tasks (Task N: Files, Consumes, Produces, steps with code and acceptance) / Risks and rollback / Review focus. No boilerplate, no checkboxes.
 - Report: TLDR / verdict table (What changes | What stays | What I need from you) / Findings ranked with reproduction or evidence / Recommendations table / What I read and skills used / Limits. Retro: Findings then Recommendations.
 - Round hand-off report: a long-running multi-round thread (a trim or port loop) writes one at the end of each round, when it reports back, under `reports/` for the user's review. It is distinct from the forge-handoff note, which stays in the project memory directory in its own shape. Skeleton: TLDR / This round entails / Done / Removed / Decisions settled / Deferred to next rounds / Recommended next round.
 - Decision journal: TLDR table / title + row id, date, base and head / append-only `D1..Dn` (Decision, Alternatives considered, Reason, Reopens if + owner, Status).
-- Plan audit: the reviewer agents' own tables; readiness also checks the TLDR and task index exist.
-- Mockup: an HTML visual specimen (a static mockup or a visual companion) goes to `mockups/`; a thread's brainstorm or UI stage writes it, and it carries no design prose - the design doc and its decisions live in `brainstorms/`. Skeleton: TLDR block, then the visual itself, with the anchors a viewer comments on.
+- Plan audit: the forge-readiness-reviewer and forge-comprehension-reviewer reports' own tables; forge-readiness-reviewer also checks the TLDR block exists and, for a plan, the task index table.
+- Mockup: an HTML visual specimen (a static mockup) goes to `mockups/`; a thread's brainstorm or UI stage writes it, and it carries no design prose - the design doc and its decisions live in `brainstorms/`. Skeleton: TLDR block, then the visual itself, with the anchors a viewer comments on.
 - Ledger: the board row detail is canonical; a file ledger only where evidence volume needs one, under `reports/`, with no fixed headings.
 
 ## Step 6 - Visual triggers (automatic, never wait to be asked)

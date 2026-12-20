@@ -1827,9 +1827,9 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     }
     assert!(
         document.contains(
-            "Two named exceptions: `decisions/YYYY-MM-DD-<slug>-decisions.html` (forge-decision-journal) and `reports/YYYY-MM-DD-<slug>-prompt.md` (forge-ui-research, plain-text prompt)"
+            "Three named exceptions: `decisions/YYYY-MM-DD-<slug>-decisions.html` (forge-decision-journal), `reports/YYYY-MM-DD-<slug>-prompt.md` (forge-ui-research, plain-text prompt) and `reports/agent-portfolio-ledger.md` (the monthly agent portfolio review ledger, a plain-text note)"
         ),
-        "forge-document names both file-naming exceptions",
+        "forge-document names all three file-naming exceptions",
     );
     let decision_journal =
         body("forge-decision-journal").expect("forge-decision-journal ships SKILL.md");
@@ -1843,8 +1843,8 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         "forge-ui-research keeps the prompt file path",
     );
     for clause in [
-        "A design doc goes to `brainstorms/`; `mockups/` holds HTML visual specimens - static mockups and visual companions - not design prose",
-        "Mockup: an HTML visual specimen (a static mockup or a visual companion) goes to `mockups/`",
+        "A design doc goes to `brainstorms/`; `mockups/` holds HTML visual specimens (static mockups), not design prose",
+        "Mockup: an HTML visual specimen (a static mockup) goes to `mockups/`",
         "the board row detail is canonical; a file ledger only where evidence volume needs one, under `reports/`, with no fixed headings",
         "a ledger file under `reports/` has no fixed headings and needs no diagram",
     ] {
@@ -1869,12 +1869,12 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     let cut_brief = body("forge-cut-brief").expect("forge-cut-brief ships SKILL.md");
     assert!(
         cut_brief.contains(
-            "TLDR, ASK (the user's words, dated), What the user gets, Acceptance criteria (outcome level), Scope boundary, Non-goals, Constraints, Thread owns"
+            "TLDR, ASK (the user's words, dated), What the user gets, Acceptance criteria (outcome level), Scope boundary, Non-goals, Constraints, Thread owns (what the thread decides and delivers - the design, the plan, the code and the review)"
         ),
         "forge-cut-brief matches the forge-document brief field set",
     );
     for clause in [
-        "Every document opens with its TLDR block",
+        "Every document except a plain-text note or a ledger file opens with its TLDR block",
         "Refresh the TLDR at the top each round",
         "Put `data-anchor=\"<stable-slug>\"` on every section, paragraph, list item, figure, table, SVG `<g>` and `<text>` a reader may comment on",
         "The viewer re-attaches a comment by key first, then by the element's text",
@@ -1884,7 +1884,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         "Spec: TLDR table",
         "Plan: TLDR table / Global constraints (verbatim) / Settled decisions",
         "Report: TLDR",
-        "Plan audit: the reviewer agents' own tables; readiness also checks the TLDR and task index exist",
+        "Plan audit: the forge-readiness-reviewer and forge-comprehension-reviewer reports' own tables; forge-readiness-reviewer also checks the TLDR block exists and, for a plan, the task index table",
     ] {
         assert!(document.contains(clause), "forge-document drops '{clause}'");
     }
