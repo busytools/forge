@@ -140,11 +140,16 @@ sanitized.** The viewer's own pipeline parses the source, pulls out every
 (or the SVG root) before any node is drawn: scripts, `on*` handlers,
 iframes, objects, embeds, forms and their controls, `link`, `base`, `meta`
 refresh, `template`, `noscript` and SVG `foreignObject`, `use` and `image`
-do not survive; `javascript:`, `vbscript:` and `data:text/html` URLs fail
-the allow-list. Images keep only base64 `data:image/` sources; absolute
+do not survive. The URI allow-list admits `http(s)`, base64 `data:image/`
+sources and relative-looking starts, so a link whose scheme fails it
+(`javascript:`, `vbscript:`, `data:text/html`, `mailto:`, `tel:` and the
+like) loses its `href` and is reported as `active content removed`. Images
+keep only base64 `data:image/` sources; absolute
 `http(s)` links are kept and open in a new tab with `target="_blank"
-rel="noopener noreferrer"`, while relative, fragment and `data:` links lose
-their `href` silently, and an `href` outside an anchor keeps only a local
+rel="noopener noreferrer"`, while relative, fragment and
+`data:image/...;base64` links that pass the allow-list lose their `href`
+silently (a protocol-relative `//` link is reported as `remote fetch
+blocked`), and an `href` outside an anchor keeps only a local
 `#fragment`. Inline SVG and `data:` images survive, and an SVG `<title>` is
 kept. In the HTML head, `charset`, `viewport` and `title` go silently;
 active `link`, `base`, `meta http-equiv="refresh"`, `template` and
@@ -157,7 +162,9 @@ a remote fetch or an active scheme is removed with its reason; benign text
 carrying `url(` in an attribute outside that set (a `title`, `alt`, `class`,
 `id` or `data-anchor`) and a string literal inside CSS are kept. Every
 removal except the extracted `<style>` block, namespace declarations, the
-silent head chrome and an inert link sets a quiet notice above the host -
+silent head chrome and an inert link (a relative, fragment or
+`data:image/...;base64` `href` removed silently) sets a quiet notice above
+the host -
 `viewed as a static document;` followed by the deduplicated reasons
 `scripts removed`, `active content removed`, `unsupported markup removed`
 (for disallowed markup that is not active), `remote fetch blocked` and
