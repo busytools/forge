@@ -1028,6 +1028,11 @@
         holdFocused = false;
         return;
       }
+      // **Chromium fires focusout with a null relatedTarget synchronously when
+      // a focused node is removed, before it disconnects**: defer the state
+      // write to a microtask so none runs during removal, and clear only when
+      // the node is still connected and focus is outside, matching Queue's
+      // pile handback.
       queueMicrotask(() => {
         if (!node.isConnected) return;
         if (node.contains(document.activeElement)) return;
