@@ -11671,14 +11671,18 @@ impl Workspace {
         Some(crate::threads::thread_tag_dir(&root, &label, is_git).to_string_lossy().into_owned())
     }
 
-    /// The project's documents directory: `<config_dir>/projects/<key>/documents`,
-    /// keyed the way the project's transcripts and memory are keyed (hard rule 14:
-    /// pass `Some(project.path)`, never `None`).
+    /// The project's documents directory, keyed the way its transcripts
+    /// and memory are keyed.
     pub fn documents_root_for_session(&self, session_key: &SessionSlot) -> Option<PathBuf> {
         let project = self.project_for_slot(session_key)?;
-        let path = project.path.to_string_lossy();
-        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(path.as_ref()));
-        Some(forge_sdk::projects_dir_for(self.config_dir()).join(key).join("documents"))
+        Some(self.derived_documents_root_for(&project))
+    }
+
+    /// The derived documents directory for `project`: a pure join over the
+    /// project's cached catalog key, so a caller holding a settled project
+    /// snapshot reads no config and touches no filesystem.
+    fn derived_documents_root_for(&self, project: &LoadedProject) -> PathBuf {
+        forge_sdk::projects_dir_for(self.config_dir()).join(&project.project_key).join("documents")
     }
 
     /// The document roots the seat resolves against: its project's
@@ -13018,6 +13022,9 @@ mod account_stamp_tests {
         LoadedProject {
             name: "forge".to_owned(),
             path: PathBuf::from("/tmp/forge"),
+            project_key: forge_userdata::catalog::scan::project_key_for_directory(Some(
+                "/tmp/forge",
+            )),
             connector: None,
             display_path: "~/Projects/forge".to_owned(),
             org: "Personal".to_owned(),
@@ -31889,9 +31896,12 @@ base_url = "https://openrouter.ai/api"
         path: &std::path::Path,
         document_roots: Vec<PathBuf>,
     ) -> crate::config::LoadedProject {
+        let spelled = path.to_string_lossy();
+        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(&spelled));
         crate::config::LoadedProject {
             name: name.to_owned(),
             path: path.to_path_buf(),
+            project_key,
             connector: None,
             display_path: path.to_string_lossy().into_owned(),
             org: org.to_owned(),

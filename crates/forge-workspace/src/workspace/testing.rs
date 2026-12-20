@@ -893,6 +893,7 @@ impl Workspace {
         self.test_extra_projects.lock().push(crate::config::LoadedProject {
             name: name.to_owned(),
             path: std::path::PathBuf::from(path),
+            project_key: forge_userdata::catalog::scan::project_key_for_directory(Some(path)),
             connector: Some(connector),
             display_path: path.to_owned(),
             org: "TestOrg".to_owned(),
@@ -976,6 +977,7 @@ impl Workspace {
         self.test_extra_projects.lock().push(crate::config::LoadedProject {
             name: name.to_owned(),
             path: std::path::PathBuf::from(path),
+            project_key: forge_userdata::catalog::scan::project_key_for_directory(Some(path)),
             connector: None,
             display_path: path.to_owned(),
             org: "TestOrg".to_owned(),

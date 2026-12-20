@@ -1147,6 +1147,11 @@ pub(crate) struct LoadedProject {
     /// (e.g. `~/Projects/forge` with `~` un-expanded). Use `path` for
     /// filesystem access; this for human-readable output.
     pub display_path: String,
+    /// The catalog key for the project's path, resolved once at load
+    /// (canonicalized and sanitized the way the CLI's project keys are).
+    /// Documents resolution joins on this instead of canonicalizing on
+    /// every read.
+    pub project_key: String,
     /// Name of the org this project belongs to (matches
     /// `LoadedOrg.name`). The spawn resolves the org's pin and walk
     /// order through this back-reference.
@@ -1209,6 +1214,7 @@ impl std::fmt::Debug for LoadedProject {
         f.debug_struct("LoadedProject")
             .field("name", &self.name)
             .field("path", &self.path)
+            .field("project_key", &self.project_key)
             .field("connector", &self.connector)
             .field("display_path", &self.display_path)
             .field("org", &self.org)
@@ -1833,9 +1839,14 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                     None => EngineSetting::built_in(),
                 },
             };
+            let project_path = expand_home(&project_entry.path);
+            let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
+                &project_path.to_string_lossy(),
+            ));
             projects.push(LoadedProject {
                 name: project_entry.name.clone(),
-                path: expand_home(&project_entry.path),
+                path: project_path,
+                project_key,
                 connector: project_entry.connector,
                 display_path: project_entry.path,
                 org: org_entry.name.clone(),
