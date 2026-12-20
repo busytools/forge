@@ -399,26 +399,26 @@ impl ViewSurface {
     /// `path` resolves against the session's working directory and
     /// `reviewable` is what the hand-off flagged; both go to the read in
     /// `forge_env::documents`, whose refusals are the sentences a
-    /// route draws and a refused hand-off returns. The seat's project's
-    /// `document_roots` and derived documents directory go with them, so a
-    /// document the hand-off accepted opens here too. The read is blocking
-    /// (a file off disk), so a caller offloads it rather than running it in
-    /// a handler.
+    /// route draws and a refused hand-off returns. The seat's cwd, its
+    /// project's `document_roots` and its derived documents directory come
+    /// from one `document_access_for_session` snapshot, so a reload cannot
+    /// pair one generation's cwd with another's roots, and a document the
+    /// hand-off accepted opens here too. The read is blocking (a file off
+    /// disk), so a caller offloads it rather than running it in a handler.
     pub fn read_document(
         &self,
         seat: &SessionSlot,
         path: &str,
         reviewable: bool,
     ) -> Result<DocumentRead, String> {
-        let roster = self.roster();
-        let Some(cwd) = roster.cwd_for(seat) else {
+        let access = self.workspace.document_access_for_session(seat);
+        let Some(cwd) = access.cwd.as_deref() else {
             return Err(format!("forge holds no session for {}", seat.display()));
         };
-        let documents_root = roster.documents_root_for(seat);
         forge_workspace::env::documents::read_with_documents_root(
-            &cwd,
-            &roster.document_roots_for(seat),
-            documents_root.as_deref(),
+            cwd,
+            &access.admitted_roots(),
+            access.documents_root.as_deref(),
             path,
             reviewable,
             self.workspace.document_max_bytes(),

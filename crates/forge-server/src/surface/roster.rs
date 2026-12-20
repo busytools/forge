@@ -51,12 +51,6 @@ impl Roster {
         self.workspace.document_roots_for_session(slot)
     }
 
-    /// The project's derived documents directory for `slot`, when the slot
-    /// names a loaded project.
-    pub fn documents_root_for(&self, slot: &SessionSlot) -> Option<PathBuf> {
-        self.workspace.documents_root_for_session(slot)
-    }
-
     /// The durable cron rows declared under the project named
     /// `project`.
     pub fn crons_for_project(&self, project: &str) -> Vec<CronEntry> {

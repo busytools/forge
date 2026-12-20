@@ -536,6 +536,31 @@ pub enum SessionChipState {
     RateLimited,
 }
 
+/// One seat's document resolution, taken from a single config snapshot:
+/// the directory its relative paths resolve against, its project's
+/// configured `document_roots`, and its derived documents directory. A
+/// reload cannot pair one generation's cwd with another's roots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentAccess {
+    pub cwd: Option<PathBuf>,
+    pub document_roots: Vec<PathBuf>,
+    pub documents_root: Option<PathBuf>,
+}
+
+impl DocumentAccess {
+    /// The roots a read admits: the configured entries with the derived
+    /// directory appended when no entry already names it.
+    pub fn admitted_roots(&self) -> Vec<PathBuf> {
+        let mut roots = self.document_roots.clone();
+        if let Some(derived) = &self.documents_root
+            && !roots.contains(derived)
+        {
+            roots.push(derived.clone());
+        }
+        roots
+    }
+}
+
 // The kind a needs-you row names lives in forge-primitives, so a subsystem
 // port can name one without depending on the workspace. See the type's own
 // docs for the one-variant-per-source rule and the guard that enforces it.
@@ -5734,6 +5759,17 @@ impl Workspace {
     /// The project `slot` names, if `forge.toml` still declares it.
     pub(crate) fn project_for_slot(&self, slot: &SessionSlot) -> Option<LoadedProject> {
         let config = self.config_arc();
+        self.project_for_slot_in(&config, slot)
+    }
+
+    /// [`Self::project_for_slot`] over a caller's config snapshot, so a
+    /// caller resolving several facts from one generation reads the config
+    /// once.
+    fn project_for_slot_in(
+        &self,
+        config: &LoadedConfig,
+        slot: &SessionSlot,
+    ) -> Option<LoadedProject> {
         let find =
             |project: &LoadedProject| project.org == slot.org() && project.name == slot.project();
         if let Some(project) = config.projects.iter().find(|project| find(project)) {
@@ -11653,8 +11689,27 @@ impl Workspace {
         if let Some(cwd) = self.session_cwd_for(session_key) {
             return Some(cwd);
         }
+        self.thread_composed_cwd(session_key, None)
+    }
+
+    /// The working directory a thread's registry entry composes, resolving a
+    /// missing spawn root through `config` when the caller already holds a
+    /// snapshot and the live config otherwise. `None` when the slot has no
+    /// registry entry, or when its project key resolves to no loaded project
+    /// (the drift [`Self::cwd_for_session`] warns about).
+    fn thread_composed_cwd(
+        &self,
+        session_key: &SessionSlot,
+        config: Option<&LoadedConfig>,
+    ) -> Option<String> {
         let (project_key, label, is_git, _, cwd) = self.thread_lookup_for_session(session_key)?;
-        let Some(root) = self.live_thread_root(&project_key, cwd.as_deref()) else {
+        let root = cwd.or_else(|| match config {
+            Some(config) => {
+                self.project_for_key_in(config, &project_key).map(|project| project.path)
+            }
+            None => self.project_root_for_key(&project_key),
+        });
+        let Some(root) = root else {
             // Unreachable while `forge.toml` and `live_threads` agree,
             // so treat a firing as drift rather than a normal miss.
             tracing::warn!(
@@ -11686,20 +11741,22 @@ impl Workspace {
         forge_sdk::projects_dir_for(self.config_dir()).join(&project.project_key).join("documents")
     }
 
-    /// The document-resolution snapshot for `session_key`: the project's
-    /// configured `document_roots` and its derived documents directory,
-    /// both taken from one `project_for_slot` read so a config reload
-    /// cannot tear the pair. Empty/None for a slot whose project is not
-    /// loaded.
-    pub(crate) fn document_snapshot_for_session(
-        &self,
-        session_key: &SessionSlot,
-    ) -> (Vec<PathBuf>, Option<PathBuf>) {
-        let Some(project) = self.project_for_slot(session_key) else {
-            return (Vec::new(), None);
+    /// One seat's document resolution, taken from a single config snapshot;
+    /// see [`DocumentAccess`]. A reload cannot pair one generation's cwd
+    /// with another's roots.
+    pub fn document_access_for_session(&self, session_key: &SessionSlot) -> DocumentAccess {
+        let config = self.config_arc();
+        let project = self.project_for_slot_in(&config, session_key);
+        let document_roots =
+            project.as_ref().map_or_else(Vec::new, |project| project.document_roots.clone());
+        let documents_root =
+            project.as_ref().map(|project| self.derived_documents_root_for(project));
+        let cwd = if session_key.is_orchestrator() {
+            project.as_ref().map(|project| project.path.clone())
+        } else {
+            self.thread_composed_cwd(session_key, Some(&config)).map(PathBuf::from)
         };
-        let derived = self.derived_documents_root_for(&project);
-        (project.document_roots, Some(derived))
+        DocumentAccess { cwd, document_roots, documents_root }
     }
 
     /// The document roots the seat resolves against: its project's
@@ -11707,13 +11764,7 @@ impl Workspace {
     /// project's derived documents directory when it is not already listed.
     /// Empty only for a slot whose project is not loaded.
     pub fn document_roots_for_session(&self, session_key: &SessionSlot) -> Vec<PathBuf> {
-        let (mut roots, derived) = self.document_snapshot_for_session(session_key);
-        if let Some(derived) = derived
-            && !roots.contains(&derived)
-        {
-            roots.push(derived);
-        }
-        roots
+        self.document_access_for_session(session_key).admitted_roots()
     }
 
     /// The cwd to pass `claude --resume` for the session at
@@ -11757,10 +11808,6 @@ impl Workspace {
         self.project_for_key(target).map(|p| p.path)
     }
 
-    /// The project whose path canonicalises to `target`. Consults the
-    /// test overlay, like every other project lookup - a resolution
-    /// that saw only `config.projects` would return `None` for a seeded
-    /// project and make an absence assertion pass vacuously.
     /// The registry key for a project, resolved from its `forge.toml`
     /// name. `None` when the config no longer names it.
     pub(crate) fn project_key_for_name(&self, name: &str) -> Option<ProjectKey> {
@@ -11770,7 +11817,22 @@ impl Workspace {
         ))))
     }
 
+    /// The project whose path canonicalises to `target`. Consults the
+    /// test overlay, like every other project lookup - a resolution
+    /// that saw only `config.projects` would return `None` for a seeded
+    /// project and make an absence assertion pass vacuously.
     pub(crate) fn project_for_key(&self, target: &ProjectKey) -> Option<LoadedProject> {
+        let config = self.config_arc();
+        self.project_for_key_in(&config, target)
+    }
+
+    /// [`Self::project_for_key`] over a caller's config snapshot, so a caller
+    /// resolving several facts from one generation reads the config once.
+    fn project_for_key_in(
+        &self,
+        config: &LoadedConfig,
+        target: &ProjectKey,
+    ) -> Option<LoadedProject> {
         let derive_key = |project: &LoadedProject| {
             ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 &project.path.to_string_lossy(),
@@ -11789,7 +11851,6 @@ impl Workspace {
         // symlinks, so one repo declared under two org scopes collides.
         // Picking either would hand one project's env to the other's
         // sessions; no project env is the failure that cannot leak.
-        let config = self.config_arc();
         let mut matches = config.projects.iter().filter(|p| &derive_key(p) == target);
         let first = matches.next()?;
         if matches.next().is_some() {
@@ -31999,8 +32060,11 @@ base_url = "https://openrouter.ai/api"
         );
     }
 
-    /// The document snapshot pairs the project's configured roots with its
-    /// derived documents directory from a single project read.
+    /// One config snapshot resolves a seat's cwd, its project's configured
+    /// roots and its derived documents directory together: an orchestrator's
+    /// cwd is its project path, a slot naming no loaded project resolves
+    /// nothing, and a thread slot of a loaded project derives its root with
+    /// no cwd until the registry holds the thread.
     #[test]
     fn document_snapshot_pairs_configured_roots_with_the_derived_root() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -32015,14 +32079,39 @@ base_url = "https://openrouter.ai/api"
         let slot = SessionSlot::orchestrator("TestOrg", "snap");
 
         assert_eq!(
-            ws.document_snapshot_for_session(&slot),
-            (vec![extra], Some(expected_documents_root(&cfg, &project_path))),
-            "configured roots and the derived directory come from one snapshot",
+            ws.document_access_for_session(&slot),
+            DocumentAccess {
+                cwd: Some(project_path.clone()),
+                document_roots: vec![extra.clone()],
+                documents_root: Some(expected_documents_root(&cfg, &project_path)),
+            },
+            "cwd, configured roots and the derived directory come from one snapshot",
         );
         assert_eq!(
-            ws.document_snapshot_for_session(&SessionSlot::orchestrator("TestOrg", "ghost")),
-            (Vec::new(), None),
-            "a slot naming no loaded project snapshots nothing",
+            ws.document_access_for_session(&SessionSlot::orchestrator("TestOrg", "ghost")),
+            DocumentAccess { cwd: None, document_roots: Vec::new(), documents_root: None },
+            "a slot naming no loaded project resolves nothing",
+        );
+
+        let thread = SessionSlot::thread("TestOrg", "snap", "impl");
+        assert_eq!(
+            ws.document_access_for_session(&thread),
+            DocumentAccess {
+                cwd: None,
+                document_roots: vec![extra],
+                documents_root: Some(expected_documents_root(&cfg, &project_path)),
+            },
+            "a thread slot of a loaded project has the derived root and no cwd without a registry row",
+        );
+        let spelled = project_path.to_string_lossy();
+        let project_key = ProjectKey::new(
+            forge_userdata::catalog::scan::project_key_for_directory(Some(spelled.as_ref())),
+        );
+        ws.insert_live_thread(&project_key, thread_entry("impl", &thread, false));
+        assert_eq!(
+            ws.document_access_for_session(&thread).cwd,
+            Some(project_path),
+            "and the registry row supplies its cwd from the same snapshot",
         );
     }
 
