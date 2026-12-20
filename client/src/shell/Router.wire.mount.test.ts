@@ -11,14 +11,10 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { homeWire } from '../dev/fixture.data';
-import type { HomeRead } from '../home/live';
-import { PROTOCOL_VERSION, type Subject } from '../protocol';
 import type { Route } from '../routes';
 import { pendingShare } from '../share/pending';
-import type { Connection, ConnectionStatus } from '../socket';
-import { Stores } from '../stores';
-import { DEFAULT_SETTINGS } from '../wire/types';
 import RouteWireRouter from './testing/RouteWireRouter.svelte';
+import { connectionStub, reading } from './testing/router-mount';
 
 interface RouterHandle {
   resetWire: (whileRoute: Route | null) => void;
@@ -33,39 +29,6 @@ afterEach(async () => {
   document.body.innerHTML = '';
   pendingShare.set(null);
 });
-
-function reading(wire: HomeRead['wire']): HomeRead {
-  return { wire, refused: null, failed: null, report: null };
-}
-
-/** A connection that answers only what these routes reach. */
-function connectionStub(): Connection {
-  const stores = new Stores();
-  const quiet = (): (() => void) => () => {};
-  return {
-    subscribe: (what: Subject) => stores.open(what),
-    unsubscribe: (what: Subject) => stores.close(what),
-    holds: () => true,
-    refresh: () => true,
-    relist: () => {},
-    declare: () => {},
-    release: () => {},
-    showing: () => {},
-    dispatch: () => Promise.resolve(null),
-    more: () => false,
-    onMessage: quiet,
-    onStatus: (fn: (status: ConnectionStatus) => void) => {
-      fn('open');
-      return () => {};
-    },
-    store: (what: Subject) => stores.get(what),
-    settings: () => DEFAULT_SETTINGS,
-    skew: () => null,
-    serverProtocol: () => PROTOCOL_VERSION,
-    status: () => 'open' as const,
-    close: () => {},
-  } as unknown as Connection;
-}
 
 function draw(route: Route): RouterHandle {
   app = mount(RouteWireRouter, {
