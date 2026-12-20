@@ -6574,6 +6574,7 @@ mod tests_permission_options {
 mod tests_reader_terminal {
     use super::reader_loop;
     use super::set_test_sdk_binary;
+    use super::test_sdk_binary;
     use crate::client::AgentEvent;
     use crate::forge_sdk_bridge::ForgeSdkBridge;
     use forge_sdk::{Client, OptionsBuilder};
@@ -6594,6 +6595,25 @@ mod tests_reader_terminal {
 
     async fn mock_binary_guard() -> tokio::sync::MutexGuard<'static, ()> {
         MOCK_BINARY.lock().await
+    }
+
+    /// Holds the process-wide mock-binary slot for one case and puts the
+    /// previous value back on drop, so a panicking assertion cannot leave
+    /// a deleted tempdir's path installed for later tests in this process.
+    struct BinarySlot(Option<String>);
+
+    impl BinarySlot {
+        fn set(binary: Option<String>) -> Self {
+            let previous = test_sdk_binary();
+            set_test_sdk_binary(binary);
+            Self(previous)
+        }
+    }
+
+    impl Drop for BinarySlot {
+        fn drop(&mut self) {
+            set_test_sdk_binary(self.0.take());
+        }
     }
 
     /// How long a case here waits for a spawn's first event: **the SDK's
@@ -6649,7 +6669,7 @@ mod tests_reader_terminal {
         for (name, engine) in cases {
             let dir = tempfile::tempdir().expect("tempdir");
             let marker = dir.path().join("version-was-probed");
-            set_test_sdk_binary(Some(version_probe_trap(dir.path(), &marker)));
+            let _slot = BinarySlot::set(Some(version_probe_trap(dir.path(), &marker)));
             let bridge =
                 ForgeSdkBridge::new(dir.path().to_owned(), None, Vec::new(), HashMap::new());
             let mut events = bridge.take_events().expect("fresh bridge yields its events receiver");
@@ -6669,7 +6689,6 @@ mod tests_reader_terminal {
                 "{name}: expected Connected, got {first:?}",
             );
             assert!(!marker.exists(), "{name}: the spawn invoked --version");
-            set_test_sdk_binary(None);
         }
     }
 
