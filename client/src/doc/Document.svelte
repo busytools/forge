@@ -428,6 +428,34 @@
     measureAll(targets);
   });
 
+  /** **The composer's anchor belongs to the revision it was captured on.**
+   *  A content revision re-adopts the document and rebuilds its targets; the
+   *  open composer re-resolves its target by key first, then by a unique
+   *  quote, recaptures the anchor, and closes when the target is gone. */
+  $effect(() => {
+    const at = composingHtml;
+    const result = htmlResult;
+    if (at === null || result === null) return;
+    const targets = htmlTargets;
+    let found: HtmlTarget | undefined;
+    if (at.key !== null) {
+      found = targets.find((target) => target.key !== null && target.key === at.key);
+    }
+    if (found === undefined) {
+      const matches = targets.filter((target) => target.quote === at.quote);
+      if (matches.length === 1) found = matches[0];
+    }
+    if (found === undefined) {
+      closeComposer();
+      return;
+    }
+    if (found !== at) {
+      composingHtml = found;
+      composing = { row: found.ordinal, line: found.ordinal, target: 'block' };
+      composingAnchor = captureAnchor(found, targets);
+    }
+  });
+
   /** The hover or focus band inside the shadow root: one attribute per target. */
   $effect(() => {
     if (held.reviewable !== true) return;

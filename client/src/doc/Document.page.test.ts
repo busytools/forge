@@ -2842,6 +2842,72 @@ describe('the HTML and SVG document viewer', () => {
     expect(shadowRoot().querySelector('p')?.textContent).toContain('revised');
   });
 
+  it('recaptures an open composer anchor after a content revision and closes it when the target is gone', () => {
+    const page = mountHtml(SAMPLE_HTML);
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    target?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="pricing-model">The model bills per seat, revised.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    expect(box, 'the composer stays open while its target remains').not.toBeNull();
+    if (box !== null) {
+      box.value = 'on the revised words';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    }
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const sent = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((thread) => thread !== undefined);
+    const anchor = sent?.['anchor'] as Record<string, unknown> | undefined;
+    expect(
+      (anchor?.['html'] as Record<string, unknown> | undefined)?.['quote'],
+      'the anchor carries the revised quote',
+    ).toBe('The model bills per seat, revised.');
+
+    const moved = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat, revised.',
+    );
+    moved?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'the composer reopens').not.toBeNull();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa('<article><h1 data-anchor="title">Pricing</h1><p>Other words.</p></article>'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'a revision that removed the target closes the composer',
+    ).toBeNull();
+  });
+
   it('ages a stale HTML placement even though the server resolution is null', () => {
     const placed = anchorFor('keep', 'Kept words.', 'Document · p');
     const gone = anchorFor('gone-key', 'Vanished words.', 'Document · p');
