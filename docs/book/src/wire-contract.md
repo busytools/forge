@@ -18,11 +18,12 @@ is not a port of the Python `claude-agent-sdk` and carries no
 public-API parity contract with it; the two speak the same wire - the
 reference CLI's stream-json contract, which the certified port replicates.
 
-**The CLI wire is tested by forge-sdk's decode tests and the certified
-port repository's differential probes.** forge does not keep a replay
+**The CLI wire is tested by forge-sdk's decode tests and the private
+port repository's differential probes** (the [install page](./install.md)
+names where its certified artifact comes from). forge does not keep a replay
 corpus of captured CLI traces: the certified port replicates the
-reference's behaviour, and the port repository carries its own probes
-that diff the two engines directly.
+reference's behaviour, and the private port repository carries its own
+probes that diff the two engines directly.
 
 ## The engine parity matrix
 
@@ -71,10 +72,10 @@ client, and keeps `socket_replay` green:
   `just check` and fails when the server's emitted shape moves without the
   record being regenerated.
 
-The CLI wire is tested by forge-sdk's decode tests and by the certified
+The CLI wire is tested by forge-sdk's decode tests and by the private
 port repository's differential probes. A new control-request subtype, message
 type, hook event or tool integration owes those tests and a matching probe in
-the port repository; it does not ship a capture baseline here.
+the private port repository; it does not ship a capture baseline here.
 
 ## The socket's own contract
 

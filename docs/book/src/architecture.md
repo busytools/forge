@@ -130,7 +130,7 @@ Work top-down; the first match wins.
 7. **Anything that speaks stream-json to the subprocess** (a decoder, a
    new control-request subtype, transport, the MCP host, the options
    builder) goes in `forge-sdk`; the CLI wire is tested by forge-sdk's
-   decode tests and the certified port repository's differential probes.
+   decode tests and the private port repository's differential probes.
 8. **Live state about the user's environment** (git watching,
    environment probes, settings I/O)
    goes in `forge-env` for machine-local reads (`git_diff`, `worktree`,
