@@ -1292,6 +1292,16 @@ describe('the box', () => {
     expect(document.activeElement, 'not the disabled chip').not.toBe(chip);
   });
 
+  it('returns to the box from the refused retry chip on Escape and ArrowDown', () => {
+    const chip = refusedRetryStop();
+    for (const key of ['Escape', 'ArrowDown']) {
+      chip.focus();
+      const event = pressWith(key, {});
+      expect(event.defaultPrevented, `${key} is taken by the retry chip`).toBe(true);
+      expect(document.activeElement, `${key} hands the keyboard back to the box`).toBe(field());
+    }
+  });
+
   it('leaves Space to the refused conversation retry chip the keyboard reaches', () => {
     const chip = refusedRetryStop();
     chip.focus();

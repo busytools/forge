@@ -1917,6 +1917,18 @@
         list[next]?.focus({ preventScroll: true });
         return;
       }
+      // **The refused conversation's Retry chip hands the keyboard back to the
+      // box** on Escape or ArrowDown, mirroring the pile's ending stop and
+      // keeping Escape from falling through to the running-turn stop.
+      if (
+        active instanceof Element &&
+        active.closest('.conv .hold button.chip') !== null &&
+        (event.key === 'Escape' || event.key === 'ArrowDown')
+      ) {
+        event.preventDefault();
+        field?.focus({ preventScroll: true });
+        return;
+      }
       // **A keyboard-reached retry control keeps its own keys.** Space activates
       // a focused button natively, so the printable-key landing leaves it to
       // the pile's ending stop and the refused conversation's Retry chip.
