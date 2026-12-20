@@ -342,6 +342,10 @@ fn canonical_or_lexical(root: &Path) -> PathBuf {
 /// `documents_root`. The comparison is by path component - `Path::starts_with` -
 /// so `MadnessX` is not under a `Madness` root.
 ///
+/// A root that is not absolute names no location: it is skipped, as
+/// [`admitted_documents_root`] does for the derived root, rather than
+/// canonicalized against the process launch directory.
+///
 /// The root is compared both as it resolves and as it was written: a
 /// MISSING path falls back to a lexical walk built from the request's
 /// own spelling, so a root reached through a symlink would otherwise
@@ -353,12 +357,15 @@ fn under_any_root(
     documents_root: Option<&Path>,
     resolved: &Path,
 ) -> bool {
-    document_roots.iter().map(PathBuf::as_path).chain(admitted_documents_root(documents_root)).any(
-        |root| {
+    document_roots
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|root| root.is_absolute())
+        .chain(admitted_documents_root(documents_root))
+        .any(|root| {
             let canonical = canonical_or_lexical(root);
             resolved.starts_with(&canonical) || resolved.starts_with(lexical(root))
-        },
-    )
+        })
 }
 
 /// The derived documents root when it names a usable location: an empty
@@ -1389,5 +1396,24 @@ mod tests {
 
         assert_eq!(document.path, base.join("vault/specs/x.html"));
         assert_eq!(document.bytes, b"<p>vaulted</p>");
+    }
+
+    /// A relative configured root names no root: the check skips it rather
+    /// than canonicalizing it against the process launch directory, so an
+    /// absolute path under the process's cwd never becomes admitted by a
+    /// relative spelling. The absolute root of the same directory still
+    /// admits it.
+    #[test]
+    fn under_any_root_skips_a_relative_configured_root() {
+        let cwd = std::env::current_dir().expect("the process cwd");
+        let inside = cwd.join("documents").join("x.html");
+        assert!(
+            !super::under_any_root(&[std::path::PathBuf::from(".")], None, &inside),
+            "a relative root must not admit a path through the process cwd",
+        );
+        assert!(
+            super::under_any_root(&[cwd.clone()], None, &inside),
+            "the control: the absolute root admits the same path",
+        );
     }
 }

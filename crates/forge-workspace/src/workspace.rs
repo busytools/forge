@@ -549,10 +549,13 @@ pub struct DocumentAccess {
 
 impl DocumentAccess {
     /// The roots a read admits: the configured entries with the derived
-    /// directory appended when no entry already names it.
+    /// directory appended when it is absolute and no entry already names
+    /// it. A relative derived root names no root and is left out, matching
+    /// the read's own admission rule.
     pub fn admitted_roots(&self) -> Vec<PathBuf> {
         let mut roots = self.document_roots.clone();
         if let Some(derived) = &self.documents_root
+            && derived.is_absolute()
             && !roots.contains(derived)
         {
             roots.push(derived.clone());
@@ -32169,6 +32172,35 @@ base_url = "https://openrouter.ai/api"
             rooted.document_roots_for_session(&rooted_slot),
             vec![extra, derived],
             "configured roots keep their order and the derived root appears once",
+        );
+    }
+
+    /// A relative derived documents root names no root: `admitted_roots`
+    /// leaves it out the way the read treats it as absent, so a read can
+    /// never compare it against the process launch directory. An absolute
+    /// derived root is appended as before.
+    #[test]
+    fn admitted_roots_omits_a_relative_documents_root() {
+        let configured = PathBuf::from("/configured/root");
+        let relative = DocumentAccess {
+            cwd: None,
+            document_roots: vec![configured.clone()],
+            documents_root: Some(PathBuf::from("relative/documents")),
+        };
+        assert_eq!(
+            relative.admitted_roots(),
+            vec![configured.clone()],
+            "a relative derived root is treated as absent",
+        );
+        let absolute = DocumentAccess {
+            cwd: None,
+            document_roots: vec![configured.clone()],
+            documents_root: Some(PathBuf::from("/config/projects/key/documents")),
+        };
+        assert_eq!(
+            absolute.admitted_roots(),
+            vec![configured, PathBuf::from("/config/projects/key/documents")],
+            "an absolute derived root is appended as before",
         );
     }
 }
