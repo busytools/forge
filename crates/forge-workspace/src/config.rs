@@ -1484,21 +1484,47 @@ pub(crate) const GATEWAY_KEY_ENV_LAYERS: [GatewayEnvLayer; 2] =
 
 /// The catalog key for a configured project path, stable across the
 /// directory appearing after load: canonicalize the longest existing
-/// ancestor and append the missing tail before deriving the key, so a path
-/// whose ancestor is a symlink (`/tmp` -> `/private/tmp`) hashes the same
-/// now as `project_key_for_directory` will once the directory exists. A
-/// path that already exists canonicalizes whole.
+/// ancestor and append the missing tail, lexically normalized, before
+/// deriving the key, so a path whose ancestor is a symlink (`/tmp` ->
+/// `/private/tmp`) hashes the same now as `project_key_for_directory` will
+/// once the directory exists. A path that already exists canonicalizes
+/// whole.
 fn project_key_for_project_path(path: &Path) -> String {
     let resolved = path.ancestors().find_map(|ancestor| {
         let canonical = ancestor.canonicalize().ok()?;
         match path.strip_prefix(ancestor) {
             Ok(remainder) if remainder.as_os_str().is_empty() => Some(canonical),
-            Ok(remainder) => Some(canonical.join(remainder)),
+            Ok(remainder) => {
+                let remainder = normalized_remainder(remainder);
+                if remainder.as_os_str().is_empty() {
+                    Some(canonical)
+                } else {
+                    Some(canonical.join(remainder))
+                }
+            }
             Err(_) => None,
         }
     });
     let resolved = resolved.unwrap_or_else(|| path.to_path_buf());
     forge_userdata::catalog::scan::project_key_for_directory(Some(&resolved.to_string_lossy()))
+}
+
+/// Normalize the part of a path below its longest existing ancestor
+/// lexically: drop `.` and pop `..` against the preceding remainder
+/// component, never climbing past the canonical ancestor it is joined to,
+/// so `/a/b/../c` names `/a/c` whether or not `/a/b` exists yet.
+fn normalized_remainder(remainder: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in remainder.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Load + validate `forge.toml`. Returns the parsed orgs + projects
@@ -2218,6 +2244,35 @@ token = "t"
 models = ["claude-sonnet-5"]
 provider = "anthropic"
 "#
+    }
+
+    /// A project path whose `..` or `.` tail sits over a directory that does
+    /// not exist yet hashes as the normalized path it names, so the key
+    /// cached at load matches the one live keying derives once the
+    /// directories exist.
+    #[test]
+    fn project_key_normalizes_a_dotdot_tail_over_a_missing_directory() {
+        let dir = tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let anchor = base.join("a");
+        fs::create_dir_all(&anchor).expect("anchor dir");
+        let spelled = anchor.join("b").join("..").join("c");
+        assert!(!anchor.join("b").exists(), "the middle directory is absent at load");
+        let expected_path = anchor.join("c");
+        let expected = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            expected_path.to_string_lossy().as_ref(),
+        ));
+        assert_eq!(
+            project_key_for_project_path(&spelled),
+            expected,
+            "a `..` over a missing component normalizes to the same key as its target",
+        );
+        let dotted = anchor.join(".").join("c");
+        assert_eq!(
+            project_key_for_project_path(&dotted),
+            expected,
+            "and a `.` component drops out of the remainder",
+        );
     }
 
     /// A project opts into the GitHub connector by name, and only by a
