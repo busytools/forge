@@ -974,6 +974,22 @@ describe('the box', () => {
     ).toBe(ends);
   });
 
+  it('leaves Space to the ending-only retry control the keyboard reaches', () => {
+    const ends = endingOnlyStop();
+    const retry = ends.querySelector<HTMLButtonElement>('button.retry');
+    if (retry === null) throw new Error('the ending-only pile drew no retry control');
+    retry.focus();
+    let reached = 0;
+    retry.addEventListener('keydown', () => {
+      reached += 1;
+    });
+    const key = pressWith(' ', { code: 'Space' });
+    expect(key.defaultPrevented, 'Space is left to the focused retry control').toBe(false);
+    expect(reached, 'the keydown reached the retry control').toBe(1);
+    expect(document.activeElement, 'focus stayed on the retry control').toBe(retry);
+    expect(field().value, 'no space was typed into the box').toBe('');
+  });
+
   it('lets Tab leave the ending-only pile focus stop instead of trapping it in the box', () => {
     const ends = endingOnlyStop();
     // jsdom measures no layout, so every element's offsetParent is null: the
@@ -1077,6 +1093,20 @@ describe('the box', () => {
     } finally {
       if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
     }
+  });
+
+  it('leaves Space to the refused conversation retry chip the keyboard reaches', () => {
+    const chip = refusedRetryStop();
+    chip.focus();
+    let reached = 0;
+    chip.addEventListener('keydown', () => {
+      reached += 1;
+    });
+    const key = pressWith(' ', { code: 'Space' });
+    expect(key.defaultPrevented, 'Space is left to the focused retry chip').toBe(false);
+    expect(reached, 'the keydown reached the retry chip').toBe(1);
+    expect(document.activeElement, 'focus stayed on the retry chip').toBe(chip);
+    expect(field().value, 'no space was typed into the box').toBe('');
   });
 
   it('sends on a plain-http origin, where randomUUID does not exist', () => {
