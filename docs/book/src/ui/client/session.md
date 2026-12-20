@@ -590,17 +590,16 @@ a floor-waiting window draws the loading column rather than either. A
 return to such a seat may show rows a moment later than a held seat, and
 scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
 flight or owed, while a refused read still stands (reopening the seat re-asks
-it when nothing is in flight, a refused conversation that draws no rows - zero
+it when nothing is in flight; a refused conversation that draws no rows - zero
 turns, or held turns that fold to no rows - draws a retry control that re-asks
 it: the floor cursor for a zero-turn window above a floor, or the adopted
 floor cursor of a rows window (the floor an empty newest tail took on, whose
-below-floor read is still owed), the refused older cursor (the cursor the
-refused older-page read carried) when the refused read was older, the newest
-page otherwise - the
-reader's next scroll or pull asks again
-only while it holds an older cursor or a newest-page trim cut stands (whose
-re-fetch asks the newest page with no cursor), and a reconnect asks again -
-never a timed retry), or while older pages remain loadable, and restored once
+below-floor read is still owed); the refused older cursor (the cursor the
+refused older-page read carried) when the refused read was older; the newest
+page otherwise; the reader's next scroll or pull asks again only while it
+holds an older cursor or a newest-page trim cut stands (whose re-fetch asks
+the newest page with no cursor); and a reconnect asks again - never a timed
+retry), or while older pages remain loadable, and restored once
 the pages carrying its row land; a later entry whose
 window carries the row restores the place and clears any give-up mark. It is
 forgotten once a complete landed window
@@ -914,11 +913,13 @@ applies while that read is out. A push never triggers the missed-range
 replay; a reconnect's fresh answer in the same epoch does, once. **A push that faults** sends an `error`
 with `what: "snapshot_push"`, `seat` naming the seat and no `ask`: the seat's
 column draws its refusal line, `This forge would not answer for the seat:
-<why>`, and asks one fresh seat read - a single one-shot read, which a hidden
-page (a page whose document is hidden - a backgrounded tab, window or app)
-defers to its return (the visibility change, page show or window focus that
-brings it back). The refusal clears
-when that fresh answer or the next push lands; never a timer.
+<why>`, and the seat's subscription watcher asks one fresh seat read - a
+single one-shot read, which a hidden page (a page whose document is hidden -
+a backgrounded tab, window or app) defers to its return (the visibility
+change, page show or window focus that brings it back). A chat column beside
+it issues no newest-page read of its own while that subscription is held.
+The refusal clears when that fresh answer or the next push lands; never a
+timer.
 
 - **A seat with a conversation**, which is the ordinary case.
 - **Waking**: a seat nothing has started. Opening an orchestrator's page starts it,
@@ -971,8 +972,7 @@ when that fresh answer or the next push lands; never a timer.
   a reconnect re-subscribes the shown seat itself. The control keeps the 44px
   touch target on a coarse pointer like every other control. It is reachable
   from the keyboard: up from an empty composer lands on it when no queue stop
-  is drawn, Tab leaves it for the composer's own controls, and Escape or down
-  returns to the box.
+  is drawn, Tab leaves it, and Escape or down returns to the box.
 - **A connection that dropped, or one that stopped answering**: the Svelte
   app shell (`client/src/shell/Shell.svelte`) computes the line from the page
   socket's status and hands it to this page's rail footer, where the build
