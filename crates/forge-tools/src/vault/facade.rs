@@ -27428,9 +27428,6 @@ mod tests {
         let (workspace, facade, caller, _dir, _rx, session) =
             unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
         let generation = session.approval_generation();
-        let seat_epoch = session.approvals().seat_epoch(&caller);
-        let clear_epoch = session.approvals().clear_epoch();
-        let scope_epoch = session.approvals().scope_epoch(&CacheScope::Item("item-1".to_owned()));
         let rev1 = ValidationFact::Item(ItemRevision {
             revision_date: Some("rev-1".to_owned()),
             deleted: false,
@@ -27450,6 +27447,11 @@ mod tests {
         let build = || -> (PreparedAction, Approved, PathBuf) {
             let slot = session.reveal().prepare().expect("the reveal slot");
             let root = slot.path.clone();
+            let generation = session.approval_generation();
+            let seat_epoch = session.approvals().seat_epoch(&caller);
+            let clear_epoch = session.approvals().clear_epoch();
+            let scope_epoch =
+                session.approvals().scope_epoch(&CacheScope::Item("item-1".to_owned()));
             let prepared = PreparedAction {
                 session: Arc::clone(&session),
                 host: None,
