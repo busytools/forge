@@ -943,6 +943,7 @@ describe('the box', () => {
           source: 'you',
         },
         slot: SLOT,
+        // The Wire fake carries dispatch, the only Connection member Queue uses, cast past its full prop.
         connection: shared.connection as never,
       },
     });
