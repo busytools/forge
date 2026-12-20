@@ -706,16 +706,17 @@ impl<'a> SessionId<'a> {
     }
 }
 
-/// The failure a spawn whose engine's binary is absent owes the reader.
+/// The failure a spawn whose engine's binary is absent or will not start
+/// owes the reader.
 ///
-/// The SDK reports `CliNotFound` naming the binary, and the engine is the
-/// one that chose it. The `forge` engine is the built-in, or comes from a
-/// `forge.toml` key, a thread's recorded engine or a spawn argument, so the
-/// failure names what chose it - the built-in, the key with its project or
-/// org, or the spawn argument - the machine is a per-machine difference the
-/// setting cannot show - and it never falls back to the CLI. A `claude`
-/// binary's own failures pass through untouched, because the SDK's error
-/// already names it.
+/// The SDK reports `CliNotFound` or `SpawnFailed` naming the binary, and
+/// the engine is the one that chose it. The `forge` engine is the built-in,
+/// or comes from a `forge.toml` key, a thread's recorded engine or a spawn
+/// argument, so the failure names what chose it - the built-in, the key
+/// with its project or org, or the spawn argument - the machine is a
+/// per-machine difference the setting cannot show - and it never falls
+/// back to the CLI. A `claude` binary's own failures pass through
+/// untouched, because the SDK's error already names it.
 fn engine_spawn_error(
     error: forge_sdk::Error,
     launch_settings: &crate::client::SessionLaunchSettings,
@@ -726,6 +727,13 @@ fn engine_spawn_error(
         forge_sdk::Error::CliNotFound { binary } => {
             if setting.engine.binary() == Some(binary.as_str()) {
                 anyhow::anyhow!(setting.missing_binary())
+            } else {
+                error.into()
+            }
+        }
+        forge_sdk::Error::SpawnFailed { binary, source } => {
+            if setting.engine.binary() == Some(binary.as_str()) {
+                anyhow::anyhow!(setting.spawn_failed(&source.to_string()))
             } else {
                 error.into()
             }
@@ -7226,6 +7234,57 @@ mod tests_reader_terminal {
         assert!(
             !org_message.contains("projects"),
             "and it names no project, because none chose it: {org_message}",
+        );
+    }
+
+    /// A `forge` binary that exists but cannot be started names the binary,
+    /// the choosing scope and the remedy instead of the SDK's bare OS
+    /// error; another binary's launch failure stays the SDK's to state.
+    #[test]
+    fn a_forge_binary_that_cannot_start_names_the_binary_and_the_setting() {
+        use crate::client::{Engine, EngineScope, EngineSetting, SessionLaunchSettings};
+
+        let launch = SessionLaunchSettings {
+            engine: Some(EngineSetting {
+                engine: Engine::Forge,
+                scope: EngineScope::SpawnArgument,
+            }),
+            ..SessionLaunchSettings::default()
+        };
+        let message = super::engine_spawn_error(
+            forge_sdk::Error::SpawnFailed {
+                binary: crate::client::FORGE_ENGINE_BINARY.to_owned(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Permission denied (os error 13)",
+                ),
+            },
+            &launch,
+        )
+        .to_string();
+        for needed in
+            ["claude-headless", "could not be started", "Permission denied", "agents__spawn"]
+        {
+            assert!(message.contains(needed), "the failure names {needed}: {message}");
+        }
+
+        let cli = SessionLaunchSettings {
+            engine: Some(EngineSetting { engine: Engine::Cli, scope: EngineScope::SpawnArgument }),
+            ..SessionLaunchSettings::default()
+        };
+        let plain = super::engine_spawn_error(
+            forge_sdk::Error::SpawnFailed {
+                binary: "claude".to_owned(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Permission denied (os error 13)",
+                ),
+            },
+            &cli,
+        );
+        assert!(
+            plain.downcast_ref::<forge_sdk::Error>().is_some(),
+            "the CLI's own launch failure is the SDK's to state: {plain}",
         );
     }
 

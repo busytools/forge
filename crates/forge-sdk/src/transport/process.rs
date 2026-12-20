@@ -40,17 +40,18 @@ pub const CLOSE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 
 /// Name what actually failed. A spawn that cannot find the program and
 /// one that cannot enter `current_dir` both surface as `ENOENT`, so the
-/// cwd is re-checked here - this is the only point that holds it.
+/// cwd is re-checked here - this is the only point that holds it. Any
+/// other launch error already found the binary and keeps its name.
 fn spawn_error(err: std::io::Error, options: &Options) -> Error {
-    if err.kind() != std::io::ErrorKind::NotFound {
-        return Error::Io(err);
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return match options.cwd.as_deref() {
+            Some(cwd) if !cwd.is_dir() => {
+                Error::CwdNotFound { path: cwd.to_string_lossy().into_owned() }
+            }
+            _ => Error::CliNotFound { binary: options.binary.clone() },
+        };
     }
-    match options.cwd.as_deref() {
-        Some(cwd) if !cwd.is_dir() => {
-            Error::CwdNotFound { path: cwd.to_string_lossy().into_owned() }
-        }
-        _ => Error::CliNotFound { binary: options.binary.clone() },
-    }
+    Error::SpawnFailed { binary: options.binary.clone(), source: err }
 }
 
 /// Every flag [`build_args`] can emit. A user-defined `extra_args`
@@ -242,6 +243,7 @@ impl Subprocess {
     /// - [`Error::CliNotFound`] when the binary isn't on PATH or the given path
     ///   doesn't exist.
     /// - [`Error::CwdNotFound`] when `cwd` names a directory that isn't there.
+    /// - [`Error::SpawnFailed`] when the binary exists but cannot be started.
     /// - [`Error::McpServerNameConflict`] when one MCP server name is
     ///   registered more than once (repeated in-process, or both in-process
     ///   and external).
@@ -1072,6 +1074,32 @@ mod tests {
         assert!(
             matches!(err, Error::CliNotFound { .. }),
             "a binary that is not on PATH reported {err:?} rather than CliNotFound"
+        );
+    }
+
+    /// A binary that exists but cannot be executed still reports as the
+    /// binary that failed to start, not a bare OS error: the name is what
+    /// lets the caller say which engine binary to fix.
+    #[test]
+    fn a_binary_that_cannot_start_names_the_binary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stub = dir.path().join("engine-stub");
+        std::fs::write(&stub, "#!/bin/sh\nexit 0\n").expect("write the stub");
+        let options = Options {
+            binary: stub.to_string_lossy().into_owned(),
+            cwd: Some(dir.path().to_path_buf()),
+            ..Options::default()
+        };
+        let err = Subprocess::spawn(&options).expect_err("a non-executable binary must fail");
+        match &err {
+            Error::SpawnFailed { binary, .. } => {
+                assert_eq!(binary, &options.binary, "the error names the binary it tried: {err}");
+            }
+            other => panic!("expected SpawnFailed, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains(&options.binary),
+            "the rendered error names the binary: {err}"
         );
     }
 

@@ -198,6 +198,20 @@ impl EngineSetting {
         }
     }
 
+    /// The failure sentence a `forge` binary that could not be started
+    /// owes the reader: the OS's own reason, what asked for it and the
+    /// remedy, rather than the SDK's bare error.
+    pub fn spawn_failed(&self, reason: &str) -> String {
+        self.owed(
+            &format!(
+                "engine '{}' runs the '{}' binary, and it could not be started ({reason});",
+                self.engine.as_stored(),
+                FORGE_ENGINE_BINARY,
+            ),
+            "Install a certified port",
+        )
+    }
+
     /// The failure sentence a missing `forge` binary owes the reader: the
     /// binary, what asked for it, and no fallback.
     pub fn missing_binary(&self) -> String {

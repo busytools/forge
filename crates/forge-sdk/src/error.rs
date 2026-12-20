@@ -29,6 +29,20 @@ pub enum Error {
         path: String,
     },
 
+    /// The binary was found but could not be started: not executable, a
+    /// directory, or a format the OS refuses to run.
+    ///
+    /// Separate from [`Error::CliNotFound`] so the failure still names
+    /// the binary, which the OS error alone does not.
+    #[error("claude CLI binary `{binary}` could not be started: {source}")]
+    SpawnFailed {
+        /// The binary path or name that was attempted.
+        binary: String,
+        /// The OS's own reason the launch failed.
+        #[source]
+        source: io::Error,
+    },
+
     /// The subprocess exited with a non-zero status or was terminated by a signal.
     ///
     /// Wraps the CLI's `ProcessError`.
