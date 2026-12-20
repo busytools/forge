@@ -6688,6 +6688,11 @@ mod tests_reader_terminal {
                 matches!(first, Some(AgentEvent::Connected { .. })),
                 "{name}: expected Connected, got {first:?}",
             );
+            // Close the session before looking for the marker: a probe
+            // launched after the handshake would still be in flight at the
+            // Connected event and settles by the time the child is gone.
+            let client = bridge.clear_client().expect("the spawn left a client");
+            client.disconnect().await.expect("the session disconnects");
             assert!(!marker.exists(), "{name}: the spawn invoked --version");
         }
     }
