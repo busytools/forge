@@ -324,6 +324,10 @@ export class StreamGate {
         // subscription that is already over: it passes through and anchors
         // nothing.
         if (!this.deps.follows(subject.session)) return [message];
+        // **A push marker this client does not know is ignored.** The socket
+        // reports and drops it; a gate beside it must not anchor the seat or
+        // judge the frame as an answer either.
+        if (message.push !== undefined && !isSnapshotPush(message.push)) return [message];
         const key = subjectKey({ session: subject.session });
         const state = stateOf(this.streams, key);
         const header = (message.data as { header?: { session_id?: unknown; seq?: unknown } } | null)
@@ -333,7 +337,7 @@ export class StreamGate {
         // **A pushed record is the server's current full record.** It resets
         // the run to the record's epoch and count like a fresh answer, and
         // consumes no ask mark: a push answers no ask.
-        if (isSnapshotPush(message.push)) {
+        if (message.push !== undefined) {
           const owed = this.unanchoredOwed(state, occupant, false);
           this.resetRun(state, occupant, seq ?? 1);
           this.oweUnanchored(state, subject.session, seq, owed);
