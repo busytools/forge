@@ -21,7 +21,7 @@ import { homeWire } from '../dev/fixture.data';
 import { setPlatform } from '../platform';
 import { PROTOCOL_VERSION } from '../protocol';
 import { anchorHash } from '../review/write';
-import { currentRoute, goTo } from '../routes';
+import { currentRoute, goTo, hrefFor } from '../routes';
 import { pendingShare } from '../share/pending';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { settingsFrame } from './settings-frame';
@@ -307,5 +307,34 @@ describe('the document viewer through the shell', () => {
     dispatchEvent(new PopStateEvent('popstate'));
     flushSync();
     await assertIntact('hardware Back');
+  });
+
+  it('steps over a stale panel entry when a later Back reaches it', async () => {
+    const forge = await openDocument();
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    control?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the panel opened').not.toBeNull();
+    expect((history.state as Record<string, unknown> | null)?.['docPanel']).toBe(true);
+
+    // Leaving the document with the panel open buries the panel's entry.
+    goTo({ name: 'session', slot: SLOT });
+    flushSync();
+
+    const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+    history.replaceState(
+      { docPanel: true },
+      '',
+      hrefFor({ name: 'doc', slot: SLOT, path: DOC_PATH, reviewable: false }),
+    );
+    dispatchEvent(new PopStateEvent('popstate'));
+    flushSync();
+    expect(back, 'the stale panel entry is stepped over').toHaveBeenCalledTimes(1);
+    expect(get(currentRoute), 'and the route does not move to the stale entry').toEqual({
+      name: 'session',
+      slot: SLOT,
+    });
+    await quiet();
+    expect(forge.reads, 'and the document is not read again').toHaveLength(1);
   });
 });

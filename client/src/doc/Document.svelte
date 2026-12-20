@@ -32,7 +32,7 @@
 
   import { report, type Connection } from '../socket';
   import { mintPromptId } from '../wire/ids';
-  import { goTo } from '../routes';
+  import { DOC_PANEL_STATE, goTo, isDocPanelState } from '../routes';
   import Prose from '../chat/Prose.svelte';
   import { echoes } from '../chat/echoes.svelte';
   import { subjectKey, type DocumentKind, type ServerMessage } from '../protocol';
@@ -554,20 +554,13 @@
   });
 
   // **A remount strands nothing.** Leaving the viewer with the panel open
-  // would leave its history entry behind to swallow the next Back. Pop it
-  // on the way out, or drop it on the pop that reaches it when buried.
+  // on its own history entry pops it on the way out, so it cannot swallow
+  // the next Back. A buried entry is left to the shell's popstate handler,
+  // which steps over any document-panel state it lands on; no listener is
+  // left behind here for a pop that may never come.
   onDestroy(() => {
     if (!panelOpen || panelClosing) return;
-    if (historyHoldsPanel()) {
-      history.back();
-      return;
-    }
-    const drop = (): void => {
-      if (!historyHoldsPanel()) return;
-      window.removeEventListener('popstate', drop);
-      history.back();
-    };
-    window.addEventListener('popstate', drop);
+    if (historyHoldsPanel()) history.back();
   });
 
   /** The narrow dialog takes the keyboard when it opens, or when it moves
@@ -1330,12 +1323,7 @@
 
   /** Whether this history entry is the panel's own. */
   function historyHoldsPanel(): boolean {
-    const current: unknown = history.state;
-    return (
-      current !== null &&
-      typeof current === 'object' &&
-      (current as Record<string, unknown>)['docPanel'] === true
-    );
+    return isDocPanelState(history.state);
   }
 
   /** Open the narrow panel, taking one history entry so Back closes it. */
@@ -1343,7 +1331,7 @@
     panelOpener =
       trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     if (!panelOpen) {
-      history.pushState({ ...historyState(), docPanel: true }, '', location.href);
+      history.pushState({ ...historyState(), [DOC_PANEL_STATE]: true }, '', location.href);
       panelClosing = false;
     }
     panelOpen = true;

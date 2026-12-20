@@ -242,6 +242,24 @@ export function routeForPop(current: Route, pathname: string): Route {
 }
 
 /**
+ * The history-state key the document viewer's narrow panel entry carries.
+ *
+ * The panel pushes one entry at the document's own URL so a hardware Back
+ * closes it; the shell's popstate handler reads the marker to step over an
+ * entry the viewer left buried when it moved on with the panel still open.
+ */
+export const DOC_PANEL_STATE = 'docPanel';
+
+/** Whether a history state is a document viewer's narrow-panel entry. */
+export function isDocPanelState(state: unknown): boolean {
+  return (
+    state !== null &&
+    typeof state === 'object' &&
+    (state as Record<string, unknown>)[DOC_PANEL_STATE] === true
+  );
+}
+
+/**
  * Move the app to `route` in place.
  *
  * The store is what moves it; the push is for the address bar and history.

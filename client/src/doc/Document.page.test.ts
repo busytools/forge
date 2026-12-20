@@ -3617,6 +3617,28 @@ describe('the HTML and SVG document viewer', () => {
     expect(back, 'the panel entry is popped on unmount').toHaveBeenCalledTimes(1);
   });
 
+  it('leaves no popstate listener when unmounted with a buried panel entry', async () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    flushSync();
+    // Another entry at the same address buries the panel entry: the current
+    // history state is no longer the panel's, so the viewer cannot step back
+    // over it on unmount.
+    history.pushState(null, '', location.href);
+    expect((history.state as Record<string, unknown> | null)?.['docPanel']).not.toBe(true);
+
+    const added: string[] = [];
+    const originalAdd = window.addEventListener.bind(window);
+    vi.spyOn(window, 'addEventListener').mockImplementation((type, listener, options) => {
+      if (type === 'popstate') added.push(type);
+      originalAdd(type, listener, options);
+    });
+    if (app !== null) await unmount(app);
+    app = null;
+    expect(added, 'the buried entry leaves no popstate listener behind').toEqual([]);
+  });
+
   it('closes the narrow panel when the layout flips wide on resize', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
