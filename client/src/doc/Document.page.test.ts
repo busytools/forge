@@ -23,6 +23,39 @@ function push(read: unknown): void {
   for (const fn of [...seat.listeners]) fn(read);
 }
 
+/** The seat's record for the page's take: idle, a take running, or its words. */
+function dictateSeat(composer: unknown): unknown {
+  return { wire: { composer }, refused: null };
+}
+const DICTATE_IDLE = {
+  take: null,
+  notice: null,
+  machine: null,
+  signIn: null,
+  bind: 'right_cmd',
+  mode: 'auto',
+};
+const DICTATE_TAKE = {
+  ...DICTATE_IDLE,
+  take: {
+    phase: 'recording',
+    levels: [],
+    peakDb: -50,
+    progress: { done: 0, total: null },
+    elapsedMs: 900,
+    floorDb: -50,
+  },
+};
+const DICTATE_LANDED = {
+  ...DICTATE_IDLE,
+  notice: { kind: 'landed', text: 'the second line reads well', truncated: false, generation: 1 },
+};
+/** The record while the server transcribes a take the page let go. */
+const DICTATE_TRANSCRIBING = {
+  ...DICTATE_TAKE,
+  take: { ...DICTATE_TAKE.take, phase: 'transcribing' },
+};
+
 const mic = vi.hoisted(() => ({
   open: (): Promise<unknown> =>
     Promise.resolve({
@@ -1843,38 +1876,6 @@ describe('the hand-off answers', () => {
  * strikes, over this page's one box.
  */
 describe("the block's own take", () => {
-  /** The seat's record, of which this page reads the composer alone. */
-  function seatRecord(composer: unknown): unknown {
-    return { wire: { composer }, refused: null };
-  }
-
-  const IDLE = {
-    take: null,
-    notice: null,
-    machine: null,
-    signIn: null,
-    bind: 'right_cmd',
-    mode: 'auto',
-  };
-  const TAKE = {
-    ...IDLE,
-    take: {
-      phase: 'recording',
-      levels: [],
-      peakDb: -50,
-      progress: { done: 0, total: null },
-      elapsedMs: 900,
-      floorDb: -50,
-    },
-  };
-  const LANDED = {
-    ...IDLE,
-    notice: { kind: 'landed', text: 'the second line reads well', truncated: false, generation: 1 },
-  };
-
-  /** The record while the server transcribes a take the page let go. */
-  const TRANSCRIBING = { ...TAKE, take: { ...TAKE.take, phase: 'transcribing' } };
-
   /** The viewer with the dictation offer on, which every mic is gated by. */
   function drawWithDictation(): ReturnType<typeof fakeDoc> {
     const page = fakeDoc({
@@ -1907,7 +1908,7 @@ describe("the block's own take", () => {
 
   it('lands the words in the box that was open, with the bar taking its line', async () => {
     const page = drawWithDictation();
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
     blockTarget('line two').click();
     flushSync();
 
@@ -1932,9 +1933,9 @@ describe("the block's own take", () => {
 
     // The server registers the take where the record can see it, then the
     // release lands the words - the order the frames really arrive in.
-    push(seatRecord(TAKE));
+    push(dictateSeat(DICTATE_TAKE));
     flushSync();
-    push(seatRecord(LANDED));
+    push(dictateSeat(DICTATE_LANDED));
     flushSync();
 
     // The reader's release: the take ends and the field comes back with the
@@ -1956,7 +1957,7 @@ describe("the block's own take", () => {
    *  and the words land there and ride the answer the reader sends. */
   it('lands the words in the feedback box and carries them with the answer', async () => {
     const page = drawWithDictation();
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
 
     const feedbackMic = (): HTMLButtonElement => {
       const found = document.querySelector<HTMLButtonElement>('.doc-exit .mic');
@@ -1970,9 +1971,9 @@ describe("the block's own take", () => {
       },
       { timeout: 2000 },
     );
-    push(seatRecord(TAKE));
+    push(dictateSeat(DICTATE_TAKE));
     flushSync();
-    push(seatRecord(LANDED));
+    push(dictateSeat(DICTATE_LANDED));
     flushSync();
     feedbackMic().click();
     await vi.waitFor(
@@ -2011,7 +2012,7 @@ describe("the block's own take", () => {
    */
   it('draws nothing for a carried notice after this page has had a take', async () => {
     drawWithDictation();
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
     blockTarget('line two').click();
     flushSync();
     composeMic().click();
@@ -2021,9 +2022,9 @@ describe("the block's own take", () => {
       },
       { timeout: 2000 },
     );
-    push(seatRecord(TAKE));
+    push(dictateSeat(DICTATE_TAKE));
     flushSync();
-    push(seatRecord(LANDED));
+    push(dictateSeat(DICTATE_LANDED));
     flushSync();
     composeMic().click();
     await vi.waitFor(
@@ -2034,8 +2035,8 @@ describe("the block's own take", () => {
     );
 
     push(
-      seatRecord({
-        ...IDLE,
+      dictateSeat({
+        ...DICTATE_IDLE,
         notice: {
           kind: 'landed',
           text: 'the unsent words',
@@ -2066,7 +2067,7 @@ describe("the block's own take", () => {
    */
   it('lands a take the record never showed, after a quick release', async () => {
     drawWithDictation();
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
     blockTarget('line two').click();
     flushSync();
 
@@ -2083,7 +2084,7 @@ describe("the block's own take", () => {
 
     // The words land with the record never having shown a take: only the
     // press knows this take exists on the page's side.
-    push(seatRecord(LANDED));
+    push(dictateSeat(DICTATE_LANDED));
     flushSync();
 
     // The reader's release: the take ends and the field comes back with the
@@ -2109,7 +2110,7 @@ describe("the block's own take", () => {
    */
   it('places nothing from a landing after its take was cancelled', async () => {
     drawWithDictation();
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
     blockTarget('line two').click();
     flushSync();
 
@@ -2135,7 +2136,7 @@ describe("the block's own take", () => {
 
     // A landing arrives on the seat all the same, and nothing places it: the
     // box stays closed, and no text of those words is anywhere.
-    push(seatRecord(LANDED));
+    push(dictateSeat(DICTATE_LANDED));
     flushSync();
 
     expect(
@@ -2151,7 +2152,7 @@ describe("the block's own take", () => {
    */
   it('ends the take when its box closes', async () => {
     const page = drawWithDictation();
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
     blockTarget('line two').click();
     flushSync();
 
@@ -2165,7 +2166,7 @@ describe("the block's own take", () => {
       },
       { timeout: 2000 },
     );
-    push(seatRecord(TAKE));
+    push(dictateSeat(DICTATE_TAKE));
     flushSync();
 
     const cancel = [
@@ -2189,7 +2190,7 @@ describe("the block's own take", () => {
    */
   it('opens the box again when the words land after it closed', async () => {
     drawWithDictation();
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
     blockTarget('line two').click();
     flushSync();
 
@@ -2203,10 +2204,10 @@ describe("the block's own take", () => {
       },
       { timeout: 2000 },
     );
-    push(seatRecord(TAKE));
+    push(dictateSeat(DICTATE_TAKE));
     flushSync();
     composeMic().click();
-    push(seatRecord(TRANSCRIBING));
+    push(dictateSeat(DICTATE_TRANSCRIBING));
     flushSync();
 
     const cancel = [
@@ -2216,7 +2217,7 @@ describe("the block's own take", () => {
     cancel.click();
     flushSync();
 
-    push(seatRecord(LANDED));
+    push(dictateSeat(DICTATE_LANDED));
     flushSync();
     await vi.waitFor(
       () => {
@@ -2235,7 +2236,7 @@ describe("the block's own take", () => {
    *  composer. */
   it('cancels the take when the reader moves to another line mid-take', async () => {
     drawWithDictation();
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
 
     const add = (line: string): HTMLButtonElement => {
       const found = [...document.querySelectorAll<HTMLButtonElement>('button.doc-add')].find(
@@ -2254,14 +2255,14 @@ describe("the block's own take", () => {
       },
       { timeout: 2000 },
     );
-    push(seatRecord(TAKE));
+    push(dictateSeat(DICTATE_TAKE));
     flushSync();
 
     add('1').click();
     flushSync();
     // The server ends the cancelled take, as it does on the wire; the bar is
     // the record's, so the record is what says the take is over.
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
     flushSync();
 
     expect(
@@ -2275,7 +2276,7 @@ describe("the block's own take", () => {
       'and the box is the line the reader pressed',
     ).toBe('comment on line 1');
 
-    push(seatRecord(LANDED));
+    push(dictateSeat(DICTATE_LANDED));
     flushSync();
     expect(
       document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value ?? '',
@@ -2288,7 +2289,7 @@ describe("the block's own take", () => {
    *  section comment at line 2's block start, not at line 2's number. */
   it('reopens a line composer on the line it began, not the block', async () => {
     drawWithDictation();
-    push(seatRecord(IDLE));
+    push(dictateSeat(DICTATE_IDLE));
 
     blockTarget('line two').querySelector<HTMLButtonElement>('button.doc-add')?.click();
     flushSync();
@@ -2300,10 +2301,10 @@ describe("the block's own take", () => {
       },
       { timeout: 2000 },
     );
-    push(seatRecord(TAKE));
+    push(dictateSeat(DICTATE_TAKE));
     flushSync();
     composeMic().click();
-    push(seatRecord(TRANSCRIBING));
+    push(dictateSeat(DICTATE_TRANSCRIBING));
     flushSync();
 
     const cancel = [
@@ -2313,7 +2314,7 @@ describe("the block's own take", () => {
     cancel.click();
     flushSync();
 
-    push(seatRecord(LANDED));
+    push(dictateSeat(DICTATE_LANDED));
     flushSync();
     await vi.waitFor(
       () => {
@@ -2451,34 +2452,6 @@ describe('the HTML and SVG document viewer', () => {
       'the notice precedes the host in DOM order',
     ).toBe(true);
   }
-
-  /** The seat's record for the page's take: idle, a take running, or its words. */
-  function dictateSeat(composer: unknown): unknown {
-    return { wire: { composer }, refused: null };
-  }
-  const DICTATE_IDLE = {
-    take: null,
-    notice: null,
-    machine: null,
-    signIn: null,
-    bind: 'right_cmd',
-    mode: 'auto',
-  };
-  const DICTATE_TAKE = {
-    ...DICTATE_IDLE,
-    take: {
-      phase: 'recording',
-      levels: [],
-      peakDb: -50,
-      progress: { done: 0, total: null },
-      elapsedMs: 900,
-      floorDb: -50,
-    },
-  };
-  const DICTATE_LANDED = {
-    ...DICTATE_IDLE,
-    notice: { kind: 'landed', text: 'the second line reads well', truncated: false, generation: 1 },
-  };
 
   function shadowRoot(): ShadowRoot {
     const host = document.querySelector<HTMLElement>('.doc-html-host');
