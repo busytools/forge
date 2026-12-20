@@ -2907,6 +2907,106 @@ describe('the HTML and SVG document viewer', () => {
     expect(aged, 'neither echo ages').toHaveLength(0);
   });
 
+  it('draws no overlays for a target inside a closed details and adds them once it opens', async () => {
+    const hidden = anchorFor('hidden', 'Inside', 'Document · p');
+    mountHtml(
+      '<article><details><summary>More</summary><p data-anchor="hidden">Inside</p></details>' +
+        '<p data-anchor="shown">Shown</p></article>',
+      { threads: [htmlThread('h1', hidden, { line: 1 })] },
+    );
+
+    expect(
+      document.querySelectorAll('.doc-html-add'),
+      'the closed details target earns no + door',
+    ).toHaveLength(1);
+    expect(
+      document.querySelector('.doc-html-badge'),
+      'and its thread draws no overlay badge',
+    ).toBeNull();
+    const details = shadowRoot().querySelector('details');
+    if (details === null) throw new Error('the details did not render');
+
+    details.setAttribute('open', '');
+    details.dispatchEvent(new Event('toggle'));
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.doc-html-add'),
+        'opening the details re-measures and adds its door',
+      ).toHaveLength(2);
+      expect(document.querySelector('.doc-html-badge'), 'and its badge').not.toBeNull();
+    });
+  });
+
+  it('draws no overlay for a zero-rect phantom target in a laid-out document', async () => {
+    mountHtml('<article><p data-anchor="shown">Shown</p><p data-anchor="phantom">Phantom</p></article>');
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    if (body === null) throw new Error('no document body');
+    Object.defineProperty(body, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        top: 0,
+        left: 0,
+        width: 400,
+        height: 300,
+        right: 400,
+        bottom: 300,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    const shown = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Shown',
+    );
+    const phantom = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Phantom',
+    );
+    if (shown === undefined || phantom === undefined) throw new Error('targets did not render');
+    Object.defineProperty(shown, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        top: 10,
+        left: 10,
+        width: 100,
+        height: 20,
+        right: 110,
+        bottom: 30,
+        x: 10,
+        y: 10,
+        toJSON: () => ({}),
+      }),
+    });
+    Object.defineProperty(phantom, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        top: 0,
+        left: 0,
+        width: 0,
+        height: 0,
+        right: 0,
+        bottom: 0,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    Object.defineProperty(phantom, 'getClientRects', {
+      configurable: true,
+      value: () => [],
+    });
+
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.doc-html-add'),
+        'only the rendered target earns an overlay',
+      ).toHaveLength(1);
+    });
+    expect(document.querySelector('.doc-html-add')?.getAttribute('aria-label')).toBe(
+      'comment on Document · p',
+    );
+  });
+
   it('offers a sideways door for a wide block and scrolls only that block', async () => {
     mountHtml(
       '<article><table data-anchor="prices"><tbody><tr><td>Pro</td></tr></tbody></table></article>',

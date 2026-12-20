@@ -193,6 +193,12 @@
   let htmlShadow: ShadowRoot | null = null;
   let htmlAdopted = $state(false);
   let htmlTargets = $state.raw<HtmlTarget[]>([]);
+  let renderedOrdinals = $state.raw<Set<number>>(new Set<number>());
+  /** The targets that draw overlay buttons: rendered ones only, while the
+   *  rest stay in `htmlTargets` for placement and the rail. */
+  const overlayTargets = $derived(
+    htmlTargets.filter((target) => renderedOrdinals.has(target.ordinal)),
+  );
   let overlayRects = $state.raw<Record<number, HtmlRect>>({});
   let wideBlocks = $state.raw<HtmlWideBlock[]>([]);
   let hoveredOrdinal = $state<number | null>(null);
@@ -288,6 +294,7 @@
     const badges: HtmlBadge[] = [];
     let number = 0;
     for (const target of htmlTargets) {
+      if (!renderedOrdinals.has(target.ordinal)) continue;
       const count = counts[target.ordinal] ?? 0;
       if (count === 0) continue;
       number += 1;
@@ -347,6 +354,7 @@
       htmlShadow = null;
       htmlAdopted = false;
       htmlTargets = [];
+      renderedOrdinals = new Set();
       wideBlocks = [];
       overlayRects = {};
       return;
@@ -356,6 +364,7 @@
     if (root === null) {
       htmlAdopted = false;
       htmlTargets = [];
+      renderedOrdinals = new Set();
       wideBlocks = [];
       overlayRects = {};
       return;
@@ -365,6 +374,11 @@
     readLayoutWide();
     measureAll(targets);
     htmlAdopted = true;
+    const onToggle = (): void => {
+      queueMeasure();
+    };
+    root.addEventListener('toggle', onToggle, true);
+    return () => root.removeEventListener('toggle', onToggle, true);
   });
 
   /** The hover or focus band inside the shadow root: one attribute per target. */
@@ -981,17 +995,50 @@
     else run();
   }
 
+  /** Whether a target sits inside a closed details (its summary is still
+   *  rendered and stays visible). */
+  function hiddenByClosedDetails(element: Element): boolean {
+    for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
+      if (parent.localName !== 'details' || parent.hasAttribute('open')) continue;
+      const summary = Array.from(parent.children).find((child) => child.localName === 'summary');
+      if (summary !== undefined && summary.contains(element)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /** Whether the browser has laid the document out at all (jsdom reports
+   *  every box as zero-sized). */
+  function layoutAvailable(): boolean {
+    const base = bodyEl?.getBoundingClientRect();
+    return base !== undefined && (base.width > 0 || base.height > 0);
+  }
+
+  /** Whether a target draws an overlay button: rendered, not beneath a
+   *  closed details, and not a zero-rect phantom. */
+  function targetRendered(element: Element): boolean {
+    if (hiddenByClosedDetails(element)) return false;
+    if (!layoutAvailable()) return true;
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) return true;
+    return typeof element.getClientRects === 'function' && element.getClientRects().length > 0;
+  }
+
   /**
    * Measure every target and wide block relative to the document body: the
    * overlay buttons sit in the body's coordinates, and only a block that
-   * outgrows its column earns the sideways door.
+   * outgrows its column earns the sideways door. Targets that do not draw
+   * stay in the list for placement and the rail, but earn no overlay.
    */
   function measureAll(targets: readonly HtmlTarget[] = htmlTargets): void {
     const base = bodyEl?.getBoundingClientRect();
     const originTop = base?.top ?? 0;
     const originLeft = base?.left ?? 0;
     const rects: Record<number, HtmlRect> = {};
+    const shown = new Set<number>();
     for (const target of targets) {
+      if (!targetRendered(target.element)) continue;
+      shown.add(target.ordinal);
       const rect = target.element.getBoundingClientRect();
       rects[target.ordinal] = {
         top: rect.top - originTop,
@@ -1001,6 +1048,7 @@
       };
     }
     overlayRects = rects;
+    renderedOrdinals = shown;
     const root = htmlShadow;
     if (root === null) {
       wideBlocks = [];
@@ -1710,7 +1758,7 @@
             </aside>
           </div>
           <div class="doc-html-overlay">
-            {#each htmlTargets as target (target.ordinal)}
+            {#each overlayTargets as target (target.ordinal)}
               {@const rect = overlayRects[target.ordinal]}
               <button
                 class="doc-html-add"
