@@ -1350,7 +1350,7 @@ mod tests {
     fn the_book_states_the_shipped_protocol_revision() {
         let book = include_str!("../../../docs/book/src/socket.md");
         assert!(
-            book.contains(&format!("\"version\": {},", PROTOCOL_VERSION)),
+            book.contains(&format!("\"version\": {PROTOCOL_VERSION},")),
             "the greeting example states the shipped protocol version {PROTOCOL_VERSION}",
         );
         assert!(
