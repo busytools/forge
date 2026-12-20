@@ -1761,14 +1761,16 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   The server's own fold of those turns, built as a page's are (same fold,
   pruning, caps and byte budget) and with no cursor: it replaces the
   newest-page `more` a turn end used to ask for. `more` remains for history
-  paging - the below-floor walk of a tail window and the floor cursor a
-  zero-turn refused conversation's retry asks - and the newest-page reads that
-  recover or repair the column: the reconnect's missed read (a newest-page read
-  except on a floor-waiting seat or one whose adopted floor cursor still owes
-  its below-floor read, where it is a below-floor read with the floor cursor),
-  a deferred ask for a hidden seat, a trim or cut re-fetch, the reader's retry
-  control on a zero-turn refused conversation with no cursor, and a settled-turn
-  reread cue. **A refused subscribe is not
+  paging - the below-floor walk of a tail window, and the retry a refused
+  conversation's control sends: the floor cursor (a zero-turn window above a
+  floor, or an adopted floor cursor still owing its below-floor read) or the
+  refused older cursor when the refused read was older - and the newest-page
+  reads that recover or repair the column: the reconnect's missed read (a
+  newest-page read except on a floor-waiting seat or one whose adopted floor
+  cursor still owes its below-floor read, where it is a below-floor read with
+  the floor cursor), a deferred ask for a hidden seat, a trim or cut re-fetch,
+  the reader's retry control on a refused conversation that draws no rows when
+  the refused read retries the newest page, and a settled-turn reread cue. **A refused subscribe is not
   answered by a page read.** A sessionless seat's refusal is non-terminal and
   stays live: when its session appears the server pushes its full record on
   the same subscription (`push: "session"`), with no newest-page `more` and no
