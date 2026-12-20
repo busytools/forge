@@ -236,8 +236,10 @@ fn resolve_relative_with_cwd(
 
 /// Resolve `path` when `cwd` could not be canonicalized. An absolute path
 /// under an admitted root resolves on its own; a relative path resolves
-/// under the documents root when it is there; every other request depends
-/// on the cwd and names it as unreadable.
+/// under the documents root when it is there, a miss there falling through
+/// to the cwd sentence while an escape or an unreadable candidate keeps its
+/// own refusal; every other request depends on the cwd and names it as
+/// unreadable.
 fn resolve_without_cwd(
     cwd: &Path,
     err: &std::io::Error,
@@ -263,8 +265,8 @@ fn resolve_without_cwd(
     if let Some(documents) = documents_root {
         match resolve_under_documents_root(path, documents) {
             Ok(resolved) => return Ok(resolved),
-            Err(refusal @ DocumentRefusal::OutsideTheTree { .. }) => return Err(refusal),
-            Err(_) => {}
+            Err(DocumentRefusal::Missing { .. }) => {}
+            Err(refusal) => return Err(refusal),
         }
     }
     Err(cwd_unreadable())
@@ -1310,6 +1312,43 @@ mod tests {
         assert!(
             matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == &missing_cwd.display().to_string()),
             "{refusal:?}",
+        );
+    }
+
+    /// A missing cwd does not hide an unreadable documents-root candidate:
+    /// when the derived root refuses the lookup, that refusal names the
+    /// document path and cause rather than reporting the cwd unreadable.
+    #[test]
+    fn a_missing_cwd_with_an_unreadable_documents_root_candidate_reports_the_document_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = fixture();
+        let base = dir.path().canonicalize().expect("canonical");
+        let missing_cwd = base.join("no-such-tree");
+        let documents = base.join("documents");
+        std::fs::create_dir_all(&documents).expect("the documents root");
+        std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o000))
+            .expect("lock the documents root");
+
+        let refusal = read_with_documents_root(
+            &missing_cwd,
+            &[],
+            Some(documents.as_path()),
+            "x.html",
+            false,
+            CEILING,
+        )
+        .expect_err("an unreadable documents root is not a cwd miss");
+
+        std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o755))
+            .expect("unlock the documents root");
+        assert!(
+            matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == "x.html"),
+            "the refusal names the document path, not the cwd: {refusal:?}",
+        );
+        assert!(
+            refusal.to_string().contains("x.html"),
+            "the sentence names the document path: {refusal}",
         );
     }
 
