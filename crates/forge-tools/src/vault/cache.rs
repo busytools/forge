@@ -1530,11 +1530,7 @@ mod tests {
         assert!(!cache.contains_key_for_test(&item), "a seed at the in-flight epoch is rejected");
         // Even with a matching entry present, the read validators refuse while
         // the write is in flight; plain lookup is not the fence.
-        cache
-            .inner
-            .lock()
-            .entries
-            .insert(item.clone(), Entry { fact: item_fact_value.clone(), generation });
+        cache.remember_now(item.clone(), item_fact_value.clone(), generation);
         assert!(
             cache.lookup(&item, generation, &item_fact_value),
             "lookup itself still sees the entry",
@@ -1568,11 +1564,7 @@ mod tests {
             !cache.contains_key_for_test(&search),
             "remember_for_seat refuses a search while an item write is in flight",
         );
-        cache
-            .inner
-            .lock()
-            .entries
-            .insert(search.clone(), Entry { fact: search_fact.clone(), generation });
+        cache.remember_now(search.clone(), search_fact.clone(), generation);
         let search_keys = std::slice::from_ref(&search);
         assert!(
             !cache.contains_all(search_keys, &search_fact, generation, in_flight_search),
@@ -1672,11 +1664,7 @@ mod tests {
             !cache.contains_key_for_test(&search),
             "a search seed at the in-flight epoch is rejected",
         );
-        cache
-            .inner
-            .lock()
-            .entries
-            .insert(search.clone(), Entry { fact: search_fact.clone(), generation });
+        cache.remember_now(search.clone(), search_fact.clone(), generation);
         let search_keys = std::slice::from_ref(&search);
         assert!(
             !cache.contains_all(search_keys, &search_fact, generation, in_flight_search),
@@ -1777,16 +1765,8 @@ mod tests {
             !cache.contains_key_for_test(&search),
             "a search seed at the folder-write in-flight epoch is rejected",
         );
-        cache
-            .inner
-            .lock()
-            .entries
-            .insert(folder.clone(), Entry { fact: folder_fact.clone(), generation });
-        cache
-            .inner
-            .lock()
-            .entries
-            .insert(search.clone(), Entry { fact: search_fact.clone(), generation });
+        cache.remember_now(folder.clone(), folder_fact.clone(), generation);
+        cache.remember_now(search.clone(), search_fact.clone(), generation);
         let folder_keys = std::slice::from_ref(&folder);
         let search_keys = std::slice::from_ref(&search);
         assert!(
@@ -1917,11 +1897,7 @@ mod tests {
             !cache.contains_key_for_test(&item),
             "a seed at the first settle epoch is refused while the second write is in flight",
         );
-        cache
-            .inner
-            .lock()
-            .entries
-            .insert(item.clone(), Entry { fact: item_fact_value.clone(), generation });
+        cache.remember_now(item.clone(), item_fact_value.clone(), generation);
         let keys = std::slice::from_ref(&item);
         assert!(
             !cache.contains_all(keys, &item_fact_value, generation, first_settle),
