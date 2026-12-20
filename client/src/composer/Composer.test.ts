@@ -1306,17 +1306,7 @@ describe('the box', () => {
       'the empty box hands the keyboard to the refused conversation retry chip',
     ).toBe(chip);
 
-    // jsdom measures no layout, so every element's offsetParent is null: the
-    // shim is what lets the visibility filter see the box's controls, making
-    // the field Tab control prove the trap is active before the chip's Tab.
-    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
-    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.parentElement;
-      },
-    });
-    try {
+    withLayout(() => {
       field().focus();
       const inBox = pressWith('Tab', {});
       expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
@@ -1325,9 +1315,7 @@ describe('the box', () => {
       chip.focus();
       const tab = pressWith('Tab', {});
       expect(tab.defaultPrevented, 'the box trap took Tab from the retry chip').toBe(false);
-    } finally {
-      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
-    }
+    });
   });
 
   it('leaves ArrowUp to the box when the refused retry chip is disabled and no pile is drawn', () => {
