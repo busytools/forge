@@ -395,6 +395,76 @@ describe('the HTML sanitizer', () => {
     expect(result.stripped).toBe(false);
     expect(bodyOf(result).textContent).toContain('unclosed');
   });
+
+  it('drops the whole author style block for escaped and hidden-fetch CSS', () => {
+    const cases: Array<{ source: string; reason: string }> = [
+      { source: '<style>@\\69mport "x";</style>', reason: 'active content removed' },
+      {
+        source: '<style>@\\66ont-face { font-family: x; }</style>',
+        reason: 'remote fetch blocked',
+      },
+      { source: '<style>@namespace svg url(http://x);</style>', reason: 'active content removed' },
+      {
+        source: '<style>.a { background: u\\72l(http://x); }</style>',
+        reason: 'remote fetch blocked',
+      },
+      {
+        source: '<style>.a { background: \\75 rl(http://x); }</style>',
+        reason: 'remote fetch blocked',
+      },
+      {
+        source: '<style>.a { background: url(/*c*/ http://x); }</style>',
+        reason: 'remote fetch blocked',
+      },
+      {
+        source: '<style>.a { background: url("http://x"); }</style>',
+        reason: 'remote fetch blocked',
+      },
+      {
+        source: '<style>.a { background: image-set("http://x" 1x); }</style>',
+        reason: 'remote fetch blocked',
+      },
+      {
+        source: '<style>.a { background: -webkit-image-set(url(http://x) 1x); }</style>',
+        reason: 'remote fetch blocked',
+      },
+      {
+        source: '<style>.a { background: image(http://x); }</style>',
+        reason: 'remote fetch blocked',
+      },
+      { source: '<style>@font-face { src: local(x); }</style>', reason: 'remote fetch blocked' },
+    ];
+    for (const { source, reason } of cases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain(reason);
+      expect(result.css, source).toBe('');
+    }
+  });
+
+  it('removes escaped SVG presentation attributes and non-anchor remote hrefs', () => {
+    const escapedFill = sanitizeDocument('<svg><rect fill="u\\72l(http://x)"/></svg>', 'html');
+    const rect = bodyOf(escapedFill).querySelector('rect');
+    expect(rect).not.toBeNull();
+    expect(rect?.getAttribute('fill')).toBeNull();
+    expect(escapedFill.stripped).toBe(true);
+    expect(escapedFill.reasons).toContain('remote fetch blocked');
+
+    const gradient = sanitizeDocument(
+      '<svg><defs><linearGradient id="g" href="//evil.example/x.svg#y"></linearGradient></defs><rect fill="url(#g)"/></svg>',
+      'html',
+    );
+    const grad = bodyOf(gradient).querySelector('linearGradient');
+    expect(grad).not.toBeNull();
+    expect(grad?.getAttribute('href')).toBeNull();
+    expect(gradient.stripped).toBe(true);
+    expect(gradient.reasons).toContain('remote fetch blocked');
+    expect(bodyOf(gradient).querySelector('rect')?.getAttribute('fill')).toBe('url(#g)');
+
+    const active = sanitizeDocument('<svg><rect fill="url(javascript:alert(1))"/></svg>', 'html');
+    expect(bodyOf(active).querySelector('rect')?.getAttribute('fill')).toBeNull();
+    expect(active.reasons).toContain('active content removed');
+  });
 });
 
 describe('the SVG parse and refusals', () => {

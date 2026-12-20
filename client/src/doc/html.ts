@@ -226,26 +226,246 @@ interface CssOutcome {
   reasons: string[];
 }
 
+function isHexDigit(ch: string): boolean {
+  return /^[0-9a-fA-F]$/.test(ch);
+}
+
 /**
- * Drops CSS that fetches or loads active content, case-insensitively:
- * `@import` rules and any `url(...)` whose inner target is not `data:`.
+ * Decodes one CSS escape sequence starting at `at` (where `text[at]` is the
+ * backslash): a 1-6 hex digit escape with its optional trailing whitespace,
+ * a backslash-newline line continuation, or the escaped character itself.
+ */
+function decodeCssEscape(text: string, at: number): { decoded: string; next: number } {
+  const start = at + 1;
+  if (start >= text.length) return { decoded: '\\', next: start };
+  const first = text[start] ?? '';
+  if (first === '\n' || first === '\f') return { decoded: '', next: start + 1 };
+  if (first === '\r')
+    return { decoded: '', next: text[start + 1] === '\n' ? start + 2 : start + 1 };
+  let hex = '';
+  let cursor = start;
+  while (cursor < text.length && hex.length < 6 && isHexDigit(text[cursor] ?? '')) {
+    hex += text[cursor];
+    cursor += 1;
+  }
+  if (hex.length > 0) {
+    const after = cursor < text.length ? (text[cursor] ?? '') : '';
+    if (after === ' ' || after === '\t' || after === '\n' || after === '\f') cursor += 1;
+    else if (after === '\r') cursor += text[cursor + 1] === '\n' ? 2 : 1;
+    const code = Number.parseInt(hex, 16);
+    const valid = code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+    return { decoded: valid ? String.fromCodePoint(code) : '�', next: cursor };
+  }
+  return { decoded: first === '\\' ? '\\' : first, next: start + 1 };
+}
+
+/**
+ * Normalizes CSS text before any policy decision: comments become a space,
+ * escape sequences are decoded, and string quotes stay intact. Both the
+ * policy scan and the returned author CSS read this normalized form, so a
+ * construct cannot hide behind CSS escapes or comments.
+ */
+function normalizeCss(css: string): string {
+  let out = '';
+  let i = 0;
+  while (i < css.length) {
+    const ch = css[i] ?? '';
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      out += ' ';
+      i = end === -1 ? css.length : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += quote;
+      i += 1;
+      while (i < css.length) {
+        const inner = css[i] ?? '';
+        if (inner === '\\') {
+          const escaped = decodeCssEscape(css, i);
+          out += escaped.decoded;
+          i = escaped.next;
+          continue;
+        }
+        out += inner;
+        i += 1;
+        if (inner === quote) break;
+      }
+      continue;
+    }
+    if (ch === '\\') {
+      const escaped = decodeCssEscape(css, i);
+      out += escaped.decoded;
+      i = escaped.next;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/** Walks past one quoted CSS string starting at `start`, returning its end. */
+function skipQuotedString(css: string, start: number): number {
+  const quote = css[start] ?? '';
+  let i = start + 1;
+  while (i < css.length) {
+    const ch = css[i] ?? '';
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    i += 1;
+    if (ch === quote) break;
+  }
+  return i;
+}
+
+/** Copies `css` with every quoted string blanked to spaces, same length. */
+function maskStrings(css: string): string {
+  let out = '';
+  let i = 0;
+  while (i < css.length) {
+    const ch = css[i] ?? '';
+    if (ch === '"' || ch === "'") {
+      const end = skipQuotedString(css, i);
+      out += ' '.repeat(end - i);
+      i = end;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function cleanUrlTarget(inner: string): string {
+  return inner
+    .trim()
+    .replace(/^(['"])([\s\S]*)\1$/, '$2')
+    .trim();
+}
+
+function readUrlTarget(css: string, open: number): { target: string; end: number } | null {
+  let i = open + 1;
+  let quote = '';
+  while (i < css.length) {
+    const ch = css[i] ?? '';
+    if (quote !== '') {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      i += 1;
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      return { target: cleanUrlTarget(css.slice(open + 1, i)), end: i + 1 };
+    }
+    i += 1;
+  }
+  return null;
+}
+
+type UrlFunctionKind = 'url' | 'image-set' | 'image' | 'src';
+
+/**
+ * Finds every CSS function that can fetch, outside quoted strings: `url(`,
+ * `image-set(` (and its `-webkit-` alias), `image(` and `src(`. The callback
+ * sees the function kind and, for `url`, its cleaned target ('' when the
+ * closing paren is missing).
+ */
+function scanUrlFunctions(
+  css: string,
+  onMatch: (kind: UrlFunctionKind, target: string) => void,
+): void {
+  const lower = css.toLowerCase();
+  let i = 0;
+  while (i < css.length) {
+    const ch = css[i] ?? '';
+    if (ch === '"' || ch === "'") {
+      i = skipQuotedString(css, i);
+      continue;
+    }
+    const prev = i > 0 ? (lower[i - 1] ?? '') : '';
+    if (!/[a-z0-9_-]/.test(prev)) {
+      const rest = lower.slice(i);
+      const url = /^url\s*\(/.exec(rest);
+      if (url !== null) {
+        const open = i + url[0].length - 1;
+        const parsed = readUrlTarget(css, open);
+        if (parsed === null) {
+          onMatch('url', '');
+          i += url[0].length;
+        } else {
+          onMatch('url', parsed.target);
+          i = parsed.end;
+        }
+        continue;
+      }
+      const fn = /^(?:-webkit-image-set|image-set|image|src)\s*\(/.exec(rest);
+      if (fn !== null) {
+        const matched = fn[0];
+        let kind: UrlFunctionKind = 'src';
+        if (matched.startsWith('-webkit-image-set') || matched.startsWith('image-set')) {
+          kind = 'image-set';
+        } else if (matched.startsWith('image')) {
+          kind = 'image';
+        }
+        onMatch(kind, '');
+        i += matched.length;
+        continue;
+      }
+    }
+    i += 1;
+  }
+}
+
+function isAllowedCssUrlTarget(target: string): boolean {
+  return /^data:/i.test(target) || target.startsWith('#');
+}
+
+function isAllowedAttrUrlTarget(target: string): boolean {
+  return /^data:image\//i.test(target) || target.startsWith('#');
+}
+
+const CSS_AT_RULES: Array<{ pattern: RegExp; reason: string }> = [
+  { pattern: /@import(?![\w-])/i, reason: 'active content removed' },
+  { pattern: /@font-face(?![\w-])/i, reason: 'remote fetch blocked' },
+  { pattern: /@namespace(?![\w-])/i, reason: 'active content removed' },
+];
+
+/**
+ * Drops the whole author style block when the normalized CSS carries a
+ * construct that fetches or runs active content: `@import`, `@font-face`,
+ * `@namespace`, any image/font/url function whose target is not a `data:`
+ * URI or a `#fragment`, or a backslash escape surviving normalization.
+ * Clean CSS comes back in normalized form.
  */
 function styleSafe(css: string): CssOutcome {
+  const normalized = normalizeCss(css);
   const reasons: string[] = [];
-  let out = css.replace(/@import\b[^;{}]*(?:;|$)/gi, () => {
-    addReason(reasons, 'active content removed');
-    return '';
-  });
-  out = out.replace(/url\s*\(\s*([^)]*?)\s*\)/gi, (match: string, inner: string): string => {
-    const target = inner
-      .trim()
-      .replace(/^(['"])(.*)\1$/, '$2')
-      .trim();
-    if (/^data:/i.test(target)) return match;
+  if (normalized.includes('\\')) addReason(reasons, 'active content removed');
+  const masked = maskStrings(normalized);
+  for (const rule of CSS_AT_RULES) {
+    if (rule.pattern.test(masked)) addReason(reasons, rule.reason);
+  }
+  scanUrlFunctions(normalized, (kind, target) => {
+    if (kind === 'url') {
+      if (!isAllowedCssUrlTarget(target)) addReason(reasons, 'remote fetch blocked');
+      return;
+    }
     addReason(reasons, 'remote fetch blocked');
-    return 'none';
   });
-  return { css: out, reasons };
+  if (reasons.length > 0) return { css: '', reasons };
+  return { css: normalized, reasons };
 }
 
 interface PreparedSource {
@@ -309,43 +529,45 @@ function prepareSource(parsed: Document, kind: HtmlDocKind): PreparedSource {
   return { css: styleTexts.join('\n'), reasons };
 }
 
-type UrlVerdict = 'active' | 'remote' | null;
+const URL_BEARING_ATTRS = new Set([
+  'href',
+  'src',
+  'xlink:href',
+  'style',
+  'fill',
+  'stroke',
+  'filter',
+  'clip-path',
+  'mask',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'cursor',
+]);
 
-function urlTargetsIn(value: string): string[] {
-  const targets: string[] = [];
-  const re = /url\s*\(\s*([^)]*)\)/gi;
-  for (const match of value.matchAll(re)) {
-    const raw = match[1] ?? '';
-    targets.push(
-      raw
-        .trim()
-        .replace(/^(['"])(.*)\1$/, '$2')
-        .trim(),
-    );
-  }
-  return targets;
-}
-
-function urlAttributeVerdict(value: string): UrlVerdict {
-  if (!/url\s*\(/i.test(value)) return null;
-  const targets = urlTargetsIn(value);
-  const openings = value.match(/url\s*\(/gi)?.length ?? 0;
-  let active = false;
-  let remote = openings > targets.length;
-  for (const target of targets) {
-    if (/^(?:javascript|vbscript):/i.test(target)) active = true;
-    else if (!/^data:/i.test(target)) remote = true;
-  }
-  if (active) return 'active';
-  if (remote) return 'remote';
-  return null;
+function attributeReasons(rawValue: string): string[] {
+  const reasons: string[] = [];
+  const value = normalizeCss(rawValue);
+  if (/(?:javascript|vbscript)\s*:/i.test(value)) addReason(reasons, 'active content removed');
+  scanUrlFunctions(value, (kind, target) => {
+    if (kind === 'url') {
+      if (isAllowedAttrUrlTarget(target)) return;
+      if (/^(?:javascript|vbscript):/i.test(target)) addReason(reasons, 'active content removed');
+      else addReason(reasons, 'remote fetch blocked');
+      return;
+    }
+    addReason(reasons, 'remote fetch blocked');
+  });
+  return reasons;
 }
 
 /**
  * Classifies every surviving URL after DOMPurify let it through: images keep
  * only base64 `data:` sources, links keep only absolute `http(s)` (with
- * `target` and `rel` set), and any attribute carrying a non-data `url(` is
- * dropped. Only a real removal counts as a change; an inert link is not one.
+ * `target` and `rel` set), an `href` outside an anchor keeps only a local
+ * `#fragment`, and the URL-bearing and SVG presentation attributes drop any
+ * value that fetches or carries an active scheme. Only a real removal counts
+ * as a change; an inert link is not one.
  */
 function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
   for (const img of Array.from(body.querySelectorAll('img[src]'))) {
@@ -366,11 +588,24 @@ function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
     if (href.startsWith('//')) note('remote fetch blocked');
   }
   for (const el of Array.from(body.querySelectorAll('*'))) {
+    const tag = el.localName.toLowerCase();
     for (const attr of Array.from(el.attributes)) {
-      const verdict = urlAttributeVerdict(attr.value);
-      if (verdict === null) continue;
+      const name = attr.name.toLowerCase();
+      if (!URL_BEARING_ATTRS.has(name)) continue;
+      if (tag === 'a' && name === 'href') continue;
+      if (tag === 'img' && name === 'src') continue;
+      if (name === 'href' || name === 'xlink:href') {
+        const value = normalizeCss(attr.value);
+        if (value.startsWith('#')) continue;
+        el.removeAttribute(attr.name);
+        if (/^(?:javascript|vbscript|data)\s*:/i.test(value)) note('active content removed');
+        else note('remote fetch blocked');
+        continue;
+      }
+      const reasons = attributeReasons(attr.value);
+      if (reasons.length === 0) continue;
       el.removeAttribute(attr.name);
-      note(verdict === 'active' ? 'active content removed' : 'remote fetch blocked');
+      for (const reason of reasons) note(reason);
     }
   }
 }
@@ -650,7 +885,7 @@ interface AnchorCarrier {
 }
 
 function htmlAnchorOf(thread: ReviewThreadRecord): HtmlAnchor | null {
-  // The wire record gains `html` in the protocol-60 client half; read it
+  // The wire record gains `html` in the protocol-61 client half; read it
   // structurally here so this module compiles against either shape.
   const anchor = thread.anchor as ReviewThreadRecord['anchor'] & AnchorCarrier;
   return anchor.html ?? null;
