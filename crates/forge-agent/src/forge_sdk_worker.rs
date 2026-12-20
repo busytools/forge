@@ -709,14 +709,15 @@ impl<'a> SessionId<'a> {
 /// The failure a spawn whose engine's binary is absent or will not start
 /// owes the reader.
 ///
-/// The SDK reports `CliNotFound` or `SpawnFailed` naming the binary, and
-/// the engine is the one that chose it. The `forge` engine is the built-in,
-/// or comes from a `forge.toml` key, a thread's recorded engine or a spawn
-/// argument, so the failure names what chose it - the built-in, the key
-/// with its project or org, or the spawn argument - the machine is a
-/// per-machine difference the setting cannot show - and it never falls
-/// back to the CLI. A `claude` binary's own failures pass through
-/// untouched, because the SDK's error already names it.
+/// The SDK reports `CliNotFound` or `SpawnFailed` naming the binary. The
+/// engine setting is what chose that binary - the `forge` engine is the
+/// built-in, or comes from a `forge.toml` key, a thread's recorded engine
+/// or a spawn argument - so the failure names the setting that chose it
+/// (the built-in, the key with its project or org, or the spawn
+/// argument), never falling back to the CLI. Which binary exists on a
+/// machine is machine-local and a synced setting cannot show it. A
+/// `claude` binary's own failures pass through untouched, because the
+/// SDK's error already names it.
 fn engine_spawn_error(
     error: forge_sdk::Error,
     launch_settings: &crate::client::SessionLaunchSettings,
@@ -3062,9 +3063,9 @@ mod tests {
     }
 
     /// Frames the heal gate must ignore, decoded from real wire shapes.
-    /// Measured on the committed baselines: `hook_started` arrives BEFORE
-    /// init, so a gate keyed on the wrong subtype would fire the heal
-    /// mid-boot on healthy sessions.
+    /// Observed on the wire: `hook_started` arrives BEFORE init, so a
+    /// gate keyed on the wrong subtype would fire the heal mid-boot on
+    /// healthy sessions.
     fn frame_gate_fixtures() -> (forge_primitives::Message, forge_primitives::Message) {
         let hook_started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
             "type": "system",
