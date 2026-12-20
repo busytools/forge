@@ -1234,9 +1234,10 @@ fn the_review_loop_skill_reviews_before_the_push() {
             "a change after the push re-runs the loop",
         ),
         (
-            "The thread lives until the PR that carries the reviewed head merges, or the \
-             cut closes",
-            "one endpoint: the carrying PR's merge or the cut's close",
+            "The thread lives until the purpose it was spawned for is finished - for a cut, \
+             every PR it produced, the project PR and any upstream or third-party PR in \
+             another repository it opened or submitted, merged or closed - or the cut closes",
+            "the purpose endpoint: the purpose finished or the cut's close",
         ),
         (
             "The thread reproduces every finding its reviewers file, naming the file and \

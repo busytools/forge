@@ -115,11 +115,10 @@ fn the_charter_reviews_before_the_push() {
              override",
         ),
         (
-            "(the thread lives until the PR that carries the reviewed head merges, or the \
-             cut closes; for a cut not yet pushed in a project with no override, the push \
-             itself waits on the user's word, and a refusal closes the cut; for a PR \
-             already in hand under no override, the user's word gates the merge; a refusal \
-             closes the cut)",
+            "(the thread lives until that purpose is finished, or the cut closes; for a cut \
+             not yet pushed in a project with no override, the push itself waits on the \
+             user's word, and a refusal closes the cut; for a PR already in hand under no \
+             override, the user's word gates the merge; a refusal closes the cut)",
             "the despawn home carries the endpoint, its no-override classes and the refusals",
         ),
         (
@@ -148,12 +147,14 @@ fn the_charter_reviews_before_the_push() {
             "a change after the push re-runs the loop",
         ),
         (
-            "The thread lives until the PR that carries the reviewed head merges, or the \
-             cut closes. For a cut not yet pushed in a project with no override, the push \
-             itself waits on the user's word, and a refusal closes the cut; for a PR \
-             already in hand under no override, the user's word gates the merge; a refusal \
-             closes the cut",
-            "one endpoint and its refusal: the carrying PR's merge or the cut's close",
+            "The thread lives until the purpose it was spawned for is finished - for a cut, \
+             every PR it produced (the project PR that carries the reviewed head and any \
+             upstream or third-party PR in another repository it opened or submitted) merged \
+             or closed - or the cut closes. For a cut not yet pushed in a project with no \
+             override, the push itself waits on the user's word, and a refusal closes the \
+             cut; for a PR already in hand under no override, the user's word gates the \
+             merge; a refusal closes the cut",
+            "the purpose endpoint and its refusal: the purpose finished or the cut's close",
         ),
         (
             "report only a failure to converge at the cap or a failed check",
@@ -225,9 +226,11 @@ fn orchestrator_charter_hands_the_users_review_a_document() {
 /// justfile, and `team` is not a `forge.toml` key. Most entries got
 /// here by being copied from an on-disk
 /// charter; the two path entries are pre-emptive, since prose about
-/// where a charter lives is the obvious place to write one.
+/// where a charter lives is the obvious place to write one. The
+/// worked-example thread is the one deliberate exception: the charter
+/// names its project once, there and nowhere else.
 ///
-/// Every assertion below is a `!contains`, so all of them hold
+/// Every absence assertion below is a `!contains`, so all of them hold
 /// against an empty string - the first check is what makes the rest
 /// mean anything if the `include_str!` ever resolves somewhere else.
 #[test]
@@ -241,7 +244,6 @@ fn bundled_orchestrator_charter_assumes_no_local_environment() {
         ("superpowers", "plugin, absent on a fresh install"),
         ("commit-commands", "plugin, absent on a fresh install"),
         ("`just ", "project justfile, not every project has one"),
-        ("hub-modules", "one user's project name"),
         ("team = ", "not a forge.toml key"),
         ("static_workers", "no longer a forge.toml key either"),
         ("~/.claude", "the charter must not pin a path in the user's home"),
@@ -252,6 +254,13 @@ fn bundled_orchestrator_charter_assumes_no_local_environment() {
             "bundled orchestrator charter names '{token}' ({why})"
         );
     }
+    // The worked example deliberately names one real project; it must be
+    // the only mention of that project in the charter.
+    assert_eq!(
+        DEFAULT_ORCHESTRATOR_CHARTER.matches("hub-modules").count(),
+        1,
+        "bundled orchestrator charter names hub-modules only in the worked example",
+    );
 }
 
 /// `review` cannot be withheld any more, so the charter must not talk
@@ -824,7 +833,10 @@ fn the_orchestrator_charter_names_no_blocked_cli_tool() {
 }
 
 /// The token test above checks absence only; these pin the decided
-/// despawn wording against silent softening in either direction.
+/// purpose-based despawn wording against silent softening in either
+/// direction: a thread stays live until every PR its cut produced merges
+/// or closes, and a stage thread closes at absorption only when it produced
+/// no PR still open.
 #[test]
 fn orchestrator_charter_carries_the_despawn_trigger() {
     assert!(
@@ -838,6 +850,26 @@ fn orchestrator_charter_carries_the_despawn_trigger() {
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains("only when the next stage needs the context back"),
         "chain despawn closes at absorption; re-spawn waits for the next stage: {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("only once the purpose you spawned it for is finished"),
+        "the despawn waits for the purpose it was spawned for to be finished: {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("rclone-sftp-options"),
+        "the worked example names the thread that should have stayed live: {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("upstream rclone PR #10683"),
+        "the worked example names the open upstream PR: {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "A live thread with an unfinished purpose is not a despawn candidate whether or not it holds a row"
+        ),
+        "an unfinished-purpose thread is never a despawn candidate, row or no row: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
 }
 

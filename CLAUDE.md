@@ -797,19 +797,22 @@ inspected.
     each surface's own history before calling the shipped side wrong.
 
     **Divergence counts, not just absence - and a divergence can be the
-    correct state.** The despawn trigger is the worked example. The
-    two-case structure now lives in `agents__spawn`, the
-    `agents__despawn` description and the charter's despawn step, while
-    `ORCHESTRATOR_DELEGATION_PREAMBLE` stops at "truly done"; the charter
-    separately says "once they have delivered". The preamble's softness
-    is #717's: it removed "once its work is merged" because that
+    correct state.** The despawn trigger is the worked example. Its
+    two-case wording lived in `agents__spawn`, the `agents__despawn`
+    description and the charter's despawn step, while
+    `ORCHESTRATOR_DELEGATION_PREAMBLE` stopped at "truly done" and the
+    charter separately said "once they have delivered". The preamble's
+    softness was #717's: it removed "once its work is merged" because that
     exempted every thread whose output was not a PR, and cited
-    `ORCHESTRATOR_DELEGATION_PREAMBLE`'s softer wording without adopting it,
-    leaving the preamble untouched, while `agents__spawn`'s old clause
+    `ORCHESTRATOR_DELEGATION_PREAMBLE`'s softer wording without adopting
+    it, leaving the preamble untouched, while `agents__spawn`'s old clause
     was text #717 never decided - #750 settled it, and #820 carried the
-    same structure into `agents__despawn`. An odd phrasing is not
-    evidence it was overlooked; check each site's history rather than
-    its wording.
+    same structure into `agents__despawn`. The purpose rule - a thread is
+    despawned only once the purpose it was spawned for is finished,
+    including every PR its cut produced - replaced that wording on all
+    four surfaces in the despawn-until-merged cut. An odd phrasing is not
+    evidence it was overlooked; check each site's history rather than its
+    wording.
 
     **Placement decides whether the text fires at all**, and the
     audience is a forge SESSION at runtime. The shipped surfaces are a

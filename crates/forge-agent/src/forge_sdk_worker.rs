@@ -339,8 +339,18 @@ one, and reads CI at that SHA; without one the user's word gates the \
 merge, not a push; a refusal closes the cut. The push carries exactly \
 the reviewed SHA, so the approval stays anchored to the commit it read. \
 Anything that changes after the push makes that head unreviewed, and \
-the loop re-runs before merge. The thread lives until the PR that \
-carries the reviewed head merges, or the cut closes. For a cut not yet \
+the loop re-runs before merge. The thread lives until the purpose it \
+was spawned for is finished, or the cut closes. For a cut that \
+purpose includes every PR it produced - the project PR the reviewed \
+head rides and any upstream or third-party PR in another repository \
+it opened or submitted - merged or closed; completing its row or \
+merging the project PR is not the purpose finishing, and a live \
+thread with an unfinished purpose is not a despawn candidate whether \
+or not it holds a row: hold it on a resource wait on that open PR, or \
+leave it live without a row. A thread whose output is not a PR \
+finishes its purpose at hand-over when its cut produced no open PR. \
+For a long-running thread - a loop, watcher or steward - the purpose \
+ends only when that loop is no longer wanted. For a cut not yet \
 pushed in a project with no override, the push itself waits on the \
 user's word, and a refusal closes the cut; for a PR already in hand \
 under no override, the user's word gates the merge; a refusal closes \
@@ -5635,13 +5645,23 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "The thread lives until the PR that carries the reviewed head merges, or the \
-                 cut closes. For a cut not yet pushed in a project with no override, the push \
-                 itself waits on the user's word, and a refusal closes the cut; for a PR \
-                 already in hand under no override, the user's word gates the merge; a refusal \
-                 closes the cut"
+                "The thread lives until the purpose it was spawned for is finished, or \
+                 the cut closes. For a cut that purpose includes every PR it produced - \
+                 the project PR the reviewed head rides and any upstream or third-party \
+                 PR in another repository it opened or submitted - merged or closed; \
+                 completing its row or merging the project PR is not the purpose \
+                 finishing, and a live thread with an unfinished purpose is not a \
+                 despawn candidate whether or not it holds a row: hold it on a resource \
+                 wait on that open PR, or leave it live without a row. A thread whose \
+                 output is not a PR finishes its purpose at hand-over when its cut \
+                 produced no open PR. For a long-running thread - a loop, watcher or \
+                 steward - the purpose ends only when that loop is no longer wanted. For \
+                 a cut not yet pushed in a project with no override, the push itself \
+                 waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge; a \
+                 refusal closes the cut."
             ),
-            "one endpoint and its refusal: the carrying PR's merge or the cut's close",
+            "the purpose endpoint and its refusal: the purpose finished or the cut's close",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
