@@ -3574,15 +3574,7 @@ describe('the record a page holds over an update stream', () => {
         seat: ORCHESTRATOR,
       });
 
-      connection.refuse();
-      connection.land({
-        kind: 'error',
-        what: 'subscribe',
-        why: NO_SESSION,
-        seat: ORCHESTRATOR,
-        subject: { session: ORCHESTRATOR },
-        dispatch_id: null,
-      });
+      refuseSeat(connection, NO_SESSION);
 
       const held = get(chat.value);
       expect(held.refused, 'the refused recovery did not fold into the chat').toBe(NO_SESSION);

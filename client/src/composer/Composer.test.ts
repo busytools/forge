@@ -953,6 +953,22 @@ describe('the box', () => {
     return { list, chip };
   };
 
+  /** Run `body` with a layout shim so jsdom's offsetParent reads as visible. */
+  function withLayout<T>(body: () => T): T {
+    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.parentElement;
+      },
+    });
+    try {
+      return body();
+    } finally {
+      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
+    }
+  }
+
   it('prefers the pile stop over the refused conversation retry chip on ArrowUp', () => {
     const { list, chip } = refusedChipAndPile();
     field().focus();
@@ -963,17 +979,7 @@ describe('the box', () => {
 
   it('lets Tab leave the pile listbox instead of trapping it in the box', () => {
     const { list } = refusedChipAndPile();
-    // jsdom measures no layout, so every element's offsetParent is null: the
-    // shim is what lets the visibility filter see the box's controls, making
-    // the field Tab control prove the trap is active before the listbox's Tab.
-    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
-    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.parentElement;
-      },
-    });
-    try {
+    withLayout(() => {
       field().focus();
       const inBox = pressWith('Tab', {});
       expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
@@ -982,9 +988,7 @@ describe('the box', () => {
       list.focus();
       const tab = pressWith('Tab', {});
       expect(tab.defaultPrevented, 'the box trap took Tab from the pile listbox').toBe(false);
-    } finally {
-      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
-    }
+    });
   });
 
   const subAgentOnlyTurn = (): unknown[] => {
@@ -1216,17 +1220,7 @@ describe('the box', () => {
 
   it('lets Tab leave the ending-only pile focus stop instead of trapping it in the box', () => {
     const ends = endingOnlyStop();
-    // jsdom measures no layout, so every element's offsetParent is null: the
-    // shim is what lets the visibility filter see the box's controls, making
-    // the field Tab control prove the trap is active before the pile's Tab.
-    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
-    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.parentElement;
-      },
-    });
-    try {
+    withLayout(() => {
       field().focus();
       const inBox = pressWith('Tab', {});
       expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
@@ -1235,27 +1229,14 @@ describe('the box', () => {
       ends.focus();
       const tab = pressWith('Tab', {});
       expect(tab.defaultPrevented, 'the box trap took Tab from the pile').toBe(false);
-    } finally {
-      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
-    }
+    });
   });
 
   it('lets Tab leave the ending retry control inside the pile', () => {
     const ends = endingOnlyStop();
     const retry = ends.querySelector<HTMLButtonElement>('button.retry');
     if (retry === null) throw new Error('the ending-only pile drew no retry control');
-    // jsdom measures no layout, so every element's offsetParent is null: the
-    // shim is what lets the visibility filter see the box's controls, making
-    // the field Tab control prove the trap is active before the retry
-    // control's Tab.
-    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
-    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.parentElement;
-      },
-    });
-    try {
+    withLayout(() => {
       field().focus();
       const inBox = pressWith('Tab', {});
       expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
@@ -1266,9 +1247,7 @@ describe('the box', () => {
       expect(tab.defaultPrevented, 'the box trap took Tab from the ending retry control').toBe(
         false,
       );
-    } finally {
-      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
-    }
+    });
   });
 
   it('returns to the box on ArrowDown from the ending-only pile focus stop', () => {
