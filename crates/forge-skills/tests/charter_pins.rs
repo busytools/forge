@@ -1861,9 +1861,9 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "a configured root stays an accepted home",
         ),
         (
-            "a missing root is added to the project's `document_roots` through the settings \
-             tools",
-            "a missing root has a named route",
+            "where a project wants an extra root, add it to the project's `document_roots` \
+             through the settings tools",
+            "an extra root is added by the thread's own settings route",
         ),
         (
             "you present a thread's document only when the thread genuinely cannot reach the \

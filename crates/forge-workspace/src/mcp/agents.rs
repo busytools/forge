@@ -730,9 +730,9 @@ impl Tool for Spawn {
          itself with `documents__hand_off` `reviewable: true` using the path \
          relative to that directory (the hand-off resolves cwd first, then the \
          project documents directory); a document under a configured `document_roots` \
-         entry is equally accepted; where a project wants an extra root, a \
-         missing root is added to the project's `document_roots` through the \
-         settings tools; you present a thread's document only when the thread \
+         entry is equally accepted; where a project wants an extra root, add it \
+         to the project's `document_roots` through the settings tools; you \
+         present a thread's document only when the thread \
          genuinely cannot reach the documents directory - 'the file is in my \
          worktree' is not that case. \
          PROVIDE `kick` TO START THE \
@@ -911,9 +911,9 @@ impl Tool for Spawn {
                     off itself with `documents__hand_off` `reviewable: true` using the path \
                     relative to that directory (the hand-off resolves cwd first, then the \
                     project documents directory); a document under a configured `document_roots` entry \
-                    is equally accepted; where a project wants an extra root, a missing root \
-                    is added to the project's `document_roots` through the settings tools; \
-                    you present a thread's document only when the thread genuinely cannot \
+                    is equally accepted; where a project wants an extra root, add it to the \
+                    project's `document_roots` through the settings tools; you present a \
+                    thread's document only when the thread genuinely cannot \
                     reach the documents directory - 'the file is in my worktree' is not that \
                     case. \
                     Non-empty after trim.",
@@ -2024,8 +2024,8 @@ mod tests {
              relative to that directory (the hand-off resolves cwd first, then the project \
              documents directory)",
             "a document under a configured `document_roots` entry is equally accepted",
-            "a missing root is added to the project's `document_roots` through the settings \
-             tools",
+            "where a project wants an extra root, add it to the project's `document_roots` \
+             through the settings tools",
             "you present a thread's document only when the thread genuinely cannot reach the \
              documents directory",
             "'the file is in my worktree' is not that case",
