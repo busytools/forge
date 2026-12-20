@@ -969,7 +969,10 @@ when that fresh answer or the next push lands; never a timer.
   goes out and a repeated refusal lands as a new answer rather than reading as
   unchanged. Reopening the seat when nothing is in flight asks again too, and
   a reconnect re-subscribes the shown seat itself. The control keeps the 44px
-  touch target on a coarse pointer like every other control.
+  touch target on a coarse pointer like every other control. It is reachable
+  from the keyboard: up from an empty composer lands on it when no queue stop
+  is drawn, Tab leaves it for the composer's own controls, and Escape or down
+  returns to the box.
 - **A connection that dropped, or one that stopped answering**: the Svelte
   app shell (`client/src/shell/Shell.svelte`) computes the line from the page
   socket's status and hands it to this page's rail footer, where the build
