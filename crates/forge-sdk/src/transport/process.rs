@@ -238,6 +238,9 @@ impl std::fmt::Debug for Subprocess {
 impl Subprocess {
     /// Spawn the `claude` binary with stream-json flags.
     ///
+    /// Requires an active Tokio runtime: the reader, writer and stderr
+    /// tasks run on it.
+    ///
     /// # Errors
     ///
     /// - [`Error::CliNotFound`] when the binary isn't on PATH or the given path
@@ -247,8 +250,14 @@ impl Subprocess {
     /// - [`Error::McpServerNameConflict`] when one MCP server name is
     ///   registered more than once (repeated in-process, or both in-process
     ///   and external).
-    /// - [`Error::Io`] for other spawn failures.
+    /// - [`Error::Io`] when called outside a Tokio runtime, or for other
+    ///   spawn failures.
     pub fn spawn(options: &Options) -> Result<Self, Error> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(Error::Io(std::io::Error::other(
+                "Subprocess::spawn requires a Tokio runtime",
+            )));
+        }
         let args = build_args(options)?;
         // Seeded with what the caller knows now; the reader and the
         // dispatcher keep writing it as the occupant changes.
@@ -1074,6 +1083,19 @@ mod tests {
         assert!(
             matches!(err, Error::CliNotFound { .. }),
             "a binary that is not on PATH reported {err:?} rather than CliNotFound"
+        );
+    }
+
+    /// `Subprocess::spawn` starts Tokio tasks and Tokio's process
+    /// machinery, so a sync caller outside a runtime gets an error
+    /// instead of a panic from inside the runtime.
+    #[test]
+    fn spawn_outside_a_runtime_returns_an_error() {
+        let err = Subprocess::spawn(&Options::default())
+            .expect_err("a caller with no Tokio runtime cannot spawn");
+        assert!(
+            matches!(&err, Error::Io(io) if io.to_string().contains("Tokio runtime")),
+            "the error names the missing runtime: {err:?}",
         );
     }
 
