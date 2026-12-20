@@ -7,9 +7,14 @@
 //! check is on the canonicalized path, so a `..` walk, an absolute path
 //! and a symlink pointing out are all refused the same way, and a spell
 //! the filesystem will not resolve is refused rather than read through its
-//! lexical collapse. The read is bounded by a ceiling and detects the kind
-//! by extension. Every refusal is a sentence naming its reason, because
-//! the reason is what a viewer draws and what a hand-off returns.
+//! lexical collapse. A root that is not absolute names no root and is
+//! skipped. When the cwd itself cannot be canonicalized, a request that
+//! does not depend on it still resolves: an absolute path under an admitted
+//! root, or a relative path under the documents root when one is given;
+//! every other request reports the cwd unreadable. The read is bounded by a
+//! ceiling and detects the kind by extension. Every refusal is a sentence
+//! naming its reason, because the reason is what a viewer draws and what a
+//! hand-off returns.
 
 use std::fs::File;
 use std::io::Read as _;
@@ -37,7 +42,12 @@ pub enum DocumentRefusal {
 
 /// Read one document out of `cwd`'s tree, or under one of `document_roots`.
 ///
-/// `path` resolves against `cwd`. The read answers whether the DOCUMENT is
+/// `path` resolves against `cwd`; this is [`read_with_documents_root`] with
+/// no documents root. When `cwd` cannot be canonicalized, an absolute path
+/// under one of `document_roots` still resolves, while a relative path (and
+/// an absolute path outside every root) reports the cwd unreadable.
+///
+/// The read answers whether the DOCUMENT is
 /// reviewable - the commentable set the hand-off has always offered, by
 /// extension, while a PDF and a binary open read-only - so a viewer's door
 /// does not depend on how the page was reached. The Files reader's wider
@@ -49,7 +59,8 @@ pub enum DocumentRefusal {
 /// `ceiling_bytes`, and a refusal names its reason.
 ///
 /// `document_roots` are the extra roots the project allows - the
-/// `document_roots` entries of its `forge.toml` project. Each is
+/// `document_roots` entries of its `forge.toml` project. A root that is not
+/// absolute names no root and is skipped. Each remaining root is
 /// canonicalized before the comparison, like the requested path, so a
 /// root behind a symlink is judged by where it really points; a root
 /// that cannot be canonicalized is compared lexically, which refuses
@@ -65,15 +76,25 @@ pub fn read(
 }
 
 /// [`read`], with the project's derived documents directory as one more
-/// relative-path root: a relative `path` that misses under `cwd` resolves
-/// under `documents_root`, while an absolute `path` under it is admitted.
+/// admitted root and relative-path fallback: a relative `path` that misses
+/// under `cwd` resolves under `documents_root`, while an absolute `path`
+/// under it is admitted.
 ///
 /// The cwd is always tried first, and an existing candidate that lies
 /// outside the tree is refused as the escape it is rather than falling
 /// through to the documents root. A relative path whose lexical
 /// normalization escapes the documents root is refused the same way, and
-/// a miss under both names the documents-root candidate. With
-/// `documents_root` `None` this is exactly [`read`]'s old behaviour.
+/// a miss under both names the documents-root candidate. A `documents_root`
+/// that is not absolute names no root and is treated as absent, like a
+/// non-absolute configured root.
+///
+/// When the cwd cannot be canonicalized, an absolute path under an admitted
+/// root still resolves on its own, and with `documents_root` set a relative
+/// path resolves under it (an unreadable candidate keeps its own refusal; a
+/// miss there reports the cwd unreadable); every other request reports the
+/// cwd unreadable. `read` is this function with `documents_root` `None`, so
+/// it keeps that absolute-under-configured-root fallback and has no
+/// documents root to fall through to.
 pub fn read_with_documents_root(
     cwd: &Path,
     document_roots: &[PathBuf],
