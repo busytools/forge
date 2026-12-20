@@ -32419,7 +32419,7 @@ provider = "anthropic"
             None,
             "and the access snapshot carries none",
         );
-        assert!(ws.document_roots_for_session(&slot).is_empty(), "so no derived root is admitted",);
+        assert!(ws.document_roots_for_session(&slot).is_empty(), "so no derived root is admitted");
         assert_eq!(
             ws.launch_documents_root_for(Some(&project)),
             None,

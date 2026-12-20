@@ -1349,7 +1349,7 @@ mod tests {
             matches!(&refusal, DocumentRefusal::OutsideTheTree { path } if path == outside),
             "{refusal:?}",
         );
-        assert!(refusal.to_string().contains(outside), "the refusal names the path: {refusal}",);
+        assert!(refusal.to_string().contains(outside), "the refusal names the path: {refusal}");
     }
 
     /// A missing cwd does not hide an unreadable documents-root candidate:
