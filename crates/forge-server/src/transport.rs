@@ -577,7 +577,8 @@ pub mod wire;
 /// not adopt a pushed record; the two halves move together. A client gains
 /// the `call_output_watch` frame for a running call's tail, and the server
 /// pushes `call_output` updates while it is watched. `baselines/socket/57/`
-/// is the record a v57 server emits.
+/// is a composed record: the v56 record plus the v57-only surface, since v58
+/// landed before any v57 binary shipped.
 ///
 /// **v58 makes a dependency wait's blockers a set and derives blocks.**
 /// `waiting.on` is a JSON array of task ids on board snapshots, archived

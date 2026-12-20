@@ -2601,7 +2601,7 @@ impl ProdVaultFacade {
         };
         match action {
             VaultAction::Search { query, limit, detail } => {
-                let limit = limit.unwrap_or(20).clamp(1, 100);
+                let limit = effective_search_limit(limit);
                 let (items, hits, sync) = if session.is_locked() {
                     (None, None, None)
                 } else {
@@ -5196,7 +5196,7 @@ impl ProdVaultFacade {
         limit: usize,
         detail: bool,
     ) -> Result<Vec<Value>, VaultToolError> {
-        let needle = query.trim().to_lowercase();
+        let needle = normalized_query(query);
         let mut items = Vec::new();
         for cipher in &sync.ciphers {
             if cipher.get("deletedDate").and_then(Value::as_str).is_some() {

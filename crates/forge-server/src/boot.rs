@@ -301,9 +301,18 @@ fn install_shipped_skills(config_dir: &Path) {
 /// second line (a symlinked directory already warned inside `retire_skill`);
 /// a removal error warns and the boot carries on.
 fn retire_shipped_skills(config_dir: &Path) {
+    retire_shipped_skills_with(config_dir, forge_workspace::retire_skill);
+}
+
+/// The sweep above with its removal step injected, so a test can force one
+/// failure without depending on filesystem permissions.
+fn retire_shipped_skills_with(
+    config_dir: &Path,
+    retire: impl Fn(&Path, &str) -> std::io::Result<forge_workspace::RetireOutcome>,
+) {
     for name in forge_workspace::retired_skills() {
         let dir = forge_workspace::skill_dir(config_dir, name);
-        match forge_workspace::retire_skill(config_dir, name) {
+        match retire(config_dir, name) {
             Ok(forge_workspace::RetireOutcome::Removed) => {
                 tracing::info!(
                     target: "forge_workspace::skills",
@@ -1183,8 +1192,9 @@ mod tests {
     use super::{
         BLOCKING_DRAIN_GRACE, BOOT_WAVE_WAIT, close_runtime, close_runtime_within,
         install_crypto_provider, install_shipped_agents, install_shipped_assets,
-        install_shipped_skills, panic_record, retire_shipped_skills, run_startup_gate,
-        start_boot_wave, start_config_watch, start_subsystems, stop_result, wait_for_accounts,
+        install_shipped_skills, panic_record, retire_shipped_skills, retire_shipped_skills_with,
+        run_startup_gate, start_boot_wave, start_config_watch, start_subsystems, stop_result,
+        wait_for_accounts,
     };
     #[cfg(target_os = "macos")]
     use super::{configure_fleet_profiles, reap_then_prune};
@@ -1497,30 +1507,26 @@ mod tests {
     /// name rather than failing the boot.
     #[test]
     fn a_failed_retire_warns_and_the_boot_continues() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let mut retired = forge_workspace::retired_skills().iter().copied();
         let failing = retired.next().expect("a retired skill");
         let next = retired.next().expect("another retired skill");
         let failing_dir = forge_workspace::skill_dir(dir.path(), failing);
-        let blocked = failing_dir.join("scripts");
-        std::fs::create_dir_all(&blocked).expect("nested dir");
-        std::fs::write(blocked.join("x.py"), "print(1)").expect("file");
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).expect("mode");
-        // Privileged users (root) ignore mode bits, so the failed removal
-        // this test depends on cannot happen; skip rather than assert one.
-        if std::fs::write(blocked.join(".privilege-probe"), b"").is_ok() {
-            let _ = std::fs::remove_file(blocked.join(".privilege-probe"));
-            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755))
-                .expect("mode");
-            return;
-        }
+        std::fs::create_dir_all(&failing_dir).expect("failing dir");
+        std::fs::write(failing_dir.join("SKILL.md"), "old").expect("file");
         let next_dir = forge_workspace::skill_dir(dir.path(), next);
         std::fs::create_dir_all(&next_dir).expect("next dir");
         std::fs::write(next_dir.join("SKILL.md"), "old").expect("file");
 
-        let events = crate::test_support::logged(|| retire_shipped_skills(dir.path()));
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let events = crate::test_support::logged(|| {
+            retire_shipped_skills_with(dir.path(), |config_dir, name| {
+                if name == failing {
+                    Err(std::io::Error::other("simulated removal failure"))
+                } else {
+                    forge_workspace::retire_skill(config_dir, name)
+                }
+            });
+        });
 
         assert!(
             events.iter().any(|(level, fields)| {
@@ -1532,6 +1538,52 @@ mod tests {
         );
         assert!(failing_dir.exists(), "the directory stays for a later boot");
         assert!(!next_dir.exists(), "the sweep carries on to the next retired name");
+        assert!(
+            !events.iter().any(|(_, fields)| {
+                fields.contains("event_name=\"skill_retired\"")
+                    && fields.contains(&format!("skill=\"{failing}\""))
+            }),
+            "no skill_retired is logged for the failed removal: {events:?}",
+        );
+    }
+
+    /// **The failure warning is reachable for every user, root included.**
+    /// The test above injects its failure through the seam; a regular file
+    /// where the `skills/` directory belongs makes the kernel refuse every
+    /// retired lookup with ENOTDIR for any user; `retire_skill` returns that
+    /// metadata error, and the sweep warns once per retired name, proving it
+    /// kept walking past the first failure.
+    #[test]
+    fn a_failed_retire_warns_for_every_retired_name_even_when_privileged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("skills"), "not a directory").expect("skills file");
+        let retired: Vec<&str> = forge_workspace::retired_skills().to_vec();
+        assert!(retired.len() > 1, "the sweep has more than one retired name to walk");
+
+        let events = crate::test_support::logged(|| retire_shipped_skills(dir.path()));
+
+        let failed: Vec<_> = events
+            .iter()
+            .filter(|(_, fields)| fields.contains("event_name=\"skill_retire_failed\""))
+            .collect();
+        assert_eq!(
+            failed.len(),
+            retired.len(),
+            "every retired name is warned for, so the sweep continued past the first failure: \
+             {events:?}",
+        );
+        for name in retired {
+            assert!(
+                failed.iter().any(|(level, fields)| {
+                    *level == tracing::Level::WARN && fields.contains(&format!("skill=\"{name}\""))
+                }),
+                "the failure warning is a WARN naming {name}: {events:?}",
+            );
+        }
+        assert!(
+            !events.iter().any(|(_, fields)| fields.contains("event_name=\"skill_retired\"")),
+            "no name reports a removal that did not happen: {events:?}",
+        );
     }
 
     /// **The agent definitions install at boot, byte-identically**, and a

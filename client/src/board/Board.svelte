@@ -22,6 +22,7 @@
   import { axesFor, deviceFor } from '../composer/dictation';
   import { Landing } from '../composer/landing';
   import { composerFrom } from '../composer/wire';
+  import { withoutPromptState } from '../platform/prompt-state';
   import { watchSession, type SessionRead } from '../session/live';
   import { DEFAULT_AXES } from '../session/wire';
   import type { Connection } from '../socket';
@@ -636,7 +637,11 @@
       // did not focus its button leaves the body active (WebKit does not
       // focus a button on mouse click), so that is no opener.
       opener = focusableOpener(trigger) ?? focusableOpener(document.activeElement);
-      history.pushState({ ...heldState(), [DRAWER_ENTRY]: true }, '', location.href);
+      history.pushState(
+        { ...withoutPromptState(heldState()), [DRAWER_ENTRY]: true },
+        '',
+        location.href,
+      );
     }
     opened = id;
     // **The brief and the history load on demand.** The board's bulk read

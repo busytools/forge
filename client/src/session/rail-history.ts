@@ -10,13 +10,16 @@
  * calls them.
  */
 
+import { withoutPromptState } from '../platform/prompt-state';
+
 /** What an entry of ours opened: the projects rail, or the palette. */
 export type RailSide = 'left' | 'palette';
 
 /** The entry an opening overlay pushes, over whatever was there. */
 export function railEntry(current: unknown, side: RailSide = 'left'): { forgeRail: RailSide } {
-  const held = typeof current === 'object' && current !== null ? current : {};
-  return { ...held, forgeRail: side };
+  const held: Record<string, unknown> =
+    typeof current === 'object' && current !== null ? (current as Record<string, unknown>) : {};
+  return { ...withoutPromptState(held), forgeRail: side };
 }
 
 /** What the entry on top opened, where it is one of ours. */

@@ -31,6 +31,7 @@ import type { PerfRecord } from '../perf';
 import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
 import type { Route } from '../routes';
 import type { Shared } from '../share/pending';
+import type { SessionSlot } from '../wire/types';
 import type { Platform } from './index';
 
 /** How long the readiness announcement waits for the intake, at most. */
@@ -258,8 +259,8 @@ export const tauriPlatform: Platform = {
     return shellMicSilence();
   },
 
-  openMic(device: string | null): Promise<MicSource> {
-    return openShellMic(device);
+  openMic(device: string | null, seat: SessionSlot): Promise<MicSource> {
+    return openShellMic(device, seat);
   },
 
   holdMic(device: string | null, hidden: boolean): Promise<MicDevice | null> {

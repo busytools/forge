@@ -1517,15 +1517,23 @@ impl Workspace {
             } else {
                 WaitResolution::default()
             };
-            Ok(Some((next, prior, removed, resolution, held_wait, wait_cleared)))
+            // The primary row's transition is recorded in the same critical
+            // section that persisted the move, after any release transitions,
+            // so no concurrent move can land its newer transition first and
+            // leave the older one last in history.
+            if prior != next.status {
+                self.record_transition(project_name, &next.id, Some(prior), next.status, by);
+            }
+            Ok(Some((next, removed, resolution, held_wait, wait_cleared)))
         })?;
 
-        let Some((task, prior, removed, resolution, held_wait, wait_cleared)) = outcome else {
+        let Some((task, removed, resolution, held_wait, wait_cleared)) = outcome else {
             return Ok(None);
         };
         // Test-only: a fresh wait can land right after the tasks lock drops;
-        // the released rows' transitions were already recorded under the
-        // lock, so this window cannot interleave a stale transition.
+        // the released rows' transitions and the row's own transition were
+        // already recorded under the lock, so this window cannot interleave a
+        // stale transition.
         #[cfg(any(test, feature = "testing"))]
         {
             let hook = self.move_interleave.lock().take();
@@ -1542,9 +1550,6 @@ impl Workspace {
                 %error,
                 "archiving a closed tree failed; the rows are gone from the live set",
             );
-        }
-        if prior != task.status {
-            self.record_transition(project_name, &task.id, Some(prior), task.status, by);
         }
         if task.status.is_terminal() {
             // The row's end answers its estimate asks: the log entries go
@@ -2075,14 +2080,26 @@ impl Workspace {
                     By::System,
                 );
             }
+            // The row's own transition is recorded in the same critical
+            // section that persisted the expiry, after any release
+            // transitions, so no concurrent move can land its newer
+            // transition first and leave the older one last in history.
+            self.record_transition(
+                project_name,
+                &tasks[index].id,
+                Some(prior),
+                tasks[index].status,
+                By::System,
+            );
             let wait_on =
                 tasks[index].waiting_on.as_ref().map(|wait| wait.on.clone()).unwrap_or_default();
-            Some((tasks[index].clone(), prior, resolution, wait_on))
+            Some((tasks[index].clone(), resolution, wait_on))
         })?;
-        let (task, prior, resolution, wait_on) = outcome;
+        let (task, resolution, wait_on) = outcome;
         // Test-only: a fresh wait can land right after the tasks lock drops;
-        // the released rows' transitions were already recorded under the
-        // lock, so this window cannot interleave a stale transition.
+        // the released rows' transitions and the row's own transition were
+        // already recorded under the lock, so this window cannot interleave a
+        // stale transition.
         #[cfg(any(test, feature = "testing"))]
         {
             let hook = self.move_interleave.lock().take();
@@ -2090,7 +2107,6 @@ impl Workspace {
                 hook();
             }
         }
-        self.record_transition(project_name, &task.id, Some(prior), task.status, By::System);
         // A deadline's cancel is a terminal move like any other: the row's
         // estimate asks ended with it, so a reopen asks again.
         self.forget_estimate_chases(project_name, &task.id);
@@ -3169,17 +3185,31 @@ impl Workspace {
             tasks[index].version = tasks[index].version.saturating_add(1);
             tasks[index].updated_at = at;
             self.persist_task(&tasks[index]);
-            Ok((tasks[index].clone(), prior, prior_on))
+            // The row's own transition is recorded in the same critical
+            // section that persisted the wait, so no concurrent move can
+            // land its newer transition first and leave the older one last
+            // in history.
+            if prior != TaskStatus::Waiting {
+                self.record_transition(
+                    project_name,
+                    &tasks[index].id,
+                    Some(prior),
+                    TaskStatus::Waiting,
+                    By::Seat(slot.clone()),
+                );
+            }
+            Ok((tasks[index].clone(), prior_on))
         })?;
-        let (task, prior, prior_on) = outcome;
-        if prior != task.status {
-            self.record_transition(
-                project_name,
-                &task.id,
-                Some(prior),
-                task.status,
-                By::Seat(slot.clone()),
-            );
+        let (task, prior_on) = outcome;
+        // Test-only: a fresh move can land right after the tasks lock drops;
+        // the row's own transition was already recorded under the lock, so
+        // this window cannot interleave a stale transition.
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let hook = self.move_interleave.lock().take();
+            if let Some(hook) = hook {
+                hook();
+            }
         }
         if let Some(prior_on) = prior_on {
             self.forget_wait_stalls(project_name, &[], &[(task.id.clone(), prior_on)]);
@@ -11489,6 +11519,284 @@ mod tests {
         assert!(
             held.contains(&(Some(TaskId::from("t-1")), Some("b-keep".to_owned()))),
             "a subject naming no blocker of the dropped wait is left alone: {held:?}",
+        );
+    }
+
+    /// A move's own transition is recorded in the same tasks lock that
+    /// persisted the move, so a concurrent move on the same row cannot land
+    /// its newer transition first and leave the older one last in history.
+    #[test]
+    fn a_move_transition_lands_before_a_concurrent_move_on_the_same_row_can_interleave() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-move-interleave-update");
+        install_db(&ws, dir.path());
+        ws.push_task(sample_task("t-1", "proj"));
+
+        let hook_ws = std::sync::Arc::clone(&ws);
+        *ws.move_interleave.lock() = Some(Box::new(move || {
+            hook_ws
+                .update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+                    task.status = TaskStatus::Pending;
+                })
+                .expect("the concurrent move lands in the post-lock window")
+                .expect("the row is there");
+        }));
+        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+            task.status = TaskStatus::InProgress;
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+
+        let history: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| transition.task_id == TaskId::from("t-1"))
+            .collect();
+        let moves: Vec<_> = history.iter().map(|t| (t.from, t.to)).collect();
+        assert_eq!(
+            moves,
+            vec![
+                (None, TaskStatus::Pending),
+                (Some(TaskStatus::Pending), TaskStatus::InProgress),
+                (Some(TaskStatus::InProgress), TaskStatus::Pending),
+            ],
+            "the outer move's transition precedes the move that ran after it: {history:?}",
+        );
+    }
+
+    /// The expire path's own transition is recorded in the same tasks lock
+    /// that cancelled the row, so a concurrent move on that row cannot land
+    /// its newer transition first and leave the older one last in history.
+    #[test]
+    fn an_expire_transition_lands_before_a_concurrent_move_on_the_same_row_can_interleave() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-move-interleave-expire");
+        install_db(&ws, dir.path());
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("which shape".to_owned()),
+                question: None,
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                since: None,
+                raised_at: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+            }),
+            ..sample_task("b-1", "proj")
+        });
+
+        let hook_ws = std::sync::Arc::clone(&ws);
+        *ws.move_interleave.lock() = Some(Box::new(move || {
+            hook_ws
+                .update_task("proj", &TaskId::from("b-1"), By::System, |task| {
+                    task.status = TaskStatus::Pending;
+                })
+                .expect("the concurrent move lands in the post-lock window")
+                .expect("the row is there");
+        }));
+        ws.expire_ask("proj", &TaskId::from("b-1"), SystemTime::now(), "the ask expired")
+            .expect("the ask row expires");
+
+        let history: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| transition.task_id == TaskId::from("b-1"))
+            .collect();
+        let moves: Vec<_> = history.iter().map(|t| (t.from, t.to)).collect();
+        assert_eq!(
+            moves,
+            vec![
+                (None, TaskStatus::Waiting),
+                (Some(TaskStatus::Waiting), TaskStatus::Canceled),
+                (Some(TaskStatus::Canceled), TaskStatus::Pending),
+            ],
+            "the expire's transition precedes the move that ran after it: {history:?}",
+        );
+    }
+
+    /// The wait path's own transition is recorded in the same tasks lock
+    /// that persisted the wait, so a concurrent move on that row cannot land
+    /// its newer transition first and leave the older one last in history.
+    #[test]
+    fn a_wait_transition_lands_before_a_concurrent_move_on_the_same_row_can_interleave() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-move-interleave-wait");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+
+        let hook_ws = std::sync::Arc::clone(&ws);
+        *ws.move_interleave.lock() = Some(Box::new(move || {
+            hook_ws
+                .update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+                    task.status = TaskStatus::InProgress;
+                })
+                .expect("the concurrent move lands in the post-lock window")
+                .expect("the row is there");
+        }));
+        ws.wait_task_at_version(
+            "proj",
+            &TaskId::from("t-1"),
+            &seat,
+            WaitingKind::Orchestrator,
+            None,
+            None,
+            &[],
+            None,
+        )
+        .expect("the owner may wait");
+
+        let history: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| transition.task_id == TaskId::from("t-1"))
+            .collect();
+        let moves: Vec<_> = history.iter().map(|t| (t.from, t.to)).collect();
+        assert_eq!(
+            moves,
+            vec![
+                (None, TaskStatus::Pending),
+                (Some(TaskStatus::Pending), TaskStatus::Waiting),
+                (Some(TaskStatus::Waiting), TaskStatus::InProgress),
+            ],
+            "the wait's transition precedes the move that ran after it: {history:?}",
+        );
+    }
+
+    /// **An update that leaves the row's status unchanged records no
+    /// transition.** The write still lands, and history gains no entry.
+    #[test]
+    fn an_update_without_a_status_change_records_no_new_transition() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-transition-noop-update");
+        install_db(&ws, dir.path());
+        ws.push_task(sample_task("t-1", "proj"));
+        let before = history_of(&ws, "proj");
+        assert_eq!(
+            before.iter().map(|t| (t.from, t.to)).collect::<Vec<_>>(),
+            vec![(None, TaskStatus::Pending)],
+            "precondition: pushing the row recorded its creation",
+        );
+        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+            task.subject = "renamed".to_owned();
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        let after = history_of(&ws, "proj");
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "an update that keeps the status records no transition",
+        );
+        assert_eq!(
+            ws.tasks_for_project("proj")
+                .into_iter()
+                .find(|task| task.id == TaskId::from("t-1"))
+                .map(|task| task.subject),
+            Some("renamed".to_owned()),
+            "the update still landed",
+        );
+    }
+
+    /// **Restating an identical wait on an already-Waiting row records no
+    /// transition.** The first wait records `Pending -> Waiting`; the repeat
+    /// leaves history at that entry.
+    #[test]
+    fn a_restated_identical_wait_on_a_waiting_row_records_no_new_transition() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-transition-noop-wait");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let wait = |ws: &Workspace| {
+            ws.wait_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                WaitingKind::Orchestrator,
+                None,
+                None,
+                &[],
+                None,
+            )
+            .expect("the owner may wait")
+        };
+        wait(&ws);
+        let before = history_of(&ws, "proj");
+        let moves: Vec<_> = before.iter().map(|t| (t.from, t.to)).collect();
+        assert_eq!(
+            moves,
+            vec![(None, TaskStatus::Pending), (Some(TaskStatus::Pending), TaskStatus::Waiting),],
+            "precondition: the first wait recorded its transition",
+        );
+        wait(&ws);
+        let after = history_of(&ws, "proj");
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "an identical restate on an already-Waiting row records no transition",
+        );
+    }
+
+    /// **expire_ask records its transition unconditionally.** A second expire
+    /// on the already-canceled row still lands and records
+    /// `Canceled -> Canceled`.
+    #[test]
+    fn expire_ask_records_its_transition_unconditionally() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-transition-expire-unconditional");
+        install_db(&ws, dir.path());
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("which shape".to_owned()),
+                question: None,
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                since: None,
+                raised_at: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+            }),
+            ..sample_task("b-1", "proj")
+        });
+        let now = SystemTime::now();
+        let first = ws
+            .expire_ask("proj", &TaskId::from("b-1"), now, "the ask expired")
+            .expect("the ask row expires");
+        assert_eq!(first.status, TaskStatus::Canceled, "the first expire cancels the row");
+        let second = ws
+            .expire_ask("proj", &TaskId::from("b-1"), now, "expired again")
+            .expect("a second expire still finds the row");
+        assert_eq!(second.status, TaskStatus::Canceled, "the row stays canceled");
+        let moves: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| transition.task_id == TaskId::from("b-1"))
+            .map(|t| (t.from, t.to))
+            .collect();
+        assert_eq!(
+            moves,
+            vec![
+                (None, TaskStatus::Waiting),
+                (Some(TaskStatus::Waiting), TaskStatus::Canceled),
+                (Some(TaskStatus::Canceled), TaskStatus::Canceled),
+            ],
+            "the second expire records its transition unconditionally",
         );
     }
 
