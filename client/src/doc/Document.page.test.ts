@@ -2780,6 +2780,19 @@ describe('the HTML and SVG document viewer', () => {
       'Comment on Pricing · p',
     ]);
     expect(badges.map((badge) => badge.textContent?.trim())).toEqual(['1', '2']);
+    expect(
+      badges.every((badge) => badge.tagName === 'BUTTON' && badge.tabIndex >= 0),
+      'every badge is a keyboard-reachable button',
+    ).toBe(true);
+    const targetOrder = [...shadowRoot().querySelectorAll('[data-anchor]')]
+      .map((target, index) => ({ target, ordinal: index + 1 }))
+      .filter(({ target }) => target.localName === 'p')
+      .map(({ ordinal }) => ordinal);
+    expect(targetOrder, 'the two commented targets sit in document order').toEqual([2, 3]);
+    expect(
+      badges.map((badge) => Number(badge.getAttribute('data-ordinal'))),
+      'badge DOM order follows target document order',
+    ).toEqual(targetOrder);
 
     const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
     expect(control?.textContent?.trim(), 'the narrow control counts every comment').toBe(

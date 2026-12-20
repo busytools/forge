@@ -2218,6 +2218,7 @@
                 class:is-active={activeOrdinal === badge.ordinal}
                 type="button"
                 aria-label={badge.name}
+                data-ordinal={badge.ordinal}
                 style:top={rect === undefined ? null : `${rect.top + 28}px`}
                 style:left={rect === undefined ? null : markerLeft(rect)}
                 onclick={(event) => pressBadge(badge.ordinal, event.currentTarget)}
