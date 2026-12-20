@@ -4068,8 +4068,12 @@ impl Workspace {
         Self::stamp_engine_setting(stated_engine.as_ref().or(Some(&project.engine)), &mut settings);
         // The launch's cwd and documents directory come from the same
         // settled project snapshot the account and engine came from, so a
-        // reload cannot pair an old cwd with a new root.
+        // reload cannot pair an old cwd with a new root. The documents
+        // directory is assigned for every target here: a caller's pre-loop
+        // value may come from another config generation, and the thread
+        // targets would otherwise carry it.
         let launch_documents_root = self.derived_documents_root_for(&project);
+        settings.documents_root = Some(launch_documents_root.to_string_lossy().into_owned());
         let launch_cwd = project.path.clone();
         // The account and model checks have passed, so this spawn is
         // committed: record the id its orchestrator will run under, either the
@@ -4335,8 +4339,6 @@ impl Workspace {
         match target {
             SessionTarget::Default | SessionTarget::Named(_) => {
                 Self::apply_orchestrator_delegation(&mut settings, session_kind);
-                settings.documents_root =
-                    Some(launch_documents_root.to_string_lossy().into_owned());
                 let cwd = launch_cwd.to_string_lossy().to_string();
                 if resuming {
                     handle.resume_or_new_session(session_id.clone(), cwd, settings)?;

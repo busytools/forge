@@ -1960,9 +1960,6 @@ pub(crate) fn handle_spawn_thread(
             workspace.vault.read().is_some(),
         )),
         extra_args: build_thread_extra_args(is_git, label, interactive),
-        documents_root: workspace
-            .documents_root_for_session(&slot)
-            .map(|root| root.to_string_lossy().into_owned()),
         ..Default::default()
     };
     let target = if is_resume {
@@ -12896,6 +12893,115 @@ provider = "anthropic"
             launch_settings.get("documents_root").and_then(serde_json::Value::as_str),
             expected.to_str(),
             "the cold thread spawn stamps the derived documents root",
+        );
+    }
+
+    /// A spawn stamps the settled project's derived documents directory over
+    /// whatever the caller pre-set, for the `FreshInProject` and `Session`
+    /// targets too - not only the project-rooted ones. A caller's value read
+    /// before the settled resolution loop can belong to a config generation
+    /// the settled project no longer comes from.
+    #[tokio::test]
+    async fn a_cold_spawn_stamps_the_settled_documents_root_over_a_stale_caller_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("proj");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let forge_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge dir");
+        std::fs::write(
+            forge_dir.join("forge.toml"),
+            format!(
+                r#"
+[[orgs]]
+name = "TestOrg"
+accounts = ["acct-a"]
+
+[[orgs.projects]]
+name = "proj"
+path = "{}"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "acct-a"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+                project_path.display(),
+            ),
+        )
+        .expect("write forge.toml");
+        let ws = std::sync::Arc::new(
+            Workspace::new_for_test(dir.path().to_owned()).expect("boot from the fixture"),
+        );
+        ws.seed_test_ready_account("acct-a");
+        let expected = forge_sdk::projects_dir_for(dir.path())
+            .join(forge_userdata::catalog::scan::project_key_for_directory(Some(
+                &project_path.to_string_lossy(),
+            )))
+            .join("documents");
+        let stale = SessionLaunchSettings {
+            documents_root: Some("/stale/documents".to_owned()),
+            ..SessionLaunchSettings::default()
+        };
+
+        let fresh_label = "fresh-thread";
+        let fresh_slot = SessionSlot::thread("TestOrg", "proj", fresh_label);
+        let fresh_role = crate::protocol::SpawnRole::Thread {
+            label: fresh_label.to_owned(),
+            wrote_row: false,
+            mcp_families: None,
+            engine: None,
+        };
+        let (handle, mut agent_rx) = Workspace::testing_stub_handle();
+        ws.install_test_spawn_handle(handle);
+        ws.get_agent_handle_at_key(
+            SessionTarget::FreshInProject { slot: fresh_slot, cwd: None },
+            stale.clone(),
+            None,
+            &fresh_role,
+            true,
+            crate::workspace::SpawnFreshness::Fresh,
+        )
+        .expect("the fresh spawn is admitted");
+        let Some(forge_primitives::AgentCommand::NewSession { launch_settings, .. }) =
+            agent_rx.try_recv().ok()
+        else {
+            panic!("the fresh spawn has to reach a launch for this to be observable");
+        };
+        assert_eq!(
+            launch_settings.get("documents_root").and_then(serde_json::Value::as_str),
+            expected.to_str(),
+            "a FreshInProject launch stamps the settled documents root over the caller's stale one",
+        );
+
+        let resume_label = "resume-thread";
+        let resume_slot = SessionSlot::thread("TestOrg", "proj", resume_label);
+        let resume_role = crate::protocol::SpawnRole::Thread {
+            label: resume_label.to_owned(),
+            wrote_row: false,
+            mcp_families: None,
+            engine: None,
+        };
+        let (handle, mut agent_rx) = Workspace::testing_stub_handle();
+        ws.install_test_spawn_handle(handle);
+        ws.get_agent_handle_at_key(
+            SessionTarget::Session(resume_slot),
+            stale,
+            None,
+            &resume_role,
+            true,
+            crate::workspace::SpawnFreshness::Resume,
+        )
+        .expect("the resume spawn is admitted");
+        let Some(forge_primitives::AgentCommand::ResumeSession { launch_settings, .. }) =
+            agent_rx.try_recv().ok()
+        else {
+            panic!("the resume spawn has to reach a launch for this to be observable");
+        };
+        assert_eq!(
+            launch_settings.get("documents_root").and_then(serde_json::Value::as_str),
+            expected.to_str(),
+            "a Session launch stamps the settled documents root over the caller's stale one",
         );
     }
 
