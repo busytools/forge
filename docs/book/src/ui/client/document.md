@@ -162,9 +162,9 @@ a remote fetch or an active scheme is removed with its reason; benign text
 carrying `url(` in an attribute outside that set (a `title`, `alt`, `class`,
 `id` or `data-anchor`) and a string literal inside CSS are kept. Every
 removal except the extracted `<style>` block, namespace declarations, the
-silent head chrome and an inert link (a relative, fragment or
-`data:image/...;base64` `href` removed silently) sets a quiet notice above
-the host -
+silent head chrome, comments, CDATA sections, processing instructions and an
+inert link (a relative, fragment or `data:image/...;base64` `href` removed
+silently) sets a quiet notice above the host -
 `viewed as a static document;` followed by the deduplicated reasons
 `scripts removed`, `active content removed`, `unsupported markup removed`
 (for disallowed markup that is not active), `remote fetch blocked` and
