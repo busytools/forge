@@ -450,9 +450,10 @@ is always on, and so are `browser`, `documents`, `review`, `settings` and
 `terminal`:
 the browser
 is the server's own - a session drives a host the server runs, whether or
-not any client is watching - a hand-off reads the caller's own tree or its
-project's `document_roots`, so there is nothing a project could withhold of
-either, and the config is every session's own environment, read through the
+not any client is watching - a hand-off reads the caller's own tree, its
+project's derived documents directory, or its project's `document_roots`,
+so there is nothing a project could withhold of any of them, and the config
+is every session's own environment, read through the
 same document the client's settings frame carries and written only through a
 held, catalogue-validated edit the reader approves, and the terminal is the seat's
 own PTY - a shell the seat already reaches through Bash, so there is nothing
