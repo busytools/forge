@@ -22,7 +22,7 @@ import RouteWireRouter from './testing/RouteWireRouter.svelte';
 
 interface RouterHandle {
   resetWire: (whileRoute: Route | null) => void;
-  leave: (next: Route) => void;
+  drawnInWindow: () => string;
 }
 
 let app: Record<string, unknown> | null = null;
@@ -86,20 +86,46 @@ describe('the Router wire reset', () => {
       name: 'session',
       slot: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
     });
+    expect(
+      document.querySelector('.session-page'),
+      'precondition: the session branch drew',
+    ).not.toBeNull();
 
     expect(() => {
       column.resetWire(null);
       flushSync();
     }, 'the leaving session branch was handed a null wire').not.toThrow();
+
+    expect(
+      column.drawnInWindow(),
+      'the leaving session branch still stood on the last home wire',
+    ).toContain('projects');
+    expect(document.querySelector('.session-page'), 'the session branch left').toBeNull();
+    expect(document.body.textContent ?? '', 'the connected wait took its place').toContain(
+      'Reading the fleet',
+    );
   });
 
   it('does not throw when the home wire resets while already on the board route', () => {
     const column = draw({ name: 'board', org: 'TestOrg', project: 'proj' });
+    expect(
+      document.querySelector('.board-page'),
+      'precondition: the board branch drew',
+    ).not.toBeNull();
 
     expect(() => {
       column.resetWire(null);
       flushSync();
     }, 'the leaving board branch was handed a null wire').not.toThrow();
+
+    expect(
+      column.drawnInWindow(),
+      'the leaving board branch still stood on the last home wire',
+    ).toContain('orchestrator');
+    expect(document.querySelector('.board-page'), 'the board branch left').toBeNull();
+    expect(document.body.textContent ?? '', 'the connected wait took its place').toContain(
+      'Reading the fleet',
+    );
   });
 
   it('does not throw when the home wire resets under the share route', () => {
@@ -115,6 +141,15 @@ describe('the Router wire reset', () => {
       column.resetWire({ name: 'share' });
       flushSync();
     }, 'the leaving share branch was handed a null wire').not.toThrow();
+
+    expect(
+      column.drawnInWindow(),
+      'the leaving share branch still stood on the last home wire',
+    ).toContain('a.jpg');
+    expect(document.querySelector('.share-page'), 'the share branch left').toBeNull();
+    expect(document.body.textContent ?? '', 'the connected wait took its place').toContain(
+      'Reading the fleet',
+    );
   });
 
   it('does not throw when the home wire resets under the session route', () => {
@@ -127,6 +162,15 @@ describe('the Router wire reset', () => {
       });
       flushSync();
     }, 'the leaving session branch was handed a null wire').not.toThrow();
+
+    expect(
+      column.drawnInWindow(),
+      'the leaving session branch still stood on the last home wire',
+    ).toContain('projects');
+    expect(document.querySelector('.session-page'), 'the session branch left').toBeNull();
+    expect(document.body.textContent ?? '', 'the connected wait took its place').toContain(
+      'Reading the fleet',
+    );
   });
 
   it('does not throw when the home wire resets under the board route', () => {
@@ -136,6 +180,15 @@ describe('the Router wire reset', () => {
       column.resetWire({ name: 'board', org: 'TestOrg', project: 'proj' });
       flushSync();
     }, 'the leaving board branch was handed a null wire').not.toThrow();
+
+    expect(
+      column.drawnInWindow(),
+      'the leaving board branch still stood on the last home wire',
+    ).toContain('orchestrator');
+    expect(document.querySelector('.board-page'), 'the board branch left').toBeNull();
+    expect(document.body.textContent ?? '', 'the connected wait took its place').toContain(
+      'Reading the fleet',
+    );
   });
 
   it('does not throw when the home wire resets while already on the share route', () => {
@@ -152,5 +205,14 @@ describe('the Router wire reset', () => {
       column.resetWire(null);
       flushSync();
     }, 'the leaving share branch was handed a null wire').not.toThrow();
+
+    expect(
+      column.drawnInWindow(),
+      'the leaving share branch still stood on the last home wire',
+    ).toContain('a.jpg');
+    expect(document.querySelector('.share-page'), 'the share branch left').toBeNull();
+    expect(document.body.textContent ?? '', 'the connected wait took its place').toContain(
+      'Reading the fleet',
+    );
   });
 });

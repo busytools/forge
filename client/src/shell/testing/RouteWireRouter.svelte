@@ -32,15 +32,24 @@
     home = { wire: null, refused: null, failed: null, report: null };
   });
 
+  let sampled = $state('');
+
+  // What the page drew by the time the effects after the reset run, before the
+  // deferred commit removes the leaving branch.
+  $effect(() => {
+    if (epoch === 0) return;
+    sampled = document.body.textContent ?? '';
+  });
+
   /** Reset the home wire from inside an effect flush, optionally moving route too. */
   export function resetWire(whileRoute: Route | null = null): void {
     if (whileRoute !== null) route = whileRoute;
     epoch += 1;
   }
 
-  /** Move the route without touching the home record. */
-  export function leave(next: Route): void {
-    route = next;
+  /** The text the leaving branch drew through the deferred window. */
+  export function drawnInWindow(): string {
+    return sampled;
   }
 </script>
 
