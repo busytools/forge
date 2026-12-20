@@ -1,0 +1,865 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { repoPath } from '../repo';
+import type { ReviewThreadRecord } from '../session/wire';
+import {
+  adoptIntoHost,
+  captureAnchor,
+  collectTargets,
+  placeHtmlThreads,
+  sanitizeDocument,
+  wideBlockCandidates,
+} from './html';
+import type { HtmlAnchor, HtmlTarget, SanitizeResult } from './html-types';
+
+function docOf(result: SanitizeResult): Document {
+  if (result.doc === null) {
+    throw new Error(`expected a drawn document (refused: ${result.refused ?? 'none'})`);
+  }
+  return result.doc;
+}
+
+function bodyOf(result: SanitizeResult): HTMLElement {
+  return docOf(result).body;
+}
+
+function expectClean(result: SanitizeResult): void {
+  expect(result.refused).toBeNull();
+  expect(result.stripped).toBe(false);
+  expect(result.reasons).toEqual([]);
+}
+
+interface AttackCase {
+  name: string;
+  source: string;
+  selector: string;
+  attr?: string;
+  reason: string;
+  extraReasons?: string[];
+  alsoAbsent?: string[];
+  css?: (css: string) => void;
+}
+
+const ATTACKS: AttackCase[] = [
+  {
+    name: 'script element',
+    source: '<script>alert(1)</script>',
+    selector: 'script',
+    reason: 'scripts removed',
+  },
+  {
+    name: 'onerror handler',
+    source: '<img src=x onerror=alert(1)>',
+    selector: 'img',
+    attr: 'onerror',
+    reason: 'scripts removed',
+    extraReasons: ['relative asset blocked'],
+  },
+  {
+    name: 'javascript href',
+    source: '<a href="javascript:alert(1)">go</a>',
+    selector: 'a',
+    attr: 'href',
+    reason: 'active content removed',
+  },
+  {
+    name: 'vbscript href',
+    source: '<a href="vbscript:msgbox(1)">go</a>',
+    selector: 'a',
+    attr: 'href',
+    reason: 'active content removed',
+  },
+  {
+    name: 'data text html href',
+    source: '<a href="data:text/html,<b>x</b>">go</a>',
+    selector: 'a',
+    attr: 'href',
+    reason: 'active content removed',
+  },
+  {
+    name: 'svg script',
+    source: '<svg><script>alert(1)</script></svg>',
+    selector: 'script',
+    reason: 'scripts removed',
+  },
+  {
+    name: 'svg foreignObject',
+    source: '<svg><foreignObject><div>x</div></foreignObject></svg>',
+    selector: 'foreignObject',
+    reason: 'active content removed',
+  },
+  {
+    name: 'svg use',
+    source: '<svg><use href="http://example.com/x.svg#id"/></svg>',
+    selector: 'use',
+    reason: 'active content removed',
+  },
+  {
+    name: 'svg image',
+    source: '<svg><image href="http://example.com/a.png"/></svg>',
+    selector: 'image',
+    reason: 'active content removed',
+  },
+  {
+    name: 'iframe',
+    source: '<iframe src="http://x"></iframe>',
+    selector: 'iframe',
+    reason: 'active content removed',
+  },
+  {
+    name: 'object',
+    source: '<object></object>',
+    selector: 'object',
+    reason: 'active content removed',
+  },
+  {
+    name: 'embed',
+    source: '<embed src="x">',
+    selector: 'embed',
+    reason: 'active content removed',
+  },
+  {
+    name: 'form controls',
+    source: '<form><input><button>Send</button></form>',
+    selector: 'form',
+    alsoAbsent: ['input', 'button'],
+    reason: 'active content removed',
+  },
+  {
+    name: 'link',
+    source: '<link rel="stylesheet" href="http://x/a.css">',
+    selector: 'link',
+    reason: 'active content removed',
+  },
+  {
+    name: 'base',
+    source: '<base href="http://x/">',
+    selector: 'base',
+    reason: 'active content removed',
+  },
+  {
+    name: 'meta refresh',
+    source: '<meta http-equiv="refresh" content="0;url=http://x">',
+    selector: 'meta',
+    reason: 'active content removed',
+  },
+  {
+    name: 'template',
+    source: '<template><img src=x onerror=alert(1)></template>',
+    selector: 'template',
+    reason: 'active content removed',
+  },
+  {
+    name: 'style import',
+    source: '<style>@import url(http://x);</style>',
+    selector: 'style',
+    reason: 'active content removed',
+    css: (css) => {
+      expect(css).not.toMatch(/@import/i);
+      expect(css).not.toContain('http');
+    },
+  },
+  {
+    name: 'style import and url uppercase',
+    source: '<style>@IMPORT "x"; .a{URL(http://x)}</style>',
+    selector: 'style',
+    reason: 'active content removed',
+    extraReasons: ['remote fetch blocked'],
+    css: (css) => {
+      expect(css).not.toMatch(/@import/i);
+      expect(css).not.toMatch(/url\s*\(/i);
+      expect(css).not.toContain('http');
+    },
+  },
+  {
+    name: 'style url',
+    source: '<style>.a{background:url(http://x)}</style>',
+    selector: 'style',
+    reason: 'remote fetch blocked',
+    css: (css) => {
+      expect(css).not.toMatch(/url\s*\(/i);
+      expect(css).not.toContain('http');
+    },
+  },
+  {
+    name: 'svg fill url',
+    source: '<svg><rect fill="url(http://x/a#g)"/></svg>',
+    selector: 'rect',
+    attr: 'fill',
+    reason: 'remote fetch blocked',
+  },
+  {
+    name: 'svg fill URL uppercase',
+    source: '<svg><rect fill="URL(http://x/a#g)"/></svg>',
+    selector: 'rect',
+    attr: 'fill',
+    reason: 'remote fetch blocked',
+  },
+  {
+    name: 'remote image',
+    source: '<img src="http://example.com/a.png">',
+    selector: 'img',
+    attr: 'src',
+    reason: 'remote fetch blocked',
+  },
+  {
+    name: 'relative image',
+    source: '<img src="relative.png">',
+    selector: 'img',
+    attr: 'src',
+    reason: 'relative asset blocked',
+  },
+  {
+    name: 'protocol-relative link',
+    source: '<a href="//evil.example/x">x</a>',
+    selector: 'a',
+    attr: 'href',
+    reason: 'remote fetch blocked',
+  },
+];
+
+function rawHasBanned(source: string, c: AttackCase): boolean {
+  const raw = new DOMParser().parseFromString(source, 'text/html');
+  const el = raw.querySelector(c.selector);
+  if (el === null) return false;
+  if (c.attr !== undefined) return el.getAttribute(c.attr) !== null;
+  return true;
+}
+
+describe('the HTML sanitizer', () => {
+  it('strips every attack in the corpus with a reason', () => {
+    for (const c of ATTACKS) {
+      const result = sanitizeDocument(c.source, 'html');
+      expect(result.refused, c.name).toBeNull();
+      const doc = docOf(result);
+      const el = doc.querySelector(c.selector);
+      if (c.attr === undefined) {
+        expect(el, c.name).toBeNull();
+      } else {
+        expect(el, c.name).not.toBeNull();
+        expect(el?.getAttribute(c.attr), c.name).toBeNull();
+      }
+      for (const extra of c.alsoAbsent ?? []) {
+        expect(doc.querySelector(extra), `${c.name} ${extra}`).toBeNull();
+      }
+      expect(result.stripped, c.name).toBe(true);
+      expect(result.reasons, c.name).toContain(c.reason);
+      for (const extra of c.extraReasons ?? []) {
+        expect(result.reasons, c.name).toContain(extra);
+      }
+      c.css?.(result.css);
+    }
+  });
+
+  /**
+   * **The corpus is a real negative control**, invoked over the same table:
+   * parsed raw, every entry still carries the banned node or attribute the
+   * sanitizer is asserted to remove above - so a corpus that quietly stopped
+   * containing its attack would fail here first.
+   */
+  it('the_corpus_fails_without_the_sanitizer', () => {
+    for (const c of ATTACKS) {
+      expect(rawHasBanned(c.source, c), c.name).toBe(true);
+      for (const extra of c.alsoAbsent ?? []) {
+        const raw = new DOMParser().parseFromString(c.source, 'text/html');
+        expect(raw.querySelector(extra), `${c.name} ${extra}`).not.toBeNull();
+      }
+    }
+  });
+
+  it('sends a benign sentinel through the same filter beside an attack', () => {
+    const result = sanitizeDocument(
+      '<p data-anchor="sentinel">kept</p><script>alert(1)</script>',
+      'html',
+    );
+    const doc = docOf(result);
+    expect(doc.querySelector('[data-anchor="sentinel"]')?.textContent).toBe('kept');
+    expect(doc.querySelector('script')).toBeNull();
+    expect(result.stripped).toBe(true);
+    expect(result.reasons).toContain('scripts removed');
+  });
+
+  it('removes inert links without a notice', () => {
+    const sources = [
+      '<a href="other.html">x</a>',
+      '<a href="#top">x</a>',
+      '<a href="data:image/png;base64,iVBORw0KGgo=">x</a>',
+    ];
+    for (const source of sources) {
+      const result = sanitizeDocument(source, 'html');
+      expectClean(result);
+      const a = docOf(result).querySelector('a');
+      expect(a, source).not.toBeNull();
+      expect(a?.getAttribute('href'), source).toBeNull();
+      expect(a?.textContent, source).toBe('x');
+    }
+  });
+
+  it('keeps inline SVG shapes, attributes and SVG titles', () => {
+    const shapes = sanitizeDocument(
+      '<svg viewBox="0 0 20 20"><polyline points="0,0 5,5 10,0"></polyline><circle cx="5" cy="5" r="4"></circle><path d="M0 0 L10 10"></path></svg>',
+      'html',
+    );
+    expectClean(shapes);
+    const svg = bodyOf(shapes).querySelector('svg');
+    expect(svg?.getAttribute('viewBox')).toBe('0 0 20 20');
+    expect(bodyOf(shapes).querySelector('polyline')?.getAttribute('points')).toBe('0,0 5,5 10,0');
+    expect(bodyOf(shapes).querySelector('circle')?.getAttribute('r')).toBe('4');
+
+    const titled = sanitizeDocument(
+      '<svg><title>Chart title</title><rect width="4" height="4"></rect></svg>',
+      'html',
+    );
+    expectClean(titled);
+    expect(bodyOf(titled).querySelector('title')?.textContent).toBe('Chart title');
+  });
+
+  it('keeps tables, details and summary', () => {
+    const result = sanitizeDocument(
+      '<table><thead><tr><th colspan="2">Head</th></tr></thead><tbody><tr><td>A</td><td>B</td></tr></tbody></table><details open><summary>More</summary><p>Body</p></details>',
+      'html',
+    );
+    expectClean(result);
+    const body = bodyOf(result);
+    expect(body.querySelector('table th')?.getAttribute('colspan')).toBe('2');
+    expect(body.querySelector('details')?.hasAttribute('open')).toBe(true);
+    expect(body.querySelector('summary')?.textContent).toBe('More');
+    expect(body.querySelector('details p')?.textContent).toBe('Body');
+  });
+
+  it('keeps a base64 data image', () => {
+    const result = sanitizeDocument(
+      '<img src="data:image/png;base64,iVBORw0KGgo=" alt="dot">',
+      'html',
+    );
+    expectClean(result);
+    const img = bodyOf(result).querySelector('img');
+    expect(img?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+    expect(img?.getAttribute('alt')).toBe('dot');
+  });
+
+  it('keeps an absolute https link and sets target and rel', () => {
+    const without = sanitizeDocument('<a href="https://example.com/x">site</a>', 'html');
+    expectClean(without);
+    const plain = bodyOf(without).querySelector('a');
+    expect(plain?.getAttribute('href')).toBe('https://example.com/x');
+    expect(plain?.getAttribute('target')).toBe('_blank');
+    expect(plain?.getAttribute('rel')).toBe('noopener noreferrer');
+
+    const withAttrs = sanitizeDocument(
+      '<a href="https://example.com/x" target="_blank" rel="noopener noreferrer">site</a>',
+      'html',
+    );
+    expectClean(withAttrs);
+    const kept = bodyOf(withAttrs).querySelector('a');
+    expect(kept?.getAttribute('href')).toBe('https://example.com/x');
+    expect(kept?.getAttribute('target')).toBe('_blank');
+    expect(kept?.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('keeps plain CSS in the result css without a notice', () => {
+    const result = sanitizeDocument(
+      '<style>.note { color: rgb(1, 2, 3); }</style><p class="note">Hi</p>',
+      'html',
+    );
+    expectClean(result);
+    expect(result.css).toContain('.note { color: rgb(1, 2, 3); }');
+    expect(docOf(result).querySelector('style')).toBeNull();
+    expect(bodyOf(result).querySelector('p.note')?.textContent).toBe('Hi');
+  });
+
+  it('keeps the shipped document template with nothing stripped', () => {
+    const template = readFileSync(
+      repoPath('crates/forge-skills/src/skills/forge-document/references/document-template.html'),
+      'utf8',
+    );
+    const result = sanitizeDocument(template, 'html');
+    expect(result.refused).toBeNull();
+    expect(result.stripped).toBe(false);
+    expect(result.reasons).toEqual([]);
+    const body = bodyOf(result);
+    expect(body.querySelector('article[data-anchor="document"]')).not.toBeNull();
+    expect(body.querySelector('.tldr table')).not.toBeNull();
+    expect(body.querySelector('figure[data-anchor="diagram"] svg')).not.toBeNull();
+    expect(body.querySelector('figure[data-anchor="data-figure"] table')).not.toBeNull();
+    expect(result.css).toContain(':host');
+    expect(result.css).toContain('--doc-bg');
+  });
+
+  it('lets malformed HTML parse without throwing or refusing', () => {
+    const result = sanitizeDocument('<div><p>unclosed', 'html');
+    expect(result.refused).toBeNull();
+    expect(result.stripped).toBe(false);
+    expect(bodyOf(result).textContent).toContain('unclosed');
+  });
+});
+
+describe('the SVG parse and refusals', () => {
+  it('refuses an SVG document that cannot be parsed', () => {
+    const result = sanitizeDocument('<svg><rect></svg>', 'svg');
+    expect(result.doc).toBeNull();
+    expect(result.css).toBe('');
+    expect(result.stripped).toBe(false);
+    expect(result.reasons).toEqual([]);
+    expect(result.refused).toBe('This .svg document could not be parsed, so it cannot be drawn.');
+  });
+
+  it('refuses an SVG document with no svg root', () => {
+    const result = sanitizeDocument('<html><body><p>hi</p></body></html>', 'svg');
+    expect(result.doc).toBeNull();
+    expect(result.refused).toBe('This .svg document has no <svg> root, so it cannot be drawn.');
+  });
+
+  it('renders a parsed SVG as one svg root in the body', () => {
+    const result = sanitizeDocument(
+      '<svg viewBox="0 0 10 10"><rect width="4" height="4"></rect></svg>',
+      'svg',
+    );
+    expect(result.refused).toBeNull();
+    expect(result.stripped).toBe(false);
+    expect(result.reasons).toEqual([]);
+    const body = bodyOf(result);
+    expect(body.children.length).toBe(1);
+    expect(body.firstElementChild?.localName).toBe('svg');
+  });
+
+  it('keeps a standalone SVG namespace declaration without a notice', () => {
+    const result = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4"></rect></svg>',
+      'svg',
+    );
+    expect(result.refused).toBeNull();
+    expect(result.stripped).toBe(false);
+    expect(result.reasons).toEqual([]);
+    expect(bodyOf(result).querySelector('svg rect')).not.toBeNull();
+  });
+});
+
+describe('adopting into a shadow host', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('injects the app tokens before the author css and imports the content', () => {
+    const result = sanitizeDocument(
+      '<style>.note { color: rgb(1, 2, 3); }</style><p class="note">Hi</p>',
+      'html',
+    );
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+
+    const styles = Array.from(root.querySelectorAll('style'));
+    expect(styles.length).toBe(2);
+    const appCss = styles[0]?.textContent ?? '';
+    expect(appCss).toContain('--doc-text: var(--text)');
+    expect(appCss).toContain('--doc-muted: var(--muted)');
+    expect(appCss).toContain('--doc-line: var(--line)');
+    expect(appCss).toContain('--doc-accent: var(--accent)');
+    expect(appCss).toContain('--doc-bg: var(--s1)');
+    expect(appCss).toContain('[data-forge-active]');
+    expect(appCss).toMatch(/svg,\s*img,\s*pre,\s*table\s*\{\s*max-width:\s*100%;\s*\}/);
+    expect(styles[1]?.textContent).toBe(result.css);
+
+    const paragraph = root.querySelector('p');
+    expect(paragraph?.textContent).toBe('Hi');
+    expect(paragraph?.ownerDocument).toBe(document);
+    const kids = Array.from(root.children);
+    const firstStyle = styles[0];
+    const secondStyle = styles[1];
+    if (firstStyle === undefined || secondStyle === undefined) throw new Error('expected styles');
+    expect(kids.indexOf(firstStyle)).toBeLessThan(kids.indexOf(secondStyle));
+  });
+
+  it('re-adopts into the same shadow root and replaces its children', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const first = sanitizeDocument('<p data-anchor="a">One</p>', 'html');
+    const root1 = adoptIntoHost(host, first);
+    if (root1 === null) throw new Error('expected a shadow root');
+    expect(host.shadowRoot).toBe(root1);
+    expect(root1.querySelector('p')?.textContent).toBe('One');
+
+    const second = sanitizeDocument('<p data-anchor="b">Two</p>', 'html');
+    const root2 = adoptIntoHost(host, second);
+    expect(root2).toBe(root1);
+    expect(host.shadowRoot).toBe(root1);
+    expect(root1.querySelector('p')?.textContent).toBe('Two');
+    expect(root1.querySelector('p')?.getAttribute('data-anchor')).toBe('b');
+    expect(root1.querySelector('[data-anchor="a"]')).toBeNull();
+  });
+
+  it('returns null for a refused document and attaches no shadow root', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const refused = sanitizeDocument('<p>no svg here</p>', 'svg');
+    expect(adoptIntoHost(host, refused)).toBeNull();
+    expect(host.shadowRoot).toBeNull();
+  });
+
+  it('selects wide block candidates inside the host without measuring', () => {
+    const result = sanitizeDocument(
+      '<table><tr><td>A</td></tr></table><pre>code</pre><svg><rect width="2" height="2"></rect></svg><p>plain</p>',
+      'html',
+    );
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+    expect(wideBlockCandidates(root).map((el) => el.localName)).toEqual(['table', 'pre', 'svg']);
+  });
+});
+
+function targetsOf(source: string): HtmlTarget[] {
+  const result = sanitizeDocument(source, 'html');
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = adoptIntoHost(host, result);
+  if (root === null) throw new Error('expected a shadow root');
+  return collectTargets(root);
+}
+
+function summary(target: HtmlTarget): Omit<HtmlTarget, 'element'> {
+  return {
+    ordinal: target.ordinal,
+    key: target.key,
+    quote: target.quote,
+    label: target.label,
+    path: target.path,
+  };
+}
+
+describe('collecting HTML targets', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('numbers data-anchor, id and leaf targets in document order with labels and paths', () => {
+    const targets = targetsOf(
+      `<div id="sec">
+  <h2 id="pricing">Pricing</h2>
+  <p data-anchor="p-one">First <b>bold</b> point.</p>
+  <p id="pid" data-anchor="panchor">Both</p>
+  <p>Plain <em>text</em> here.</p>
+  <ul><li>Item one</li></ul>
+</div>`,
+    );
+    expect(targets.map(summary)).toEqual([
+      {
+        ordinal: 1,
+        key: 'sec',
+        quote: 'Pricing First bold point. Both Plain text here. Item one',
+        label: 'Document · div',
+        path: 'div#sec',
+      },
+      {
+        ordinal: 2,
+        key: 'pricing',
+        quote: 'Pricing',
+        label: 'Document · h2',
+        path: 'div#sec > h2#pricing',
+      },
+      {
+        ordinal: 3,
+        key: 'p-one',
+        quote: 'First bold point.',
+        label: 'Pricing · p',
+        path: 'div#sec > p[data-anchor="p-one"]',
+      },
+      {
+        ordinal: 4,
+        key: 'panchor',
+        quote: 'Both',
+        label: 'Pricing · p',
+        path: 'div#sec > p#pid',
+      },
+      {
+        ordinal: 5,
+        key: null,
+        quote: 'Plain text here.',
+        label: 'Pricing · p',
+        path: 'div#sec > p:nth-of-type(3)',
+      },
+      {
+        ordinal: 6,
+        key: null,
+        quote: 'Item one',
+        label: 'Pricing · li',
+        path: 'div#sec > ul:nth-of-type(1) > li:nth-of-type(1)',
+      },
+    ]);
+  });
+
+  it('suppresses descendant leaf targets under a data-anchor unless they own one', () => {
+    const targets = targetsOf(
+      `<div data-anchor="outer">
+  <p>inner paragraph</p>
+  <p data-anchor="owned">Owned text</p>
+  <span>plain span</span>
+  <h3 data-anchor="inner-heading">Heading</h3>
+</div>
+<p>after</p>`,
+    );
+    expect(targets.map((t) => ({ key: t.key, quote: t.quote, path: t.path }))).toEqual([
+      {
+        key: 'outer',
+        quote: 'inner paragraph Owned text plain span Heading',
+        path: 'div[data-anchor="outer"]',
+      },
+      {
+        key: 'owned',
+        quote: 'Owned text',
+        path: 'div[data-anchor="outer"] > p[data-anchor="owned"]',
+      },
+      {
+        key: 'inner-heading',
+        quote: 'Heading',
+        path: 'div[data-anchor="outer"] > h3[data-anchor="inner-heading"]',
+      },
+      {
+        key: null,
+        quote: 'after',
+        path: 'p:nth-of-type(1)',
+      },
+    ]);
+    expect(targets[1]?.label).toBe('outer · p');
+    expect(targets[3]?.label).toBe('Heading · p');
+  });
+
+  it('targets SVG text and suppresses it under an anchored group', () => {
+    const targets = targetsOf(
+      '<svg viewBox="0 0 20 20"><text x="2" y="5">Hello</text><g data-anchor="grp"><text x="2" y="14">Nested</text></g><text data-anchor="t2" x="2" y="18">World</text></svg>',
+    );
+    expect(targets.map(summary)).toEqual([
+      {
+        ordinal: 1,
+        key: null,
+        quote: 'Hello',
+        label: 'Document · text',
+        path: 'svg:nth-of-type(1) > text:nth-of-type(1)',
+      },
+      {
+        ordinal: 2,
+        key: 'grp',
+        quote: 'Nested',
+        label: 'Document · g',
+        path: 'svg:nth-of-type(1) > g[data-anchor="grp"]',
+      },
+      {
+        ordinal: 3,
+        key: 't2',
+        quote: 'World',
+        label: 'Document · text',
+        path: 'svg:nth-of-type(1) > text[data-anchor="t2"]',
+      },
+    ]);
+  });
+});
+
+describe('capturing HTML anchors', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('captures prefix, suffix and occurrence from the target stream', () => {
+    const targets = targetsOf(
+      `<p data-anchor="a">Alpha</p>
+<p data-anchor="b">Beta</p>
+<p data-anchor="c">Alpha</p>`,
+    );
+    const [first, second, third] = targets;
+    if (first === undefined || second === undefined || third === undefined) {
+      throw new Error('expected three targets');
+    }
+    expect(captureAnchor(first, targets)).toEqual({
+      key: 'a',
+      quote: 'Alpha',
+      prefix: '',
+      suffix: ' Beta Alpha',
+      occurrence: 1,
+      label: 'Document · p',
+      path: 'p[data-anchor="a"]',
+    });
+    expect(captureAnchor(second, targets)).toEqual({
+      key: 'b',
+      quote: 'Beta',
+      prefix: 'Alpha ',
+      suffix: ' Alpha',
+      occurrence: 1,
+      label: 'Document · p',
+      path: 'p[data-anchor="b"]',
+    });
+    expect(captureAnchor(third, targets)).toEqual({
+      key: 'c',
+      quote: 'Alpha',
+      prefix: 'Alpha Beta ',
+      suffix: '',
+      occurrence: 2,
+      label: 'Document · p',
+      path: 'p[data-anchor="c"]',
+    });
+  });
+
+  it('caps prefix and suffix at 32 characters', () => {
+    const left = 'x'.repeat(40);
+    const right = 'z'.repeat(40);
+    const targets = targetsOf(
+      `<p data-anchor="x">${left}</p><p data-anchor="y">Y</p><p data-anchor="z">${right}</p>`,
+    );
+    const middle = targets[1];
+    if (middle === undefined) throw new Error('expected the middle target');
+    const anchor = captureAnchor(middle, targets);
+    expect(anchor.prefix).toBe(`${'x'.repeat(31)} `);
+    expect(anchor.suffix).toBe(` ${'z'.repeat(31)}`);
+    expect(anchor.prefix.length).toBe(32);
+    expect(anchor.suffix.length).toBe(32);
+  });
+});
+
+function threadOf(anchor: HtmlAnchor | null, line = 1, id = 't1'): ReviewThreadRecord {
+  const base: ReviewThreadRecord = {
+    id,
+    anchor: {
+      path: 'doc:/proj/docs/report.html',
+      side: 'new',
+      line,
+      content_hash: '1',
+      context: [],
+      base_ref: 'doc:/proj/docs/report.html',
+    },
+    comments: [],
+    status: 'open',
+    created_at: 'x',
+    updated_at: 'x',
+    commit: null,
+    resolution: null,
+    excerpt: null,
+  };
+  if (anchor === null) return base;
+  const anchorRecord: ReviewThreadRecord['anchor'] & { html: HtmlAnchor | null } = {
+    ...base.anchor,
+    html: anchor,
+  };
+  return { ...base, anchor: anchorRecord };
+}
+
+describe('placing HTML threads', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  const ONE_HTML = `<h2 data-anchor="pricing">Pricing</h2>
+<p data-anchor="p-one">New text here.</p>`;
+  const ONE_ANCHOR: HtmlAnchor = {
+    key: 'p-one',
+    quote: 'Old text here.',
+    prefix: '',
+    suffix: '',
+    occurrence: 1,
+    label: 'Pricing · p',
+    path: 'p[data-anchor="p-one"]',
+  };
+
+  it('re-attaches on a kept key even when the text changed', () => {
+    const targets = targetsOf(ONE_HTML);
+    const kept = threadOf(ONE_ANCHOR, 2, 'kept');
+    const [placed] = placeHtmlThreads([kept], targets);
+    expect(placed).toEqual({ thread: kept, ordinal: 2, movedFrom: null, stale: false, why: '' });
+  });
+
+  it('records movedFrom when the ordinal moved', () => {
+    const targets = targetsOf(ONE_HTML);
+    const moved = threadOf(ONE_ANCHOR, 7, 'moved');
+    const [placed] = placeHtmlThreads([moved], targets);
+    expect(placed).toEqual({ thread: moved, ordinal: 2, movedFrom: 7, stale: false, why: '' });
+  });
+
+  it('falls back to the old quote when the key is dropped', () => {
+    const targets = targetsOf(ONE_HTML);
+    const changed = targets[1];
+    if (changed === undefined) throw new Error('expected the paragraph target');
+    const captured = captureAnchor(changed, targets);
+    const anchor: HtmlAnchor = { ...captured, key: null };
+    const thread = threadOf(anchor, 2);
+    const [placed] = placeHtmlThreads([thread], targets);
+    expect(placed).toEqual({ thread, ordinal: 2, movedFrom: null, stale: false, why: '' });
+  });
+
+  const DUPLICATE_HTML = `<p data-anchor="first">Intro sentence.</p>
+<p data-anchor="target-one">Same text.</p>
+<p data-anchor="middle">Middle words here.</p>
+<p data-anchor="target-two">Same text.</p>
+<p data-anchor="last">Outro words.</p>`;
+
+  it('disambiguates duplicate quotes by prefix, suffix and occurrence', () => {
+    const targets = targetsOf(DUPLICATE_HTML);
+    const one = targets[1];
+    if (one === undefined) throw new Error('expected the first duplicate target');
+    const captured = captureAnchor(one, targets);
+    const anchor: HtmlAnchor = { ...captured, key: null };
+    const thread = threadOf(anchor, 2);
+    const [placed] = placeHtmlThreads([thread], targets);
+    expect(placed).toEqual({ thread, ordinal: 2, movedFrom: null, stale: false, why: '' });
+  });
+
+  it('marks an ambiguous quote stale with the match count', () => {
+    const targets = targetsOf(DUPLICATE_HTML);
+    const anchor: HtmlAnchor = {
+      key: null,
+      quote: 'Same text.',
+      prefix: '',
+      suffix: '',
+      occurrence: 99,
+      label: 'Document · p',
+      path: 'p:nth-of-type(1)',
+    };
+    const thread = threadOf(anchor, 2);
+    const [placed] = placeHtmlThreads([thread], targets);
+    expect(placed).toEqual({
+      thread,
+      ordinal: null,
+      movedFrom: null,
+      stale: true,
+      why: 'matches 2 places',
+    });
+  });
+
+  it('marks a missing quote stale as text not found', () => {
+    const targets = targetsOf('<p data-anchor="a">Alpha</p>');
+    const anchor: HtmlAnchor = {
+      key: null,
+      quote: 'Missing text.',
+      prefix: '',
+      suffix: '',
+      occurrence: 1,
+      label: 'Document · p',
+      path: 'p',
+    };
+    const thread = threadOf(anchor, 1);
+    const [placed] = placeHtmlThreads([thread], targets);
+    expect(placed).toEqual({
+      thread,
+      ordinal: null,
+      movedFrom: null,
+      stale: true,
+      why: 'text not found',
+    });
+  });
+
+  it('marks a thread with no HTML anchor stale', () => {
+    const targets = targetsOf('<p data-anchor="a">Alpha</p>');
+    const thread = threadOf(null, 1);
+    const [placed] = placeHtmlThreads([thread], targets);
+    expect(placed).toEqual({
+      thread,
+      ordinal: null,
+      movedFrom: null,
+      stale: true,
+      why: 'no HTML anchor on this thread',
+    });
+  });
+});
