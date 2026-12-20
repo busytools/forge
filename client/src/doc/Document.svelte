@@ -1284,6 +1284,25 @@
     }
   }
 
+  /** Whether a press on a card landed on one of its inner controls. */
+  function cardControl(event: Event): boolean {
+    const target = event.target;
+    return (
+      target instanceof Element &&
+      target !== event.currentTarget &&
+      target.closest('button, a, input, textarea, select') !== null
+    );
+  }
+
+  /** Enter or Space on the card itself highlights its target; inner controls
+   *  answer their own keys. */
+  function cardKeydown(event: KeyboardEvent, ordinal: number): void {
+    if (event.target !== event.currentTarget) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    selectOrdinal(ordinal);
+  }
+
   /** A badge's press: wide scrolls its rail card; narrow opens the panel. */
   function pressBadge(ordinal: number, trigger: HTMLElement | null): void {
     activeOrdinal = ordinal;
@@ -1820,15 +1839,22 @@
                     </div>
                   {:else}
                     <!-- The card carries its acts as buttons; its own press highlights the
-                         target, and the badge is the keyboard's door to it. -->
-                    <!-- svelte-ignore a11y_click_events_have_key_events -->
-                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                         target, and Enter/Space on the card does the same for the keyboard. -->
+                    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                     <div
                       class="doc-note doc-html-card"
                       class:doc-outdated={spot.stale}
                       class:is-active={activeOrdinal === card.ordinal}
+                      role="group"
+                      tabindex="0"
+                      aria-label={`Show ${targetLabel(card.ordinal)} on the page`}
                       data-ordinal={card.ordinal}
-                      onclick={() => selectOrdinal(card.ordinal)}
+                      onclick={(event) => {
+                        if (cardControl(event)) return;
+                        selectOrdinal(card.ordinal);
+                      }}
+                      onkeydown={(event) => cardKeydown(event, card.ordinal)}
                     >
                       <div class="doc-notehead">
                         {#if spot.movedFrom !== null}
@@ -1837,7 +1863,9 @@
                         {#if spot.stale}
                           <span class="doc-cc">outdated</span>
                         {/if}
-                        <div class="rv-acts">
+                        <!-- svelte-ignore a11y_click_events_have_key_events -->
+                        <!-- svelte-ignore a11y_no_static_element_interactions -->
+                        <div class="rv-acts" onclick={(event) => event.stopPropagation()}>
                           {#if statusName(thread.status) === 'resolved'}
                             <button
                               class="rv-a"
@@ -1873,19 +1901,28 @@
                   {/if}
                 {:else if card.kind === 'draft'}
                   {@const draft = card.draft}
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                   <div
                     class="doc-note doc-draft doc-html-card"
                     class:is-active={activeOrdinal === card.ordinal}
+                    role="group"
+                    tabindex="0"
+                    aria-label={`Show ${draft.html?.label ?? targetLabel(card.ordinal)} on the page`}
                     data-ordinal={card.ordinal}
-                    onclick={() => selectOrdinal(card.ordinal)}
+                    onclick={(event) => {
+                      if (cardControl(event)) return;
+                      selectOrdinal(card.ordinal);
+                    }}
+                    onkeydown={(event) => cardKeydown(event, card.ordinal)}
                   >
                     <span class="doc-who">you</span>
                     <span class="doc-where">{draft.html?.label ?? targetLabel(card.ordinal)}</span>
                     <Prose text={draft.text} preserveLines />
                     <span class="doc-cc">drafted</span>
-                    <div class="rv-acts">
+                    <!-- svelte-ignore a11y_click_events_have_key_events -->
+                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                    <div class="rv-acts" onclick={(event) => event.stopPropagation()}>
                       <button
                         class="rv-a"
                         type="button"
@@ -2058,15 +2095,22 @@
                   </div>
                 {:else}
                   <!-- The card carries its acts as buttons; its own press highlights the
-                       target, and the badge is the keyboard's door to it. -->
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                       target, and Enter/Space on the card does the same for the keyboard. -->
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                   <div
                     class="doc-note doc-html-card"
                     class:doc-outdated={spot.stale}
                     class:is-active={activeOrdinal === card.ordinal}
+                    role="group"
+                    tabindex="0"
+                    aria-label={`Show ${targetLabel(card.ordinal)} on the page`}
                     data-ordinal={card.ordinal}
-                    onclick={() => selectOrdinal(card.ordinal)}
+                    onclick={(event) => {
+                      if (cardControl(event)) return;
+                      selectOrdinal(card.ordinal);
+                    }}
+                    onkeydown={(event) => cardKeydown(event, card.ordinal)}
                   >
                     <div class="doc-notehead">
                       {#if spot.movedFrom !== null}
@@ -2075,7 +2119,9 @@
                       {#if spot.stale}
                         <span class="doc-cc">outdated</span>
                       {/if}
-                      <div class="rv-acts">
+                      <!-- svelte-ignore a11y_click_events_have_key_events -->
+                      <!-- svelte-ignore a11y_no_static_element_interactions -->
+                      <div class="rv-acts" onclick={(event) => event.stopPropagation()}>
                         {#if statusName(thread.status) === 'resolved'}
                           <button
                             class="rv-a"
@@ -2111,19 +2157,28 @@
                 {/if}
               {:else if card.kind === 'draft'}
                 {@const draft = card.draft}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                 <div
                   class="doc-note doc-draft doc-html-card"
                   class:is-active={activeOrdinal === card.ordinal}
+                  role="group"
+                  tabindex="0"
+                  aria-label={`Show ${draft.html?.label ?? targetLabel(card.ordinal)} on the page`}
                   data-ordinal={card.ordinal}
-                  onclick={() => selectOrdinal(card.ordinal)}
+                  onclick={(event) => {
+                    if (cardControl(event)) return;
+                    selectOrdinal(card.ordinal);
+                  }}
+                  onkeydown={(event) => cardKeydown(event, card.ordinal)}
                 >
                   <span class="doc-who">you</span>
                   <span class="doc-where">{draft.html?.label ?? targetLabel(card.ordinal)}</span>
                   <Prose text={draft.text} preserveLines />
                   <span class="doc-cc">drafted</span>
-                  <div class="rv-acts">
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <div class="rv-acts" onclick={(event) => event.stopPropagation()}>
                     <button
                       class="rv-a"
                       type="button"

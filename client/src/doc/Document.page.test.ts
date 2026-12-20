@@ -2724,6 +2724,28 @@ describe('the HTML and SVG document viewer', () => {
     expect(marker?.querySelector('.rv-marker')?.textContent).toContain('from before');
   });
 
+  it('reaches an HTML rail card from the keyboard and highlights its target', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const card = document.querySelector<HTMLElement>('.doc-html-rail .doc-html-card');
+    expect(card?.getAttribute('role')).toBe('group');
+    expect(card?.getAttribute('tabindex')).toBe('0');
+    expect(card?.getAttribute('aria-label')).toBe('Show Pricing · p on the page');
+    card?.focus();
+    card?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    flushSync();
+
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(target?.hasAttribute('data-forge-active'), 'Enter marks the target').toBe(true);
+    expect(card?.classList.contains('is-active'), 'and the card').toBe(true);
+
+    card?.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    flushSync();
+    expect(target?.hasAttribute('data-forge-active'), 'Space also activates the card').toBe(true);
+  });
+
   it('acts as a rail on a wide sheet: a badge press highlights its card and opens no panel', () => {
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
