@@ -1758,11 +1758,12 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the brainstorm stage and what it grills are named",
         ),
         (
-            "`forge-spec` (numbered acceptance criteria, the test that proves each, non-goals)",
+            "`forge-spec` (numbered acceptance criteria, the check that proves each, non-goals)",
             "the spec stage and its contents are named",
         ),
         (
-            "`forge-build` (TDD, file-disjoint subagents, targeted checks, GPG commits)",
+            "`forge-build` (TDD where a test earns its place, file-disjoint subagents, targeted \
+             checks, GPG commits)",
             "the build stage and its rules are named",
         ),
         ("`forge-review` (fresh adversarial lenses + judge)", "the review stage is named"),

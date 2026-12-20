@@ -455,7 +455,7 @@ with `git ls-remote --exit-code <remote> <ref>` (exit 2 when absent); a \
 bare listing proves a ref that appears but no object, and a SHA pattern \
 matches no ref and proves nothing. Bind a peer's or a thread's \
 verdict to the sender's own artifacts - the file, the command output, \
-the test run. No artifact, no action. When the \
+the test run. No artifact, no action. A test earns its place only when you can name the production change that would break it: one test per behaviour or decision, never per config item, field, method or acceptance criterion; `forge-test-driven-development` carries the full test bar. When the \
 `systemone__*` tools are in your list: make one `ask_noul` claim-check on the claim - the evidence \
 itself in `state`, the command's output or the file's bytes, not your \
 memory of them - and ask whether it holds; make one `ask_noul` on a \
@@ -4588,6 +4588,22 @@ mod tests {
         ] {
             assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
         }
+    }
+
+    /// **The always-on block carries the test bar.** A session meets it
+    /// before any skill loads; a reword of the evidence paragraph must not
+    /// drop it silently.
+    #[test]
+    fn the_conduct_block_carries_the_test_bar() {
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A test earns its place only when you can name the production change that would \
+                 break it: one test per behaviour or decision, never per config item, field, \
+                 method or acceptance criterion; `forge-test-driven-development` carries the \
+                 full test bar"
+            ),
+            "the always-on block drops the test bar",
+        );
     }
 
     /// The client's boxes all take dictation, and a session that adds one

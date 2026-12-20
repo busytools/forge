@@ -74,7 +74,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   bounded backoff, refuses to resurrect a deliberate stop, and answers a
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
-- **`forge-skills`** - the shipped assets and nothing else: the 97 skills,
+- **`forge-skills`** - the shipped assets and nothing else: the 98 skills,
   the 30 agent definitions, the handoff skill, the wizard's skill and
   template, the review-loop skill and the orchestrator charter, with the
   `ShippedSkill`/`ShippedAgent` tables that name them. Data only - no
@@ -629,6 +629,11 @@ inspected.
 3. **TDD discipline.** Failing test, run it, watch it fail, implement,
    run it, watch it pass, commit. Apply when the test shape is obvious;
    for exploratory refactors, integration tests are sufficient.
+   A test earns its place only when you can name the production change
+   that would break it: one test per behaviour, never per config item,
+   field or acceptance criterion, and a config value needs no test. Test
+   observable behaviour, not source text; a literal source-substring pin
+   is not coverage. The full bar is in `forge-test-driven-development`.
 4. **One logical unit per commit.** Small and reversible.
 5. **No `mod.rs`.** Module files sit next to their directory
    (`foo.rs` + `foo/`).
@@ -1198,7 +1203,9 @@ inspected.
     skill forge ships follows the same rule: the asset under `crates/` is the
     source of truth and moves in the same change, the installed copy is brought
     to the same bytes in that pass, and any test that pins the shipped text
-    moves with it. **The shipped agent definitions follow the same rule**:
+    moves with it; pins guard clauses that must not silently drop, while new
+    prose is guarded by the shipped-surface and reachability rules or by a
+    behavioural check, not by asserting every sentence. **The shipped agent definitions follow the same rule**:
     `crates/forge-skills/src/agents/*.md` is the source of truth,
     `install_agents` compares `<config_dir>/agents/forge-*.md` byte for byte
     and rewrites what differs at boot, and the install test fails when an

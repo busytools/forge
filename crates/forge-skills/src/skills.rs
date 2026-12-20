@@ -72,6 +72,9 @@ pub(crate) const FORGE_DISPATCHING_PARALLEL_AGENTS: &str =
 pub(crate) const FORGE_TEST_DRIVEN_DEVELOPMENT: &str =
     include_str!("skills/forge-test-driven-development/SKILL.md");
 
+/// Survey an existing suite against the test bar and clean it in behaviour-safe batches.
+pub(crate) const FORGE_TEST_CLEANUP: &str = include_str!("skills/forge-test-cleanup/SKILL.md");
+
 /// Four-phase root-cause method: reproduce, prove, fix, revert diagnostics.
 pub(crate) const FORGE_SYSTEMATIC_DEBUGGING: &str =
     include_str!("skills/forge-systematic-debugging/SKILL.md");
@@ -1191,6 +1194,11 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
     ShippedSkill {
         name: "forge-test-driven-development",
         files: &[("SKILL.md", FORGE_TEST_DRIVEN_DEVELOPMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-test-cleanup",
+        files: &[("SKILL.md", FORGE_TEST_CLEANUP)],
         retired: &[],
     },
     ShippedSkill {

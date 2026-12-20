@@ -4582,6 +4582,7 @@ fix the parser, then the client row.";
                 "forge-subagent-driven-development",
                 "forge-dispatching-parallel-agents",
                 "forge-test-driven-development",
+                "forge-test-cleanup",
                 "forge-systematic-debugging",
                 "forge-verification-before-completion",
                 "forge-requesting-code-review",
@@ -4660,7 +4661,7 @@ fix the parser, then the client row.";
                 "forge-pptx",
                 "forge-xlsx",
             ],
-            "the shipped set is the three pre-existing skills and the ninety-seven registered \
+            "the shipped set is the three pre-existing skills and the ninety-eight registered \
              portfolio assets"
         );
 
