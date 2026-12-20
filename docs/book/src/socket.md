@@ -1771,10 +1771,12 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   newest-page read except on a floor-waiting seat or one whose taken-on floor
   cursor still owes its below-floor read, where it is a below-floor read with
   the floor cursor), a deferred ask for a hidden seat (the floor cursor while
-  a floor-waiting or adopted-floor state holds), a trim or cut re-fetch, the
-  retry of a refused conversation that draws no rows when the refused read
-  retries the newest page (from its control or a seat return), and a
-  settled-turn reread cue. **A refused subscribe is not
+  a floor-waiting or adopted-floor state holds, the refused older cursor
+  while a refused older read stands, otherwise the newest page), a trim or
+  cut re-fetch, the retry a refused conversation's seat return sends when the
+  refused read retries the newest page (any refused conversation), its retry
+  control's same newest-page retry when it draws no rows, and a settled-turn
+  reread cue. **A refused subscribe is not
   answered by a page read.** A sessionless seat's refusal is non-terminal and
   stays live: when its session appears the server pushes its full record on
   the same subscription (`push: "session"`), with no newest-page `more` and no
