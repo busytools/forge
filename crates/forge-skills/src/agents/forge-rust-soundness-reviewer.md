@@ -1,6 +1,6 @@
 ---
 name: forge-rust-soundness-reviewer
-description: Reviews Rust for soundness - ownership and lifetimes, unsafe and undefined behavior, FFI, dependency risk - and returns ranked findings with a failure scenario and fix direction. Use when the user says review the unsafe code, lifetimes, FFI or dependencies, or on a Rust change touching unsafe blocks, ownership or Cargo dependencies.
+description: Reviews Rust for soundness - ownership and lifetimes, unsafe and undefined behavior, FFI, dependency risk - and returns ranked findings with a failure scenario and fix direction. Use when the user says review the unsafe code, lifetimes, FFI or dependencies, or on a Rust change touching unsafe blocks, ownership or Cargo dependencies. Not for Rust concurrency (forge-rust-concurrency-reviewer), not for Rust API shape (forge-rust-api-reviewer).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

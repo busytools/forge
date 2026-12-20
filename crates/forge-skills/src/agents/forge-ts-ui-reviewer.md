@@ -1,6 +1,6 @@
 ---
 name: forge-ts-ui-reviewer
-description: Reviews Svelte and TypeScript UI code - reactivity and state ownership, keyed lists, derived state, effect cleanup, rendering and accessibility plumbing - with a failure scenario.
+description: Reviews Svelte and TypeScript UI code - reactivity and state ownership, keyed lists, derived state, effect cleanup, rendering and accessibility plumbing - with a failure scenario. Use when a Svelte or TypeScript UI diff changes reactivity, state ownership, keyed lists or accessibility plumbing. Not for TypeScript logic outside UI (forge-ts-logic-reviewer), not for rendered visual proof (forge-design-reviewer).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

@@ -1,6 +1,6 @@
 ---
 name: forge-claims-auditor
-description: Verifies every factual claim in a body of text against evidence and returns a Holds/False/Unverifiable verdict with a correction per false claim.
+description: Verifies every factual claim in a body of text against evidence and returns a Holds/False/Unverifiable verdict with a correction per false claim. Use when a spec, plan, report, PR body or doc makes factual claims that must hold against the tree or a source. Not for a plan's actionability (forge-readiness-reviewer), not for a fresh-reader reading (forge-comprehension-reviewer).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

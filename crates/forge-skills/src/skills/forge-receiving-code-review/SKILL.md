@@ -23,7 +23,7 @@ writes: the reply.
 
 ## Step 3
 
-Fix in one commit per finding, naming the finding in the subject; order blocking issues first, then simple, then complex; a fix gets a test only when the defect can recur, and the suite stays green.
+Fix in one commit per finding, naming the finding in the subject; order blocking issues first, then simple, then complex; a fix gets a test only when the defect can recur, and the suite stays green. The fix owner dispatches the edit to implementer-family subagents or forge-frontend-builder for a visible UI change (forge-rust-implementer, forge-ts-implementer, forge-python-implementer or forge-implementer, one per file-disjoint batch) unless a named inline exception applies.
 
 writes: the fix commits.
 

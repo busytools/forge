@@ -1,6 +1,6 @@
 ---
 name: forge-incident-diagnoser
-description: Turns incident evidence into a timeline and ranked hypotheses, each with supporting evidence, a falsifier, and the next diagnostic.
+description: Turns incident evidence into a timeline and ranked hypotheses, each with supporting evidence, a falsifier, and the next diagnostic. Use when an incident, outage or failed run has evidence to turn into a timeline and hypotheses. Not for a release go/no-go (forge-release-auditor), not for per-change operations review (forge-sre-reviewer).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

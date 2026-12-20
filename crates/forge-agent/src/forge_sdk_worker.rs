@@ -204,7 +204,8 @@ A live-mutation thread has no cut and no stage skill: its charter names \
 the operation, its target, the evidence it hands back and the approval \
 the change needs. Doing a stage \
 from memory instead is how a session drifts from the procedure forge \
-ships.\n\
+ships. A thread that edits the tree without loading its stage skill has \
+skipped that stage and names it in the report.\n\
 \n\
 Review work goes to forge's own agent types, installed in every config \
 dir and listed by the `&` picker. The language families: \
@@ -214,8 +215,10 @@ forge-go-concurrency-reviewer and forge-go-api-reviewer; \
 forge-ts-logic-reviewer and forge-ts-ui-reviewer; forge-shell-reviewer \
 - with forge-review-judge to adjudicate their reports. The cross-cutting \
 reviewers: forge-code-reviewer, forge-test-reviewer, \
-forge-security-reviewer, forge-data-reviewer, forge-sre-reviewer and \
-forge-design-reviewer. The planning and readiness agents: \
+forge-security-reviewer, forge-data-reviewer, forge-sre-reviewer, \
+forge-design-reviewer, forge-makefile-reviewer, forge-math-reviewer, \
+forge-performance-reviewer and forge-safety-critical-reviewer. The planning and readiness \
+agents: \
 forge-requirements-writer, forge-system-designer, forge-source-researcher, \
 forge-claims-auditor, forge-comprehension-reviewer and \
 forge-readiness-reviewer. \
@@ -227,6 +230,21 @@ whose role a forge agent owns is deprecated here: dispatch the forge \
 agent. In forge sessions the design pair, forge-design-reviewer and \
 forge-frontend-builder, is primary. Each agent's own definition carries \
 its contract; dispatch it by name.\n\
+\n\
+Implementation work goes to the implementer family: forge-rust-implementer \
+for a Rust change, forge-ts-implementer for non-visual TypeScript, Svelte or \
+web styling, forge-python-implementer for Python, and forge-implementer for a \
+mixed-language or other slice (Go, shell, config, markdown docs). A \
+file-disjoint slice goes to the family for its language; forge-implementer \
+takes one slice that spans languages or fits no family. A visible \
+UI change goes to forge-frontend-builder and its rendered states are proved \
+by forge-design-reviewer. Every dispatch names a `subagent_type`: an \
+omitted type runs `general-purpose` silently. Never dispatch \
+`general-purpose` for code edits, fixes, review or research; `Explore` is \
+the codebase research type and `forge-source-researcher` the external \
+source type. A thread's own edits are its spec, plan, ledger, memory, \
+commits and scratch files: code edits inside a cut and repo-doc edits go to \
+the implementer family (or forge-frontend-builder for a visible UI change).\n\
 \n\
 Every text box a client draws carries dictation: the mic control beside \
 it, the take's bar while one runs, and the landing that puts the \
@@ -361,21 +379,27 @@ the result: a foreground dispatch keeps your turn open and queues every message 
 sent to you until the subagent returns, while a backgrounded one leaves your \
 turn free and its completion notification brings the result. A thread's build \
 that splits into two or more \
-file-disjoint slices dispatches one `Agent` subagent per slice - one \
-slice, one subagent, one set of files no other slice writes. A \
+file-disjoint slices dispatches one implementer-family subagent per slice \
+(or forge-frontend-builder for a visible UI change) - one slice, one \
+subagent, one set of files no other slice writes. A \
 single-slice build - one file, or several that cannot be split into \
-file-disjoint slices - hands the edit to one subagent, and the thread \
-stays the context holder. A build is edited inline only when one of \
-three exceptions is named: a tool a slice's subagent lacks (that slice stays inline; \
-the other slices still fan out), a shared file that must stay serialized \
-(only its slice stays inline; the other slices still fan out), or a \
-direct conversation in one of the four direct cases (that part stays \
-inline; the rest still fan out). Knowing the code \
-better than a fresh subagent would is not an exception. Whatever the \
-shape, your report to the orchestrator carries the dispatch list - one \
-line per subagent naming its `subagent_type` and what it did, and the \
-reason for any slice that stayed inline - and, for a cut, the skills you \
-ran, one line per stage, naming any stage you skipped.\n\
+file-disjoint slices - hands the edit to one implementer-family subagent \
+(or forge-frontend-builder for a visible UI change), and the thread stays \
+the context holder. A build is edited inline only \
+when one of three exceptions is named: a tool a slice's subagent lacks \
+(that slice stays inline; the other slices still fan out), a shared file \
+that must stay serialized (only its slice stays inline; the other slices \
+still fan out), or a direct conversation in one of the four direct cases \
+(that part stays inline; the rest still fan out). Knowing the code \
+better than a fresh subagent would is not an exception. The four direct \
+cases are non-convergence, a look door, a fact only the user has, and the \
+brainstorm the thread owns. Review-round fixes are the thread's: it \
+dispatches them to implementer-family subagents (or forge-frontend-builder \
+for a visible UI change) and applies one commit per finding. \
+Whatever the shape, your report to the orchestrator carries the dispatch \
+list - one line per subagent naming its `subagent_type` and what it did, \
+and the reason for any slice that stayed inline - and, for a cut, the \
+skills you ran, one line per stage, naming any stage you skipped.\n\
 \n\
 Once you hand the local head over, leave its worktree alone until the \
 orchestrator gives you a new instruction: work done after the hand-over is work \
@@ -2731,6 +2755,13 @@ pub(crate) fn reported_percentage(p: f64) -> Option<u8> {
     // The clamped, rounded report is one of the 101 integers `0..=100`, so
     // it is that integer found by comparison rather than by a cast.
     (0..=100u8).find(|n| f64::from(*n) >= p.clamp(0.0, 100.0).round())
+}
+
+/// The always-on conduct prompt, for a cross-crate test that pins its agent
+/// roster against the shipped catalogue.
+#[cfg(any(test, feature = "testing"))]
+pub fn session_conduct_prompt_for_testing() -> &'static str {
+    FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
 }
 
 #[cfg(test)]
@@ -5847,17 +5878,19 @@ mod tests {
         );
     }
 
-    /// **A build fans out to file-disjoint subagents, and every dispatch
-    /// runs backgrounded.** A subagent dispatch takes
-    /// `run_in_background: true` and never runs foreground, because a
-    /// foreground dispatch keeps the session's turn open and queues every
-    /// message sent to it. A build that splits into two or more file-disjoint slices
-    /// dispatches one subagent per slice; a single-slice build hands the edit
-    /// to one subagent with the thread holding the context, and an inline
-    /// edit names one of the three exceptions, each bounding the part that
-    /// stays inline. The old
-    /// context exception is gone, and every report carries its dispatch
-    /// list.
+    /// **A build fans out to implementer-family subagents, every dispatch
+    /// names its type, and every dispatch runs backgrounded.** A subagent
+    /// dispatch takes `run_in_background: true` and never runs foreground,
+    /// because a foreground dispatch keeps the session's turn open and
+    /// queues every message sent to it. A build that splits into two or
+    /// more file-disjoint slices dispatches one implementer-family subagent
+    /// per slice; a single-slice build hands the edit to one
+    /// implementer-family subagent with the thread holding the context, and
+    /// an inline edit names one of the three exceptions, each bounding the
+    /// part that stays inline. The four direct cases are defined where the
+    /// exception names them, review-round fixes are dispatched rather than
+    /// fixed inline, every dispatch names a `subagent_type`, and the old
+    /// context exception is gone. Every report carries its dispatch list.
     #[test]
     fn the_conduct_block_keeps_the_subagents_first_rule() {
         let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
@@ -5877,7 +5910,8 @@ mod tests {
             ),
             (
                 "A thread's build that splits into two or more file-disjoint slices dispatches one \
-                 `Agent` subagent per slice",
+                 implementer-family subagent per slice (or forge-frontend-builder for a visible UI \
+                 change)",
                 "the fan-out threshold and its unit",
             ),
             (
@@ -5886,8 +5920,9 @@ mod tests {
             ),
             (
                 "A single-slice build - one file, or several that cannot be split into \
-                 file-disjoint slices - hands the edit to one subagent, and the thread stays \
-                 the context holder",
+                 file-disjoint slices - hands the edit to one implementer-family subagent (or \
+                 forge-frontend-builder for a visible UI change), and the thread stays the context \
+                 holder",
                 "the single-slice hand-off",
             ),
             (
@@ -5897,6 +5932,17 @@ mod tests {
                  still fan out), or a direct conversation in one of the four direct cases \
                  (that part stays inline; the rest still fan out)",
                 "the three named exceptions and each one's bounded slice",
+            ),
+            (
+                "The four direct cases are non-convergence, a look door, a fact only the user has, and \
+                 the brainstorm the thread owns",
+                "the four direct cases are defined where the exception names them",
+            ),
+            (
+                "Review-round fixes are the thread's: it dispatches them to implementer-family \
+                 subagents (or forge-frontend-builder for a visible UI change) and applies one \
+                 commit per finding",
+                "review-round fixes are dispatched, not fixed inline",
             ),
             (
                 "Knowing the code better than a fresh subagent would is not an exception",
@@ -5922,6 +5968,49 @@ mod tests {
             !block.contains("stays inline only as a single slice"),
             "the retired single-slice inline allowance must not come back",
         );
+    }
+
+    #[test]
+    fn the_conduct_block_names_the_implementer_family_and_the_type_rule() {
+        let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        for (clause, why) in [
+            ("forge-rust-implementer", "the Rust implementer"),
+            ("forge-ts-implementer", "the TypeScript/Svelte implementer"),
+            ("forge-python-implementer", "the Python implementer"),
+            ("forge-implementer", "the general implementer"),
+            (
+                "forge-ts-implementer for non-visual TypeScript, Svelte or web styling",
+                "the TypeScript implementer route keeps the non-visual qualifier",
+            ),
+            ("Every dispatch names a `subagent_type`", "the type rule"),
+            ("an omitted type runs `general-purpose` silently", "the fallback fact"),
+            (
+                "Never dispatch `general-purpose` for code edits, fixes, review or research",
+                "the ban",
+            ),
+            (
+                "A visible UI change goes to forge-frontend-builder and its rendered states \
+                 are proved by forge-design-reviewer",
+                "the UI route on the always-on surface",
+            ),
+            (
+                "`Explore` is the codebase research type and `forge-source-researcher` the \
+                 external source type",
+                "the codebase research type and the external source type",
+            ),
+            (
+                "A thread that edits the tree without loading its stage skill has skipped that \
+                 stage and names it in the report",
+                "the stage-skill sentence names an out-of-procedure edit",
+            ),
+            (
+                "A file-disjoint slice goes to the family for its language; forge-implementer \
+                 takes one slice that spans languages or fits no family",
+                "the mixed-language precedence rule",
+            ),
+        ] {
+            assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
+        }
     }
 
     /// **The conduct block dispatches the family's selected axes.** The

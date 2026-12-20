@@ -1,6 +1,6 @@
 ---
 name: forge-readiness-reviewer
-description: Audits a plan, spec or brief for zero-decision actionability - every step states the file, the action and the acceptance, and every decision still left to its implementer is listed with what would settle it.
+description: Audits a plan, spec or brief for zero-decision actionability - every step states the file, the action and the acceptance, and every decision still left to its implementer is listed with what would settle it. Use when a plan, spec or brief must be ready for a zero-decision implementer. Not for checking factual claims (forge-claims-auditor), not for a fresh-reader understanding check (forge-comprehension-reviewer).
 tools: Read, Grep, Glob
 model: inherit
 effort: inherit

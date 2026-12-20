@@ -1,6 +1,6 @@
 ---
 name: forge-go-concurrency-reviewer
-description: Reviews Go concurrency - goroutine lifetimes, channel ownership and deadlock, races, wait groups, worker-pool shutdown - and returns ranked findings with a failure scenario.
+description: Reviews Go concurrency - goroutine lifetimes, channel ownership and deadlock, races, wait groups, worker-pool shutdown - and returns ranked findings with a failure scenario. Use when a Go diff touches goroutines, channels, locks, wait groups or worker pools. Not for Rust concurrency (forge-rust-concurrency-reviewer), not for general Go errors (forge-go-errors-reviewer).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

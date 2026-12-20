@@ -1,6 +1,6 @@
 ---
 name: forge-source-researcher
-description: Answers one bounded question from primary sources with a URL, retrieval date and verbatim quote per claim, and names what it could not find.
+description: Answers one bounded question from primary sources with a URL, retrieval date and verbatim quote per claim, and names what it could not find. Use when one bounded question needs primary sources with a URL, a retrieval date and a verbatim quote per claim. Not for codebase search (Explore), not for checking claims in a body of text (forge-claims-auditor).
 tools: Read, Grep, Glob, WebSearch, WebFetch
 model: inherit
 effort: inherit

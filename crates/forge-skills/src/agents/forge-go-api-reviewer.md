@@ -1,6 +1,6 @@
 ---
 name: forge-go-api-reviewer
-description: Reviews Go API and data-shape defects - interfaces and nil semantics, receiver types, package boundaries, compatibility, slice and map aliasing - with a failure scenario.
+description: Reviews Go API and data-shape defects - interfaces and nil semantics, receiver types, package boundaries, compatibility, slice and map aliasing - with a failure scenario. Use when a Go diff changes an exported API, an interface, a receiver or a data shape. Not for Rust (forge-rust-api-reviewer), not for TypeScript or Svelte (forge-ts-logic-reviewer, forge-ts-ui-reviewer).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

@@ -1,6 +1,6 @@
 ---
 name: forge-ts-logic-reviewer
-description: Reviews TypeScript logic - strictness and narrowing, async and promise handling, error paths, module boundaries, edge validation - and returns ranked findings with a failure scenario.
+description: Reviews TypeScript logic - strictness and narrowing, async and promise handling, error paths, module boundaries, edge validation - and returns ranked findings with a failure scenario. Use when a TypeScript diff changes logic, types, async handling, error paths or module boundaries. Not for Svelte UI code (forge-ts-ui-reviewer), not for Rust or Go (their families).
 tools: Read, Grep, Glob, Bash, LSP
 model: inherit
 effort: inherit

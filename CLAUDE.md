@@ -75,7 +75,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
 - **`forge-skills`** - the shipped assets and nothing else: the 99 skills,
-  the 30 agent definitions, the handoff skill, the wizard's skill and
+  the 34 agent definitions, the handoff skill, the wizard's skill and
   template, the review-loop skill and the orchestrator charter, with the
   `ShippedSkill`/`ShippedAgent` tables that name them. Data only - no
   installation, no path policy and no runtime state, so a crate that only
@@ -1503,8 +1503,12 @@ maintainer's design, not one cut sliced.
 - **Fixers close rows on their own branches**: one fixer per row, or one per
   area when rows share files; each branch comes off the port trunk's head at
   dispatch, carries one GPG-signed commit per row naming it, and is pushed to
-  the port repository. A row is green when the fixer's own targeted probe or
-  build for it passes; fixers never run the port's full gate or the sweep.
+  the port repository. The fixer thread dispatches its row's edit to the
+  implementer family like any other thread - one bounded slice per row, one
+  GPG-signed commit per row - and runs the row's targeted probe or build; the
+  single-row fixer is not an inline-edit exception. A row is green when the
+  fixer's own targeted probe or build for it passes; fixers never run the
+  port's full gate or the sweep.
 - **The batch is cut when convergence reports the net fully captured** and
   every known divergence has a green fix. "Known" means the open rows under
   the port epic plus `FINDINGS.md`'s ledger (the live record; the `.gate`

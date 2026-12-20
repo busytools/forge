@@ -1549,13 +1549,17 @@ mod tests {
                 "the {name} skill drops what the dispatch list says each subagent did",
             );
             assert!(
-                text.contains("two or more file-disjoint slices dispatches one subagent per slice"),
+                text.contains(
+                    "two or more file-disjoint slices dispatches one implementer-family \
+                     subagent per slice"
+                ),
                 "the {name} skill drops the two-or-more-slices threshold",
             );
             assert!(
                 text.contains(
                     "a single-slice build (one file, or several that cannot be split) hands the \
-                     edit to one subagent, and the thread stays the context holder"
+                     edit to one implementer-family subagent, and the thread stays the context \
+                     holder"
                 ),
                 "the {name} skill drops the single-slice hand-off",
             );
@@ -1570,6 +1574,38 @@ mod tests {
                 ),
                 "the {name} skill drops the bounded inline exceptions",
             );
+            for (clause, why) in [
+                (
+                    "The four direct cases are non-convergence, a look door, a fact only the user \
+                     has, and the brainstorm the thread owns",
+                    "the four direct cases definition",
+                ),
+                (
+                    "Review-round fixes are the thread's: dispatch them to implementer-family \
+                     subagents, one commit per finding",
+                    "the review-round fix dispatch",
+                ),
+                (
+                    "Name the type on every dispatch: the implementer family for an edit \
+                     (forge-rust-implementer, forge-ts-implementer, forge-python-implementer, \
+                     forge-implementer; forge-frontend-builder for a UI component), Explore for \
+                     codebase research, forge-source-researcher for external sources, the forge \
+                     reviewers for review; never general-purpose where a forge agent or Explore \
+                     fits",
+                    "the dispatch type rule",
+                ),
+                (
+                    "Your own edits are the spec, plan, ledger, memory and scratch files; a code \
+                     or repo-doc edit goes to the implementer family",
+                    "the thread-own-edits boundary",
+                ),
+                (
+                    "dispatch forge-frontend-builder for the component change",
+                    "the UI builder wiring",
+                ),
+            ] {
+                assert!(text.contains(clause), "the {name} skill drops '{clause}' ({why})");
+            }
             assert!(
                 text.contains("move your row off in-progress in the same turn"),
                 "the {name} skill drops the row move at hand-over",
