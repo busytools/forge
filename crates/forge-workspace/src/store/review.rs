@@ -1023,4 +1023,46 @@ mod tests {
         assert_eq!(loaded.comments[1].review_id, None, "the agent reply gains no membership");
         assert!(!loaded.has_unfiled_user_turn(), "filed history does not read as pending work");
     }
+
+    /// A blob written before the hybrid HTML anchor existed decodes with
+    /// `html: None` and every other field intact, with no schema migration.
+    #[test]
+    fn a_pre_cut_anchor_blob_loads_with_no_html() {
+        let (_dir, db) = open_db();
+        let stored = serde_json::json!([{
+            "id": "pre-cut",
+            "anchor": {
+                "path": "/proj/docs/plan.md",
+                "side": "New",
+                "line": 4,
+                "content_hash": "12051066714322805831",
+                "context": ["## next"],
+                "base_ref": "doc:/proj/docs/plan.md"
+            },
+            "comments": [
+                { "author": "User", "text": "clarify this", "at": "2026-07-19T10:00:00Z" }
+            ],
+            "status": "Open",
+            "created_at": "2026-07-19T10:00:00Z",
+            "updated_at": "2026-07-19T10:00:00Z"
+        }]);
+        let txn = db.database().begin_write().expect("txn");
+        {
+            let mut table = txn.open_table(REVIEW_THREADS).expect("table");
+            let bytes = serde_json::to_vec(&stored).expect("encode");
+            table.insert(("forge", "feat"), bytes.as_slice()).expect("insert");
+        }
+        txn.commit().expect("commit");
+
+        let loaded = load(&db, "forge", "feat").expect("load").remove(0);
+        assert!(loaded.anchor.html.is_none(), "the absent html field decodes as None");
+        assert_eq!(loaded.id, "pre-cut");
+        assert_eq!(loaded.anchor.path, "/proj/docs/plan.md");
+        assert_eq!(loaded.anchor.line, 4);
+        assert_eq!(loaded.anchor.content_hash, 12_051_066_714_322_805_831);
+        assert_eq!(loaded.anchor.context, vec!["## next".to_owned()]);
+        assert_eq!(loaded.comments.len(), 1);
+        assert_eq!(loaded.comments[0].text, "clarify this");
+        assert_eq!(loaded.status, ReviewStatus::Open);
+    }
 }

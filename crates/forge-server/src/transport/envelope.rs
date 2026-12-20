@@ -1463,6 +1463,37 @@ mod tests {
         assert!(reviews.is_empty(), "and no review sets");
     }
 
+    /// The HTML and SVG document kinds cross the wire as their own names,
+    /// both directions, so a viewer routes them to the HTML/SVG renderer
+    /// rather than refusing them as an unknown extension.
+    #[test]
+    fn the_html_and_svg_document_kinds_round_trip_through_document_read() {
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        for (kind, name) in [(DocumentKind::Html, "html"), (DocumentKind::Svg, "svg")] {
+            let answer = ServerMessage::DocumentRead {
+                session: seat.clone(),
+                path: format!("/Users/me/proj/docs/page.{name}"),
+                document_kind: kind.clone(),
+                bytes: "aGk=".to_owned(),
+                reviewable: true,
+                content_hash: "7".to_owned(),
+                threads: Vec::new(),
+                reviews: Vec::new(),
+            };
+            let json = serde_json::to_string(&answer).expect("encode");
+            assert!(
+                json.contains(&format!("\"document_kind\":\"{name}\"")),
+                "the kind crosses as its own name: {json}",
+            );
+            let ServerMessage::DocumentRead { document_kind, .. } =
+                serde_json::from_str(&json).expect("decode")
+            else {
+                panic!("{json} decoded into another message")
+            };
+            assert_eq!(document_kind, kind);
+        }
+    }
+
     /// **A page's perf batch crosses as its own message**, with the records
     /// exactly as the page serialised them: the server writes them, it does
     /// not re-shape them, so a field the page learned reaches the file.

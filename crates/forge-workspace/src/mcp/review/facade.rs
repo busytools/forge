@@ -373,6 +373,7 @@ impl MockReviewFacade {
                 side: "new",
                 status: "addressed",
                 number: Some(1),
+                html: None,
             }),
             resolve_anchor: parking_lot::Mutex::new(CommentAnchorView {
                 comment_id: "c2".to_owned(),
@@ -381,6 +382,7 @@ impl MockReviewFacade {
                 side: "new",
                 status: "resolved",
                 number: Some(1),
+                html: None,
             }),
             force_error: parking_lot::Mutex::new(None),
             scopes_seen: parking_lot::Mutex::new(Vec::new()),

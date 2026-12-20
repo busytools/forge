@@ -271,9 +271,11 @@ impl Tool for ReviewGet {
          'you' is the reviewer, otherwise a thread reply). Prefer the \
          `context` code snippet over the line number to locate the spot - \
          a comment may be scoped to a commit whose line no longer matches \
-         your working tree. Pass the review_id from review__list, plus \
-         `scope` for a review filed under a document's scope rather than \
-         your branch."
+         your working tree. For an HTML or SVG document thread the \
+         captured `context` is the anchored element's text and `html` \
+         carries the author key, label and display path. Pass the \
+         review_id from review__list, plus `scope` for a review filed \
+         under a document's scope rather than your branch."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -497,7 +499,7 @@ mod tests {
     use crate::mcp::test_support::{block_text, text_of};
     use crate::review::{CommentAnchorView, ReviewDetail, detail};
     use forge_primitives::review::{
-        ReviewAnchor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
+        HtmlAnchor, ReviewAnchor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
     };
 
     // The view/mapper fixtures whose tests moved to `crate::review`; the
@@ -822,6 +824,47 @@ mod tests {
         assert!(miss.is_error, "an unknown review_id is an error");
     }
 
+    /// An HTML/SVG comment thread crosses `review__get` with its hybrid
+    /// anchor, and the tool description names those fields beside the
+    /// quoted element text the thread already carried.
+    #[tokio::test]
+    async fn review_get_output_carries_the_html_anchor_and_the_description_names_it() {
+        let described =
+            ReviewGet { facade: Arc::new(MockReviewFacade::new()), slot: caller_slot() };
+        let description = described.description();
+        assert!(
+            description.contains(
+                "For an HTML or SVG document thread the captured `context` is the anchored \
+                 element's text and `html` carries the author key, label and display path."
+            ),
+            "{description}",
+        );
+
+        let mock = Arc::new(MockReviewFacade::new());
+        let reviews = vec![review("r1", 1, Some("overview"))];
+        let mut anchor = thread("a", Some("r1"), ReviewStatus::Open);
+        anchor.anchor.context = vec!["Pricing starts at $10".to_owned()];
+        anchor.anchor.html = Some(HtmlAnchor {
+            key: Some("pricing".to_owned()),
+            quote: "Pricing starts at $10".to_owned(),
+            prefix: "The page".to_owned(),
+            suffix: "per month".to_owned(),
+            occurrence: 1,
+            label: "Pricing · p".to_owned(),
+            path: "article#pricing > p:nth-of-type(2)".to_owned(),
+        });
+        *mock.detail.lock() = detail(&reviews, &[anchor], "r1");
+        let facade: Arc<dyn ReviewFacade> = mock;
+        let tool = ReviewGet { facade, slot: caller_slot() };
+        let out = tool.call(ToolInput { value: serde_json::json!({ "review_id": "r1" }) }).await;
+        assert!(!out.is_error, "the document thread's review is found: {:?}", out.blocks);
+        let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
+        assert_eq!(parsed["comments"][0]["context"][0], "Pricing starts at $10");
+        assert_eq!(parsed["comments"][0]["html"]["key"], "pricing");
+        assert_eq!(parsed["comments"][0]["html"]["label"], "Pricing · p");
+        assert_eq!(parsed["comments"][0]["html"]["path"], "article#pricing > p:nth-of-type(2)");
+    }
+
     #[tokio::test]
     async fn review_reply_captures_and_returns_status() {
         let mock = Arc::new(MockReviewFacade::new());
@@ -854,6 +897,7 @@ mod tests {
             side: "new",
             status: "addressed",
             number: Some(3),
+            html: None,
         };
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewReply { facade, slot: caller_slot() };
@@ -885,6 +929,7 @@ mod tests {
             side: "new",
             status: "addressed",
             number: None,
+            html: None,
         };
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewReply { facade, slot: caller_slot() };
@@ -910,6 +955,7 @@ mod tests {
             side: "new",
             status: "resolved",
             number: Some(3),
+            html: None,
         };
         let facade: Arc<dyn ReviewFacade> = mock.clone();
         let tool = ReviewResolve { facade, slot: caller_slot() };
