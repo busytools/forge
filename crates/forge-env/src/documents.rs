@@ -1472,7 +1472,7 @@ mod tests {
             "a relative root must not admit a path through the process cwd",
         );
         assert!(
-            super::under_any_root(&[cwd.clone()], None, &inside),
+            super::under_any_root(std::slice::from_ref(&cwd), None, &inside),
             "the control: the absolute root admits the same path",
         );
     }
