@@ -1713,6 +1713,78 @@ mod tests {
             );
         }
 
+        /// **The start command forwards the seat to the press line.** The
+        /// command's body hands the pick, page, take and seat to the bounded
+        /// start and answers the panel's device shape; dropping the seat
+        /// there would keep every mic test green while the line named
+        /// `none`.
+        #[test]
+        fn the_start_command_forwards_the_seat_to_the_press_line() {
+            let _kept = crate::log_capture::capture();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("a runtime");
+
+            let Rig { mic, .. } = Rig::new();
+            let seat = SessionSlot::orchestrator("Busytools", "forge");
+            let opened = runtime
+                .block_on(crate::commands::start_mic_take(
+                    Arc::new(mic),
+                    Some("start-seat".to_owned()),
+                    "page".to_owned(),
+                    "take-1".to_owned(),
+                    Some(seat),
+                ))
+                .expect("the start command opens the device");
+            assert_eq!(
+                opened,
+                serde_json::json!({ "id": "start-seat", "label": "stand-in" }),
+                "the command answers the device it opened in the panel's own shape",
+            );
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"start-seat\")")
+                })
+                .expect("the press logs a line");
+            assert!(
+                line.message.contains("session Busytools/forge/orchestrator"),
+                "the press line names the seat the command forwarded: {}",
+                line.message,
+            );
+
+            let Rig { mic, .. } = Rig::new();
+            let opened = runtime
+                .block_on(crate::commands::start_mic_take(
+                    Arc::new(mic),
+                    Some("start-none".to_owned()),
+                    "page".to_owned(),
+                    "take-2".to_owned(),
+                    None,
+                ))
+                .expect("a start with no seat still opens the device");
+            assert_eq!(
+                opened,
+                serde_json::json!({ "id": "start-none", "label": "stand-in" }),
+                "the command answers the device it opened in the panel's own shape",
+            );
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"start-none\")")
+                })
+                .expect("the bare press logs a line");
+            assert!(
+                line.message.contains("session none"),
+                "a start with no seat says so: {}",
+                line.message,
+            );
+        }
+
         #[test]
         fn a_hold_on_a_capture_that_stopped_delivering_opens_the_device_again() {
             let rig = Rig::new();

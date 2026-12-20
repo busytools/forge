@@ -187,7 +187,18 @@ mod commands {
         take: String,
         session: Option<SessionSlot>,
     ) -> Result<Value, String> {
-        let mic = Arc::clone(mic.inner());
+        start_mic_take(Arc::clone(mic.inner()), device, page, take, session).await
+    }
+
+    /// The start command's body, outside the IPC macro so a test can drive
+    /// its forwarding without Tauri's command state.
+    pub(crate) async fn start_mic_take(
+        mic: Arc<crate::mic::Mic>,
+        device: Option<String>,
+        page: String,
+        take: String,
+        session: Option<SessionSlot>,
+    ) -> Result<Value, String> {
         mic.start_within(device, &page, &take, session, crate::mic::OPEN_LIMIT)
             .await
             .map(|held| crate::mic::device_json(&held))
