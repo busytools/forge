@@ -125,10 +125,15 @@ impl Workspace {
         let Some(cwd) = self.cwd_for_session(seat) else {
             return Err(format!("forge holds no session for {}", seat.display()));
         };
-        let documents_root = self.documents_root_for_session(seat);
+        let (mut roots, documents_root) = self.document_snapshot_for_session(seat);
+        if let Some(derived) = &documents_root
+            && !roots.contains(derived)
+        {
+            roots.push(derived.clone());
+        }
         let read = crate::env::documents::read_with_documents_root(
             std::path::Path::new(&cwd),
-            &self.document_roots_for_session(seat),
+            &roots,
             documents_root.as_deref(),
             path,
             reviewable,

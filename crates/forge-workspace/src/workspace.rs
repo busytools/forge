@@ -11685,16 +11685,29 @@ impl Workspace {
         forge_sdk::projects_dir_for(self.config_dir()).join(&project.project_key).join("documents")
     }
 
+    /// The document-resolution snapshot for `session_key`: the project's
+    /// configured `document_roots` and its derived documents directory,
+    /// both taken from one `project_for_slot` read so a config reload
+    /// cannot tear the pair. Empty/None for a slot whose project is not
+    /// loaded.
+    pub(crate) fn document_snapshot_for_session(
+        &self,
+        session_key: &SessionSlot,
+    ) -> (Vec<PathBuf>, Option<PathBuf>) {
+        let Some(project) = self.project_for_slot(session_key) else {
+            return (Vec::new(), None);
+        };
+        let derived = self.derived_documents_root_for(&project);
+        (project.document_roots, Some(derived))
+    }
+
     /// The document roots the seat resolves against: its project's
     /// configured `document_roots` entries, `~` expanded at load, plus the
     /// project's derived documents directory when it is not already listed.
     /// Empty only for a slot whose project is not loaded.
     pub fn document_roots_for_session(&self, session_key: &SessionSlot) -> Vec<PathBuf> {
-        let mut roots = self
-            .project_for_slot(session_key)
-            .map(|project| project.document_roots)
-            .unwrap_or_default();
-        if let Some(derived) = self.documents_root_for_session(session_key)
+        let (mut roots, derived) = self.document_snapshot_for_session(session_key);
+        if let Some(derived) = derived
             && !roots.contains(&derived)
         {
             roots.push(derived);
@@ -31982,6 +31995,33 @@ base_url = "https://openrouter.ai/api"
             ws.documents_root_for_session(&SessionSlot::orchestrator("TestOrg", "ghost")),
             None,
             "a slot naming no loaded project has no derived root",
+        );
+    }
+
+    /// The document snapshot pairs the project's configured roots with its
+    /// derived documents directory from a single project read.
+    #[test]
+    fn document_snapshot_pairs_configured_roots_with_the_derived_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let cfg = dir.path().join("cfg");
+        let extra = dir.path().join("shared");
+        let ws = ws_with_loaded_projects(
+            &cfg,
+            vec![loaded_project_with_roots("TestOrg", "snap", &project_path, vec![extra.clone()])],
+        );
+        let slot = SessionSlot::orchestrator("TestOrg", "snap");
+
+        assert_eq!(
+            ws.document_snapshot_for_session(&slot),
+            (vec![extra], Some(expected_documents_root(&cfg, &project_path))),
+            "configured roots and the derived directory come from one snapshot",
+        );
+        assert_eq!(
+            ws.document_snapshot_for_session(&SessionSlot::orchestrator("TestOrg", "ghost")),
+            (Vec::new(), None),
+            "a slot naming no loaded project snapshots nothing",
         );
     }
 
