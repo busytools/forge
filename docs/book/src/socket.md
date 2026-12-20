@@ -1774,7 +1774,8 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   a floor-waiting state (a loaded zero-turn window above a floor with no
   refusal) or an adopted-floor state holds or a refused zero-turn window
   above a floor stands, the refused older cursor while a refused older read
-  stands, otherwise the newest page), a trim or
+  stands (the same floor cursor on a zero-turn window), otherwise the newest
+  page), a trim or
   cut re-fetch, the retry a refused conversation's seat return sends when the
   refused read retries the newest page (any refused conversation), its retry
   control's same newest-page retry when it draws no rows, and a settled-turn
