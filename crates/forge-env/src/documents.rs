@@ -1363,13 +1363,15 @@ mod tests {
 
         std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o755))
             .expect("unlock the documents root");
+        let DocumentRefusal::Unreadable { path, why } = &refusal else {
+            panic!("expected an unreadable refusal naming the document: {refusal:?}");
+        };
+        assert_eq!(path, "x.html", "the refusal names the document path, not the cwd");
+        assert!(!why.is_empty(), "the refusal carries the filesystem cause");
+        let rendered = refusal.to_string();
         assert!(
-            matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == "x.html"),
-            "the refusal names the document path, not the cwd: {refusal:?}",
-        );
-        assert!(
-            refusal.to_string().contains("x.html"),
-            "the sentence names the document path: {refusal}",
+            rendered.contains("x.html") && rendered.contains(why),
+            "the sentence names the document path and cause: {rendered}",
         );
     }
 
