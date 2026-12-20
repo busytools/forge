@@ -1788,6 +1788,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         "Decision journal: TLDR table",
         "write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
         "the hand-off resolves cwd first, then the documents root",
+        "Split child specs under the main spec as the index",
     ] {
         assert!(document.contains(clause), "forge-document drops '{clause}'");
     }
@@ -1849,6 +1850,23 @@ fn the_readiness_reviewer_checks_the_tldr_and_task_index() {
         "a plan missing either is not Ready to execute",
     ] {
         assert!(reviewer.contains(clause), "forge-readiness-reviewer drops '{clause}'");
+    }
+}
+
+/// **The requirements writer matches the spec skeleton.** One reviewable
+/// sitting for the main spec; detail that outgrows it becomes child specs
+/// with the main spec as the index, and a >3 files or 2 crates cut carries
+/// the blast radius table slot.
+#[test]
+fn the_requirements_writer_matches_the_spec_skeleton() {
+    let writer =
+        agent_contents("forge-requirements-writer").expect("the requirements writer ships");
+    for clause in [
+        "One reviewable sitting for the main spec",
+        "split child specs under the main spec as the index and say so in the Target scope section",
+        "Blast radius table (when more than 3 files or 2 crates change):",
+    ] {
+        assert!(writer.contains(clause), "forge-requirements-writer drops '{clause}'");
     }
 }
 

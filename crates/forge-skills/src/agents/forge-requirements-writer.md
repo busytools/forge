@@ -57,6 +57,11 @@ The direction the caller states, dated.
 
 The files and areas the cut may touch, and the ones it must not.
 
+Blast radius table (when more than 3 files or 2 crates change):
+
+| Crate or area | What changes | Why |
+|---|---|---|
+
 ## Risks
 
 - <risk> - mitigation: ...
@@ -65,7 +70,7 @@ The files and areas the cut may touch, and the ones it must not.
 
 None, or one line per question.
 
-One reviewable sitting. If it needs more than that, the scope is not settled: cut it in the Non-goals section and say so.
+One reviewable sitting for the main spec. If detail outgrows one sitting, split child specs under the main spec as the index and say so in the Target scope section.
 
 ## Bounds
 
