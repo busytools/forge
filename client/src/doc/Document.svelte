@@ -216,11 +216,11 @@
   let adoptedKey: string | null = null;
   let adoptedReviewable: boolean | null = null;
   let htmlTargets = $state.raw<HtmlTarget[]>([]);
-  let renderedOrdinals = $state.raw<Set<number>>(new Set<number>());
+  let renderedOrdinals = $state.raw<number[]>([]);
   /** The targets that draw overlay buttons: rendered ones only, while the
    *  rest stay in `htmlTargets` for placement and the rail. */
   const overlayTargets = $derived(
-    htmlTargets.filter((target) => renderedOrdinals.has(target.ordinal)),
+    htmlTargets.filter((target) => renderedOrdinals.includes(target.ordinal)),
   );
   let overlayRects = $state.raw<Record<number, HtmlRect>>({});
   let wideBlocks = $state.raw<HtmlWideBlock[]>([]);
@@ -320,7 +320,7 @@
     const badges: HtmlBadge[] = [];
     let number = 0;
     for (const target of htmlTargets) {
-      if (!renderedOrdinals.has(target.ordinal)) continue;
+      if (!renderedOrdinals.includes(target.ordinal)) continue;
       const count = counts[target.ordinal] ?? 0;
       if (count === 0) continue;
       number += 1;
@@ -384,7 +384,7 @@
       adoptedKey = null;
       adoptedReviewable = null;
       htmlTargets = [];
-      renderedOrdinals = new Set();
+      renderedOrdinals = [];
       wideBlocks = [];
       overlayRects = {};
       return;
@@ -406,7 +406,7 @@
       adoptedKey = null;
       adoptedReviewable = null;
       htmlTargets = [];
-      renderedOrdinals = new Set();
+      renderedOrdinals = [];
       wideBlocks = [];
       overlayRects = {};
       return;
@@ -417,7 +417,7 @@
     htmlAdopted = true;
     if (reviewable !== true) {
       htmlTargets = [];
-      renderedOrdinals = new Set();
+      renderedOrdinals = [];
       wideBlocks = [];
       overlayRects = {};
       return;
@@ -1190,10 +1190,10 @@
     const originTop = base?.top ?? 0;
     const originLeft = base?.left ?? 0;
     const rects: Record<number, HtmlRect> = {};
-    const shown = new Set<number>();
+    const shown: number[] = [];
     for (const target of targets) {
       if (!targetRendered(target.element)) continue;
-      shown.add(target.ordinal);
+      shown.push(target.ordinal);
       const rect = target.element.getBoundingClientRect();
       rects[target.ordinal] = {
         top: rect.top - originTop,
