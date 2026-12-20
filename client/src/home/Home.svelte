@@ -79,9 +79,9 @@
     </div>
     <div class="versions">
       <!-- The two builds this window is made of, each named: the server
-           serving the socket and this client. Each update notice sits with
-           the build it belongs to, so a version offered there cannot be read
-           as another build's. -->
+           serving the socket and this client. The client's update notice
+           sits beside the client pair, so a version offered there cannot be
+           read as another build's. -->
       <span class="build"><span class="k">server</span> <b>v{view.header.version}</b></span>
       {' \u{b7} '}
       <span class="build"><span class="k">client</span> <b>v{CLIENT_VERSION}</b></span>
