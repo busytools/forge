@@ -1873,6 +1873,33 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         ),
         "forge-cut-brief matches the forge-document brief field set",
     );
+    for clause in [
+        "Every document opens with its TLDR block",
+        "Refresh the TLDR at the top each round",
+        "Put `data-anchor=\"<stable-slug>\"` on every section, paragraph, list item, figure, table, SVG `<g>` and `<text>` a reader may comment on",
+        "The viewer re-attaches a comment by key first, then by the element's text",
+        "Visual triggers (automatic, never wait to be asked)",
+        "a diagram for any flow, state machine, schema or architecture change",
+        "TLDR table always",
+        "Spec: TLDR table",
+        "Plan: TLDR table / Global constraints (verbatim) / Settled decisions",
+        "Report: TLDR",
+        "Plan audit: the reviewer agents' own tables; readiness also checks the TLDR and task index exist",
+    ] {
+        assert!(document.contains(clause), "forge-document drops '{clause}'");
+    }
+    let spec = body("forge-spec").expect("forge-spec ships SKILL.md");
+    for clause in [
+        "Follow forge-document for the format, location and the spec skeleton",
+        "following forge-document for the plan skeleton; link both on the row",
+    ] {
+        assert!(spec.contains(clause), "forge-spec drops '{clause}'");
+    }
+    let plan_audit = body("forge-plan-audit").expect("forge-plan-audit ships SKILL.md");
+    assert!(
+        plan_audit.contains("readiness also checks the TLDR and task index exist"),
+        "forge-plan-audit pins the TLDR and task index readiness check",
+    );
 }
 
 /// **The document template ships beside its skill and the skill names it.**
