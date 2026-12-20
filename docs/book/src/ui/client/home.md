@@ -146,11 +146,10 @@ happening to it, and nothing about it is the reader's to act on.
   `client` pair when a newer release is published, checked once at launch.
   The line starts as `checking for updates...` while that check is in flight
   - on the phone it is a network fetch - and settles to the offer, to nothing
-  on a build that is current, or to the failure line below. It
-  is a control: clicking installs the
-  update and the line
-  becomes `ready - restart to finish`, which is the click that swaps into the
-  new build. On the phone the same click opens the release page in the
+  on a build that is current, or to the failure line below. It is a control:
+  clicking installs the update and the line becomes `ready - restart to
+  finish`, which is the click that swaps into the new build. On the phone the
+  same click opens the release page in the
   browser, where the APK is installed by hand; the line goes back to the
   offer, so a second tap reopens the page. A failed install draws `- update
   failed, retry`. A check
