@@ -3738,10 +3738,10 @@ describe('one turn folded into the units a view draws', () => {
     // **The update alone ends the call.** On the wire a `task_notification`
     // shares its `task_id` with the `task_updated` before it and carries the
     // `tool_use_id` named by the earlier `task_started`, so a fold that
-    // resolved only the notification would pass every other test here - and a
-    // task ending on a bare update would draw as running forever.
-    // `task_started` is the only frame that names the call a task id belongs
-    // to, which is what the update resolves through.
+    // resolved endings only from the notification would pass the
+    // notification-only tests here - and a task ending on a bare update would
+    // draw as running forever. The update carries only `task_id`, so it
+    // resolves the call through the owner that `task_started` recorded for it.
     const launch = said([
       {
         type: 'tool_use',

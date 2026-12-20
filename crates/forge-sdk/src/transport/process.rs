@@ -38,17 +38,17 @@ use crate::options::{Options, WireTee};
 /// budget rather than guess.
 pub const CLOSE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Name what actually failed. A missing program and an unenterable
-/// `current_dir` both surface as `ENOENT`, and a directory that cannot
-/// be entered, names a file or loops fails there rather than at the
-/// binary. The cwd is probed here because this is the only point that
-/// holds it; the `/.` suffix makes the directory itself be stat'ed,
+/// Name what actually failed. A missing program and a missing
+/// `current_dir` both surface as `ENOENT`; a `current_dir` that cannot
+/// be entered, names a file or loops fails at the directory rather than
+/// at the binary. The cwd is probed here because this is the only point
+/// that holds it; the `/.` suffix makes the directory itself be stat'ed,
 /// because a bare `metadata(cwd)` succeeds on a regular file while
 /// `metadata(cwd/.)` reports `ENOTDIR` for a file and `ELOOP` for a
 /// symlink loop.
 fn spawn_error(err: std::io::Error, options: &Options) -> Error {
     if let Some(cwd) = options.cwd.as_deref() {
-        if cwd == "" {
+        if cwd.as_os_str().is_empty() {
             // `cwd/.` on an empty path would stat the process's own `.`,
             // so name the empty path as the missing directory it is.
             return Error::CwdNotFound { path: String::new() };
