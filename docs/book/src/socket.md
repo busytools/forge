@@ -1771,7 +1771,8 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   newest-page read except on a floor-waiting seat or one whose taken-on floor
   cursor still owes its below-floor read, where it is a below-floor read with
   the floor cursor), a deferred ask for a hidden seat (the floor cursor while
-  a floor-waiting or adopted-floor state holds or a refused zero-turn window
+  a floor-waiting state (a loaded zero-turn window above a floor with no
+  refusal) or an adopted-floor state holds or a refused zero-turn window
   above a floor stands, the refused older cursor while a refused older read
   stands, otherwise the newest page), a trim or
   cut re-fetch, the retry a refused conversation's seat return sends when the
