@@ -474,10 +474,14 @@ describe('the connection', () => {
         'the invalid pushes to be handled',
       );
 
+      const reports = warned.mock.calls.filter(
+        (call) => String(call[0]) === 'forge client: a snapshot carried an unknown push marker',
+      );
+      expect(reports.length, 'both invalid pushes were reported').toBe(2);
       expect(
-        warned.mock.calls.filter((call) => /snapshot|push/i.test(String(call[0]))).length,
-        'both invalid pushes were reported',
-      ).toBe(2);
+        reports.map((call) => (call[1] as { push?: unknown }).push),
+        'each report named the push marker it dropped',
+      ).toEqual(['bogus', null]);
       expect(
         seen.filter((message) => message.kind === 'snapshot'),
         'a snapshot with an invalid push reached a listener',
