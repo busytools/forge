@@ -60,8 +60,8 @@ describe('the protocol version', () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());
   });
 
-  it('is 60 after the Extensions removal', () => {
-    expect(PROTOCOL_VERSION).toBe(60);
+  it('is 62 after the CLI version view removal', () => {
+    expect(PROTOCOL_VERSION).toBe(62);
   });
 
   it('does not read the removed extensions subject from a store key', () => {

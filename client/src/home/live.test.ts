@@ -360,19 +360,6 @@ const DRAWN_FIELDS: {
     drawn: (wire) => railFooter(wire, ORCHESTRATOR).versions.serverForge,
   },
   {
-    field: 'cli_version',
-    next: (record) => ({
-      ...record,
-      cli_version: { installed: '9.9.9', latest: record.cli_version?.latest ?? null },
-    }),
-    drawn: (wire) => railFooter(wire, ORCHESTRATOR).versions.claude,
-  },
-  {
-    field: 'cli_version.latest',
-    next: (record) => ({ ...record, cli_version: { installed: '1.0.0', latest: '9.9.9' } }),
-    drawn: (wire) => railFooter(wire, ORCHESTRATOR).versions.update,
-  },
-  {
     field: 'projects[].chip',
     base: () => POOL_HOME,
     next: (record) => ({

@@ -467,7 +467,6 @@ export const IGNORED: readonly string[] = [
   'accounts_changed',
   'call_output',
   'catalog_loaded',
-  'cli_version_changed',
   'dictate_availability',
   // The models page reads the catalogue through its own subject; a
   // session page has nothing of it to draw.

@@ -21,7 +21,7 @@ nothing to draw, and the client never falls back to bundled data.
 | Region | Shows | Read from |
 |---|---|---|
 | Upstream | the core's held service status, above the band and only when there is one: `claude status` and the status line's own words, in the warn tone or the bad one an error report takes | `service_status` |
-| Header | the brand mark, `forge`, and the three builds as labelled pairs - `server` (the forge serving the socket), `client` (this app) and `claude` (the CLI both drive) - with `socket` and its protocol beside them; each update notice sits on the build it belongs to (in a browser, the latest published), and the fleet totals close the line | `ClientSettings.mark` from the greeting; `forge_version_short`; `CLIENT_VERSION`; `PROTOCOL_VERSION`; `cli_version`; the Tauri host's update check, or the served `latest.json`; `agents`, `fleet` and `projects` counted |
+| Header | the brand mark, `forge`, and the two builds as labelled pairs - `server` (the forge serving the socket) and `client` (this app) - with `socket` and its protocol beside them; each update notice sits on the build it belongs to (in a browser, the latest published), and the fleet totals close the line | `ClientSettings.mark` from the greeting; `forge_version_short`; `CLIENT_VERSION`; `PROTOCOL_VERSION`; the Tauri host's update check, or the served `latest.json`; `agents`, `fleet` and `projects` counted |
 | Band | four cards: the gateway listener, the client's own address, dictation, and the account pool | `accounts.gateway`, the connection the client made, `dictate.snapshot`, `accounts.loading` |
 | Fleet sections | up to three sections, the rail's own: `needs you`, `working` and `asleep`, each appearing when it holds a project and carrying its count; the asleep section starts expanded here but folds behind its count when closed, so the page can put the quiet half away | the same rank the rail groups by, read from each project's strongest seat - an ask first, then a run, then a sleep; an ask on the user is a mark on the row and never a rank |
 | Fleet row | one per project: the strongest seat mark, the project, its branch and changed-file count, when it last moved (the newest `last_activity` among its seats and the sessions its catalog of on-disk transcripts remembers, `now`/`3h`/`2d`, or `never` for a project with neither a seat nor a session behind it), its seats, `live of cap slots · queue`, the named misses, and the ways in - the row itself, each seat, and the board | `fleet` for the counts and the misses; `projects` for the tree; `agents` and `projects[].project.last_activity` for the seats and the age |
@@ -62,9 +62,9 @@ nothing.**
 
 **The header names each build it draws.** `server` is the forge serving the
 socket (the build in `forge_version_short`), `client` is this app's own build,
-`socket` is the protocol they speak, and `claude` is the CLI both drive. The
-labels keep one build's version from being read as another's, and each update
-notice sits beside the build it belongs to.
+and `socket` is the protocol they speak. The labels keep one build's version
+from being read as another's, and each update notice sits beside the build it
+belongs to.
 
 **The band's server card is the way back to the connect screen** (the maintainer,
 2026-10-12): the card names the forge this client is on - `host:port`, as a
@@ -142,16 +142,12 @@ happening to it, and nothing about it is the reader's to act on.
   stay - name, mark, tree, age, seats and both doors - since only what is
   derived from tasks is unknown; everything else the read answers is drawn as
   usual.
-- **An update available**: the header names the published version when npm
-  has one strictly newer than the installed CLI. Both sides have to resolve
-  for it to appear at all, so a probe that answered one of them draws
-  nothing rather than claiming an update it cannot see.
 - **This app's own update**: the header draws `↑ vX available` beside the
   `client` pair when a newer release is published, checked once at launch.
   The line starts as `checking for updates...` while that check is in flight
   - on the phone it is a network fetch - and settles to the offer, to nothing
   on a build that is current, or to the failure line below. It
-  is a control, where the CLI notice beside it is not: clicking installs the
+  is a control: clicking installs the
   update and the line
   becomes `ready - restart to finish`, which is the click that swaps into the
   new build. On the phone the same click opens the release page in the

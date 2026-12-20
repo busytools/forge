@@ -296,8 +296,8 @@ header.top.pagetop .back { margin-left: auto; font-family: var(--mono);
 header.top.pagetop .back:hover { border-color: var(--ctl); color: var(--text); }
 .versions { font-family: var(--mono); font-size: 13.5px; color: var(--dim); }
 /* Each build is a labelled pair: the name quiet, the version brighter, and
-   an update notice in the warn tone. The label is what tells server, client
-   and claude apart, so a bare version cannot be read as another build's. */
+   an update notice in the warn tone. The label is what tells server and client
+   apart, so a bare version cannot be read as another build's. */
 .versions .build { white-space: nowrap; }
 .versions .build .k { color: var(--dim); }
 .versions b { color: var(--muted); font-weight: 500; }
@@ -1725,7 +1725,6 @@ details[open] > summary .arw { transform: rotate(90deg); }
 /* A mismatched pair: both sides carry the amber, because either number may
    be the stale one - and the notice above it says which to fix. */
 .rfoot .vers .v.skewed { color: var(--warn); }
-.rfoot .vers .up { color: var(--warn); }
 
 /* The chat column. min-height:0 or the column refuses to shrink below its
    content and the composer is pushed past the viewport, where

@@ -206,12 +206,10 @@ const stopHook = (
 });
 
 /**
- * One hook's run, as the CLI's own capture sends it
- * (`crates/forge-test-harness/baselines/sdk/2.1.280/compact.jsonl`): a start,
- * two progress frames whose output is cumulative, and the response that
- * settles it.
+ * One hook's run, as the CLI's own capture sends it: a start, two progress
+ * frames whose output is cumulative, and the response that settles it.
  *
- * **Every name here is the wire's own**, taken off that row rather than off
+ * **Every name here is the wire's own**, taken off the wire rather than off
  * `Message`'s Rust fields - the fold reads JSON with no type link to the
  * crate, so a serde rename stops matching with nothing to compile against.
  */
@@ -4148,8 +4146,7 @@ describe('one turn folded into the units a view draws', () => {
     // `local_workflow` task's `task_started` names no `is_backgrounded` at all,
     // and its notification carries a summary - read as anything but "not said
     // to be backgrounded", that workflow draws the duplicate line the case
-    // above exists to remove. (`legacy-surface` carries the same shape with
-    // `false`.)
+    // above exists to remove.
     const unstated = fold([launch, { ...started, is_backgrounded: undefined }, notified]);
     const silent = unstated.flatMap((unit) => callsOf(unit)).map((call) => call.leaf);
     expect(silent[0]?.note, 'a task that does not say is not treated as backgrounded').toBeNull();
@@ -4277,10 +4274,9 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('leaves a backgrounded call running after the result that started it', () => {
-    // The launch and its result as the capture has them
-    // (crates/forge-test-harness/baselines/sdk/2.1.280/backgrounded_bash_lifecycle.jsonl).
-    // The result is a clean one that says the command STARTED, so a fold with
-    // no task frames draws a running command as a finished one.
+    // The launch and its result as the wire has them. The result is a clean
+    // one that says the command STARTED, so a fold with no task frames draws a
+    // running command as a finished one.
     const launch = said([
       {
         type: 'tool_use',
@@ -4730,8 +4726,7 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('reads a Monitor as the backgrounded call its own task_started says it is', () => {
-    // The watched command and its task frames as the capture has them
-    // (crates/forge-test-harness/baselines/sdk/2.1.280/monitor_stream.jsonl).
+    // The watched command and its task frames as the wire has them.
     // A Monitor's task reaches the wire as a `local_bash` flagged
     // `is_backgrounded: true`, and that flag is the whole gate on the row
     // asking for its output once it settles (Call.svelte) - a watched build is
