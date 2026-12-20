@@ -41,7 +41,7 @@ fn the_production_constructor(source: &str) -> &str {
 }
 
 /// The `new_impl` call the test constructor builds through, which is where a
-/// fixture's two probes are decided.
+/// fixture's probe is decided.
 fn the_test_constructors_wiring(source: &str) -> &str {
     let at = source
         .find("fn new_for_test_impl(")
@@ -54,7 +54,7 @@ fn the_test_constructors_wiring(source: &str) -> &str {
 }
 
 #[test]
-fn the_production_constructor_wires_the_real_probes() {
+fn the_production_constructor_wires_the_real_probe() {
     let source = the_module();
 
     // The control: a path typo or an empty read reports the same clean
