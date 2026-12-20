@@ -134,8 +134,9 @@ automatically. Tests run through `cargo nextest`, not `cargo test`.
 `unwrap`, `expect`, `panic`, `exit`, `todo` and `unimplemented` are
 denied, and `unsafe_code` is forbidden workspace-wide. The client
 shell crate, a workspace root of its own, mirrors that table and denies
-`unsafe_code` with scoped allows in four FFI modules: `chords.rs`,
-`mic/screen.rs`, `biometric/macos.rs` and the look-driver-only `look.rs`.
+`unsafe_code` with scoped allows in five FFI modules: `chords.rs`,
+`mic/screen.rs`, `biometric/macos.rs`, `notify/macos.rs` and the
+look-driver-only `look.rs`.
 `clippy.toml` relaxes `unwrap`, `expect` and `panic` in tests; `exit`,
 `todo` and `unimplemented` stay denied everywhere. Reach for `Result` rather than
 an allow; an allow on production code is treated as debt
