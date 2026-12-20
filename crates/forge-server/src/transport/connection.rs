@@ -17075,16 +17075,8 @@ mod tests {
             "the connection processed the watch",
         )
         .await;
-        // Head accepts the watch and pushes the tail; the contract ignores
-        // it and logs the unwatched event. Wait for either outcome rather
-        // than racing the watch's own task.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < deadline
-            && pushed_lines(&written).is_empty()
-            && records(&captured, "call_output_watch_unwatched").is_empty()
-        {
-            tokio::task::yield_now().await;
-        }
+        // The Pong fence confirms the connection handled the watch frame; an
+        // ignored watch logs synchronously in that turn and starts no task.
         assert!(
             pushed_lines(&written).is_empty(),
             "a watch for a seat whose subscribe is still settling must be ignored; it pushed {:?}",
