@@ -442,10 +442,13 @@ const CSS_AT_RULES: Array<{ pattern: RegExp; reason: string }> = [
   { pattern: /@namespace(?![\w-])/i, reason: 'active content removed' },
 ];
 
+const HOST_SELECTOR_PATTERN = /(?:^|[^\w-])::?(?:host-context|host|part|slotted)(?![\w-])/i;
+
 /**
  * Drops the whole author style block when the normalized CSS carries a
  * construct that fetches or runs active content: `@import`, `@font-face`,
- * `@namespace`, any image/font/url function whose target is not a `data:`
+ * `@namespace`, a host/overlay selector (`:host`, `:host-context`, `::part`,
+ * `::slotted`), any image/font/url function whose target is not a `data:`
  * URI or a `#fragment`, or a backslash escape surviving normalization.
  * Clean CSS comes back in normalized form.
  */
@@ -457,6 +460,7 @@ function styleSafe(css: string): CssOutcome {
   for (const rule of CSS_AT_RULES) {
     if (rule.pattern.test(masked)) addReason(reasons, rule.reason);
   }
+  if (HOST_SELECTOR_PATTERN.test(masked)) addReason(reasons, 'active content removed');
   scanUrlFunctions(normalized, (kind, target) => {
     if (kind === 'url') {
       if (!isAllowedCssUrlTarget(target)) addReason(reasons, 'remote fetch blocked');
@@ -697,6 +701,7 @@ export function sanitizeDocument(source: string, kind: HtmlDocKind): SanitizeRes
 const APP_STYLE = `:host {
   all: initial;
   display: block;
+  contain: layout paint;
   --doc-text: var(--text);
   --doc-muted: var(--muted);
   --doc-line: var(--line);

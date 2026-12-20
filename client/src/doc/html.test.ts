@@ -371,22 +371,37 @@ describe('the HTML sanitizer', () => {
     expect(bodyOf(result).querySelector('p.note')?.textContent).toBe('Hi');
   });
 
-  it('keeps the shipped document template with nothing stripped', () => {
+  it('keeps the shipped document template body but drops its host style block', () => {
     const template = readFileSync(
       repoPath('crates/forge-skills/src/skills/forge-document/references/document-template.html'),
       'utf8',
     );
     const result = sanitizeDocument(template, 'html');
     expect(result.refused).toBeNull();
-    expect(result.stripped).toBe(false);
-    expect(result.reasons).toEqual([]);
+    expect(result.stripped).toBe(true);
+    expect(result.reasons).toEqual(['active content removed']);
     const body = bodyOf(result);
     expect(body.querySelector('article[data-anchor="document"]')).not.toBeNull();
     expect(body.querySelector('.tldr table')).not.toBeNull();
     expect(body.querySelector('figure[data-anchor="diagram"] svg')).not.toBeNull();
     expect(body.querySelector('figure[data-anchor="data-figure"] table')).not.toBeNull();
-    expect(result.css).toContain(':host');
-    expect(result.css).toContain('--doc-bg');
+    expect(result.css).toBe('');
+  });
+
+  it('drops the author style block when it targets the host or shadow parts', () => {
+    const cases = [
+      '<style>:host { color: red; } .a { color: blue; }</style>',
+      '<style>:host-context(.dark) { color: red; }</style>',
+      '<style>x::part(button) { color: red; }</style>',
+      '<style>::slotted(p) { color: red; }</style>',
+      '<style>:\\68ost { color: red; }</style>',
+    ];
+    for (const source of cases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('active content removed');
+      expect(result.css, source).toBe('');
+    }
   });
 
   it('lets malformed HTML parse without throwing or refusing', () => {
@@ -545,6 +560,7 @@ describe('adopting into a shadow host', () => {
     expect(styles.length).toBe(2);
     const appCss = styles[0]?.textContent ?? '';
     expect(appCss).toContain('--doc-text: var(--text)');
+    expect(appCss).toContain('contain: layout paint;');
     expect(appCss).toContain('--doc-muted: var(--muted)');
     expect(appCss).toContain('--doc-line: var(--line)');
     expect(appCss).toContain('--doc-accent: var(--accent)');
