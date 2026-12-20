@@ -14,10 +14,6 @@ use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput};
 use crate::SessionSlot;
 use crate::mcp::agents::facade::AgentDispatcher;
 use crate::mcp::agents::target::{AgentTarget, TargetError};
-// Only `build_server` names this, and that is gated on the test features -
-// so an ungated import is unused in the configuration install.sh builds.
-#[cfg(any(test, feature = "testing"))]
-use crate::mcp::peers::facade::WorkspaceFacade;
 use crate::mcp::threads::facade::{
     DespawnOutcome, ThreadCapSource, ThreadDespawnError, ThreadFacade, ThreadSpawnError,
     ThreadUpdateError,
@@ -549,21 +545,6 @@ impl Tool for SendMessage {
             Err(message) => tool_error(message),
         }
     }
-}
-
-/// Build a standalone `forge` MCP server carrying the whole `agents__*`
-/// family as an orchestrator sees it. The wire-conformance harness drives the
-/// surface through this against mock facades.
-#[cfg(any(test, feature = "testing"))]
-pub fn build_server(
-    peers: Arc<dyn WorkspaceFacade>,
-    threads: Arc<dyn ThreadFacade>,
-    slot: SessionSlot,
-) -> forge_sdk::mcp::server::McpServer {
-    let dispatcher = Arc::new(AgentDispatcher::new(peers, threads.clone()));
-    let builder = forge_sdk::mcp::server::McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION"));
-    let builder = add_shared_tools(builder, dispatcher, slot.clone());
-    add_orchestrator_tools(builder, threads, slot).build()
 }
 
 /// Attach the four orchestrator-only verbs to an existing

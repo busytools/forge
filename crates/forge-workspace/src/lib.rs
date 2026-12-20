@@ -184,9 +184,7 @@ pub use workspace::{
 // MCP (agents / peers / threads) public surface. The `mcp` module
 // itself is crate-private now; these flat re-exports expose only the
 // types production consumers (views) need to read off
-// `SessionUpdate` payloads. The `testing`-feature block below adds the
-// extra surface the `forge-test-harness` integration tests need (MCP
-// server builders, mock facades, the caller-key resolver).
+// `SessionUpdate` payloads.
 pub use forge_tools::cron::schedule::next_fire_after;
 pub use gotify::GotifyNotification;
 pub use peers::{MessageId, WrappedKind, WrappedPrompt};
@@ -271,17 +269,4 @@ pub use forge_primitives::background::BackgroundTask;
 pub use forge_primitives::permission::PermissionMode;
 pub use forge_primitives::runtime::RuntimeSessionState;
 
-// MCP test-harness re-exports. `forge-test-harness` integration tests
-// drive the threads MCP server directly against a mock facade; that
-// requires the server-builder and the facade trait / mock to be
-// visible cross-crate. Gating on `testing` keeps them out of
-// production builds.
-#[cfg(feature = "testing")]
-pub use mcp::agents::build_server as build_agents_server;
-#[cfg(feature = "testing")]
-pub use mcp::peers::facade::MockWorkspaceFacade;
 pub use mcp::threads::facade::ORCHESTRATOR_LABEL;
-#[cfg(feature = "testing")]
-pub use mcp::threads::facade::{CallerProject, MockThreadFacade, ThreadFacade};
-#[cfg(feature = "testing")]
-pub use peers::{PeerLiveness, PeerStatus};

@@ -288,8 +288,10 @@ mod tests {
 
         let calls = threads.deliver_to_project_calls.lock();
         assert_eq!(calls.len(), 1, "the threads engine carried it, keyed to the target project");
+        assert_eq!(calls[0].caller, caller, "addressed from the calling slot");
         assert_eq!(calls[0].org, "other", "addressed by the target's org");
         assert_eq!(calls[0].project, "proj", "addressed by the target's project");
+        assert_eq!(calls[0].label, "w1", "addressed by the target's label");
         assert!(peers.deliver_calls.lock().is_empty(), "the peers engine was not used");
     }
 

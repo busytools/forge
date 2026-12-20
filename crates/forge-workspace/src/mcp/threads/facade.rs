@@ -1174,7 +1174,7 @@ impl ThreadFacade for ProdThreadFacade {
 /// A captured `MockThreadFacade::spawn_thread` call:
 /// `(caller, label, resolved charter, kick, resume_kick, interactive,
 /// resume_session, mcp_families, cwd, engine)`.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 type RecordedSpawnCall = (
     SessionSlot,
     String,
@@ -1190,13 +1190,13 @@ type RecordedSpawnCall = (
 
 /// A captured `MockThreadFacade::update_thread` call:
 /// `(caller, label, charter, kick, resume_kick)`.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 type RecordedUpdateCall =
     (SessionSlot, String, Option<String>, Option<String>, Option<String>, Option<Vec<String>>);
 
 /// One captured `deliver_thread_prompt_to_project` call: the address it
 /// was given, and the prompt it carried.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[derive(Debug)]
 pub struct RecordedProjectDelivery {
     pub caller: SessionSlot,
@@ -1210,7 +1210,7 @@ pub struct RecordedProjectDelivery {
 /// dispatched call into a Vec so tests can assert "tool X
 /// dispatched spawn with these args" without spinning up a real
 /// Workspace.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[derive(Default)]
 pub struct MockThreadFacade {
     /// Pre-loaded caller -> project mapping. Tests insert entries
@@ -1246,7 +1246,7 @@ pub struct MockThreadFacade {
     pub capacity_reply: parking_lot::Mutex<Option<ThreadCapacity>>,
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 impl MockThreadFacade {
     pub fn new() -> Self {
         Self::default()
@@ -1257,7 +1257,7 @@ impl MockThreadFacade {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[async_trait::async_trait]
 impl ThreadFacade for MockThreadFacade {
     fn caller_project(&self, caller: &SessionSlot) -> Option<CallerProject> {
