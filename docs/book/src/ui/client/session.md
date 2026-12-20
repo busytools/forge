@@ -592,7 +592,8 @@ scrolling pages the history above. Its saved place is kept while a read that may
 flight or owed, while a refused read still stands (reopening the seat re-asks
 it when nothing is in flight, a refused conversation that draws no rows - zero
 turns, or held turns that fold to no rows - draws a retry control that re-asks
-it: the floor cursor for a zero-turn window above a floor, the refused older
+it: the floor cursor for a zero-turn window above a floor or a rows window
+whose adopted floor cursor still owes its below-floor read, the refused older
 cursor when the refused read was older, the newest page otherwise - the
 reader's next scroll or pull asks again
 only while it holds an older cursor or a newest-page trim cut stands (whose
@@ -939,8 +940,10 @@ next push lands; never a timer.
   re-asked by reopening the seat when nothing is in flight, by a retry control
   drawn when it draws no rows - zero turns, or held turns that fold to no rows
   (re-asking the refused read: the floor cursor - a below-floor read via the
-  same cursor - for a zero-turn window above a floor, the refused older cursor
-  when the refused read was older, and the newest page otherwise), by the
+  same cursor - for a zero-turn window above a floor or a rows window whose
+  adopted floor cursor still owes its below-floor read, the refused older
+  cursor when the refused read was older, and the newest page otherwise), by
+  the
   reader's next scroll or pull only while it holds an older cursor or a
   newest-page trim cut stands (whose re-fetch asks the newest page with no
   cursor), or by a reconnect - never by a timer. A dropped connection
@@ -954,7 +957,8 @@ next push lands; never a timer.
   the refusal and Retry. The control asks the page again,
   re-asking the refused read: the floor cursor - a below-floor read via the
   same cursor (`more` with `before=<floor cursor>`) - for a zero-turn window
-  carrying a cursor above a floor, the refused older cursor when the refused
+  carrying a cursor above a floor or a rows window whose adopted floor cursor
+  still owes its below-floor read, the refused older cursor when the refused
   read was older, and the newest page otherwise. While that ask is in flight
   the button is disabled and the line gives way to a working status line
   (`Retrying…`, `role="status"`), so the standing refusal clears as the ask
