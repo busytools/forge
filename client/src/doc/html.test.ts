@@ -473,6 +473,27 @@ describe('the HTML sanitizer', () => {
     expect(bodyOf(styleAttr).querySelector('p')?.getAttribute('style')).toBeNull();
   });
 
+  it('treats author comments as benign and removes them without a notice', () => {
+    const result = sanitizeDocument(
+      '<article><p>kept</p><!-- note --><p data-anchor="after">next</p></article>',
+      'html',
+    );
+    expectClean(result);
+    const article = bodyOf(result).querySelector('article');
+    expect(article?.textContent).toBe('keptnext');
+    expect(Array.from(article?.childNodes ?? []).some((node) => node.nodeType === 8)).toBe(false);
+
+    const script = sanitizeDocument(
+      '<article><p>ok</p><script>alert(1)</script></article>',
+      'html',
+    );
+    expect(script.reasons).toContain('scripts removed');
+    const iframe = sanitizeDocument('<iframe src="http://x"></iframe>', 'html');
+    expect(iframe.reasons).toContain('active content removed');
+    const handler = sanitizeDocument('<img src="x" onerror="alert(1)">', 'html');
+    expect(handler.reasons).toContain('scripts removed');
+  });
+
   it('keeps tables, details and summary', () => {
     const result = sanitizeDocument(
       '<table><thead><tr><th colspan="2">Head</th></tr></thead><tbody><tr><td>A</td><td>B</td></tr></tbody></table><details open><summary>More</summary><p>Body</p></details>',
@@ -1180,6 +1201,21 @@ describe('the SVG sanitizer corpus', () => {
     for (const c of SVG_ATTACKS) {
       expect(rawSvgHasBanned(c.source, c), c.name).toBe(true);
     }
+  });
+
+  it('treats SVG comments and processing instructions as benign', () => {
+    const result = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg"><!-- note --><?pi keep?><rect width="4" height="4"/></svg>',
+      'svg',
+    );
+    expectClean(result);
+    const svg = bodyOf(result).querySelector('svg');
+    expect(svg?.querySelector('rect')?.getAttribute('width')).toBe('4');
+    expect(
+      Array.from(svg?.childNodes ?? []).some(
+        (node) => node.nodeType === 4 || node.nodeType === 7 || node.nodeType === 8,
+      ),
+    ).toBe(false);
   });
 
   it('keeps benign SVG content clean', () => {

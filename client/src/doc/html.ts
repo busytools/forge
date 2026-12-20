@@ -1055,6 +1055,9 @@ export function sanitizeDocument(source: string, kind: HtmlDocKind): SanitizeRes
   const sanitized = DOMPurify.sanitize(node, PURIFY_CONFIG);
   for (const entry of [...DOMPurify.removed]) {
     if ('element' in entry) {
+      // Comments, CDATA sections and processing instructions are not active
+      // content, and removing them is not a reader-facing change.
+      if (entry.element.nodeType !== 1) continue;
       const name = entry.element.nodeName.toLowerCase();
       // DOMPurify's node walk treats the body wrapper it receives (or its
       // own scratch body for an SVG root) as a disallowed element and records
