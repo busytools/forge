@@ -78,10 +78,10 @@
       <span class="word">forge</span>
     </div>
     <div class="versions">
-      <!-- The three builds this window is made of, each named: the server
-           serving the socket, this client, and the CLI both drive. Each
-           update notice sits with the build it belongs to, so a version
-           offered there cannot be read as another build's. -->
+      <!-- The two builds this window is made of, each named: the server
+           serving the socket and this client. The client's update notice
+           sits beside the client pair, so a version offered there cannot be
+           read as another build's. -->
       <span class="build"><span class="k">server</span> <b>v{view.header.version}</b></span>
       {' \u{b7} '}
       <span class="build"><span class="k">client</span> <b>v{CLIENT_VERSION}</b></span>
@@ -129,13 +129,6 @@
            refused, so the number reads beside the two builds it binds. -->
       {' \u{b7} '}
       <span class="build"><span class="k">socket</span> <b>v{PROTOCOL_VERSION}</b></span>
-      {#if view.header.installed}
-        {' \u{b7} '}
-        <span class="build"><span class="k">claude</span> <b>v{view.header.installed}</b></span>
-        {#if view.header.update}
-          <span class="upd">{'\u{2191}'} v{view.header.update} available</span>
-        {/if}
-      {/if}
     </div>
     <div class="totals">
       <!-- `.n` on the first two only: the sheet weights the fleet's own

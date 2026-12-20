@@ -740,18 +740,18 @@ impl<'a> SessionId<'a> {
     }
 }
 
-/// The failure a spawn whose engine's binary is absent - or older than the
-/// SDK's floor - owes the reader.
+/// The failure a spawn whose engine's binary is absent or will not start
+/// owes the reader.
 ///
-/// The SDK reports `CliNotFound` naming the binary, and a below-floor
-/// version as `VersionTooOld`; both are the engine's to explain, because
-/// the engine chose the binary. The `forge` engine is the built-in, or
-/// comes from a `forge.toml` key, a thread's recorded engine or a spawn
-/// argument, so the failure names what chose it - the built-in, the key
-/// with its project or org, or the spawn argument - the machine is a
-/// per-machine difference the setting cannot show - and it never falls
-/// back to the CLI. A `claude` binary's own failures pass through
-/// untouched, because the SDK's error already names it.
+/// The SDK reports `CliNotFound` or `SpawnFailed` naming the binary. The
+/// engine setting is what chose that binary - the `forge` engine is the
+/// built-in, or comes from a `forge.toml` key, a thread's recorded engine
+/// or a spawn argument - so the failure names the setting that chose it
+/// (the built-in, the key with its project or org, or the spawn
+/// argument), never falling back to the CLI. Which binary exists on a
+/// machine is machine-local and a synced setting cannot show it. A
+/// `claude` binary's own failures pass through untouched, because the
+/// SDK's error already names it.
 fn engine_spawn_error(
     error: forge_sdk::Error,
     launch_settings: &crate::client::SessionLaunchSettings,
@@ -766,21 +766,9 @@ fn engine_spawn_error(
                 error.into()
             }
         }
-        // Only the engine's own binary is rewritten: `cli` runs `claude`,
-        // whose own version failure already names itself.
-        forge_sdk::Error::VersionTooOld { reported, minimum } => {
-            if setting.engine == Engine::Forge {
-                anyhow::anyhow!(setting.below_version_floor(reported, minimum))
-            } else {
-                error.into()
-            }
-        }
-        // Every other probe failure carries the binary it probed, so the
-        // engine's own binary gets the engine's sentence rather than the
-        // SDK's generic one.
-        forge_sdk::Error::VersionProbe { binary, reason } => {
+        forge_sdk::Error::SpawnFailed { binary, source } => {
             if setting.engine.binary() == Some(binary.as_str()) {
-                anyhow::anyhow!(setting.probe_failed(reason))
+                anyhow::anyhow!(setting.spawn_failed(&source.to_string()))
             } else {
                 error.into()
             }
@@ -2193,8 +2181,8 @@ fn build_options_with_callback(
         applied_effort = applied_effort.as_deref().unwrap_or("(none)"),
         effort_source,
         // The engine and the binary it names: a spawn that fails because
-        // the binary is missing or too old has to be identifiable from the
-        // line that says this launch was built.
+        // the binary is missing or cannot start has to be identifiable from
+        // the line that says this launch was built.
         engine = engine.as_stored(),
         engine_binary = engine.binary().unwrap_or("claude"),
         cwd_present = !cwd.is_empty(),
@@ -2527,7 +2515,7 @@ fn synth_permission_request(session_id: &str, ctx: &ToolPermissionContext) -> Ag
 /// synthesized "Allow with edits" for editable tools and the universal
 /// "Tell the agent something else" escape hatch.
 ///
-/// Wire reality (captured 2026-05-18; see baselines/sdk/2.1.117/):
+/// Wire reality (captured 2026-05-18):
 /// - `Read` outside workspace -> `addRules` with `{toolName, ruleContent}`.
 ///   macOS sends BOTH `//tmp/**` AND `//private/tmp/**` -- these collapse
 ///   into ONE display option whose action carries BOTH rules.
@@ -3110,9 +3098,9 @@ mod tests {
     }
 
     /// Frames the heal gate must ignore, decoded from real wire shapes.
-    /// Measured on the committed baselines: `hook_started` arrives BEFORE
-    /// init, so a gate keyed on the wrong subtype would fire the heal
-    /// mid-boot on healthy sessions.
+    /// Observed on the wire: `hook_started` arrives BEFORE init, so a
+    /// gate keyed on the wrong subtype would fire the heal mid-boot on
+    /// healthy sessions.
     fn frame_gate_fixtures() -> (forge_primitives::Message, forge_primitives::Message) {
         let hook_started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
             "type": "system",
@@ -6756,6 +6744,7 @@ mod tests_permission_options {
 mod tests_reader_terminal {
     use super::reader_loop;
     use super::set_test_sdk_binary;
+    use super::test_sdk_binary;
     use crate::client::AgentEvent;
     use crate::forge_sdk_bridge::ForgeSdkBridge;
     use forge_sdk::{Client, OptionsBuilder};
@@ -6778,6 +6767,25 @@ mod tests_reader_terminal {
         MOCK_BINARY.lock().await
     }
 
+    /// Holds the process-wide mock-binary slot for one case and puts the
+    /// previous value back on drop, so a panicking assertion cannot leave
+    /// a deleted tempdir's path installed for later tests in this process.
+    struct BinarySlot(Option<String>);
+
+    impl BinarySlot {
+        fn set(binary: Option<String>) -> Self {
+            let previous = test_sdk_binary();
+            set_test_sdk_binary(binary);
+            Self(previous)
+        }
+    }
+
+    impl Drop for BinarySlot {
+        fn drop(&mut self) {
+            set_test_sdk_binary(self.0.take());
+        }
+    }
+
     /// How long a case here waits for a spawn's first event: **the SDK's
     /// own handshake budget plus a settle margin.** The wait covers the
     /// machine starting the mock and the mock's handshake, and the spawn
@@ -6787,6 +6795,89 @@ mod tests_reader_terminal {
     /// arriving while a gate ran beside the suite).
     fn spawn_wait() -> std::time::Duration {
         forge_sdk::INIT_HANDSHAKE_TIMEOUT + std::time::Duration::from_secs(5)
+    }
+
+    /// A stub whose normal argv writes `ran` and runs the shared stream-json
+    /// mock, and whose `--version` writes `marker` and exits with the
+    /// unknown-option error the port answers with. A spawn that
+    /// probes the version therefore fails loudly and leaves the marker
+    /// behind, and a passing case proves the spawn reached this stub.
+    fn version_probe_trap(
+        dir: &std::path::Path,
+        marker: &std::path::Path,
+        ran: &std::path::Path,
+    ) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let real = sdk_mock_binary();
+        let wrapper = dir.join("version-probe-trap");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  : > '{}'\n  \
+                 echo 'error: unknown option --version' >&2\n  exit 2\nfi\n: > '{}'\n\
+                 exec '{}' \"$@\"\n",
+                marker.display(),
+                ran.display(),
+                real,
+            ),
+        )
+        .expect("the version probe trap");
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("+x");
+        wrapper.to_string_lossy().into_owned()
+    }
+
+    /// **No engine spawn asks the binary for its version.** The
+    /// `claude-headless` port answers `--version` with an unknown-option error, and
+    /// the 2.0.0 version floor was removed for every engine, so a spawn on
+    /// the built-in, explicit `forge` and `cli` alike succeeds and never
+    /// invokes the flag.
+    #[tokio::test]
+    async fn a_spawn_never_probes_the_engine_binary_version() {
+        use crate::client::{Engine, EngineScope, EngineSetting, SessionLaunchSettings};
+
+        let _binary = mock_binary_guard().await;
+        let cases: [(&str, Option<EngineSetting>); 3] = [
+            ("built-in forge", None),
+            (
+                "explicit forge",
+                Some(EngineSetting { engine: Engine::Forge, scope: EngineScope::SpawnArgument }),
+            ),
+            ("cli", Some(EngineSetting { engine: Engine::Cli, scope: EngineScope::SpawnArgument })),
+        ];
+        for (name, engine) in cases {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let marker = dir.path().join("version-was-probed");
+            let ran = dir.path().join("normal-argv-ran");
+            let _slot = BinarySlot::set(Some(version_probe_trap(dir.path(), &marker, &ran)));
+            let bridge =
+                ForgeSdkBridge::new(dir.path().to_owned(), None, Vec::new(), HashMap::new());
+            let mut events = bridge.take_events().expect("fresh bridge yields its events receiver");
+            let launch = SessionLaunchSettings { engine, ..SessionLaunchSettings::default() };
+            bridge
+                .new_session(
+                    None,
+                    "/tmp".to_owned(),
+                    serde_json::to_value(launch).expect("settings serialise"),
+                )
+                .expect("dispatch");
+            let first = tokio::time::timeout(spawn_wait(), events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{name}: the spawn never answered"));
+            assert!(
+                matches!(first, Some(AgentEvent::Connected { .. })),
+                "{name}: expected Connected, got {first:?}",
+            );
+            // Close the session before looking for the marker: a probe
+            // launched after the handshake would still be in flight at the
+            // Connected event and settles by the time the child is gone.
+            let client = bridge.clear_client().expect("the spawn left a client");
+            client.disconnect().await.expect("the session disconnects");
+            assert!(
+                ran.exists(),
+                "{name}: the trap stub never ran, so the spawn did not reach the binary under test",
+            );
+            assert!(!marker.exists(), "{name}: the spawn invoked --version");
+        }
     }
 
     async fn mock_client() -> (Client, forge_sdk::ClientEvents) {
@@ -7148,11 +7239,7 @@ mod tests_reader_terminal {
         let wrapper = dir.join("stalled-mock");
         std::fs::write(
             &wrapper,
-            format!(
-                "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then exec {real} \"$@\"; fi\n\
-                 /bin/sleep {}\nexec {real} \"$@\"\n",
-                delay.as_secs_f64(),
-            ),
+            format!("#!/bin/sh\n/bin/sleep {}\nexec {real} \"$@\"\n", delay.as_secs_f64()),
         )
         .expect("the stalled mock");
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("+x");
@@ -7357,64 +7444,11 @@ mod tests_reader_terminal {
         );
     }
 
-    /// A version-floor failure rewrites like a missing binary: the port's
-    /// name, what chose it and the remedy - and only for the engine's own
-    /// binary, because `cli` runs `claude`, whose own version failure
-    /// already names itself.
+    /// A `forge` binary that exists but cannot be started names the binary,
+    /// the choosing scope and the remedy instead of the SDK's bare OS
+    /// error; another binary's launch failure stays the SDK's to state.
     #[test]
-    fn a_stale_forge_binary_names_the_binary_and_the_setting() {
-        use crate::client::{Engine, EngineScope, EngineSetting, SessionLaunchSettings};
-
-        let launch = SessionLaunchSettings {
-            engine: Some(EngineSetting {
-                engine: Engine::Forge,
-                scope: EngineScope::Project {
-                    org: "Busytools".to_owned(),
-                    project: "forge".to_owned(),
-                },
-            }),
-            ..SessionLaunchSettings::default()
-        };
-        let message = super::engine_spawn_error(
-            forge_sdk::Error::VersionTooOld {
-                reported: "1.9.0 (old-port)".to_owned(),
-                minimum: "2.0.0".to_owned(),
-            },
-            &launch,
-        )
-        .to_string();
-        for needed in [
-            "claude-headless",
-            "1.9.0 (old-port)",
-            "at or above 2.0.0",
-            "orgs.Busytools.projects.forge.engine",
-        ] {
-            assert!(message.contains(needed), "the failure names {needed}: {message}");
-        }
-
-        let cli = SessionLaunchSettings {
-            engine: Some(EngineSetting { engine: Engine::Cli, scope: EngineScope::SpawnArgument }),
-            ..SessionLaunchSettings::default()
-        };
-        let plain = super::engine_spawn_error(
-            forge_sdk::Error::VersionTooOld {
-                reported: "1.0.0".to_owned(),
-                minimum: "2.0.0".to_owned(),
-            },
-            &cli,
-        );
-        assert!(
-            plain.downcast_ref::<forge_sdk::Error>().is_some(),
-            "a CLI version failure is the SDK's to state: {plain}",
-        );
-    }
-
-    /// A probe that failed some other way is rewritten for the engine's own
-    /// binary - the binary, the probe's reason and the scope that chose it.
-    /// The CLI's own probe failure passes through, because `claude`'s
-    /// wording already names it.
-    #[test]
-    fn a_failed_forge_probe_names_the_binary_and_the_setting() {
+    fn a_forge_binary_that_cannot_start_names_the_binary_and_the_setting() {
         use crate::client::{Engine, EngineScope, EngineSetting, SessionLaunchSettings};
 
         let launch = SessionLaunchSettings {
@@ -7425,15 +7459,18 @@ mod tests_reader_terminal {
             ..SessionLaunchSettings::default()
         };
         let message = super::engine_spawn_error(
-            forge_sdk::Error::VersionProbe {
+            forge_sdk::Error::SpawnFailed {
                 binary: crate::client::FORGE_ENGINE_BINARY.to_owned(),
-                reason: "exited with Some(1): permission denied".to_owned(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Permission denied (os error 13)",
+                ),
             },
             &launch,
         )
         .to_string();
         for needed in
-            ["claude-headless", "version probe failed", "permission denied", "agents__spawn"]
+            ["claude-headless", "could not be started", "Permission denied", "agents__spawn"]
         {
             assert!(message.contains(needed), "the failure names {needed}: {message}");
         }
@@ -7443,12 +7480,45 @@ mod tests_reader_terminal {
             ..SessionLaunchSettings::default()
         };
         let plain = super::engine_spawn_error(
-            forge_sdk::Error::VersionProbe { binary: "claude".to_owned(), reason: "x".to_owned() },
+            forge_sdk::Error::SpawnFailed {
+                binary: "claude".to_owned(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Permission denied (os error 13)",
+                ),
+            },
             &cli,
         );
         assert!(
             plain.downcast_ref::<forge_sdk::Error>().is_some(),
-            "the CLI's probe failure is the SDK's to state: {plain}",
+            "the CLI's own launch failure is the SDK's to state: {plain}",
+        );
+    }
+
+    /// A working-directory failure is the directory's, not the engine
+    /// binary's: it passes through as the SDK's own error even when the
+    /// `forge` engine chose `claude-headless`.
+    #[test]
+    fn a_working_directory_failure_is_not_rewritten_as_the_engine_binary() {
+        use crate::client::{Engine, EngineScope, EngineSetting, SessionLaunchSettings};
+
+        let launch = SessionLaunchSettings {
+            engine: Some(EngineSetting {
+                engine: Engine::Forge,
+                scope: EngineScope::SpawnArgument,
+            }),
+            ..SessionLaunchSettings::default()
+        };
+        let plain = super::engine_spawn_error(
+            forge_sdk::Error::CwdInaccessible {
+                path: "/locked".to_owned(),
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            },
+            &launch,
+        );
+        assert!(
+            plain.downcast_ref::<forge_sdk::Error>().is_some(),
+            "the directory's failure stays the SDK's to state: {plain}",
         );
     }
 

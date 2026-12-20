@@ -40,10 +40,9 @@ pub enum ContentBlock {
 
     /// Encrypted reasoning the API returns in place of a thinking block it
     /// will not show (`redacted_thinking`). The payload is opaque by design,
-    /// and the CLI persists the block verbatim in its session transcript (the
-    /// committed `real_session_redacted_thinking` baseline), so forge
-    /// round-trips the shape rather than rewriting it: a decode that dropped
-    /// or changed the data would no longer hold what the CLI recorded.
+    /// and the CLI persists the block verbatim in its session transcript, so
+    /// forge round-trips the shape rather than rewriting it: a decode that
+    /// dropped or changed the data would no longer hold what the CLI recorded.
     ///
     /// OpenRouter also carries its deferred-tools continuation state here,
     /// with [`data`](Self::RedactedThinking::data) prefixed

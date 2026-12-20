@@ -15,7 +15,7 @@ forge-terminal   ───→ primitives + mcp (the PTY and screen model + its M
 forge-supervise  ───── leaf (subsystem supervision; depends on no forge-* crate)
 forge-mcp        ───── leaf (the MCP tool-provider seam; depends on no forge-* crate)
 forge-paths      ───── leaf (machine-local path helpers; depends on no forge-* crate)
-forge-env        ───→ primitives + sdk (live environment probes)
+forge-env        ───→ primitives (live environment probes)
 forge-userdata   ───→ primitives + sdk (on-disk Claude user data)
 forge-gateway    ───→ primitives
 forge-tools      ───→ primitives + mcp
@@ -85,7 +85,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   provider token (credential resolution, the usage probe's HTTP +
   payload mapping), plus account selection by declared
   models, account health, probe scheduling and backoff.
-  Depends on forge-primitives only; the `claude --version` user agent
+  Depends on forge-primitives only; the `claude-code/<version>` user agent
   and the TLS-trust client arrive through the `ProviderHost` port
   forge-agent implements, so the crate stays HTTP + mapping and never
   spawns the CLI.
@@ -106,7 +106,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   three infallible joins and keeps an `app_support_dir` wrapper answering
   its own error type, for callers that already depend on it.
 - **`forge-env`** - live environment probes: the git diff scanner and
-  state reader, the CLI version probe, the config watch, the file index,
+  state reader, the config watch, the file index,
   the process tree, timezone, token usage and pricing, worktrees, and the
   TLS trust a probe inherits. Distinct from `forge-paths`, which joins
   what a config dir already names while this crate runs the commands and
@@ -114,7 +114,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   `forge-userdata`, which owns the Claude records forge reads and mutates,
   while this crate measures and computes over machine state (its
   `token_usage` rolls up the same transcript tree from the measuring side).
-  Depends on primitives and sdk.
+  Depends on primitives.
 - **`forge-userdata`** - on-disk Claude user data: the sessions catalog
   and its mutations, settings documents, memory files, and the transcript
   replay synthesizer. Depends on primitives and sdk (its error type and
@@ -216,9 +216,9 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   surface, the 32-spec table and the facade trait the workspace implements
   over the fleet - so the tools register from the crate that drives the
   browser they speak to.
-- **`forge-test-harness`** - wire-conformance harness (the CLI wire, the
-  server socket record and the port differential): replay-based offline
-  tests + opt-in live capture. Dev tooling, not a published crate.
+- **`forge-test-harness`** - wire-conformance harness for the session
+  socket's recorded contract and the opt-in engine parity matrix.
+  Dev tooling, not a published crate.
 - **`forge-dictate-bench`** - the offline dictation tooling: the weekly
   exploration sweep (the feed's candidates, the download budget, the load
   smoke and the three comparison questions), the fixture-corpus bench that
@@ -353,7 +353,8 @@ Work top-down; first match wins.
    the workspace until their crates land.
 8. **Speaks stream-json to the agent subprocess?** (decoder,
    control_request subtype, transport, MCP host, OptionsBuilder)
-   -> `forge-sdk`. Pair with a wire-conformance scenario.
+   -> `forge-sdk`. The CLI wire is tested by forge-sdk's decode tests
+   and the private port repository's differential probes.
 9. **Live state about the user's environment?** (git watcher, env
    probes, settings IO)
    -> `forge-env` for machine-local reads (`git_diff`, `worktree`,
@@ -385,7 +386,8 @@ Work top-down; first match wins.
     built against the socket in `forge-server` rather than against the
     core: it reads through the view surface in `forge-server` and never
     `forge-workspace`, and starts no subsystem of its own.
-14. **A wire-conformance scenario?** -> `forge-test-harness`.
+14. **The session socket's recorded contract or the engine parity matrix?**
+    -> `forge-test-harness`.
 15. **Supervision of a long-lived background task?** (its restart policy,
     its stop, the snapshot of what is running) -> `forge-supervise`. A
     leaf: it may not depend on any forge-* crate, and a member's own loop
@@ -410,7 +412,7 @@ Work top-down; first match wins.
 through named verbs by subject - `roster`, `session`, `agents`,
 `accounts`, `reviews`, `threads`, `connectors`,
 `dictate`,
-`dictate_models`, `voices`, `cli_version`, `conversation`, `slash_commands`,
+`dictate_models`, `voices`, `conversation`, `slash_commands`,
 `subagents`, `subagent_cards`,
 `file_index`, `resumable_sessions`,
 `header`, `mcp_servers`,
@@ -423,7 +425,7 @@ core. All of them exist in `forge-server`, and the client reads its
 project roster and agent rows, the
 task board's fleet and per-project rows through `board`, the
 account pool, the thread registry, connector subscriptions and dictation
-state, the claude version through `cli_version`, its
+state, and its
 composer's data through `slash_commands`, `subagents`,
 `file_index` and `resumable_sessions`, and the conversation,
 header, inspector and the asks it answers through
@@ -600,19 +602,11 @@ share.
   engine, or a spawn argument) - and speaks stream-json to it; it never
   re-implements the agentic loop or hits the Anthropic API directly.
 
-The wire behaviour forge-sdk was built against is recorded in the
-wire-conformance baselines under
-`crates/forge-test-harness/baselines/sdk/`, which are live captures
-rather than prose. Replay guarantees that every inbound line still
-round-trips through the decoder without `DecodedLine::Unknown` or a
-decode error. Apart from the `initialize` handshake's
-`protocolVersion`, which is re-dispatched through today's code and
-compared, it does not check recorded content against what forge would
-send or receive now. A stale copy of forge's own MCP tool names
-therefore survives in both directions: outbound because nothing
-compares it, and inbound because the `init` frame carrying it is a
-whitelisted generic system subtype whose `tools` array is never
-inspected.
+The CLI wire forge-sdk speaks is tested by forge-sdk's decode tests and
+by the private port repository's own differential probes; forge no
+longer keeps a replay corpus of captured CLI traces. The session
+socket's contract is recorded under
+`crates/forge-test-harness/baselines/socket/`.
 
 ## Hard rules
 
@@ -623,7 +617,8 @@ inspected.
    reach the Anthropic API directly.
 2. **Stream-json wire-compatibility with `claude`.** Byte-identical to
    what `claude` expects on stdin and what we decode from its stdout.
-   The wire-conformance harness is the enforcement mechanism.
+   forge-sdk's decode tests and the private port repository's
+   differential probes are the enforcement mechanism.
 3. **TDD discipline.** Failing test, run it, watch it fail, implement,
    run it, watch it pass, commit. Apply when the test shape is obvious;
    for exploratory refactors, integration tests are sufficient.
@@ -684,17 +679,14 @@ inspected.
    through `forge_agent::set_test_sdk_binary` (process-wide; clear it
    after; absolute paths in a wrapper; rendezvous on the workspace's
    `Connected`).
-9. **Wire-conformance harness is mandatory for new wire surface.** New
-   control_request subtypes, message types, hook events and tool
-   integrations ship with: (a) a live-capture scenario, (b) the captured
-   baseline under
-   `crates/forge-test-harness/baselines/sdk/<PINNED_CLI_VERSION>/`, and
-   (c) clean replay, so every inbound line round-trips through the
-   decoder without `DecodedLine::Unknown` or decode errors.
-
-   A committed capture carries whatever the capture machine printed.
-   Run a fresh one through `sdk_reredact_capture` before committing;
-   `sdk_capture_hygiene` fails the build otherwise.
+9. **The session socket's own contract is recorded.** New wire surface
+   on the session socket ships with a clean replay of
+   `crates/forge-test-harness/baselines/socket/<PROTOCOL_VERSION>/`
+   (`just conformance-record-socket` regenerates it deliberately; read
+   the diff against the client before committing). The CLI-wire replay
+   corpus, its capture mode and its redaction tooling are gone: forge
+   drives the certified port and the port repository carries its own
+   differential probes.
 10. **Generated planning docs stay out of the repo.** Design notes an
     agent produced for one piece of work are not documentation; add the
     path to `.git/info/exclude` rather than committing it.
@@ -887,7 +879,8 @@ inspected.
       groups, the single-instance guard, the pointer to the client's
       surface pages. Its content is mirrored in `README.md` and this
       file.
-    - `wire-contract.md` - capture and replay modes, baseline layout.
+    - `wire-contract.md` - the engine parity matrix and the session socket's
+      recorded contract.
     - `contributing.md` - the short-version house rules: `just check`'s
       composition, the denied lints, the gates. A changed recipe, lint
       or hard rule falsifies it, and it is the page nobody remembers.
@@ -1462,8 +1455,6 @@ shape belongs in its own cut's review.
   `document_roots`). The
   orchestrator owns the monthly cron created with `cron__create` and recreates it
   when the skill's own check finds it missing or stale.
-- `.claude/skills/claude-cli-upgrade/` - CLI version bumps, baseline
-  regeneration, and the wire-conformance cheatsheet.
 - `.claude/skills/dev-stack/` - the per-feature scratch stack: a second
   `forge` under `/tmp` with its own config, ports and store, plus a dev
   client pointed at it, for feature-scale work the maintainer verifies

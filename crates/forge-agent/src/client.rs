@@ -203,6 +203,20 @@ impl EngineSetting {
         }
     }
 
+    /// The failure sentence a `forge` binary that could not be started
+    /// owes the reader: the OS's own reason, what asked for it and the
+    /// remedy, rather than the SDK's bare error.
+    pub fn spawn_failed(&self, reason: &str) -> String {
+        self.owed(
+            &format!(
+                "engine '{}' runs the '{}' binary, and it could not be started ({reason});",
+                self.engine.as_stored(),
+                FORGE_ENGINE_BINARY,
+            ),
+            "Install a certified port",
+        )
+    }
+
     /// The failure sentence a missing `forge` binary owes the reader: the
     /// binary, what asked for it, and no fallback.
     pub fn missing_binary(&self) -> String {
@@ -213,36 +227,6 @@ impl EngineSetting {
                 FORGE_ENGINE_BINARY,
             ),
             "Install the certified port",
-        )
-    }
-
-    /// The failure sentence a `forge` binary below the SDK's version floor
-    /// owes the reader: the version it reported, what asked for it, and a
-    /// version-specific remedy - a machine with an old port is not told to
-    /// install the port it has.
-    pub fn below_version_floor(&self, reported: &str, minimum: &str) -> String {
-        self.owed(
-            &format!(
-                "engine '{}' runs the '{}' binary, and the one on this machine reports \
-                 {reported}, below the required {minimum};",
-                self.engine.as_stored(),
-                FORGE_ENGINE_BINARY,
-            ),
-            &format!("Install a certified port at or above {minimum}"),
-        )
-    }
-
-    /// The failure sentence a `forge` binary whose `--version` probe failed
-    /// some other way owes the reader: the probe's own reason, what asked
-    /// for it and the remedy, rather than the SDK's generic wording.
-    pub fn probe_failed(&self, reason: &str) -> String {
-        self.owed(
-            &format!(
-                "engine '{}' runs the '{}' binary, and its version probe failed ({reason});",
-                self.engine.as_stored(),
-                FORGE_ENGINE_BINARY,
-            ),
-            "Install a certified port",
         )
     }
 
@@ -277,10 +261,11 @@ impl EngineSetting {
 /// The class of a spawn failure, when the SDK could name one.
 ///
 /// A consumer that would otherwise search the rendered message for a
-/// word can read this instead: `Error::CwdNotFound` renders the path it
-/// could not enter, and for a thread that path runs through
-/// `.claude/worktrees/<label>`, so the word "worktree" appears in a
-/// failure that has nothing to do with creating one.
+/// word can read this instead: `Error::CwdNotFound` and
+/// `Error::CwdInaccessible` render the path they could not enter, and for
+/// a thread that path runs through `.claude/worktrees/<label>`, so the
+/// word "worktree" appears in a failure that has nothing to do with
+/// creating one.
 // No `Default`: `Unclassified` is the value that hands classification
 // back to the message heuristics, so a site that omits the kind by
 // accident should not compile into the behaviour this exists to replace.
@@ -289,8 +274,8 @@ pub enum SpawnFailureKind {
     /// The bridge could not attribute the failure - a child that exited,
     /// a closed stream, a refusal. Message heuristics stay in charge.
     Unclassified,
-    /// `forge_sdk::Error::CwdNotFound`: the subprocess had no working
-    /// directory to start in.
+    /// `forge_sdk::Error::CwdNotFound` or `Error::CwdInaccessible`: the
+    /// subprocess had no working directory it could start in.
     WorkingDirMissing,
 }
 

@@ -142,8 +142,8 @@ fn dispatch_routes_control_response_missing_request_id_to_unknown() {
 
     // A `control_response` lacking `/response/request_id` is wire
     // corruption - it must NOT decode as a "valid" `ControlResponse`
-    // with empty id (which would let the conformance harness count it
-    // toward `control_responses` instead of flagging the drift).
+    // with an empty id; it decodes as `DecodedLine::Unknown` so no
+    // consumer mistakes it for a response.
     let line = r#"{"type":"control_response","response":{"subtype":"success","response":{}}}"#;
     let decoded = decode_dispatch(line, 1);
     match decoded {

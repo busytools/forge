@@ -327,7 +327,6 @@ describe('what one update asks of the fleet', () => {
   it('redraws for the variants that change what a row or a card says', () => {
     const redraws = [
       'catalog_loaded',
-      'cli_version_changed',
       'accounts_changed',
       'dictate_availability',
       { connection_failed: { key: ORCHESTRATOR } },
@@ -545,11 +544,11 @@ describe('the variant census', () => {
     ).toBe(true);
     expect(
       names.length,
-      'this count and the enum disagree, and `SessionUpdate` held 75 variants when it was last ' +
+      'this count and the enum disagree, and `SessionUpdate` held 74 variants when it was last ' +
         'set. Raise or lower it in the same edit that adds or removes one - the census below names ' +
         'the bucket an added variant belongs in - and if you moved no variant, the parse read a ' +
         'different set of names than the enum holds',
-    ).toBe(75);
+    ).toBe(74);
     expect(news.size, 'the `fleet_news` arms were not read out of live.rs at all').toBeGreaterThan(
       5,
     );
@@ -616,16 +615,11 @@ describe('the variant census', () => {
  */
 describe('the home variant census', () => {
   /**
-   * The samples that cross as a bare string: the three unit variants, and
+   * The samples that cross as a bare string: the two unit variants, and
    * `accounts_changed` as a server older than its payload sends it - the
    * wake-up a client must still read for.
    */
-  const UNIT = new Set([
-    'catalog_loaded',
-    'cli_version_changed',
-    'accounts_changed',
-    'dictate_availability',
-  ]);
+  const UNIT = new Set(['catalog_loaded', 'accounts_changed', 'dictate_availability']);
 
   /** One update of `name`, shaped so its own classification can read it. */
   function sample(name: string, keyed: Set<string>): SessionUpdate {
@@ -699,7 +693,6 @@ describe('the home variant census', () => {
     expect([...HOME_WAKES.keys()].sort()).toEqual([
       'accounts_changed',
       'catalog_loaded',
-      'cli_version_changed',
       'dictate_availability',
       'dictate_models_changed',
       'service_status',

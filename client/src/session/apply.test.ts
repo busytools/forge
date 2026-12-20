@@ -70,8 +70,8 @@ function result(isError = false): Record<string, unknown> {
  *
  * The CLI re-fires one at the head of every turn, and it is where the model a
  * `/model` switch moved to, and the mode a `/mode` moved to, reach a reader.
- * The shape is off the live captures: `model` is the CLI's own spelling, the
- * `[1m]` marker included, and the mode is camelCase.
+ * The shape is the CLI's own: `model` is its spelling, the `[1m]` marker
+ * included, and the mode is camelCase.
  */
 function initFrame(fields: Record<string, unknown> = {}): Record<string, unknown> {
   return { type: 'system', subtype: 'init', session_id: 's', ...fields };
@@ -525,7 +525,7 @@ describe('applyUpdate', () => {
     // The rising edge is the frame a turn OPENS with, because the frame a
     // reader might expect to carry it - `system/session_state_changed` - is
     // emitted only behind an environment variable forge never sets, and
-    // appears in none of the committed live captures. The CLI re-fires `init`
+    // appears in none of the recorded wire shapes. The CLI re-fires `init`
     // at the head of every turn, which is the frame that does arrive.
     it('opens on the frame a turn begins with', () => {
       const next = applyUpdate(empty(), {
@@ -1813,7 +1813,7 @@ describe('applyUpdate', () => {
 });
 
 /**
- * Every variant `SessionUpdate` carries - 79 of them - read off the enum in
+ * Every variant `SessionUpdate` carries - 74 of them - read off the enum in
  * `crates/forge-workspace/src/protocol.rs` and held here as a set rather than
  * in any order: the assertions below filter over it, and the test beside the
  * enum reads it back to check the two carry the same names.
@@ -1865,7 +1865,6 @@ const EVERY_VARIANT = [
   'processes_changed',
   'service_status',
   'catalog_loaded',
-  'cli_version_changed',
   'accounts_changed',
   'thread_status_changed',
   'peer_envelope_appended',
@@ -1962,9 +1961,9 @@ describe('the variant list', () => {
     // raise it in the same edit that adds a variant, as the plan says.
     expect(
       EVERY_VARIANT.length,
-      'the census no longer carries every variant the enum declares (75 of them): a truncated ' +
+      'the census no longer carries every variant the enum declares (74 of them): a truncated ' +
         'census leaves the assertions below checking only the names it still has',
-    ).toBe(75);
+    ).toBe(74);
   });
 
   it('classifies every variant the core can send', () => {

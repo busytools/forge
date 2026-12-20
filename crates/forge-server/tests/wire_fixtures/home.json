@@ -125,10 +125,6 @@
     "enabled": false,
     "models_dir": "<fixture>/models"
   },
-  "cli_version": {
-    "installed": "1.0.0",
-    "latest": "1.1.0"
-  },
   "forge_version": "<forge-version>",
   "forge_version_short": "<forge-version-short>",
   "boot_id": "<boot-id>",

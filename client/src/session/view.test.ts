@@ -1734,18 +1734,10 @@ describe('the rail footer', () => {
     expect(footer.windows.map((window) => window.label)).toEqual(['5h', '7d']);
   });
 
-  it('names the versions, and the newer CLI only when npm has one', () => {
+  it('names the server and client protocol pair', () => {
     const footer = railFooter(withPool(null), ORCHESTRATOR);
     expect(footer.versions.serverForge).toBe(homeWire.forge_version_short);
     expect(footer.versions.clientProtocol, 'the protocol this app speaks').toBe(PROTOCOL_VERSION);
-    expect(footer.versions.claude).toBe('1.0.0');
-    expect(footer.versions.update, 'a newer claude went unstated').toBe('1.1.0');
-
-    const level = withHome({ cli_version: { installed: '1.1.0', latest: '1.1.0' } });
-    expect(
-      railFooter(level, ORCHESTRATOR).versions.update,
-      'an equal version claimed an update',
-    ).toBeNull();
   });
 
   /** The account reads by its name, with the pool's own word for its health on

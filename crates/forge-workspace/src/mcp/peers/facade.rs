@@ -239,7 +239,7 @@ fn delivery_answer(
 /// Mock for unit tests in the Tool impls. Captures every dispatched call
 /// into a Vec so tests can assert "tool X dispatched deliver_peer_prompt
 /// with these args" without spinning up a real Workspace.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[derive(Default)]
 pub struct MockWorkspaceFacade {
     /// Pre-loaded peer status snapshot returned by `list_peers`.
@@ -254,7 +254,7 @@ pub struct MockWorkspaceFacade {
     pub handoff_calls: parking_lot::Mutex<Vec<(SessionSlot, String)>>,
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 impl MockWorkspaceFacade {
     /// New empty mock; tests pre-load the fields they care about.
     pub fn new() -> Self {
@@ -267,7 +267,7 @@ impl MockWorkspaceFacade {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 impl WorkspaceFacade for MockWorkspaceFacade {
     fn list_peers(&self) -> Vec<PeerStatus> {
         self.peers.lock().clone()

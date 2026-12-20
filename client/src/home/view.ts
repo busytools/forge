@@ -150,9 +150,6 @@ interface Header {
    */
   tasks: number | null;
   projects: number;
-  installed: string | null;
-  /** The version to name when npm has a newer one than the installed CLI. */
-  update: string | null;
   /** The forge build serving the socket, drawn as the header's `server` pair. */
   version: string;
 }
@@ -684,43 +681,6 @@ export function failureFile(failure: DictateFailure): string {
   return failure.other.message;
 }
 
-/** `MAJOR.MINOR.PATCH`, ignoring a `-pre.1` or `+build` suffix on the patch. */
-function parseSemverTriple(value: string): [number, number, number] | null {
-  const [majorText, minorText, patchText] = value.split('.');
-  if (majorText === undefined || minorText === undefined || patchText === undefined) return null;
-  const major = Number.parseInt(majorText, 10);
-  const minor = Number.parseInt(minorText, 10);
-  let digits = '';
-  for (const char of patchText) {
-    if (char < '0' || char > '9') break;
-    digits += char;
-  }
-  const patch = Number.parseInt(digits, 10);
-  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) return null;
-  return [major, minor, patch];
-}
-
-function isStrictlyNewer(lhs: string, rhs: string): boolean {
-  const a = parseSemverTriple(lhs);
-  const b = parseSemverTriple(rhs);
-  if (a === null || b === null) return false;
-  const [aMajor, aMinor, aPatch] = a;
-  const [bMajor, bMinor, bPatch] = b;
-  if (aMajor !== bMajor) return aMajor > bMajor;
-  if (aMinor !== bMinor) return aMinor > bMinor;
-  return aPatch > bPatch;
-}
-
-/**
- * The published version to name, when npm has a newer one than the installed
- * CLI. Both sides are required, so a probe that resolved only one names
- * nothing rather than claiming an update it cannot see.
- */
-export function availableVersion(installed: string | null, latest: string | null): string | null {
-  if (installed === null || latest === null) return null;
-  return isStrictlyNewer(latest, installed) ? latest : null;
-}
-
 /** How long ago `at` was, in the shortest unit that reads. */
 export function elapsedLabel(at: WireTime, now: number): string {
   const seconds = Math.max(0, Math.floor(now / 1000) - at.secs_since_epoch);
@@ -1122,11 +1082,6 @@ export function homeView(wire: HomeWire, address: string): HomeView {
       liveAgents: wire.agents.filter((agent) => agent.lifecycle !== 'Failed').length,
       tasks: fleetRefused === null ? wire.fleet.reduce((total, row) => total + row.rows, 0) : null,
       projects: wire.projects.length,
-      installed: wire.cli_version?.installed ?? null,
-      update: availableVersion(
-        wire.cli_version?.installed ?? null,
-        wire.cli_version?.latest ?? null,
-      ),
       version: wire.forge_version_short,
     },
     band: band(wire, address),

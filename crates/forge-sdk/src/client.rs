@@ -182,10 +182,9 @@ impl std::fmt::Debug for Client {
 impl Client {
     /// Spawn `claude` with the given options and run the init handshake.
     ///
-    /// Wire-recording for conformance baselines is configured via
+    /// Wire recording for the engine parity matrix is configured via
     /// [`Options::tee_inbound`](crate::Options) /
-    /// [`Options::tee_outbound`](crate::Options) callbacks - the
-    /// `forge-test-harness` crate drives this.
+    /// [`Options::tee_outbound`](crate::Options) callbacks.
     ///
     /// # Errors
     ///
@@ -194,7 +193,7 @@ impl Client {
         if let Some(name) = options.conflicting_mcp_server_name() {
             return Err(Error::McpServerNameConflict { name: name.to_owned() });
         }
-        let mut sub = Subprocess::spawn(&options).await?;
+        let mut sub = Subprocess::spawn(&options)?;
         let writer = sub.clone_writer();
         // Capture the PID before the reader task consumes `sub`. It
         // doesn't change for the subprocess's lifetime so caching

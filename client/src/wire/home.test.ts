@@ -17,7 +17,6 @@ function wire(fleet: HomeWire['fleet']): HomeWire {
     connectors: {},
     dictate: {} as HomeWire['dictate'],
     voice: {} as HomeWire['voice'],
-    cli_version: null,
     forge_version: 'test',
     forge_version_short: 'test',
     boot_id: 'boot',

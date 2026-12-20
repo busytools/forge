@@ -125,7 +125,7 @@ step.
   the scanned source, docs and config file types. CI rejects them.
   Ellipsis is allowed. `just unicode-punct-check` shows what would be
   flagged.
-- **New wire surface ships with a captured baseline.** See
+- **Socket wire changes regenerate the contract record.** See
   [the wire contract](./wire-contract.md).
 - **UI changes update the [UI surface pages](./ui/client/index.md) in the
   same pull request.**

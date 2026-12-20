@@ -19,7 +19,6 @@ import type { Snippet } from 'svelte';
 
 import {
   artifactLabel,
-  availableVersion,
   chipFor,
   elapsedLabel,
   gateLine,
@@ -1248,8 +1247,6 @@ interface RailFooter {
     clientForge: string;
     clientProtocol: number;
     skewed: boolean;
-    claude: string | null;
-    update: string | null;
     /**
      * The non-default engine the seat's last launch resolved, in the core's
      * own word (`cli`, for the `claude` CLI), or `null` for the built-in
@@ -1343,8 +1340,6 @@ export function railFooter(
     clientForge: CLIENT_VERSION,
     clientProtocol: PROTOCOL_VERSION,
     skewed: serverProtocol !== null && serverProtocol !== PROTOCOL_VERSION,
-    claude: home.cli_version?.installed ?? null,
-    update: availableVersion(home.cli_version?.installed ?? null, home.cli_version?.latest ?? null),
     engine,
   };
   const account = accountChip(home, slot, now);
