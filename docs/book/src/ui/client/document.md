@@ -42,7 +42,7 @@ PDFs and text.` when the path carries no extension.
 | An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
 | An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) unless inside a `[data-anchor]` ancestor; hover or focus draws the `data-forge-active` outline and the `+` door, and a press on the target or its `+` opens the composer under the host, anchored to that element (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
 | Numbered badges | one button per target holding at least one thread or draft, numbered in document order; named `Comment on <label>` or `<N> comments on <label>`, the active one accent-filled; a wide press highlights the target and scrolls its rail card, a narrow press opens the panel on that target | the answer's `threads`, the page's own drafts and the target index |
-| The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide: thread cards and drafts in target order, a thread before a draft at the same target, each thread with its turns, `moved from N` and the usual resolve, edit and delete acts, each draft with `moved from N` and its edit and delete acts; a resolved thread collapses to its marker; an unplaced thread or draft is not in the rail but in the end section | the placed threads, the drafts and the page's own opened set |
+| The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide and at least one thread or draft is placed: thread cards and drafts in target order, a thread before a draft at the same target, each thread with its turns, `moved from N` and the usual resolve, edit and delete acts, each draft with `moved from N` and its edit and delete acts; a resolved thread collapses to its marker; an unplaced thread or draft is not in the rail but in the end section | the placed threads, the drafts and the page's own opened set |
 | The narrow panel | when the sheet's content box is below 1100px the rail collapses to a fixed bottom sheet opened by the fixed `N comments` control or a badge; `close`, Escape and hardware Back close it and return focus to the opener | the placed threads, the drafts and the page's own panel state |
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
 | A sideways door | a `table` or `pre` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the sheet stays vertical | the measured `scrollWidth` against `clientWidth` of a `table` or `pre` |
@@ -275,11 +275,18 @@ composer is the Markdown composer's: `comment on this
 part...`, `comment`, `cancel` and the mic, and a written comment is stored
 at once and drawn as a draft until the answer files it. At a wide sheet a
 sticky rail shows the cards in target order - a thread before a draft at the
-same target - each with its turns, `moved from N` and the usual `resolve`,
-`edit` and `delete` acts; a resolved thread collapses to its marker and
-`reopen`/`collapse`, and an unplaced thread is not in the rail but in the
-end section. Pressing a badge highlights the target and
-scrolls its rail card; pressing a card highlights the target in the body.
+same target - each thread with its turns, `moved from N` and the usual
+`resolve`, `edit` and `delete` acts, and each draft with `moved from N` and
+its `edit` and `delete` acts; a resolved thread collapses to its marker and
+`reopen`/`collapse`, and an unplaced thread or draft is not in the rail but
+in the end section. The rail mounts only when at least one thread or draft
+is placed; with none the layout stays one full-width column and reserves no
+marker gutter. A card whose target sits in a closed `details` disclosure (or draws
+no rect) is listed all the same, labelled `Show <label> on the page (hidden
+in this view)`: no badge or `+` door draws for it, and a press opens the
+closed details, marks the target and scrolls to it. Pressing a badge
+highlights the target and scrolls its rail card; pressing a card highlights
+the target in the body.
 When the sheet's content box is below the wide breakpoint the rail collapses
 behind the fixed `N comments`
 control: a badge press opens the panel on that target, the same badge press
@@ -448,9 +455,15 @@ the page draws.
   cannot be drawn.`; no host is attached, nothing paints, and the answer row
   still draws.
 - **The rail at a wide sheet**: a sticky 320px rail beside the host lists
-  the cards in target order; a badge press highlights the target and scrolls
-  its card, a card press highlights the target in the body, and no panel
-  opens.
+  the cards in target order whenever at least one thread or draft is placed;
+  with none the layout is one full-width column with no rail and no marker
+  gutter. A badge press highlights the target and scrolls its card, a card
+  press highlights the target in the body, and no panel opens.
+- **A card for a hidden target**: a target inside a closed details
+  disclosure (or one that draws no rect) draws no badge or `+` door, and its
+  rail or panel card is still listed, labelled `Show <label> on the page
+  (hidden in this view)`; a press opens the closed details, marks the target
+  and scrolls to it. The narrow `N comments` count includes it.
 - **The 430 panel**: when the sheet's content box is below 1100px - the
   `.doc-body` `@container` query, not the window - the `N comments` control
   (or a badge press) opens a fixed bottom panel: the selected target's cards
@@ -542,13 +555,21 @@ sheet has no sideways scroller and this page brings none.
 `.doc-html-layout` is one column until `@container (min-width: 1100px)`,
 where it becomes `minmax(0, 1fr) 320px`: the shadow host takes the main
 column and the rail is sticky beside it, max-height `calc(100dvh - 32px)`
-with its own scroll. Below the breakpoint the rail is hidden and the fixed
-`N comments` control and bottom panel stand in; the panel is capped at
-`70dvh` and scrolls itself. The notice sits above the host; the overlay
-spans the body (`inset: 0`) so badges, `+` doors and the sideways door land
-in the body's own coordinates. Inside the shadow host, `svg`, `img`, `pre`
-and `table` cap at `100%`, and a `table` or `pre` that still outgrows its
-column takes the `scroll` door rather than widening the page.
+with its own scroll. The rail mounts only when at least one thread or draft
+is placed: with no comments the layout keeps `.no-rail` - one full-width
+column - and draws no rail. While the rail is shown the main column reserves
+the wide marker gutter (`--doc-marker-gutter`, 4px beyond the target's right
+edge plus the marker) so the door and badge stop at the column edge and the
+grid gap keeps them clear of the rail: 28px on a fine pointer (the 24px
+marker) and 48px under `@media (pointer: coarse)` (the 44px marker); with
+no rail the main column's `padding-right` is 0. Below the breakpoint the
+rail is hidden and the fixed `N comments` control and bottom panel stand in;
+the panel is capped at `70dvh` and scrolls itself. The notice sits above
+the host; the overlay spans the body (`inset: 0`) so badges, `+` doors and
+the sideways door land in the body's own coordinates. Inside the shadow
+host, `svg`, `img`, `pre` and `table` cap at `100%`, and a `table` or `pre`
+that still outgrows its column takes the `scroll` door rather than widening
+the page.
 
 ## Touch
 
@@ -566,12 +587,15 @@ a finger). On a fine pointer the HTML badge and `+` hit boxes are at least
 24x24px, starting 4px outside the target's right edge and left-anchored,
 with the `+` vertically centred on the target's top edge and its badge
 centred 28px below it; on a coarse pointer the badge steps 20px further
-down, so the 44px boxes' centres sit 48px apart. Below 760px a narrow HTML
-body whose overlay is present reserves a 56px right gutter, keeping the
-markers inside the body and unclipped. The wide-block `scroll` door keeps
-its own behaviour and placement at the block's top-left corner. The composer's `comment` and
-`cancel` pair, the answer and
-done buttons, and the panel's `close` control carry the same floor. The
+down, so the 44px boxes' centres sit 48px apart, and the wide main column's
+marker gutter widens to 48px (4px + the 44px box) so the coarse markers
+stay clear of the rail, while a fine pointer reserves 28px and a no-rail
+layout reserves 0. Below 760px a narrow HTML body whose overlay is present
+reserves a 56px right gutter, keeping the markers inside the body and
+unclipped. The wide-block `scroll` door keeps its own behaviour and
+placement at the block's top-left corner. The composer's `comment` and
+`cancel` pair, the answer and done buttons, and the panel's `close` control
+carry the same floor. The
 narrow panel is pushed onto history so
 hardware Back closes it; the close button and Escape do too, and focus
 returns to the control or badge that opened it. Badges are buttons named

@@ -361,11 +361,16 @@
          above when active content or a remote asset was removed, the host in
          the main column, the comment rail beside it when the body is wide
          enough, and the badges and doors overlaid in the body's coordinates.
-         The host block below copies the app style the shadow root carries
-         (`--doc-*` mapped to the app tokens), followed by the template's own
-         CSS, so this file draws the same document the viewer draws. */
+         At a wide sheet the main column reserves --doc-marker-gutter so the
+         markers hanging past a target's right edge stop at the column edge
+         and stay clear of the rail: 28px fine, 48px coarse; a no-rail layout
+         takes one full-width column and a 0 gutter. The host block below
+         copies the app style the shadow root carries (`--doc-*` mapped to
+         the app tokens), followed by the template's own CSS, so this file
+         draws the same document the viewer draws. */
       .doc-html-body {
         position: relative;
+        --doc-marker-gutter: 28px;
       }
       .doc-html-notice {
         margin: 0 0 14px;
@@ -743,10 +748,25 @@
       /* The wide sheet layout breaks on the body's own container query, not
          the window, exactly as web.css's `@container (min-width: 1100px)`
          does: at a 430 window the body's content box is below 1100, so the
-         layout stays one column and the rail is hidden. */
+         layout stays one column and the rail is hidden. At the wide
+         breakpoint the main column reserves the marker gutter (28px fine,
+         48px coarse) while the rail is mounted; a layout with no rail takes
+         one full-width column and gives the gutter back. */
       @container (min-width: 1100px) {
         .doc-page .doc-html-layout {
           grid-template-columns: minmax(0, 1fr) 320px;
+        }
+        /* The markers sit 4px outside a target's right edge; the main column
+           reserves that gutter so a full-width target's door and badge stop
+           at the column edge and the grid gap keeps them clear of the rail. */
+        .doc-page .doc-html-main {
+          padding-right: var(--doc-marker-gutter);
+        }
+        .doc-page .doc-html-layout.no-rail {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .doc-page .doc-html-layout.no-rail .doc-html-main {
+          padding-right: 0;
         }
         .doc-page .doc-html-rail {
           display: flex;
@@ -765,7 +785,12 @@
         /* The HTML markers join the 44px floor; the `+` and `scroll` doors
            are drawn always for a finger. The badge's inline top is 28px below
            the + door's; 44px boxes on that drop would overlap, so it steps
-           20px further down (centres 48px apart). */
+           20px further down (centres 48px apart). The coarse markers are 44px
+           wide, so the wide main column reserves a wider gutter (4px gap +
+           44px marker) to keep them off the rail. */
+        .doc-page .doc-body.doc-html-body {
+          --doc-marker-gutter: 48px;
+        }
         .doc-html-add,
         .doc-html-badge,
         .doc-html-scroll,
@@ -805,9 +830,10 @@
         position: relative;
       }
       /* A standalone SVG fills the live host: the doc-body's 1400px sheet
-         less its 2px border, 96px padding, 20px gap and 320px rail is 962px. */
+         less its 2px border, 96px padding, 20px gap, 320px rail and 28px
+         marker gutter is 934px. */
       .strip .doc-html-host .diagram {
-        max-width: 962px;
+        max-width: 934px;
       }
       .strip .doc-html-add {
         opacity: 1;
@@ -1999,6 +2025,67 @@ max_size_mib = 10</pre>
                 <div class="prose"><p>Show the seat count in the table too.</p></div>
                 <span class="doc-cc">drafted</span>
               </div>
+            </div>
+          </div>
+        </div>
+        <div class="state">
+          <div class="cap">
+            a wide HTML document with no comments: the rail is not mounted,
+            the layout is one full-width column, and the main column reserves
+            no marker gutter (padding-right 0; 28px fine / 48px coarse while
+            the rail is mounted)
+          </div>
+          <div class="doc-html-layout no-rail">
+            <div class="doc-html-main">
+              <div class="doc-html-host">
+                <div class="doc">
+                  <h1 data-anchor="title">Pricing hand-off</h1>
+                  <p data-anchor="overview-p">
+                    No comments yet, so the sheet reads as one full-width
+                    column.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="state">
+          <div class="cap">
+            a card for a target in a closed details: no badge or + door draws
+            for the target, its card is labelled (hidden in this view), and a
+            press opens the details, marks the target and scrolls to it
+          </div>
+          <div class="doc-html-host">
+            <div class="doc">
+              <details>
+                <summary>More</summary>
+                <p data-anchor="folded">Inside the fold.</p>
+              </details>
+            </div>
+          </div>
+          <div class="doc-html-rail">
+            <div
+              class="doc-note doc-html-card doc-html-card-hidden"
+              role="group"
+              tabindex="0"
+              aria-label="Show Document &middot; p on the page (hidden in this view)"
+              data-ordinal="2"
+            >
+              <div class="doc-notehead">
+                <div class="rv-acts">
+                  <span class="rv-a">resolve</span>
+                  <span class="rv-a">delete</span>
+                </div>
+              </div>
+              <div class="rv-who">
+                <span class="rv-nm">you</span><span class="rv-at">R1</span
+                ><span class="rv-a">edit</span>
+              </div>
+              <div class="prose"><p>The fold states which plan applies.</p></div>
+              <div class="rv-who">
+                <span class="rv-nm">implementer</span><span class="rv-at">4m</span>
+              </div>
+              <div class="prose"><p>Noted inside the closed details.</p></div>
             </div>
           </div>
         </div>
