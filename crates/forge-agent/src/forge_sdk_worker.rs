@@ -6629,7 +6629,7 @@ mod tests_reader_terminal {
 
     /// A stub whose normal argv writes `ran` and runs the shared stream-json
     /// mock, and whose `--version` writes `marker` and exits with the
-    /// unknown-option error the trimmed port answers with. A spawn that
+    /// unknown-option error the port answers with. A spawn that
     /// probes the version therefore fails loudly and leaves the marker
     /// behind, and a passing case proves the spawn reached this stub.
     fn version_probe_trap(
@@ -6656,8 +6656,8 @@ mod tests_reader_terminal {
         wrapper.to_string_lossy().into_owned()
     }
 
-    /// **No engine spawn asks the binary for its version.** The trimmed
-    /// `claude-headless` answers `--version` with an unknown-option error, and
+    /// **No engine spawn asks the binary for its version.** The
+    /// `claude-headless` port answers `--version` with an unknown-option error, and
     /// the 2.0.0 version floor was removed for every engine, so a spawn on
     /// the built-in, explicit `forge` and `cli` alike succeeds and never
     /// invokes the flag.
