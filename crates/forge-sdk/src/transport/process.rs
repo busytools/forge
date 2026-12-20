@@ -48,7 +48,7 @@ pub const CLOSE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// symlink loop.
 fn spawn_error(err: std::io::Error, options: &Options) -> Error {
     if let Some(cwd) = options.cwd.as_deref() {
-        if cwd.is_empty() {
+        if cwd == "" {
             // `cwd/.` on an empty path would stat the process's own `.`,
             // so name the empty path as the missing directory it is.
             return Error::CwdNotFound { path: String::new() };
