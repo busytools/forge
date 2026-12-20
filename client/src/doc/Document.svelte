@@ -321,6 +321,15 @@
     return htmlTargets.find((target) => target.ordinal === ordinal)?.label ?? `line ${ordinal}`;
   }
 
+  /** The accessible name a rail or panel card carries: a target that draws
+   *  no overlay (closed details or a zero-rect phantom) says so, and its
+   *  press reveals what it can. */
+  function cardLabel(ordinal: number): string {
+    return renderedOrdinals.includes(ordinal)
+      ? `Show ${targetLabel(ordinal)} on the page`
+      : `Show ${targetLabel(ordinal)} on the page (hidden in this view)`;
+  }
+
   /** Numbered badges: one per target holding at least one thread, in order. */
   const htmlBadges = $derived.by((): HtmlBadge[] => {
     if (htmlKind === null || !held.reviewable) return [];
@@ -384,7 +393,9 @@
     panelOrdinal === null ? htmlCards : htmlCards.filter((card) => card.ordinal === panelOrdinal),
   );
 
-  /** The N the narrow comments control names. */
+  /** The N the narrow comments control names: every placed comment,
+   *  including one on a target hidden in a closed details (its card press
+   *  reveals it), so the count matches the cards the panel lists. */
   const htmlCommentCount = $derived(
     placed.filter((spot) => spot.line !== null).length + placedDrafts.length,
   );
@@ -1300,6 +1311,21 @@
     return false;
   }
 
+  /** Open every closed details ancestor hiding the target; answers whether
+   *  the content changed. A summary target is always rendered, so only
+   *  content under a closed fold opens it. */
+  function openClosedDetails(element: Element): boolean {
+    let opened = false;
+    for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
+      if (parent.localName !== 'details' || parent.hasAttribute('open')) continue;
+      const summary = Array.from(parent.children).find((child) => child.localName === 'summary');
+      if (summary !== undefined && summary.contains(element)) continue;
+      parent.setAttribute('open', '');
+      opened = true;
+    }
+    return opened;
+  }
+
   /** Whether the browser has laid the document out at all (jsdom reports
    *  every box as zero-sized). */
   function layoutAvailable(): boolean {
@@ -1419,14 +1445,21 @@
     return `${rect.left + rect.width + MARKER_GAP}px`;
   }
 
-  /** Highlight a target's card and bring the target into view. */
+  /** Highlight a target's card and bring the target into view, opening any
+   *  closed details hiding it first and scrolling once the reveal lands. */
   function selectOrdinal(ordinal: number): void {
     activeOrdinal = ordinal;
     const target = htmlTargets.find((candidate) => candidate.ordinal === ordinal);
     if (target === undefined) return;
-    if (typeof target.element.scrollIntoView === 'function') {
-      target.element.scrollIntoView({ block: 'nearest' });
-    }
+    const revealed = openClosedDetails(target.element);
+    if (revealed) queueMeasure();
+    const scroll = (): void => {
+      if (typeof target.element.scrollIntoView === 'function') {
+        target.element.scrollIntoView({ block: 'nearest' });
+      }
+    };
+    if (revealed) queueMicrotask(scroll);
+    else scroll();
   }
 
   /** Whether a press on a card landed on one of its inner controls. */
@@ -2000,6 +2033,7 @@
       <div
         class="doc-html-resolved"
         class:is-active={activeOrdinal === card.ordinal}
+        class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
         data-ordinal={card.ordinal}
       >
         <ResolvedMarker
@@ -2017,9 +2051,10 @@
         class="doc-note doc-html-card"
         class:doc-outdated={spot.stale}
         class:is-active={activeOrdinal === card.ordinal}
+        class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
         role="group"
         tabindex="0"
-        aria-label={`Show ${targetLabel(card.ordinal)} on the page`}
+        aria-label={cardLabel(card.ordinal)}
         data-ordinal={card.ordinal}
         onclick={(event) => {
           if (cardControl(event)) return;
@@ -2071,9 +2106,10 @@
     <div
       class="doc-note doc-draft doc-html-card"
       class:is-active={activeOrdinal === card.ordinal}
+      class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
       role="group"
       tabindex="0"
-      aria-label={`Show ${targetLabel(card.ordinal)} on the page`}
+      aria-label={cardLabel(card.ordinal)}
       data-ordinal={card.ordinal}
       onclick={(event) => {
         if (cardControl(event)) return;

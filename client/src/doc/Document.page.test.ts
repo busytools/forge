@@ -3824,6 +3824,51 @@ describe('the HTML and SVG document viewer', () => {
     });
   });
 
+  it('reveals a target in a closed details when its comment card is pressed', async () => {
+    const hidden = anchorFor('hidden', 'Inside', 'Document · p');
+    mountHtml(
+      '<article><details><summary>More</summary><p data-anchor="hidden">Inside</p></details>' +
+        '<p data-anchor="shown">Shown</p></article>',
+      { threads: [htmlThread('h1', hidden, { line: 1, text: 'hidden note' })] },
+    );
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    expect(control?.textContent?.trim(), 'the count includes the hidden target comment').toBe(
+      '1 comment',
+    );
+    const details = shadowRoot().querySelector('details');
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Inside',
+    );
+    if (details === null || target === undefined) {
+      throw new Error('the closed details did not render');
+    }
+    const scrolled = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { configurable: true, value: scrolled });
+
+    control?.click();
+    flushSync();
+    const card = document.querySelector<HTMLElement>('.doc-html-panel .doc-html-card');
+    expect(card?.getAttribute('aria-label'), 'a card for a hidden target says so').toBe(
+      'Show Document · p on the page (hidden in this view)',
+    );
+    card?.click();
+    flushSync();
+    expect(details.hasAttribute('open'), 'pressing the card opens the closed details').toBe(true);
+    expect(target.hasAttribute('data-forge-active'), 'the revealed target is marked').toBe(true);
+    await Promise.resolve();
+    expect(scrolled, 'the target scrolls after the reveal').toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-html-badge'),
+        'the revealed target gains its badge',
+      ).not.toBeNull();
+      expect(
+        document.querySelectorAll('.doc-html-add'),
+        'both targets draw their doors',
+      ).toHaveLength(2);
+    });
+  });
+
   it('draws no overlay for a zero-rect phantom target in a laid-out document', async () => {
     mountHtml(
       '<article><p data-anchor="shown">Shown</p><p data-anchor="phantom">Phantom</p></article>',
