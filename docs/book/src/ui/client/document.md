@@ -249,9 +249,12 @@ counted.
 **Numbered badges, a rail and a panel are the HTML comment chrome.** One
 numbered badge sits on every target holding at least one thread or draft,
 numbered in document order from 1; its name is `Comment on <label>` for one
-or `<N> comments on <label>` for several. Hover or focus draws the accent
-outline inside the shadow root (`data-forge-active`), the `+` door overlays
-the target's right edge, and a press on the target or on `+` opens the composer
+or `<N> comments on <label>` for several. The markers start 4px outside the
+target's right edge and are left-anchored there: the `+` door is vertically
+centred on the target's top edge, and the badge is centred 28px below it (on
+a coarse pointer the 44px boxes step the badge 20px further down, centres
+48px apart). Hover or focus draws the accent outline inside the shadow root
+(`data-forge-active`), and a press on the target or on `+` opens the composer
 under the host - a press on a link with an `href` is the link's, not a
 comment open. The composer is the Markdown composer's: `comment on this
 part...`, `comment`, `cancel` and the mic, and a written comment is stored
@@ -535,9 +538,13 @@ or SVG document the numbered badges, the `+` doors, the sideways `scroll`
 door and the narrow `N comments` control join the 44px floor (`min-height`
 and `min-width` 44px; the `+` and `scroll` doors 44x44 and drawn always for
 a finger). On a fine pointer the HTML badge and `+` hit boxes are at least
-24x24px, their centres at least 24px apart (the `+` centred on the target's
-top-right corner and its badge 28px below it), while the wide-block `scroll`
-door keeps its own behaviour and placement. The composer's `comment` and
+24x24px, starting 4px outside the target's right edge and left-anchored,
+with the `+` vertically centred on the target's top edge and its badge
+centred 28px below it; on a coarse pointer the badge steps 20px further
+down, so the 44px boxes' centres sit 48px apart. Below 760px a narrow HTML
+body whose overlay is present reserves a 56px right gutter, keeping the
+markers inside the body and unclipped. The wide-block `scroll` door keeps
+its own behaviour and placement at the block's top-left corner. The composer's `comment` and
 `cancel` pair, the answer and
 done buttons, and the panel's `close` control carry the same floor. The
 narrow panel is pushed onto history so

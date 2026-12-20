@@ -585,7 +585,7 @@
       .doc-html-badge {
         position: absolute;
         pointer-events: auto;
-        transform: translate(-50%, -50%);
+        transform: translateY(-50%);
         min-width: 24px;
         min-height: 24px;
         height: 24px;
@@ -608,7 +608,7 @@
       .doc-html-add {
         position: absolute;
         pointer-events: auto;
-        transform: translate(-50%, -50%);
+        transform: translateY(-50%);
         width: 24px;
         height: 24px;
         display: grid;
@@ -622,6 +622,9 @@
         line-height: 1;
         cursor: pointer;
         opacity: 0;
+        transition:
+          color 120ms ease,
+          opacity 120ms ease;
       }
       .doc-html-add.is-active,
       .doc-html-add:hover,
@@ -756,6 +759,28 @@
         }
         .doc-page .doc-html-comments {
           display: none;
+        }
+      }
+      @media (pointer: coarse) {
+        /* The HTML markers join the 44px floor; the `+` and `scroll` doors
+           are drawn always for a finger. The badge's inline top is 28px below
+           the + door's; 44px boxes on that drop would overlap, so it steps
+           20px further down (centres 48px apart). */
+        .doc-html-add,
+        .doc-html-badge,
+        .doc-html-scroll,
+        .doc-html-comments {
+          min-height: 44px;
+          min-width: 44px;
+        }
+        .doc-html-add,
+        .doc-html-scroll {
+          width: 44px;
+          height: 44px;
+          opacity: 1;
+        }
+        .doc-html-badge {
+          transform: translateY(calc(-50% + 20px));
         }
       }
       /* The states strip draws the same pieces as specimens. */
@@ -1221,6 +1246,11 @@
         }
         .doc-body {
           padding: 28px 20px 30px;
+        }
+        /* The overlay markers sit 4px past their target's right edge; the
+           sheet reserves that gutter so the body stays unclipped on a phone. */
+        .doc-body.doc-html-body:has(> .doc-html-overlay) {
+          padding-right: 56px;
         }
         .doc-exit {
           padding-inline: 20px;
@@ -1977,8 +2007,12 @@ max_size_mib = 10</pre>
     </main>
     <script>
       /* The doors sit on their targets the way the live viewer measures them:
-         the `+` centred on the target's top-right corner, its numbered badge
-         28px below it, and the sideways door at the block's top-left. */
+         the `+` and its numbered badge start 4px past the target's right edge
+         (`left = rect.left + rect.width + 4`) and are left-anchored there (the
+         CSS translates them vertically only); the `+` is centred on the
+         target's top edge, its badge 28px below it (20px further down under a
+         coarse pointer, centres 48px apart), and the sideways door sits at the
+         block's top-left. */
       (function () {
         function place(overlay) {
           var box = overlay.getBoundingClientRect();
@@ -1988,7 +2022,8 @@ max_size_mib = 10</pre>
             if (!target) return;
             var rect = target.getBoundingClientRect();
             var kind = btn.getAttribute('data-kind');
-            btn.style.left = (kind === 'scroll' ? rect.left : rect.right) - box.left + 'px';
+            var left = kind === 'scroll' ? rect.left : rect.left + rect.width + 4;
+            btn.style.left = left - box.left + 'px';
             btn.style.top =
               (kind === 'scroll' ? rect.top : rect.top + (kind === 'badge' ? 28 : 0)) - box.top +
               'px';
