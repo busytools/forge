@@ -876,7 +876,8 @@ socket's contract is recorded under
       groups, the single-instance guard, the pointer to the client's
       surface pages. Its content is mirrored in `README.md` and this
       file.
-    - `wire-contract.md` - capture and replay modes, baseline layout.
+    - `wire-contract.md` - the engine parity matrix and the session socket's
+      recorded contract.
     - `contributing.md` - the short-version house rules: `just check`'s
       composition, the denied lints, the gates. A changed recipe, lint
       or hard rule falsifies it, and it is the page nobody remembers.
