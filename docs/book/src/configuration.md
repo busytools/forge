@@ -524,13 +524,17 @@ it.
 
 The `<project key>` in that path is the CLI's sanitized project-path
 directory name, not a forge.toml project key and not the project's `name`
-in `[[orgs.projects]]`: the project path's realpath (or the path as written
-when it cannot be resolved), NFC-normalized, with every character that is
-not an ASCII letter or digit replaced by `-` and a form over 200 characters
-truncated to 200 and suffixed `-<hash>` (so `/Users/me/Projects/companies`
-becomes `-Users-me-Projects-companies`). It names the same per-project
-directory under `<config_dir>/projects/` that holds the project's
-transcripts and memory.
+in `[[orgs.projects]]`: the path's longest existing ancestor canonicalized
+with the still-missing tail appended lexically normalized (`.` dropped, `..`
+resolved against the preceding remainder component and never past the
+canonical ancestor), so a project path that does not exist yet still keys on
+its real ancestor - `/tmp/newproj` on macOS, where `/tmp` resolves to
+`/private/tmp`, becomes `-private-tmp-newproj` - then NFC-normalized, with
+every character that is not an ASCII letter or digit replaced by `-` and a
+form over 200 characters truncated to 200 and suffixed `-<hash>` (so
+`/Users/me/Projects/companies` becomes `-Users-me-Projects-companies`). It
+names the same per-project directory under `<config_dir>/projects/` that
+holds the project's transcripts and memory.
 
 The check canonicalizes both sides and resolves symlinks before
 comparing, so a symlink whose target exists and sits out of every root
