@@ -644,7 +644,7 @@ not an outward write; a branch push stays inside the push-and-merge \
 override's ordinary delivery, not this gate.";
 
 /// Assemble the forge system-prompt append: server line, the peers
-/// paragraph when `has_peer_tools`, the trust block, the always-on
+/// paragraph when `has_agent_tools`, the trust block, the always-on
 /// cron scheduling block, the always-on session-conduct block, the
 /// project's documents directory when the launch stamps one, then
 /// the optional Orchestrator delegation preamble, then the optional thread
