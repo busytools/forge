@@ -19,6 +19,7 @@ import { renderProseTargets } from '../chat/prose';
 import { anchorHash } from '../review/write';
 import type { ReviewThreadRecord } from '../session/wire';
 import type { ThreadPayload } from '../review/write';
+import type { HtmlAnchor } from './html-types';
 
 /** One line of the document, numbered from one. */
 interface DocLine {
@@ -210,6 +211,8 @@ export interface DocDraft {
   text: string;
   /** The lines around the anchor, captured at compose time. */
   context: string[];
+  /** The hybrid anchor an HTML/SVG draft carries; absent on markdown/text. */
+  html?: HtmlAnchor;
 }
 
 /**
@@ -255,16 +258,29 @@ export function clearDrafts(scope: string, ids: string[]): void {
  *  The hash is the FIRST captured line's, the way a code anchor hashes its
  *  anchored line: that line is what a revision re-finds the thread by. */
 export function docThread(draft: DocDraft, path: string): ThreadPayload {
+  const html = draft.html;
+  const anchor: ThreadPayload['anchor'] =
+    html === undefined
+      ? {
+          path,
+          side: 'New',
+          line: draft.line,
+          content_hash: anchorHash(draft.context[0] ?? '').toString(),
+          context: draft.context,
+          base_ref: docScope(path),
+        }
+      : {
+          path,
+          side: 'New',
+          line: draft.line,
+          content_hash: anchorHash(html.key ?? html.quote).toString(),
+          context: [html.quote],
+          base_ref: docScope(path),
+          html,
+        };
   return {
     id: draft.id,
-    anchor: {
-      path,
-      side: 'New',
-      line: draft.line,
-      content_hash: anchorHash(draft.context[0] ?? '').toString(),
-      context: draft.context,
-      base_ref: docScope(path),
-    },
+    anchor,
     comments: [{ author: 'User', text: draft.text, at: '', review_id: null }],
     status: 'Open',
     created_at: '',

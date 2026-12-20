@@ -224,4 +224,79 @@ describe('the document sheet', () => {
     );
     expect(refused?.body, 'a refused answer is drawn at the buttons').toMatch(/margin-top:\s*0/);
   });
+
+  /** **An HTML/SVG document lays out as host plus sticky rail when the body
+   *  is wide**, and the rail collapses to a fixed panel below 1100px. The
+   *  notice sits above the host; badges and doors overlay in the body's own
+   *  coordinates. */
+  it('lays the HTML host beside a sticky rail when wide and a fixed panel below', () => {
+    const layout = rulesFor('.doc-html-layout').find(
+      (rule) =>
+        rule.selector.trim() === '.doc-page .doc-html-layout' && /display:\s*grid/.test(rule.body),
+    );
+    expect(layout, 'the layout is a grid').toBeDefined();
+    expect(layout?.body, 'one main column below the breakpoint').toMatch(
+      /grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    );
+
+    const wide = mediaBlocks('@container (min-width: 1100px)');
+    expect(wide.length, 'the wide rules are a container query on the body').toBeGreaterThan(0);
+    const wideText = wide.join('\n');
+    expect(wideText, 'the rail takes a 320px column').toContain('minmax(0, 1fr) 320px');
+    expect(wideText, 'the rail is sticky').toMatch(/\.doc-html-rail\s*\{[^}]*position:\s*sticky/);
+    expect(wideText, 'the rail is a column of cards').toMatch(
+      /\.doc-html-rail\s*\{[^}]*display:\s*flex/,
+    );
+
+    const host = rulesFor('.doc-html-host').find(
+      (rule) => rule.selector.includes('.doc-page') && /display:\s*block/.test(rule.body),
+    );
+    expect(host, 'the shadow host occupies its column').toBeDefined();
+    const notice = rulesFor('.doc-html-notice').find((rule) => rule.selector.includes('.doc-page'));
+    expect(notice, 'the stripped notice draws above the host').toBeDefined();
+    expect(notice?.body).toMatch(/border-left:\s*2px solid var\(--warn\)/);
+    const panel = rulesFor('.doc-html-panel').find((rule) => rule.selector.includes('.doc-page'));
+    expect(panel?.body, 'the narrow panel is fixed to the bottom').toMatch(/position:\s*fixed/);
+    expect(panel?.body, 'and pins to the bottom edge').toMatch(/bottom:\s*0/);
+    const badge = rulesFor('.doc-html-badge').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-badge',
+    );
+    expect(badge, 'the badge is an overlay button').toBeDefined();
+    expect(badge?.body).toMatch(/position:\s*absolute/);
+    const active = rulesFor('.doc-html-badge.is-active').find((rule) =>
+      rule.selector.includes('.doc-html-badge.is-active'),
+    );
+    expect(active?.body, 'the selected badge carries the accent').toMatch(
+      /background:\s*var\(--accent\)/,
+    );
+    const add = rulesFor('.doc-html-add').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-add',
+    );
+    expect(add, 'the + door is an overlay button').toBeDefined();
+    expect(add?.body).toMatch(/position:\s*absolute/);
+    expect(add?.body, 'hidden until the target is active or focused').toMatch(/opacity:\s*0/);
+    const scroll = rulesFor('.doc-html-scroll').find((rule) =>
+      rule.selector.includes('.doc-page .doc-html-scroll'),
+    );
+    expect(scroll, 'the sideways door is an overlay button').toBeDefined();
+    expect(scroll?.body).toMatch(/position:\s*absolute/);
+  });
+
+  /** A finger's targets: badges, the `+` door, the sideways door and the
+   *  narrow comments control all take the 44px floor, and the doors are
+   *  drawn always because a finger has no hover. */
+  it('gives the HTML badges and doors a 44px target under a coarse pointer', () => {
+    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
+      block.includes('.doc-html-scroll'),
+    );
+    expect(coarse, 'the floor is gated on a coarse pointer').toBeDefined();
+    if (coarse === undefined) throw new Error('the coarse block did not land');
+    expect(coarse, 'the badges and controls join the floor').toMatch(
+      /\.doc-html-badge[^{}]*\{[^{}]*min-height:\s*44px/,
+    );
+    expect(coarse, 'the door is 44px square').toMatch(
+      /\.doc-html-scroll[^{}]*\{[^{}]*width:\s*44px;[^{}]*height:\s*44px/,
+    );
+    expect(coarse, 'the + door is drawn always for a finger').toMatch(/opacity:\s*1/);
+  });
 });

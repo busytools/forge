@@ -68,10 +68,7 @@ const TEXT_EXTENSIONS = new Set([
   'bash',
   'zsh',
   'css',
-  'html',
-  'htm',
   'xml',
-  'svg',
   'sql',
   'kt',
   'kts',
@@ -89,7 +86,7 @@ const TEXT_EXTENSIONS = new Set([
  * extensionless file opens read-only.
  */
 function reviewableKind(kind: DocumentKind): boolean {
-  if (kind === 'markdown' || kind === 'text') return true;
+  if (kind === 'markdown' || kind === 'text' || kind === 'html' || kind === 'svg') return true;
   return typeof kind === 'object' && TEXT_EXTENSIONS.has(kind.other);
 }
 

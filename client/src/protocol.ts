@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 59;
+export const PROTOCOL_VERSION = 60;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -332,7 +332,7 @@ function isSlot(value: unknown): value is SessionSlot {
  * extension, or empty when the name carries none - so a viewer draws the
  * kind it was handed instead of one label for everything unknown.
  */
-export type DocumentKind = 'markdown' | 'pdf' | 'text' | { other: string };
+export type DocumentKind = 'markdown' | 'pdf' | 'text' | 'html' | 'svg' | { other: string };
 
 /** One file the server's browser asked the person for (base64 on the wire). */
 export interface BrowserFileWire {
