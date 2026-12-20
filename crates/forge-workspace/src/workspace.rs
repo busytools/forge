@@ -5558,12 +5558,20 @@ impl Workspace {
     /// carrying an engine of its own is overwritten, so a spawn never runs a
     /// binary no key and no spawn argument names; a config that names
     /// nothing overwrites it with the built-in `forge`.
+    ///
+    /// `project` is the loaded project `slot` names - [`Self::project_for_slot`]
+    /// for the slot - passed in so a caller holding one config snapshot
+    /// answers both this and the documents root from it. A project whose org
+    /// or name does not match the slot is treated as absent, so a stale or
+    /// mismatched project can never stamp the launch.
     pub(crate) fn stamp_engine(
         &self,
         slot: &SessionSlot,
         project: Option<&LoadedProject>,
         launch_settings: &mut SessionLaunchSettings,
     ) {
+        let project =
+            project.filter(|project| project.org == slot.org() && project.name == slot.project());
         // A thread's own engine outlives the key that did not choose it:
         // once its spawn stated one, every re-spawn of that seat - `/new`,
         // `/resume`, a handoff - resolves it from the row, so a project key
@@ -5572,9 +5580,8 @@ impl Workspace {
         let stored_engine = if slot.is_orchestrator() {
             None
         } else {
-            // The project the slot names, by org AND name: a project name is
-            // unique across orgs in one config, but the lookup still matches
-            // the pair the slot carries, the way the resume path does.
+            // The thread row lives under the slot's own project, whose org
+            // and name the guard above matched.
             project.and_then(|project| {
                 self.recorded_thread_engine_for(&project.org, &project.name, slot.label())
                     .unwrap_or_else(|error| {
@@ -26519,6 +26526,37 @@ mod thread_respawn_tests {
                 "the seat's record keeps the thread's own engine when it is the non-default one",
             );
         }
+    }
+
+    /// `stamp_engine` trusts only the project the slot names: a project
+    /// carrying another org or name is treated as absent, so neither its
+    /// engine nor a thread row keyed under it can stamp the launch. The
+    /// matching project is the control.
+    #[test]
+    fn stamp_engine_ignores_a_project_that_does_not_match_the_slot() {
+        use forge_agent::client::{Engine, EngineSetting};
+
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project_with_engine("engine-proj", "/tmp/engine-mismatch", Engine::Cli);
+        let matching_slot = SessionSlot::orchestrator("TestOrg", "engine-proj");
+        let project = ws.project_for_slot(&matching_slot).expect("seeded project");
+        assert_eq!(project.engine.engine, Engine::Cli, "the fixture project names cli");
+
+        let mut control = SessionLaunchSettings::default();
+        ws.stamp_engine(&matching_slot, Some(&project), &mut control);
+        assert_eq!(
+            control.engine.as_ref().map(|setting| &setting.engine),
+            Some(&Engine::Cli),
+            "the project the slot names stamps its engine",
+        );
+
+        let other_slot = SessionSlot::orchestrator("TestOrg", "other-proj");
+        let mut settings = SessionLaunchSettings {
+            engine: Some(EngineSetting::built_in()),
+            ..SessionLaunchSettings::default()
+        };
+        ws.stamp_engine(&other_slot, Some(&project), &mut settings);
+        assert_eq!(settings.engine, None, "a project naming another slot is treated as absent",);
     }
 
     /// The role a spawn carries is the role it gets, and the slot's label
