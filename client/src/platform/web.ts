@@ -7,6 +7,7 @@
  * both answer it.
  */
 
+import { reasonOf } from '../biometric/reason';
 import * as webBiometric from '../biometric/web';
 import { Microphone } from '../composer/mic';
 import { askWords, waitWords } from '../notify/format';
@@ -243,8 +244,12 @@ export const webPlatform: Platform = {
     return webBiometric.availability();
   },
 
-  biometricRelease(purpose: string): Promise<Release> {
-    return webBiometric.release(purpose);
+  async biometricRelease(purpose: string): Promise<Release> {
+    try {
+      return await webBiometric.release(purpose);
+    } catch (why) {
+      return { outcome: 'refused', reason: reasonOf(why) };
+    }
   },
 
   biometricRemove(purpose: string): Promise<void> {
