@@ -1899,7 +1899,9 @@
       const at = rootOf();
       if (event.key === 'Tab') {
         // A field outside this box keeps its own Tab; inside it - and from
-        // anywhere else on the page - the keyboard cycles the box.
+        // anywhere else on the page - the keyboard cycles the box. The pile's
+        // ending stop and the hold box's Retry chip keep their own Tab so the
+        // ending retry controls are reachable.
         if (typing && (at === null || !at.contains(active))) return;
         if (
           active instanceof Element &&
