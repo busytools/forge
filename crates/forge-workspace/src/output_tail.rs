@@ -341,14 +341,6 @@ pub fn call_output_target(
     CallOutputScan::of(history, call_id).target
 }
 
-/// Whether `call_id`'s ending frame is in `history`: the `task_notification`
-/// naming the call's `tool_use_id`. A backgrounded task's output stops
-/// growing once that frame is folded, so a tail watch pushes its final tail
-/// and stops.
-pub fn call_output_settled(history: &[forge_primitives::Message], call_id: &str) -> bool {
-    CallOutputScan::of(history, call_id).settled
-}
-
 /// Resolve an already-extracted [`CallOutputTarget`] to the file a call's
 /// output went to, against the task output base and a seat's own cwd. The
 /// frames are read by [`call_output_target`].
@@ -442,9 +434,9 @@ mod tests {
             "uuid": "u-1",
         }))
         .expect("a task notification frame");
-        assert!(call_output_settled(std::slice::from_ref(&notification), "tu-1"));
-        assert!(!call_output_settled(&[notification], "tu-2"));
-        assert!(!call_output_settled(&[], "tu-1"));
+        assert!(CallOutputScan::of(std::slice::from_ref(&notification), "tu-1").settled);
+        assert!(!CallOutputScan::of(&[notification], "tu-2").settled);
+        assert!(!CallOutputScan::of(&[], "tu-1").settled);
     }
 
     /// A `task_started` frame naming `call` as the launch of `task_id`.
