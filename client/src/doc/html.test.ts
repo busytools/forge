@@ -37,6 +37,7 @@ interface AttackCase {
   source: string;
   selector: string;
   attr?: string;
+  rawPayload?: string;
   reason: string;
   extraReasons?: string[];
   alsoAbsent?: string[];
@@ -156,6 +157,7 @@ const ATTACKS: AttackCase[] = [
     name: 'style import',
     source: '<style>@import url(http://x);</style>',
     selector: 'style',
+    rawPayload: '@import',
     reason: 'active content removed',
     css: (css) => {
       expect(css).not.toMatch(/@import/i);
@@ -166,6 +168,7 @@ const ATTACKS: AttackCase[] = [
     name: 'style import and url uppercase',
     source: '<style>@IMPORT "x"; .a{URL(http://x)}</style>',
     selector: 'style',
+    rawPayload: '@IMPORT',
     reason: 'active content removed',
     extraReasons: ['remote fetch blocked'],
     css: (css) => {
@@ -178,11 +181,73 @@ const ATTACKS: AttackCase[] = [
     name: 'style url',
     source: '<style>.a{background:url(http://x)}</style>',
     selector: 'style',
+    rawPayload: 'url(http://x)',
     reason: 'remote fetch blocked',
     css: (css) => {
       expect(css).not.toMatch(/url\s*\(/i);
       expect(css).not.toContain('http');
     },
+  },
+  {
+    name: 'style escaped import',
+    source: '<style>@\\69mport "x";</style>',
+    selector: 'style',
+    rawPayload: '@\\69mport',
+    reason: 'active content removed',
+    css: (css) => {
+      expect(css).toBe('');
+    },
+  },
+  {
+    name: 'style escaped url',
+    source: '<style>.a{background:u\\72l(http://x)}</style>',
+    selector: 'style',
+    rawPayload: 'u\\72l(http://x)',
+    reason: 'remote fetch blocked',
+    css: (css) => {
+      expect(css).toBe('');
+    },
+  },
+  {
+    name: 'style escaped url with trailing space',
+    source: '<style>.a{background:\\75 rl(http://x)}</style>',
+    selector: 'style',
+    rawPayload: '\\75 rl(http://x)',
+    reason: 'remote fetch blocked',
+    css: (css) => {
+      expect(css).toBe('');
+    },
+  },
+  {
+    name: 'style image set',
+    source: '<style>.a{background:image-set("http://x" 1x)}</style>',
+    selector: 'style',
+    rawPayload: 'image-set(',
+    reason: 'remote fetch blocked',
+    css: (css) => {
+      expect(css).toBe('');
+    },
+  },
+  {
+    name: 'svg escaped fill url',
+    source: '<svg><rect fill="\\75 rl(http://x)"/></svg>',
+    selector: 'rect',
+    attr: 'fill',
+    reason: 'remote fetch blocked',
+  },
+  {
+    name: 'svg escaped fill url without space',
+    source: '<svg><rect fill="u\\72l(http://x)"/></svg>',
+    selector: 'rect',
+    attr: 'fill',
+    reason: 'remote fetch blocked',
+  },
+  {
+    name: 'svg gradient href remote',
+    source: '<svg><linearGradient id="g" href="//evil.example/g.svg#x"></linearGradient></svg>',
+    selector: 'linearGradient',
+    attr: 'href',
+    reason: 'remote fetch blocked',
   },
   {
     name: 'svg fill url',
@@ -226,6 +291,10 @@ function rawHasBanned(source: string, c: AttackCase): boolean {
   const el = raw.querySelector(c.selector);
   if (el === null) return false;
   if (c.attr !== undefined) return el.getAttribute(c.attr) !== null;
+  if (c.selector === 'style') {
+    if (c.rawPayload === undefined) return false;
+    return (el.textContent ?? '').includes(c.rawPayload);
+  }
   return true;
 }
 
@@ -529,6 +598,15 @@ describe('the HTML sanitizer', () => {
     );
     expectClean(styled);
     expect(styled.css).toContain('fill: url(#grad);');
+  });
+
+  it('keeps a base64 image data URL in CSS without a notice', () => {
+    const result = sanitizeDocument(
+      '<style>.a { background: url(data:image/png;base64,iVBORw0KGgo=); }</style><p class="a">x</p>',
+      'html',
+    );
+    expectClean(result);
+    expect(result.css).toContain('url(data:image/png;base64,iVBORw0KGgo=)');
   });
 });
 
@@ -981,6 +1059,44 @@ describe('placing HTML threads', () => {
     const thread = threadOf(anchor, 2);
     const [placed] = placeHtmlThreads([thread], targets);
     expect(placed).toEqual({ thread, ordinal: 2, movedFrom: null, stale: false, why: '' });
+  });
+
+  it('lets prefix and suffix decide when occurrence ties', () => {
+    const targets = targetsOf(DUPLICATE_HTML);
+    const second = targets[3];
+    if (second === undefined) throw new Error('expected the second duplicate target');
+    const captured = captureAnchor(second, targets);
+    const anchor: HtmlAnchor = { ...captured, key: null, occurrence: 99 };
+    const thread = threadOf(anchor, 4);
+    const [placed] = placeHtmlThreads([thread], targets);
+    expect(placed).toEqual({ thread, ordinal: 4, movedFrom: null, stale: false, why: '' });
+  });
+
+  it('does not bind a keyless anchor to the first keyless target', () => {
+    const targets = targetsOf('<p>First unkeyed.</p>\n<p>Second unkeyed.</p>');
+    const anchor: HtmlAnchor = {
+      key: null,
+      quote: 'Second unkeyed.',
+      prefix: '',
+      suffix: '',
+      occurrence: 1,
+      label: 'Document · p',
+      path: 'p:nth-of-type(2)',
+    };
+    const thread = threadOf(anchor, 2);
+    const [placed] = placeHtmlThreads([thread], targets);
+    expect(placed).toEqual({ thread, ordinal: 2, movedFrom: null, stale: false, why: '' });
+
+    const missing: HtmlAnchor = { ...anchor, quote: 'Absent text.' };
+    const missingThread = threadOf(missing, 2, 't2');
+    const [missingPlacement] = placeHtmlThreads([missingThread], targets);
+    expect(missingPlacement).toEqual({
+      thread: missingThread,
+      ordinal: null,
+      movedFrom: null,
+      stale: true,
+      why: 'text not found',
+    });
   });
 
   it('marks an ambiguous quote stale with the match count', () => {
