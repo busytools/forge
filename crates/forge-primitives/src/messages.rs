@@ -3133,12 +3133,12 @@ mod tests_message_extras {
         );
     }
 
-    /// The guard typing this subtype buys: a rename of either modelled
-    /// field drops the frame into the generic bucket, so a decoder test
-    /// fails instead of a view quietly losing the trigger. `preTokens` is
-    /// the plausible drift - the transcript scan already carries an alias
-    /// for that spelling - and the frame carries every other field, so
-    /// that rename is the only thing that can drop it.
+    /// The guard typing this subtype buys: a rename of any modelled
+    /// field drops the frame into the generic bucket instead of a
+    /// partial typed frame, and this test pins that fall for `preTokens`.
+    /// `preTokens` is the plausible drift - the transcript scan already
+    /// carries an alias for that spelling - and the frame carries every
+    /// other field, so that rename is the only thing that can drop it.
     #[test]
     fn a_renamed_pre_tokens_falls_to_the_generic_bucket() {
         let msg: Message = serde_json::from_value(json!({
