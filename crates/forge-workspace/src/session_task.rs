@@ -5765,6 +5765,7 @@ mod tests {
                     content_hash: 1,
                     context: vec!["ctx".to_owned()],
                     base_ref: "main".to_owned(),
+                    html: None,
                 },
                 comments: vec![ReviewComment {
                     author: ReviewAuthor::User,

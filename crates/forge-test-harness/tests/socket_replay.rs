@@ -513,6 +513,7 @@ fn the_review_commands_cross_as_their_names() {
             content_hash: 12_051_066_714_322_805_831,
             context: vec!["ctx".to_owned()],
             base_ref: "main".to_owned(),
+            html: None,
         },
         comments: vec![ReviewComment {
             author: ReviewAuthor::User,
@@ -1512,6 +1513,7 @@ fn frames_record() -> Value {
                             base_ref: forge_primitives::review::doc_scope_ref(
                                 "/proj/docs/readme.md",
                             ),
+                            html: None,
                         },
                         comments: vec![forge_primitives::review::ReviewComment {
                             author: forge_primitives::review::ReviewAuthor::User,
@@ -1540,6 +1542,7 @@ fn frames_record() -> Value {
                             base_ref: forge_primitives::review::doc_scope_ref(
                                 "/proj/docs/readme.md",
                             ),
+                            html: None,
                         },
                         comments: Vec::new(),
                         status: forge_primitives::review::ReviewStatus::Open,
@@ -1567,6 +1570,7 @@ fn frames_record() -> Value {
                             base_ref: forge_primitives::review::doc_scope_ref(
                                 "/proj/docs/readme.md",
                             ),
+                            html: None,
                         },
                         comments: Vec::new(),
                         status: forge_primitives::review::ReviewStatus::Open,
@@ -2341,6 +2345,7 @@ fn a_review_thread_for_sample() -> forge_primitives::review::ReviewThread {
             content_hash: 1,
             context: Vec::new(),
             base_ref: "main".to_owned(),
+            html: None,
         },
         comments: Vec::new(),
         status: forge_primitives::review::ReviewStatus::Open,

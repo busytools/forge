@@ -9154,6 +9154,7 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
             content_hash: 1,
             context: vec!["feat".to_owned()],
             base_ref: "main".to_owned(),
+            html: None,
         },
         comments: vec![ReviewComment {
             author: ReviewAuthor::Agent { label: "orchestrator".to_owned() },
@@ -9330,6 +9331,7 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
             content_hash: 1,
             context: vec!["feat".to_owned()],
             base_ref: "main".to_owned(),
+            html: None,
         },
         comments: vec![ReviewComment {
             author: ReviewAuthor::Agent { label: "orchestrator".to_owned() },
@@ -9997,6 +9999,7 @@ async fn a_branch_move_patches_branch_review_placement_and_excerpt_without_a_who
                 "l7".to_owned(),
             ],
             base_ref: "main".to_owned(),
+            html: None,
         },
         comments: vec![forge_primitives::review::ReviewComment {
             author: forge_primitives::review::ReviewAuthor::User,
@@ -10404,6 +10407,7 @@ fn a_review_thread(
             content_hash: 1,
             context: vec!["fn main() {}".to_owned()],
             base_ref: "feature".to_owned(),
+            html: None,
         },
         comments: vec![ReviewComment {
             author: ReviewAuthor::User,

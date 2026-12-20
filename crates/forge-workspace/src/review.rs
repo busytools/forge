@@ -279,6 +279,7 @@ mod view_mapper_tests {
                 content_hash: 7,
                 context: vec!["fn f() {".to_owned(), "    todo!()".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1129,6 +1130,7 @@ mod tests {
                 content_hash: u64::from(line),
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1222,6 +1224,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1598,6 +1601,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1667,6 +1671,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["fn f() {".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1766,6 +1771,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["const glyph = ...".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -1866,6 +1872,7 @@ mod tests {
                     content_hash: 1,
                     context: vec!["ctx".to_owned()],
                     base_ref: "main".to_owned(),
+                    html: None,
                 },
                 comments: vec![ReviewComment {
                     author: ReviewAuthor::User,
@@ -1938,6 +1945,7 @@ mod tests {
                     content_hash: 1,
                     context: vec!["ctx".to_owned()],
                     base_ref: "main".to_owned(),
+                    html: None,
                 },
                 comments: vec![ReviewComment {
                     author: ReviewAuthor::User,
@@ -1976,6 +1984,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -2058,6 +2067,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -2114,6 +2124,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -2170,6 +2181,7 @@ mod tests {
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,

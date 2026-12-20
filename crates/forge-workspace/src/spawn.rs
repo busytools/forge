@@ -11584,6 +11584,7 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
                 content_hash: 1,
                 context: Vec::new(),
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,

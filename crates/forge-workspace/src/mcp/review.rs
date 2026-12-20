@@ -521,6 +521,7 @@ mod tests {
                 content_hash: 7,
                 context: vec!["fn f() {".to_owned(), "    todo!()".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: forge_primitives::review::ReviewAuthor::User,

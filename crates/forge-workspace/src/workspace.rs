@@ -22042,6 +22042,7 @@ provider = "anthropic"
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: Vec::new(),
             status: ReviewStatus::Open,
@@ -22089,6 +22090,7 @@ provider = "anthropic"
                 content_hash: 1,
                 context: vec!["ctx".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: Vec::new(),
             status: ReviewStatus::Open,
@@ -30673,6 +30675,7 @@ mod git_scan_cwd_tests {
                         content_hash: 7,
                         context: vec!["# plan".to_owned()],
                         base_ref: scope.clone(),
+                        html: None,
                     },
                     comments: vec![ReviewComment {
                         author: ReviewAuthor::User,

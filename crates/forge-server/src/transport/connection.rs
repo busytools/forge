@@ -11450,6 +11450,7 @@ mod tests {
                 content_hash: 1,
                 context: Vec::new(),
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![forge_primitives::review::ReviewComment {
                 author: forge_primitives::review::ReviewAuthor::User,
@@ -22175,6 +22176,7 @@ mod tests {
                 content_hash: 7,
                 context: vec!["# hi".to_owned()],
                 base_ref: base_ref.to_owned(),
+                html: None,
             },
             comments: vec![ReviewComment {
                 author: ReviewAuthor::User,
@@ -22312,6 +22314,7 @@ mod tests {
                 content_hash: 9,
                 context: vec!["a page".to_owned()],
                 base_ref: pdf_scope.clone(),
+                html: None,
             },
             comments: Vec::new(),
             status: ReviewStatus::Open,

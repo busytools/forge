@@ -8587,6 +8587,7 @@ mod tests {
                         content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(text),
                         context: Vec::new(),
                         base_ref: "main".to_owned(),
+                        html: None,
                     },
                     comments: vec![forge_primitives::review::ReviewComment {
                         author: forge_primitives::review::ReviewAuthor::User,
@@ -10483,6 +10484,7 @@ provider = "anthropic"
             content_hash: 1,
             context: Vec::new(),
             base_ref: "main".to_owned(),
+            html: None,
         }
     }
 
@@ -10614,6 +10616,7 @@ provider = "anthropic"
                 content_hash: 1,
                 context: Vec::new(),
                 base_ref: base.to_owned(),
+                html: None,
             },
             comments: Vec::new(),
             status: forge_primitives::review::ReviewStatus::Open,
@@ -10749,6 +10752,7 @@ provider = "anthropic"
                     ),
                     context: Vec::new(),
                     base_ref: "main".to_owned(),
+                    html: None,
                 },
                 comments: vec![forge_primitives::review::ReviewComment {
                     author: forge_primitives::review::ReviewAuthor::User,
@@ -10886,6 +10890,7 @@ provider = "anthropic"
                 ),
                 context: Vec::new(),
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: Vec::new(),
             status: forge_primitives::review::ReviewStatus::Open,
@@ -10972,6 +10977,7 @@ provider = "anthropic"
                 ),
                 context: Vec::new(),
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: Vec::new(),
             status: forge_primitives::review::ReviewStatus::Open,
@@ -11530,6 +11536,7 @@ provider = "anthropic"
                     content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(text),
                     context: context.iter().map(|held| (*held).to_owned()).collect(),
                     base_ref: base.to_owned(),
+                    html: None,
                 },
                 comments: vec![forge_primitives::review::ReviewComment {
                     author: forge_primitives::review::ReviewAuthor::User,
@@ -11707,6 +11714,7 @@ provider = "anthropic"
                     content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(text),
                     context: context.iter().map(|held| (*held).to_owned()).collect(),
                     base_ref: "main".to_owned(),
+                    html: None,
                 },
                 comments: vec![forge_primitives::review::ReviewComment {
                     author: forge_primitives::review::ReviewAuthor::User,
@@ -11825,6 +11833,7 @@ provider = "anthropic"
                 content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("wide 2"),
                 context: vec!["wide 1".to_owned(), "wide 3".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: Vec::new(),
             status: forge_primitives::review::ReviewStatus::Open,
@@ -12000,6 +12009,7 @@ provider = "anthropic"
                 content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(text),
                 context: context.iter().map(|held| (*held).to_owned()).collect(),
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: vec![forge_primitives::review::ReviewComment {
                 author: forge_primitives::review::ReviewAuthor::User,
@@ -12307,6 +12317,7 @@ provider = "anthropic"
                     content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("two"),
                     context: vec!["one".to_owned(), "three".to_owned()],
                     base_ref: "main".to_owned(),
+                    html: None,
                 },
                 comments: Vec::new(),
                 status: forge_primitives::review::ReviewStatus::Open,
@@ -12375,6 +12386,7 @@ provider = "anthropic"
                 content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(&line),
                 context: vec![line.clone(), line.clone()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: Vec::new(),
             status: forge_primitives::review::ReviewStatus::Open,
@@ -12446,6 +12458,7 @@ provider = "anthropic"
                 content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("two"),
                 context: vec!["one".to_owned(), "three".to_owned()],
                 base_ref: "main".to_owned(),
+                html: None,
             },
             comments: Vec::new(),
             status: forge_primitives::review::ReviewStatus::Open,
@@ -12531,6 +12544,7 @@ provider = "anthropic"
             content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("wide 5"),
             context: Vec::new(),
             base_ref: "main".to_owned(),
+            html: None,
         };
         let cut = WholeFiles::from([(
             ("wide.txt".to_owned(), ReviewSide::New),
