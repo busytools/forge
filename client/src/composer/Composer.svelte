@@ -1656,17 +1656,17 @@
       }
     }
     if (event.key === 'ArrowUp' && box.draft === '') {
-      // An empty box hands up to the queue: the pile takes the keyboard, and
-      // its own down comes back here. Only when the box is empty - a draft
-      // uses up and down for its own lines.
-      const queue = field
-        ?.closest('.session-page')
-        ?.querySelector<HTMLElement>(
-          '.pile [role="listbox"], .pile .qends, .conv .hold button.chip',
-        );
-      if (queue !== null && queue !== undefined) {
+      // An empty box hands up to the queue's pile stop or, when no pile stop
+      // is drawn, to the refused conversation's Retry chip; the pile's own
+      // down/Escape and the chip's down/Escape return to the box. Only when
+      // the box is empty - a draft uses up and down for its own lines.
+      const page = field?.closest('.session-page');
+      const target =
+        page?.querySelector<HTMLElement>('.pile [role="listbox"], .pile .qends') ??
+        page?.querySelector<HTMLElement>('.conv .hold button.chip:not([disabled])');
+      if (target !== null && target !== undefined) {
         event.preventDefault();
-        queue.focus();
+        target.focus();
         return;
       }
     }

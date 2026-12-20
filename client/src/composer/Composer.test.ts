@@ -27,7 +27,8 @@ vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: pluginWrite 
  */
 vi.mock('virtua/svelte', async () => {
   const { default: Virtualizer } = await import('./VirtualizerStub.svelte');
-  return { Virtualizer };
+  const { default: VList } = await import('../chat/testing/List.svelte');
+  return { Virtualizer, VList };
 });
 
 /**
@@ -135,7 +136,10 @@ vi.mock('./mic', () => ({
 import FilePrompt from '../components/FilePrompt.svelte';
 import Harness from './Harness.svelte';
 import { encodeFrame } from './capture.svelte';
+import Chat from '../chat/Chat.svelte';
 import Queue from '../chat/Queue.svelte';
+import type { Connection } from '../socket';
+import { Stores } from '../stores';
 import { echoes, type PendingSend } from '../chat/echoes.svelte';
 import { NO_WORD_AFTER_MS } from '../chat/queue';
 import { pinnedRow } from '../chat/pinnedRow.svelte';
@@ -913,6 +917,189 @@ describe('the box', () => {
     expect(document.activeElement, 'a draft keeps the key for its own lines').toBe(field());
   });
 
+  const refusedChipAndPile = (): { list: HTMLElement; chip: HTMLButtonElement } => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    // Chat draws the refused conversation before the queue's pile, the order
+    // in which a single selector list would pick the chip first.
+    const conv = document.createElement('div');
+    conv.className = 'conv';
+    const hold = document.createElement('p');
+    hold.className = 'hold off';
+    const chip = document.createElement('button');
+    chip.className = 'chip';
+    chip.type = 'button';
+    chip.textContent = 'Retry';
+    hold.append(chip);
+    conv.append(hold);
+    const pile = document.createElement('div');
+    pile.className = 'pile';
+    const list = document.createElement('div');
+    list.setAttribute('role', 'listbox');
+    list.tabIndex = -1;
+    pile.append(list);
+    column.append(conv, pile);
+    shell.append(column);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    document.body.append(shell);
+    app = mount(Harness, { target, props: { wire: wire(), initial: {}, dictation: false } });
+    flushSync();
+    return { list, chip };
+  };
+
+  it('prefers the pile stop over the refused conversation retry chip on ArrowUp', () => {
+    const { list, chip } = refusedChipAndPile();
+    field().focus();
+    press('ArrowUp');
+    expect(document.activeElement, 'the pile stop takes the keyboard first').toBe(list);
+    expect(document.activeElement, 'not the earlier refused retry chip').not.toBe(chip);
+  });
+
+  const subAgentOnlyTurn = (): unknown[] => {
+    const child = 'call-d74bf265-5fec-4a71-ae75-b1dc45e05123';
+    return [
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 't-in',
+        status: 'completed',
+        output_file: '',
+        summary: 'Test Omada controller API paths directly',
+        uuid: 'n-in',
+        session_id: 's',
+        tool_use_id: 'call-a1a5905e-c544-43cd-b7ae-945c074e5504',
+        parent_tool_use_id: child,
+      },
+      {
+        type: 'user',
+        parent_tool_use_id: child,
+        uuid: 'u-in',
+        session_id: 's',
+        message: { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+      },
+      {
+        type: 'assistant',
+        parent_tool_use_id: child,
+        uuid: 'a-in',
+        session_id: 's',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'still checking' }] },
+      },
+      {
+        type: 'system',
+        subtype: 'task_progress',
+        task_id: 't-in',
+        tool_use_id: child,
+        uuid: 'p-in',
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'thinking_tokens',
+        uuid: 'th-in',
+        estimated_tokens_delta: 12,
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'task_updated',
+        task_id: 't-in',
+        uuid: 'up-in',
+        session_id: 's',
+      },
+      {
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [],
+        uuid: 'bt-in',
+        session_id: 's',
+      },
+    ];
+  };
+
+  const refusedZeroRowChat = async (): Promise<HTMLButtonElement> => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    const body = document.createElement('div');
+    body.className = 'conv-body';
+    const chatHost = document.createElement('div');
+    body.append(chatHost);
+    column.append(body);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    shell.append(column);
+    document.body.append(shell);
+
+    const listeners = new Set<(message: ServerMessage) => void>();
+    const stores = new Stores();
+    const connection = {
+      subscribe: () => ({ state: () => ({ kind: 'loading' }) }),
+      unsubscribe: (what: unknown) => stores.close(what as Subject),
+      holds: (what: Subject) => stores.count(what) > 0,
+      release: (what: unknown) => {
+        while (stores.count(what as Subject) > 0) stores.close(what as Subject);
+      },
+      refresh: () => undefined,
+      dispatch: () => null,
+      more: () => true,
+      onMessage: (fn: (message: ServerMessage) => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      onStatus: () => () => undefined,
+      store: (what: Subject) => stores.get(what),
+      settings: () => null,
+      status: () => 'open',
+      close: () => undefined,
+    } as unknown as Connection;
+
+    second = mount(Chat, { target: chatHost, props: { slot: SLOT, connection } });
+    app = mount(Harness, { target, props: { wire: wire(), initial: {}, dictation: false } });
+    flushSync();
+
+    const send = (message: ServerMessage): void => {
+      for (const fn of listeners) fn(message);
+      flushSync();
+    };
+    const painted = async (): Promise<void> => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+      flushSync();
+    };
+    send({ kind: 'page', conversation: SLOT, turns: [subAgentOnlyTurn()], cursor: '2' });
+    await painted();
+    send({ kind: 'error', what: 'more', why: 'the conversation is not held yet' });
+    await painted();
+
+    const chip = document.querySelector<HTMLButtonElement>('.conv .hold button.chip');
+    if (chip === null) throw new Error('the refused zero-row Chat drew no Retry chip');
+    return chip;
+  };
+
+  it('hands an empty box to the real refused zero-row Chat retry chip', async () => {
+    const chip = await refusedZeroRowChat();
+    expect(
+      document.querySelector('.conv .hold button.chip'),
+      'the real Chat drew the retry chip in its hold box',
+    ).toBe(chip);
+    field().focus();
+    press('ArrowUp');
+    expect(
+      document.activeElement,
+      'the empty box hands the keyboard to the real Chat retry chip',
+    ).toBe(chip);
+  });
+
   const endingOnlyStop = (): HTMLElement => {
     const shell = document.createElement('div');
     shell.className = 'session-page';
@@ -1030,7 +1217,7 @@ describe('the box', () => {
     expect(document.activeElement, 'Escape hands the keyboard back to the box').toBe(field());
   });
 
-  const refusedRetryStop = (): HTMLButtonElement => {
+  const refusedRetryStop = (disabled = false): HTMLButtonElement => {
     const shell = document.createElement('div');
     shell.className = 'session-page';
     const column = document.createElement('div');
@@ -1043,6 +1230,7 @@ describe('the box', () => {
     chip.className = 'chip';
     chip.type = 'button';
     chip.textContent = 'Retry';
+    chip.disabled = disabled;
     hold.append(chip);
     conv.append(hold);
     column.append(conv);
@@ -1093,6 +1281,15 @@ describe('the box', () => {
     } finally {
       if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
     }
+  });
+
+  it('leaves ArrowUp to the box when the refused retry chip is disabled and no pile is drawn', () => {
+    const chip = refusedRetryStop(true);
+    field().focus();
+    const arrow = pressWith('ArrowUp', {});
+    expect(arrow.defaultPrevented, 'no stop drew, so the key is not taken').toBe(false);
+    expect(document.activeElement, 'focus stayed in the field').toBe(field());
+    expect(document.activeElement, 'not the disabled chip').not.toBe(chip);
   });
 
   it('leaves Space to the refused conversation retry chip the keyboard reaches', () => {
