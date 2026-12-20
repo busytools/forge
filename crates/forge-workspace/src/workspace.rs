@@ -546,8 +546,10 @@ pub struct DocumentAccess {
     /// project path, or a thread's composed tree, from the same config
     /// snapshot; `None` when the seat resolves no tree.
     pub cwd: Option<PathBuf>,
-    /// The project's configured `document_roots` entries as declared;
-    /// [`Self::admitted_roots`] drops any entry that is not absolute.
+    /// The project's configured `document_roots` entries, `~`-expanded and
+    /// absolute at load (the loader refuses a relative entry).
+    /// [`Self::admitted_roots`] still filters non-absolute entries so a
+    /// hand-built `DocumentAccess` matches what the read admits.
     pub document_roots: Vec<PathBuf>,
     /// The project's derived documents directory; `None` when the slot
     /// names no loaded project or the config dir is relative, so the derived
@@ -558,8 +560,9 @@ pub struct DocumentAccess {
 impl DocumentAccess {
     /// The roots a read admits: the configured entries that are absolute,
     /// with the derived directory appended when it is absolute and no entry
-    /// already names it. A non-absolute configured entry or derived root
-    /// names no root and is left out, matching the read's own admission
+    /// already names it. Configured entries are `~`-expanded and absolute as
+    /// loaded; filtering non-absolute entries and a non-absolute derived root
+    /// keeps a hand-built `DocumentAccess` matching the read's own admission
     /// rule.
     pub fn admitted_roots(&self) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> =
@@ -11832,12 +11835,14 @@ impl Workspace {
     }
 
     /// The document roots the seat resolves against: its project's
-    /// configured `document_roots` entries, `~` expanded at load, plus the
-    /// project's derived documents directory when it is absolute and not
-    /// already listed. Non-absolute entries are dropped, matching the read's
-    /// admission rule, so the list is empty when the slot names no loaded
-    /// project, or when the project declares no absolute roots and the config
-    /// dir is relative (its derived directory is not absolute either).
+    /// configured `document_roots` entries, `~`-expanded and absolute at load
+    /// (the loader refuses a relative entry), plus the project's derived
+    /// documents directory when it is absolute and not already listed.
+    /// Non-absolute entries are filtered out so a hand-built
+    /// [`DocumentAccess`] matches the read's admission rule; the list is
+    /// empty when the slot names no loaded project, or when the project
+    /// declares no roots and the config dir is relative (its derived
+    /// directory is not absolute either).
     pub fn document_roots_for_session(&self, session_key: &SessionSlot) -> Vec<PathBuf> {
         self.document_access_for_session(session_key).admitted_roots()
     }

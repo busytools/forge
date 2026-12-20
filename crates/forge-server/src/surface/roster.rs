@@ -44,11 +44,13 @@ impl Roster {
         self.workspace.cwd_for_session(slot).map(PathBuf::from)
     }
 
-    /// The extra document roots `slot`'s project declares in
-    /// `forge.toml`, plus its derived documents directory when absolute;
-    /// non-absolute entries are dropped. Empty when the slot names no loaded
-    /// project, or when the project declares no absolute roots and its
-    /// derived directory is not absolute (a relative config dir).
+    /// The document roots `slot`'s project resolves against: its configured
+    /// `document_roots` entries in `forge.toml`, `~`-expanded and absolute at
+    /// load (the loader refuses a relative entry), plus its derived documents
+    /// directory when absolute and not already listed. Non-absolute entries
+    /// are filtered out, matching the read's admission rule; empty when the
+    /// slot names no loaded project, or when the project declares no roots
+    /// and its derived directory is not absolute (a relative config dir).
     pub fn document_roots_for(&self, slot: &SessionSlot) -> Vec<PathBuf> {
         self.workspace.document_roots_for_session(slot)
     }
