@@ -178,7 +178,8 @@ the string before it, a backslash consumes one full escape), escapes decoded
 - while the URL checks scan the raw CSS with the same token rules, and clean
 author CSS is injected after the app style as the author's own raw text
 unchanged. The allow-list carries no `style` attribute, so inline style
-attributes are removed. A dangerous construct drops the WHOLE author style
+attributes are removed as `active content removed` (not `unsupported markup
+removed`). A dangerous construct drops the WHOLE author style
 block rather than the offending declaration, with its notice reason:
 `@import`, `@namespace`, a host-targeting selector (`:host`, `:host-context`,
 `::part`, `::slotted`), a decoded literal backslash, a decoded comment
