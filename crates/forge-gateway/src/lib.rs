@@ -99,10 +99,8 @@ pub trait ProviderHost: Send + Sync {
         connect_timeout: Duration,
         idle_timeout: Duration,
     ) -> Result<reqwest::Client, String>;
-    /// `claude-code/<version>`, resolved by one `claude --version`
-    /// shell-out per process and cached, off the async runtime via
-    /// spawn_blocking. Err preserves the probe's UaProbe failure
-    /// class.
+    /// The `claude-code/<version>` User-Agent the usage probes send,
+    /// supplied by the host. Err preserves the UaProbe failure class.
     async fn user_agent(&self) -> Result<String, String>;
 }
 

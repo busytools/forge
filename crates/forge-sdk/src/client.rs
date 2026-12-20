@@ -194,7 +194,7 @@ impl Client {
         if let Some(name) = options.conflicting_mcp_server_name() {
             return Err(Error::McpServerNameConflict { name: name.to_owned() });
         }
-        let mut sub = Subprocess::spawn(&options).await?;
+        let mut sub = Subprocess::spawn(&options)?;
         let writer = sub.clone_writer();
         // Capture the PID before the reader task consumes `sub`. It
         // doesn't change for the subprocess's lifetime so caching

@@ -211,36 +211,6 @@ impl EngineSetting {
         )
     }
 
-    /// The failure sentence a `forge` binary below the SDK's version floor
-    /// owes the reader: the version it reported, what asked for it, and a
-    /// version-specific remedy - a machine with an old port is not told to
-    /// install the port it has.
-    pub fn below_version_floor(&self, reported: &str, minimum: &str) -> String {
-        self.owed(
-            &format!(
-                "engine '{}' runs the '{}' binary, and the one on this machine reports \
-                 {reported}, below the required {minimum};",
-                self.engine.as_stored(),
-                FORGE_ENGINE_BINARY,
-            ),
-            &format!("Install a certified port at or above {minimum}"),
-        )
-    }
-
-    /// The failure sentence a `forge` binary whose `--version` probe failed
-    /// some other way owes the reader: the probe's own reason, what asked
-    /// for it and the remedy, rather than the SDK's generic wording.
-    pub fn probe_failed(&self, reason: &str) -> String {
-        self.owed(
-            &format!(
-                "engine '{}' runs the '{}' binary, and its version probe failed ({reason});",
-                self.engine.as_stored(),
-                FORGE_ENGINE_BINARY,
-            ),
-            "Install a certified port",
-        )
-    }
-
     /// `problem`, then the scope's own remedy. A spawn argument is undone
     /// on the spawn, not on a key, so that sentence names the call that
     /// asked and carries no key in parentheses; the built-in engine is

@@ -53,81 +53,6 @@ fn spawn_error(err: std::io::Error, options: &Options) -> Error {
     }
 }
 
-/// Run `<binary> --version` synchronously and return the stdout.
-///
-/// # Errors
-///
-/// [`Error::CliNotFound`] when the binary isn't on PATH; [`Error::VersionProbe`]
-/// on any other spawn/wait failure or a non-zero exit, carrying the binary
-/// so a caller that chose it can name it.
-pub fn query_cli_version(binary: &str) -> Result<String, Error> {
-    let output =
-        std::process::Command::new(binary).arg("--version").output().map_err(|e| {
-            match e.kind() {
-                std::io::ErrorKind::NotFound => Error::CliNotFound { binary: binary.to_string() },
-                _ => Error::VersionProbe { binary: binary.to_string(), reason: e.to_string() },
-            }
-        })?;
-    if !output.status.success() {
-        return Err(Error::VersionProbe {
-            binary: binary.to_string(),
-            reason: format!(
-                "exited with {:?}: {}",
-                output.status.code(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        });
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-/// Check that the reported `claude` version is at least `min_version`.
-/// Compares the parsed (major, minor, patch) components numerically.
-///
-/// # Errors
-///
-/// [`Error::VersionTooOld`] when the reported version is below the
-/// minimum; [`Error::VersionProbe`] when either version cannot be parsed,
-/// carrying `binary` so the caller can name the binary it chose.
-pub fn check_cli_version(binary: &str, reported: &str, min_version: &str) -> Result<(), Error> {
-    // `reported` is typically like `2.1.116 (anthropic)` or `claude 2.1.116`.
-    let token = reported
-        .split_whitespace()
-        .find(|t| t.chars().next().is_some_and(|c| c.is_ascii_digit()))
-        .ok_or_else(|| Error::VersionProbe {
-            binary: binary.to_owned(),
-            reason: format!("could not parse a version from: {reported}"),
-        })?;
-    let reported_triple = parse_semver_triple(token).ok_or_else(|| Error::VersionProbe {
-        binary: binary.to_owned(),
-        reason: format!("could not parse a semver triple from: {token}"),
-    })?;
-    let min_triple = parse_semver_triple(min_version).ok_or_else(|| Error::VersionProbe {
-        binary: binary.to_owned(),
-        reason: format!("could not parse the minimum semver triple from: {min_version}"),
-    })?;
-    if reported_triple < min_triple {
-        return Err(Error::VersionTooOld {
-            reported: reported.to_owned(),
-            minimum: min_version.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-/// Parse `"<major>.<minor>.<patch>"` (any trailing non-numeric suffix
-/// ignored). Missing minor/patch default to 0.
-fn parse_semver_triple(s: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = s.split('.');
-    let major: u32 = parts.next()?.parse().ok()?;
-    let minor: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-    let patch_str = parts.next().unwrap_or("0");
-    // Strip any non-digit suffix (e.g. "117-rc1" or "117 (build)").
-    let patch_digits: String = patch_str.chars().take_while(char::is_ascii_digit).collect();
-    let patch: u32 = if patch_digits.is_empty() { 0 } else { patch_digits.parse().ok()? };
-    Some((major, minor, patch))
-}
-
 /// Every flag [`build_args`] can emit. A user-defined `extra_args`
 /// name is not covered, except where it collides with one of these -
 /// forge routes `--effort` that way, so the collision is the common
@@ -321,36 +246,7 @@ impl Subprocess {
     ///   registered more than once (repeated in-process, or both in-process
     ///   and external).
     /// - [`Error::Io`] for other spawn failures.
-    pub async fn spawn(options: &Options) -> Result<Self, Error> {
-        // Optional CLI-version guard. Runs `<binary> --version` once.
-        // The caller asked for a floor - if the probe fails, surface it
-        // rather than silently skipping (they won't know the check was
-        // bypassed otherwise).
-        if let Some(min) = &options.minimum_cli_version {
-            // `claude --version` is a fork+exec; wrap in spawn_blocking
-            // so the tokio worker thread isn't parked during the probe.
-            let binary = options.binary.clone();
-            let probing = binary.clone();
-            let reported = tokio::task::spawn_blocking(move || query_cli_version(&probing))
-                .await
-                .map_err(|e| Error::VersionProbe {
-                    binary: binary.clone(),
-                    reason: format!("version probe join failed: {e}"),
-                })?
-                // **Every probe failure keeps its binary.** A binary the
-                // probe could not find is still a missing binary, and any
-                // other failure carries the binary the launch chose, so the
-                // caller that chose it can name it rather than the SDK's
-                // generic wording.
-                .map_err(|e| match e {
-                    known @ (Error::CliNotFound { .. } | Error::VersionProbe { .. }) => known,
-                    other => Error::VersionProbe {
-                        binary: binary.clone(),
-                        reason: format!("the --version probe failed: {other}"),
-                    },
-                })?;
-            check_cli_version(&binary, &reported, min)?;
-        }
+    pub fn spawn(options: &Options) -> Result<Self, Error> {
         let args = build_args(options)?;
         // Seeded with what the caller knows now; the reader and the
         // dispatcher keep writing it as the occupant changes.
@@ -1087,9 +983,6 @@ mod tests {
             // prefix rather than on a known name renders this one.
             .extra_arg("odd-flag", Some("--sentinel-dashed-must-never-be-logged".to_owned()))
             .build();
-        // The probe is a separate fork+exec that would fail first and
-        // never reach the record under test.
-        options.minimum_cli_version = None;
         options.external_mcp_servers.insert(
             "billing-http".to_owned(),
             forge_primitives::McpServerConfig::Http {
@@ -1153,18 +1046,17 @@ mod tests {
     /// binary both surface as `ENOENT`, so the error has to say which.
     /// The mirror case pins the other half: a genuinely missing binary
     /// still reports as one, so the cwd arm cannot swallow it.
-    #[tokio::test]
-    async fn spawn_names_a_missing_cwd_apart_from_a_missing_binary() {
+    #[test]
+    fn spawn_names_a_missing_cwd_apart_from_a_missing_binary() {
         let missing_cwd = std::env::temp_dir().join("forge-sdk-no-such-working-dir");
         assert!(!missing_cwd.exists(), "fixture precondition: {missing_cwd:?} must not exist");
         let missing_cwd = missing_cwd.to_string_lossy().into_owned();
         let options = Options {
             binary: "claude".to_owned(),
             cwd: Some(missing_cwd.clone().into()),
-            minimum_cli_version: None,
             ..Options::default()
         };
-        let err = Subprocess::spawn(&options).await.expect_err("a missing cwd must fail the spawn");
+        let err = Subprocess::spawn(&options).expect_err("a missing cwd must fail the spawn");
         assert!(
             matches!(&err, Error::CwdNotFound { path } if *path == missing_cwd),
             "a spawn that could not enter its working directory reported {err:?} rather than \
@@ -1174,92 +1066,13 @@ mod tests {
         let options = Options {
             binary: "forge-no-such-binary-on-path".to_owned(),
             cwd: Some(std::env::temp_dir()),
-            minimum_cli_version: None,
             ..Options::default()
         };
-        let err =
-            Subprocess::spawn(&options).await.expect_err("a missing binary must fail the spawn");
+        let err = Subprocess::spawn(&options).expect_err("a missing binary must fail the spawn");
         assert!(
             matches!(err, Error::CliNotFound { .. }),
             "a binary that is not on PATH reported {err:?} rather than CliNotFound"
         );
-    }
-
-    /// The version probe runs before the spawn, and a binary it cannot find
-    /// is still a missing binary: the probe's own failure must not
-    /// reclassify it as a connection error, or a caller cannot tell "not
-    /// installed" from "the child died".
-    #[tokio::test]
-    async fn a_missing_binary_is_cli_not_found_even_with_a_version_floor() {
-        let options = Options {
-            binary: "forge-no-such-binary-on-path".to_owned(),
-            cwd: Some(std::env::temp_dir()),
-            minimum_cli_version: Some("2.0.0".to_owned()),
-            ..Options::default()
-        };
-        let err =
-            Subprocess::spawn(&options).await.expect_err("a missing binary must fail the spawn");
-        assert!(
-            matches!(err, Error::CliNotFound { .. }),
-            "the version probe reclassified a missing binary as {err:?}",
-        );
-    }
-
-    /// **A below-floor probe is its own error, and every other probe
-    /// failure carries the binary.** The engine's rewrite matches
-    /// `VersionTooOld` and `VersionProbe`; falling back to a rendered
-    /// `Connection` reason would leave the engine's sentence unfired and
-    /// the spawn reporting the SDK's generic wording.
-    #[test]
-    fn a_below_floor_version_is_version_too_old() {
-        let err = check_cli_version("claude-headless", "1.9.0 (old-port)", "2.0.0")
-            .expect_err("below the floor");
-        match err {
-            Error::VersionTooOld { reported, minimum } => {
-                assert_eq!(reported, "1.9.0 (old-port)");
-                assert_eq!(minimum, "2.0.0");
-            }
-            other => panic!("a below-floor version must be VersionTooOld, got {other:?}"),
-        }
-        assert!(
-            check_cli_version("claude-headless", "2.0.0 (port)", "2.0.0").is_ok(),
-            "the floor itself passes",
-        );
-        match check_cli_version("claude-headless", "not-a-version", "2.0.0") {
-            Err(Error::VersionProbe { binary, .. }) => {
-                assert_eq!(binary, "claude-headless", "an unparseable version names its binary");
-            }
-            other => panic!("an unparseable version must be VersionProbe, got {other:?}"),
-        }
-    }
-
-    /// **A probe that exits non-zero or cannot spawn is `VersionProbe`.**
-    /// Both carry the binary, which is what the engine's rewrite matches on;
-    /// a revert to the generic `Process` or `Io` would leave the engine's
-    /// sentence unfired and red this.
-    #[test]
-    fn a_failing_probe_is_version_probe() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let failing = dir.path().join("failing-probe");
-        std::fs::write(&failing, "#!/bin/sh\nexit 3\n").expect("write");
-        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let failing_path = failing.to_string_lossy().into_owned();
-        match query_cli_version(&failing_path) {
-            Err(Error::VersionProbe { binary, .. }) => assert_eq!(binary, failing_path),
-            other => panic!("a non-zero probe must be VersionProbe, got {other:?}"),
-        }
-
-        // An existing file the kernel refuses to exec is a probe spawn
-        // failure, not a missing binary.
-        let refused = dir.path().join("refused-probe");
-        std::fs::write(&refused, "#!/bin/sh\n").expect("write");
-        let refused_path = refused.to_string_lossy().into_owned();
-        match query_cli_version(&refused_path) {
-            Err(Error::VersionProbe { binary, .. }) => assert_eq!(binary, refused_path),
-            other => panic!("a refused probe must be VersionProbe, got {other:?}"),
-        }
     }
 
     /// The spawn record must not render a credential. Two carriers
@@ -1273,13 +1086,7 @@ mod tests {
         let subscriber = tracing_subscriber::registry()
             .with(capture.clone())
             .with(tracing_subscriber::filter::LevelFilter::TRACE);
-        let result = tracing::subscriber::with_default(subscriber, || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("runtime")
-                .block_on(Subprocess::spawn(&options))
-        });
+        let result = tracing::subscriber::with_default(subscriber, || Subprocess::spawn(&options));
         assert!(
             matches!(result, Err(Error::CliNotFound { .. })),
             "fixture binary must not exist, got {:?}",

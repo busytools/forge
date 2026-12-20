@@ -72,11 +72,6 @@ pub struct Options {
     /// Orthogonal permission-prompt tool. When set, passed as
     /// `--permission-prompt-tool <name>`.
     pub permission_prompt_tool_name: Option<String>,
-    /// Minimum `claude` binary version required. Default `>= 2.0.0`.
-    /// When `Some`, `Client::spawn` runs `<binary> --version` once
-    /// and checks the reported major version is at least the first
-    /// component.
-    pub minimum_cli_version: Option<String>,
     /// System prompt configuration. `None` = inherit CLI default.
     /// `Some` emits `--system-prompt`, `--system-prompt-file`, or
     /// `--append-system-prompt` depending on variant.
@@ -142,7 +137,6 @@ impl Default for Options {
             hooks: Hooks::default(),
             allowed_tools: Vec::new(),
             permission_prompt_tool_name: None,
-            minimum_cli_version: Some("2.0.0".into()),
             system_prompt: None,
             max_turns: None,
             session_id: None,
@@ -172,7 +166,6 @@ impl std::fmt::Debug for Options {
             .field("hooks", &self.hooks)
             .field("allowed_tools", &self.allowed_tools)
             .field("permission_prompt_tool_name", &self.permission_prompt_tool_name)
-            .field("minimum_cli_version", &self.minimum_cli_version)
             .field("system_prompt", &self.system_prompt)
             .field("max_turns", &self.max_turns)
             .field("session_id", &self.session_id)
