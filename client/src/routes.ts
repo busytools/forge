@@ -277,6 +277,19 @@ export function isDocPanelState(state: unknown): boolean {
  * nothing else: the parameter is its only reader.
  */
 export function goTo(route: Route): void {
+  // **A document panel's history entry is cleaned on the way out.** The
+  // viewer pushes a marked entry at its own URL while its narrow panel is
+  // open; pushing the next route on top of it would bury a marked entry
+  // the shell's popstate handler always steps backward over, making the
+  // page just left unreachable by Forward. Clearing the mark leaves the
+  // entry as the document's own address before the next route is pushed.
+  if (isDocPanelState(history.state)) {
+    const state: Record<string, unknown> = {
+      ...(history.state as Record<string, unknown>),
+    };
+    delete state[DOC_PANEL_STATE];
+    history.replaceState(Object.keys(state).length === 0 ? null : state, '', location.href);
+  }
   currentRoute.set(route);
   history.pushState(null, '', `${hrefFor(route)}${location.search}`);
 }

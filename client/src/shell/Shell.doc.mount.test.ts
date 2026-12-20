@@ -309,6 +309,35 @@ describe('the document viewer through the shell', () => {
     await assertIntact('hardware Back');
   });
 
+  it('keeps Forward able to reach the page left after a panel was open', async () => {
+    await openDocument();
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    if (control === null) throw new Error('no narrow comments control');
+    control.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the panel opened').not.toBeNull();
+    expect((history.state as Record<string, unknown> | null)?.['docPanel']).toBe(true);
+
+    // Leave the viewer while the panel is open, as the door's answer does.
+    goTo({ name: 'session', slot: SLOT });
+    flushSync();
+    expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+
+    history.back();
+    await until(() => get(currentRoute).name === 'doc', 'Back to reach the document');
+    expect(get(currentRoute), 'Back lands on the document itself').toMatchObject({
+      name: 'doc',
+      path: DOC_PATH,
+    });
+
+    history.forward();
+    await until(() => get(currentRoute).name === 'session', 'Forward to reach the session');
+    expect(get(currentRoute), 'Forward reaches the page the reader left').toEqual({
+      name: 'session',
+      slot: SLOT,
+    });
+  });
+
   it('steps over a stale panel entry when a later Back reaches it', async () => {
     const forge = await openDocument();
     const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
