@@ -12763,6 +12763,65 @@ provider = "anthropic"
         );
     }
 
+    /// The cold spawn stamps the settled project's derived documents
+    /// directory onto the launch settings, so the child's system prompt
+    /// names the directory and its cwd came from the same snapshot.
+    #[tokio::test]
+    async fn a_cold_spawn_stamps_the_projects_documents_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("proj");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let forge_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge dir");
+        std::fs::write(
+            forge_dir.join("forge.toml"),
+            format!(
+                r#"
+[[orgs]]
+name = "TestOrg"
+accounts = ["acct-a"]
+
+[[orgs.projects]]
+name = "proj"
+path = "{}"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "acct-a"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+                project_path.display(),
+            ),
+        )
+        .expect("write forge.toml");
+        let ws = std::sync::Arc::new(
+            Workspace::new_for_test(dir.path().to_owned()).expect("boot from the fixture"),
+        );
+        ws.seed_test_ready_account("acct-a");
+        let (handle, mut agent_rx) = Workspace::testing_stub_handle();
+        ws.install_test_spawn_handle(handle);
+
+        let _ = handle_spawn_project(&ws, "proj", SessionLaunchSettings::default());
+
+        let Some(forge_primitives::AgentCommand::NewSession { cwd, launch_settings, .. }) =
+            agent_rx.try_recv().ok()
+        else {
+            panic!("the cold spawn has to reach a launch for anything here to be observable");
+        };
+        let expected = forge_sdk::projects_dir_for(dir.path())
+            .join(forge_userdata::catalog::scan::project_key_for_directory(Some(
+                &project_path.to_string_lossy(),
+            )))
+            .join("documents");
+        assert_eq!(
+            launch_settings.get("documents_root").and_then(serde_json::Value::as_str),
+            expected.to_str(),
+            "the cold orchestrator spawn stamps the derived documents root",
+        );
+        assert_eq!(cwd, project_path.to_string_lossy(), "and launches in the project's tree");
+    }
+
     /// A project whose org sets no engine either launches on the built-in
     /// `forge` engine: the launch carries it with a `default` scope, so a
     /// missing `claude-headless` can say nothing chose it, and the seat

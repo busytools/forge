@@ -4066,6 +4066,11 @@ impl Workspace {
             }
         };
         Self::stamp_engine_setting(stated_engine.as_ref().or(Some(&project.engine)), &mut settings);
+        // The launch's cwd and documents directory come from the same
+        // settled project snapshot the account and engine came from, so a
+        // reload cannot pair an old cwd with a new root.
+        let launch_documents_root = self.derived_documents_root_for(&project);
+        let launch_cwd = project.path.clone();
         // The account and model checks have passed, so this spawn is
         // committed: record the id its orchestrator will run under, either the
         // one the store held or the one minted for the orchestrator.
@@ -4329,17 +4334,10 @@ impl Workspace {
         // CLI's argument, so it is named here rather than derived.
         match target {
             SessionTarget::Default | SessionTarget::Named(_) => {
-                let project = self.project_for_target(&target).ok_or_else(|| {
-                    WorkspaceError::ProjectNotFound {
-                        name: session_slot.project().to_owned(),
-                        path: crate::config::forge_data_dir(&self.config_dir).join("forge.toml"),
-                    }
-                })?;
                 Self::apply_orchestrator_delegation(&mut settings, session_kind);
-                settings.documents_root = self
-                    .documents_root_for_session(&session_slot)
-                    .map(|root| root.to_string_lossy().into_owned());
-                let cwd = project.path.to_string_lossy().to_string();
+                settings.documents_root =
+                    Some(launch_documents_root.to_string_lossy().into_owned());
+                let cwd = launch_cwd.to_string_lossy().to_string();
                 if resuming {
                     handle.resume_or_new_session(session_id.clone(), cwd, settings)?;
                 } else {
@@ -4357,7 +4355,7 @@ impl Workspace {
                 // runs under the id its caller already minted and
                 // recorded.
                 let cwd = cwd.as_ref().map_or_else(
-                    || project.path.to_string_lossy().to_string(),
+                    || launch_cwd.to_string_lossy().to_string(),
                     |cwd| cwd.to_string_lossy().into_owned(),
                 );
                 handle.new_session(Some(session_id.clone()), cwd, settings)?;
