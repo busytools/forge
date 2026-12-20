@@ -105,6 +105,8 @@ impl Capture {
 struct Pending {
     /// The connection-minted internal id a settling waiter names; distinct
     /// from the client-minted `ask`, which duplicate subscribes may repeat.
+    /// Zero marks a [`PendingState::Sessionless`] entry, which has no settling
+    /// waiter; minted ids start at 1.
     id: u64,
     /// The client-minted ask id the eventual answer or release echoes.
     ask: u64,
@@ -5191,7 +5193,7 @@ where
                         watching,
                         &reads.who,
                         Pending {
-                            id: 0,
+                            id: 0, // Sessionless: no settling waiter
                             ask: done.ask,
                             subject: done.subject.clone(),
                             slot: slot.clone(),
@@ -16244,7 +16246,7 @@ mod tests {
         for n in 0..MAX_WAITING_SUBSCRIBES {
             let slot = SessionSlot::thread("TestOrg", "proj", format!("w{n}"));
             let pending = Pending {
-                id: 0,
+                id: 0, // Sessionless: no settling waiter
                 ask: n as u64 + 1,
                 subject: Subject::Session(slot.clone()),
                 slot,
@@ -16260,7 +16262,7 @@ mod tests {
         }
         let slot = SessionSlot::thread("TestOrg", "proj", "one-more");
         let pending = Pending {
-            id: 0,
+            id: 0, // Sessionless: no settling waiter
             ask: 999,
             subject: Subject::Session(slot.clone()),
             slot,
