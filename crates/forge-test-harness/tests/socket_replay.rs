@@ -2895,6 +2895,33 @@ fn floors(built: &Contract) -> Result<(), String> {
     Ok(())
 }
 
+/// The floor's own red path: a record below the 8-path or 52-key minimum is
+/// refused, so a flipped comparison or a dropped term cannot pass quietly.
+#[test]
+fn the_chat_floor_refuses_a_shrunk_record() {
+    let record = |paths: usize, keys: usize| Contract {
+        records: Vec::new(),
+        frames: Vec::new(),
+        update_payload_sampled: vec!["SessionUpdate".to_owned()],
+        payload_frames_sampled: vec!["SessionUpdate".to_owned()],
+        chat_keys: keys,
+        chat_paths: paths,
+        chat_nulls: 0,
+        chat_empty_arrays: 0,
+    };
+    let paths_err = floors(&record(7, 52)).expect_err("7 paths is below the 8-path floor");
+    assert!(
+        paths_err.contains("7 paths") && paths_err.contains("8 paths"),
+        "the error names both counts: {paths_err}"
+    );
+    let keys_err = floors(&record(8, 51)).expect_err("51 keys is below the 52-key floor");
+    assert!(
+        keys_err.contains("51 keys") && keys_err.contains("52 keys"),
+        "the error names both counts: {keys_err}"
+    );
+    assert!(floors(&record(8, 52)).is_ok(), "the floor itself is accepted");
+}
+
 /// Which lines moved, so a failure names the field rather than the file.
 ///
 /// The totals come first because they are the load-bearing number: a rename
