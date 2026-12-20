@@ -1129,8 +1129,13 @@ mod tests {
         };
         let err = Subprocess::spawn(&options).expect_err("a non-executable binary must fail");
         match &err {
-            Error::SpawnFailed { binary, .. } => {
+            Error::SpawnFailed { binary, source } => {
                 assert_eq!(binary, &options.binary, "the error names the binary it tried: {err}");
+                assert_eq!(
+                    source.kind(),
+                    std::io::ErrorKind::PermissionDenied,
+                    "the error keeps the OS reason, not some other failure: {err}"
+                );
             }
             other => panic!("expected SpawnFailed, got {other:?}"),
         }
