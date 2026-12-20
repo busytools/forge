@@ -11669,8 +11669,9 @@ impl Workspace {
         Some(crate::threads::thread_tag_dir(&root, &label, is_git).to_string_lossy().into_owned())
     }
 
-    /// The project's documents directory, keyed the way its transcripts
-    /// and memory are keyed.
+    /// The project's derived documents directory, keyed the way its
+    /// transcripts and memory are keyed; `None` for a slot naming no loaded
+    /// project.
     pub fn documents_root_for_session(&self, session_key: &SessionSlot) -> Option<PathBuf> {
         let project = self.project_for_slot(session_key)?;
         Some(self.derived_documents_root_for(&project))
