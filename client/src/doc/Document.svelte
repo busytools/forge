@@ -419,6 +419,9 @@
       renderedOrdinals = [];
       wideBlocks = [];
       overlayRects = {};
+      activeOrdinal = null;
+      panelOrdinal = null;
+      hoveredOrdinal = null;
       return;
     }
     const key = htmlContentKey();
@@ -441,6 +444,9 @@
       renderedOrdinals = [];
       wideBlocks = [];
       overlayRects = {};
+      activeOrdinal = null;
+      panelOrdinal = null;
+      hoveredOrdinal = null;
       return;
     }
     adoptedHost = host;
@@ -452,10 +458,17 @@
       renderedOrdinals = [];
       wideBlocks = [];
       overlayRects = {};
+      activeOrdinal = null;
+      panelOrdinal = null;
+      hoveredOrdinal = null;
       return;
     }
+    const previous = htmlTargets;
     const targets = collectTargets(root);
     htmlTargets = targets;
+    activeOrdinal = remapSelected(activeOrdinal, previous, targets);
+    panelOrdinal = remapSelected(panelOrdinal, previous, targets);
+    hoveredOrdinal = remapSelected(hoveredOrdinal, previous, targets);
     readLayoutWide();
     measureAll(targets);
   });
@@ -545,6 +558,21 @@
     if (candidates.length === 0) return undefined;
     if (candidates.length === 1) return candidates[0];
     return bestCandidate(targets, candidates, anchor);
+  }
+
+  /** Carry an active or panel ordinal across a content revision by its
+   *  target's anchor, clearing it when the target is gone. */
+  function remapSelected(
+    ordinal: number | null,
+    previous: readonly HtmlTarget[],
+    next: readonly HtmlTarget[],
+  ): number | null {
+    if (ordinal === null) return null;
+    const old = previous.find((target) => target.ordinal === ordinal);
+    if (old === undefined) return null;
+    const anchor = captureAnchor(old, previous);
+    const found = resolveComposingTarget(old, anchor, next);
+    return found === undefined ? null : found.ordinal;
   }
 
   /** **The composer's anchor belongs to the revision it was captured on.**

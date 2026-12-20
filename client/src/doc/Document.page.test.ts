@@ -3487,6 +3487,77 @@ describe('the HTML and SVG document viewer', () => {
     });
   });
 
+  it('remaps the active and panel target across a content revision', () => {
+    const model = anchorFor('model', 'The model bills per seat.', 'Model · p');
+    const support = anchorFor('support', 'Support is extra.', 'Support · p');
+    const page = mountHtml(
+      '<h1 data-anchor="title">Pricing</h1>' +
+        '<p data-anchor="model">The model bills per seat.</p>' +
+        '<p data-anchor="support">Support is extra.</p>',
+      {
+        threads: [
+          htmlThread('t-model', model, { line: 2, text: 'model note' }),
+          htmlThread('t-support', support, { line: 3, text: 'support note' }),
+        ],
+      },
+    );
+    const badges = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
+    expect(badges).toHaveLength(2);
+    badges[0]?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel')?.textContent,
+      'the panel opens on the model target',
+    ).toContain('model note');
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="intro">Intro.</p>' +
+          '<p data-anchor="model">The model bills per seat.</p>' +
+          '<p data-anchor="support">Support is extra.</p>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [
+        htmlThread('t-model', model, { line: 2, text: 'model note' }),
+        htmlThread('t-support', support, { line: 3, text: 'support note' }),
+      ],
+      reviews: [],
+    });
+    flushSync();
+
+    const modelTarget = shadowRoot().querySelector<HTMLElement>('p[data-anchor="model"]');
+    const introTarget = shadowRoot().querySelector<HTMLElement>('p[data-anchor="intro"]');
+    expect(
+      modelTarget?.hasAttribute('data-forge-active'),
+      'the active target follows its anchor to the new ordinal',
+    ).toBe(true);
+    expect(
+      introTarget?.hasAttribute('data-forge-active'),
+      'the target now holding the old ordinal is not highlighted',
+    ).toBe(false);
+    const after = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
+    expect(
+      after[0]?.classList.contains('is-active'),
+      'the first badge follows the selected model target',
+    ).toBe(true);
+    expect(after[1]?.classList.contains('is-active'), 'and the support badge is not active').toBe(
+      false,
+    );
+    const panel = document.querySelector('.doc-html-panel');
+    expect(
+      panel?.querySelectorAll('.doc-html-card'),
+      'the panel keeps its target filtered',
+    ).toHaveLength(1);
+    expect(panel?.textContent, 'and shows the selected target card').toContain('model note');
+    expect(panel?.textContent, 'not the support card').not.toContain('support note');
+  });
+
   it('ages a stale HTML placement even though the server resolution is null', () => {
     const placed = anchorFor('keep', 'Kept words.', 'Document · p');
     const gone = anchorFor('gone-key', 'Vanished words.', 'Document · p');
