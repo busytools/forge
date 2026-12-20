@@ -196,6 +196,42 @@ describe('the reviews parse', () => {
     expect(without.anchor.html, 'a markdown anchor carries none').toBeUndefined();
   });
 
+  it('drops a malformed HTML anchor so the thread reads as having none', () => {
+    const baseAnchor = {
+      path: '/proj/docs/spec.html',
+      side: 'New',
+      line: 2,
+      content_hash: '42',
+      context: ['The model bills per seat.'],
+      base_ref: 'doc:/proj/docs/spec.html',
+    };
+    const threadWith = (html: unknown): ReturnType<typeof reviewThreadFrom> =>
+      reviewThreadFrom({
+        id: 't1',
+        anchor: { ...baseAnchor, html },
+        comments: [{ author: 'User', text: 'hm', at: '2026-01-01T00:00:00Z' }],
+        status: 'Open',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      });
+
+    const missingQuote = {
+      key: 'k',
+      prefix: '',
+      suffix: '',
+      occurrence: 1,
+      label: 'Pricing · p',
+      path: 'p:nth-of-type(1)',
+    };
+    const wrongOccurrence = {
+      ...missingQuote,
+      quote: 'The model bills per seat.',
+      occurrence: '1',
+    };
+    expect(threadWith(missingQuote).anchor.html, 'missing quote').toBeUndefined();
+    expect(threadWith(wrongOccurrence).anchor.html, 'wrong occurrence type').toBeUndefined();
+  });
+
   it('reads an absent review_id as a turn filed in no round', () => {
     // The serde default: a turn stored before membership moved onto it has no
     // key, and it must read as unfiled rather than as a malformed turn.
