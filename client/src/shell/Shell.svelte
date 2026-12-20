@@ -22,7 +22,15 @@
   import { noteSeatClick, setPerfSocket } from '../perf';
   import { platform } from '../platform';
   import { skewMessage, subjectKey, type Skew } from '../protocol';
-  import { currentRoute, goTo, hrefFor, parseRoute, shownSeat, type Route } from '../routes';
+  import {
+    currentRoute,
+    goTo,
+    hrefFor,
+    parseRoute,
+    routeForPop,
+    shownSeat,
+    type Route,
+  } from '../routes';
   import { forgetClosed, removedLanding, watchReleases, watchRemovals } from '../session/close';
   import { releaseSeat } from '../session/live';
   import { silenceOf } from '../silence';
@@ -290,9 +298,12 @@
 
   $effect(() => {
     // Back and forward are the URL's own move, so the address is re-parsed
-    // there - which is where a hand-off's flag and parked id fall away.
+    // there - which is where a hand-off's flag and parked id fall away. A
+    // same-URL pop is not a move: the document panel's own history entry
+    // sits at the document's address, and re-parsing it would drop the
+    // hand-off the viewer is already showing.
     const restore = () => {
-      currentRoute.set(parseRoute(location.pathname));
+      currentRoute.set(routeForPop(get(currentRoute), location.pathname));
     };
     addEventListener('popstate', restore);
     return () => removeEventListener('popstate', restore);

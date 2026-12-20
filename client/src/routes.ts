@@ -226,6 +226,22 @@ export function titleFor(route: Route): string {
 export const currentRoute = writable<Route>({ name: 'home' });
 
 /**
+ * The route a `popstate` should show.
+ *
+ * **A pop to the address the app is already showing is not a route change.**
+ * The document viewer's narrow panel opens a history entry at the document's
+ * own URL so Back closes it, and stepping back over that entry fires
+ * `popstate` with the same address; re-parsing it would build a fresh doc
+ * route without the hand-off's `reviewable` flag or parked call id, which the
+ * URL cannot carry, and move the viewer back into a read that drops the
+ * answer row. A genuinely different address still parses as usual, so the
+ * back/forward move remains the URL's own.
+ */
+export function routeForPop(current: Route, pathname: string): Route {
+  return hrefFor(current) === pathname ? current : parseRoute(pathname);
+}
+
+/**
  * Move the app to `route` in place.
  *
  * The store is what moves it; the push is for the address bar and history.
