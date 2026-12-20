@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Wire-conformance harness for the session socket's recorded contract and the opt-in port differential matrix."
+description = "Wire-conformance harness for the session socket's recorded contract and the opt-in engine parity matrix."
 publish = false
 
 [lints]

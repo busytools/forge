@@ -217,7 +217,7 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   over the fleet - so the tools register from the crate that drives the
   browser they speak to.
 - **`forge-test-harness`** - wire-conformance harness for the session
-  socket's recorded contract and the opt-in port differential matrix.
+  socket's recorded contract and the opt-in engine parity matrix.
   Dev tooling, not a published crate.
 - **`forge-dictate-bench`** - the offline dictation tooling: the weekly
   exploration sweep (the feed's candidates, the download budget, the load
