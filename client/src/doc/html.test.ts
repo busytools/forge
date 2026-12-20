@@ -742,6 +742,45 @@ describe('the HTML sanitizer', () => {
     expectClean(result);
     expect(result.css).toContain('url(data:image/png;base64,iVBORw0KGgo=)');
   });
+
+  it('does not treat Unicode-space-padded url targets as data or fragment refs', () => {
+    const nbsp = ' ';
+    const bom = '﻿';
+    const cssCases = [
+      `<style>.a{background:url("${nbsp}data:image/png;base64,AA")}</style>`,
+      `<style>.b{background:url(${nbsp}data:image/png;base64,BB)}</style>`,
+      `<style>.c{background:url("${nbsp}#g")}</style>`,
+      `<style>.d{background:url("${bom}data:image/png;base64,CC")}</style>`,
+    ];
+    for (const source of cssCases) {
+      const result = sanitizeDocument(source, 'html');
+      expect(result.stripped, source).toBe(true);
+      expect(result.reasons, source).toContain('remote fetch blocked');
+      expect(result.css, source).toBe('');
+    }
+
+    const attr = sanitizeDocument(`<svg><rect fill="url('${nbsp}#g')"/></svg>`, 'html');
+    expect(bodyOf(attr).querySelector('rect')).not.toBeNull();
+    expect(bodyOf(attr).querySelector('rect')?.getAttribute('fill')).toBeNull();
+    expect(attr.stripped).toBe(true);
+    expect(attr.reasons).toContain('remote fetch blocked');
+
+    // DOMPurify rewrites each attribute value after its own trim before
+    // guardUrls runs, so the padded value never reaches the browser padded.
+    const img = sanitizeDocument(`<img src="${nbsp}data:image/png;base64,AA" alt="dot">`, 'html');
+    expect(img.stripped).toBe(false);
+    const imgEl = bodyOf(img).querySelector('img');
+    expect(imgEl).not.toBeNull();
+    expect(imgEl?.getAttribute('src')).toBe('data:image/png;base64,AA');
+
+    const link = sanitizeDocument(`<a href="${nbsp}https://example.com/x">site</a>`, 'html');
+    expect(link.stripped).toBe(false);
+    const a = bodyOf(link).querySelector('a');
+    expect(a?.getAttribute('href')).toBe('https://example.com/x');
+    expect(a?.getAttribute('target')).toBe('_blank');
+    expect(a?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(a?.textContent).toBe('site');
+  });
 });
 
 describe('the SVG parse and refusals', () => {

@@ -435,6 +435,32 @@ function isCssWhitespace(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
+/**
+ * Trims the whitespace CSS strips from a url target (space, tab, LF, CR,
+ * FF). JavaScript's `trim()` would also strip NBSP, BOM, U+2028 and other
+ * Unicode space characters that neither CSS nor the URL parser removes.
+ */
+function trimCssWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isCssWhitespace(value[start] ?? '')) start += 1;
+  while (end > start && isCssWhitespace(value[end - 1] ?? '')) end -= 1;
+  return value.slice(start, end);
+}
+
+/**
+ * Trims a URL attribute the way the URL parser does: leading and trailing
+ * C0 controls or space, plus ASCII tab and newline anywhere. It keeps NBSP,
+ * BOM and other Unicode spaces that JavaScript's `trim()` would strip, so
+ * a non-breaking-space-padded `src` is not mistaken for a data URL.
+ */
+function trimUrlAttribute(value: string): string {
+  return value
+    .replace(/^[\u0000- ]+/, '')
+    .replace(/[\u0000- ]+$/, '')
+    .replace(/[\t\n\r]/g, '');
+}
+
 function isCssNameStart(ch: string): boolean {
   return /^[A-Za-z_]$/.test(ch) || ch.charCodeAt(0) >= 0x80;
 }
@@ -534,7 +560,7 @@ function readUrlTarget(css: string, open: number): { target: string; end: number
     if (!closed) return null;
     while (i < css.length && isCssWhitespace(css[i] ?? '')) i += 1;
     if (css[i] !== ')') return null;
-    return { target: value.trim(), end: i + 1 };
+    return { target: trimCssWhitespace(value), end: i + 1 };
   }
   let value = '';
   while (i < css.length) {
@@ -552,12 +578,12 @@ function readUrlTarget(css: string, open: number): { target: string; end: number
       value += ' ';
       continue;
     }
-    if (ch === ')') return { target: value.trim(), end: i + 1 };
+    if (ch === ')') return { target: trimCssWhitespace(value), end: i + 1 };
     if (ch === '"' || ch === "'" || ch === '(') return null;
     if (isCssWhitespace(ch)) {
       let end = i;
       while (end < css.length && isCssWhitespace(css[end] ?? '')) end += 1;
-      if (css[end] === ')') return { target: value.trim(), end: end + 1 };
+      if (css[end] === ')') return { target: trimCssWhitespace(value), end: end + 1 };
       return null;
     }
     value += ch;
@@ -780,14 +806,14 @@ function attributeReasons(rawValue: string): string[] {
  */
 function guardUrls(body: HTMLElement, note: (reason: string) => void): void {
   for (const img of Array.from(body.querySelectorAll('img[src]'))) {
-    const src = (img.getAttribute('src') ?? '').trim();
+    const src = trimUrlAttribute(img.getAttribute('src') ?? '');
     if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) continue;
     img.removeAttribute('src');
     if (/^https?:/i.test(src) || src.startsWith('//')) note('remote fetch blocked');
     else note('relative asset blocked');
   }
   for (const a of Array.from(body.querySelectorAll('a[href]'))) {
-    const href = (a.getAttribute('href') ?? '').trim();
+    const href = trimUrlAttribute(a.getAttribute('href') ?? '');
     if (/^https?:\/\//i.test(href)) {
       a.setAttribute('target', '_blank');
       a.setAttribute('rel', 'noopener noreferrer');
