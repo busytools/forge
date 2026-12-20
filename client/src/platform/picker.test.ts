@@ -108,6 +108,38 @@ describe('the web file picker', () => {
   });
 
   /**
+   * **A superseding prompt takes over the open prompt's entry rather than
+   * stacking another.** The successor's cancel pops that one entry and lands
+   * on the state beneath the first prompt.
+   */
+  it('hands the open entry to a superseding prompt and pops it once on cancel', async () => {
+    window.history.replaceState({ base: true }, '', '/');
+    const pushed = vi.spyOn(window.history, 'pushState');
+    const back = vi.spyOn(window.history, 'back');
+
+    const first = opened({ id: 51 });
+    const second = opened({ id: 52 });
+    expect(pushed, 'the superseding prompt pushed a second history entry').toHaveBeenCalledTimes(1);
+    const superseded = await first.answer;
+    expect(isSupersededAnswer(superseded), 'the superseded answer is marked').toBe(true);
+    expect([...superseded], 'the superseded prompt answered no files').toEqual([]);
+    expect(second.overlay.isConnected, 'the superseding prompt stayed mounted').toBe(true);
+
+    second.cancel.click();
+    await expect(second.answer).resolves.toEqual([]);
+    await vi.waitFor(() =>
+      expect(
+        window.history.state,
+        'cancelling the superseding prompt left a stale prompt entry behind',
+      ).toEqual({ base: true }),
+    );
+    expect(
+      back,
+      'cancelling the superseding prompt did not pop exactly one entry',
+    ).toHaveBeenCalledTimes(1);
+  });
+
+  /**
    * **The prompt owns a history entry, so Back closes the prompt rather than
    * lowering the takeover under it.** Choosing or cancelling pops that entry
    * again before resolving.
