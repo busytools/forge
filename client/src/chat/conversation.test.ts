@@ -15148,6 +15148,37 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     }
   });
 
+  it('re-asks the newest page when a rows window refused its newest read', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'first held'), turn('t2', 'second held')], 'c0'));
+    expect(server.more(), 'precondition: the rows window asks nothing').toEqual([]);
+    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
+    expect(server.more().at(-1), 'precondition: the read is the newest page').toEqual(
+      expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: null }),
+    );
+
+    server.refuse('more', 'the conversation is not held yet', ORCHESTRATOR);
+    const refused = get(chat.value);
+    expect(refused.refused, 'precondition: the refusal stands').not.toBeNull();
+    expect(refused.turns.length, 'precondition: the window holds turns').toBe(2);
+    expect(refused.cursor, 'precondition: the window holds an older cursor').toBe('c0');
+    const asked = server.more().length;
+
+    expect(
+      chat.retryRefused(),
+      'the refused rows window retries the refused newest read, not the older cursor',
+    ).toBe(true);
+    const more = server.more();
+    expect(more, 'the retry sends one read').toHaveLength(asked + 1);
+    expect(
+      more.at(-1),
+      'the retry asks the newest page rather than walking the older cursor',
+    ).toEqual(expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: null }));
+    stop();
+  });
+
   it('walks the floor cursor for a held return want when a repeated-cursor page leaves the floor waiting', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
