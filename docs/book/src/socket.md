@@ -1208,9 +1208,11 @@ came with, and that is where a walk backwards ends.
 seat's own working tree, its project's derived documents directory
 (`<config_dir>/projects/<project key>/documents`), or its project's
 configured `document_roots` in `forge.toml`, for the client's viewer. A
-relative `path` resolves under the seat's tree first, then under the derived
-documents directory, then under the configured roots; an absolute path
-resolves only under one of those roots. Nothing outside the tree, the
+relative `path` resolves against the seat's tree first, then against the
+derived documents directory; a configured root admits an absolute path, and
+also a relative spelling whose tree-joined target lands inside it. An
+absolute path is admitted under the tree, the derived directory or a
+configured root. Nothing outside the tree, the
 derived directory or those roots reads, however the path is spelled: a
 `..` walk, an absolute path elsewhere and a symlink pointing out are each
 refused BY NAME. `reviewable` is what a hand-off asked for - the hand-off's own
