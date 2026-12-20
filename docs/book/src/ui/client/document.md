@@ -57,7 +57,7 @@ PDFs and text.` when the path carries no extension.
 | The answer            | **approve** and **send feedback**, with one feedback box above them. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and the review's description; either answer files the drafts as one round and answers the parked call | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
 | The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts, pushes the review-ready line and returns                                                                                                                               | `submit_review`'s reply                                                                                                      |
 | The chat line         | `Review #N ready on the document - scope doc:<path>. Read it back under that scope`, the page's own nudge                                                                               | the page's own dispatch after the round is filed                                                                             |
-| A refusal             | the server's sentence as its own line - missing, unreadable, over the ceiling, outside the session's tree, a markdown, text, HTML or SVG kind that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the two answers still draw for a parked call | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
+| A refusal             | the server's sentence as its own line - missing, unreadable, over the ceiling, outside the session's tree, a commentable kind (markdown, text, HTML, SVG or a commentable code extension such as `.rs` or `.toml`) that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the two answers still draw for a parked call | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
 | Opening               | `Opening <path>...` while the read is out                                                                                                                                                                                                                   | the page's own state                                                                                                         |
 | Empty                 | its own line, before any kind is drawn                                                                                                                                                                                                                      | an answer with zero bytes                                                                                                    |
 
@@ -93,7 +93,8 @@ other's viewer.
 knows why a read did not happen, so the client draws its `why` rather than
 composing a reason of its own - including the connection being down, which
 is the page's own sentence because nothing on the wire could carry it. A
-markdown, text, HTML or SVG kind that is not UTF-8 is refused at the READ:
+commentable kind - markdown, text, HTML, SVG or a commentable code extension
+such as `.rs` or `.toml` - that is not UTF-8 is refused at the READ:
 decoding it here would draw replacement characters as if they were the
 document.
 

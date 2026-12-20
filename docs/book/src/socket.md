@@ -1223,10 +1223,10 @@ bounded by the `[documents] max_size_mib` ceiling (`10` unless `forge.toml`
 says otherwise), and a document over it is refused naming the size before
 any bytes are read. **Every refusal is an `error` naming `document_read`,
 with the sentence as its `why`** - missing, unreadable, outside the tree,
-over the ceiling, a PDF handed reviewable, or a markdown, text, HTML or SVG
-kind that is not UTF-8 - and that sentence is what a viewer draws as its own
-line. The answer is a `document_read` message or that error; those are its
-only two.
+over the ceiling, a PDF handed reviewable, or a commentable kind - markdown,
+text, HTML, SVG or a commentable code extension - that is not UTF-8 - and
+that sentence is what a viewer draws as its own line. The answer is a
+`document_read` message or that error; those are its only two.
 
 **`answer_document_hand_off {key, id, answer}`** - answer the parked
 document hand-off `id` for the seat `key` names. **The answer is the
@@ -1818,9 +1818,12 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   document inside the client socket's 256 MiB inflate limit (at the 190 MiB
   ceiling the base64 text is about 253.3 MiB; the 10 MiB default is well
   inside) - whether the DOCUMENT is reviewable, which is its own fact:
-  markdown, text, HTML and SVG are, a PDF and an
-  unrecognised kind are not, so the viewer's door does not depend on how the
-  page was reached - the document's own hash as DECIMAL DIGITS (the same convention an
+  markdown, text, HTML, SVG and the hand-off's commentable code extensions
+  (`rs`, `ts`, `mts`, `cts`, `tsx`, `js`, `mjs`, `cjs`, `jsx`, `svelte`, `py`,
+  `go`, `json`, `toml`, `yaml`, `yml`, `sh`, `bash`, `zsh`, `css`, `xml`,
+  `sql`, `kt`, `kts`, `markdown`, `ini`) are, while a PDF, an extensionless
+  file, a binary and an unknown extension are not, so the viewer's door does
+  not depend on how the page was reached - the document's own hash as DECIMAL DIGITS (the same convention an
   anchor's `content_hash` crosses under), and the document's scope read:
   its comment threads - each carrying a `resolution` naming where its
   anchor sits in THIS document now, re-found by its first captured line,
