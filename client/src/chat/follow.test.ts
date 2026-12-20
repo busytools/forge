@@ -7552,6 +7552,39 @@ describe('the remembered row heights and the resized viewport', () => {
     expect(document.activeElement, 'the returning list takes the handback').toBe(conv);
   });
 
+  it('clears a hold box blurred to the body after the deferred focusout settles', async () => {
+    const server = stub();
+    await parkedWith(server, 's1');
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (circle === null) throw new Error('the parked reader drew no follow circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the circle holds focus').toBe(circle);
+
+    // A same-occupant replacement empties the record while the reader is
+    // still parked: the !loaded hold box takes the handback.
+    server.replaced('s1');
+    await settle();
+    const hold = document.querySelector<HTMLElement>('.conv');
+    if (hold === null) throw new Error('the !loaded branch drew no conversation box');
+    expect(document.activeElement, 'precondition: the hold box holds focus').toBe(hold);
+
+    // Blur to the body: focusout fires with a null relatedTarget while the
+    // node is still connected, so the deferred check is what clears the hold.
+    hold.blur();
+    expect(document.activeElement, 'precondition: focus fell to the body').toBe(document.body);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    server.page([spoken('t4')]);
+    await settle();
+    expect(document.querySelector('.hold'), 'the hold box went with the list landing').toBeNull();
+    expect(
+      document.activeElement,
+      'a hold box blurred to the body does not steal focus back to the conversation',
+    ).toBe(document.body);
+  });
+
   it('hands focus through replaced and refused hold boxes and holds nothing after a blur', async () => {
     const server = stub();
     await parkedWith(server, 's1');
