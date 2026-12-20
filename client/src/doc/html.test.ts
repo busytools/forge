@@ -407,9 +407,7 @@ describe('the HTML sanitizer', () => {
     expect(body.querySelector('p')?.getAttribute('dir')).toBe('ltr');
     expect(body.querySelector('p')?.getAttribute('data-note')).toBe('kept');
     expect(body.querySelector('time')?.getAttribute('datetime')).toBe('2026-01-01');
-    expect(body.querySelector('blockquote')?.getAttribute('cite')).toBe(
-      'https://example.com/src',
-    );
+    expect(body.querySelector('blockquote')?.getAttribute('cite')).toBe('https://example.com/src');
     expect(body.querySelector('svg')?.getAttribute('preserveAspectRatio')).toBe('xMidYMid meet');
     expect(body.querySelector('stop')?.getAttribute('offset')).toBe('0');
     expect(body.querySelector('stop')?.getAttribute('stop-color')).toBe('#fff');
@@ -444,7 +442,10 @@ describe('the HTML sanitizer', () => {
     expect(bodyOf(unsupported).querySelector('marquee')).toBeNull();
     expect(bodyOf(unsupported).textContent).toContain('hi');
 
-    const script = sanitizeDocument('<article><p>ok</p><script>alert(1)</script></article>', 'html');
+    const script = sanitizeDocument(
+      '<article><p>ok</p><script>alert(1)</script></article>',
+      'html',
+    );
     expect(script.reasons).toContain('scripts removed');
     expect(script.reasons).not.toContain('unsupported markup removed');
 
@@ -747,10 +748,7 @@ describe('the HTML sanitizer', () => {
 
     // Isolate each rule: the escaped newline alone, and a host selector
     // reached after a string terminated by a raw newline.
-    const escapedNewline = sanitizeDocument(
-      '<style>.a { content: "x\\a ; } /* "</style>',
-      'html',
-    );
+    const escapedNewline = sanitizeDocument('<style>.a { content: "x\\a ; } /* "</style>', 'html');
     expect(escapedNewline.stripped).toBe(true);
     expect(escapedNewline.reasons).toContain('active content removed');
     expect(escapedNewline.css).toBe('');
