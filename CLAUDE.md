@@ -425,7 +425,7 @@ core. All of them exist in `forge-server`, and the client reads its
 project roster and agent rows, the
 task board's fleet and per-project rows through `board`, the
 account pool, the thread registry, connector subscriptions and dictation
-state, its
+state, and its
 composer's data through `slash_commands`, `subagents`,
 `file_index` and `resumable_sessions`, and the conversation,
 header, inspector and the asks it answers through
