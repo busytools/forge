@@ -517,8 +517,9 @@
     };
   });
 
-  /** Resize and scroll re-measure the overlay and the wide blocks, once a
-   *  frame at most. */
+  /** Resize re-measures the overlay and the wide blocks, once a frame at
+   *  most. The overlay's coordinates are relative to the document body and
+   *  scroll-invariant, so scrolling needs no re-measure. */
   $effect(() => {
     const reflow = (): void => {
       const flipped = readLayoutWide();
@@ -526,7 +527,6 @@
       queueMeasure();
     };
     window.addEventListener('resize', reflow);
-    window.addEventListener('scroll', reflow, true);
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && bodyEl !== null) {
       const target = bodyEl;
@@ -542,7 +542,6 @@
     }
     return () => {
       window.removeEventListener('resize', reflow);
-      window.removeEventListener('scroll', reflow, true);
       observer?.disconnect();
     };
   });

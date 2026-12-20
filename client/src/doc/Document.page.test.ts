@@ -2751,6 +2751,33 @@ describe('the HTML and SVG document viewer', () => {
     }
   });
 
+  it('does not re-measure the overlay when the page scrolls', async () => {
+    mountHtml(SAMPLE_HTML);
+    const para = shadowRoot().querySelector('p');
+    if (para === null) throw new Error('the anchored paragraph did not render');
+    const measured = vi.fn();
+    vi.spyOn(para, 'getBoundingClientRect').mockImplementation(() => {
+      measured();
+      return {
+        top: 0,
+        left: 0,
+        width: 0,
+        height: 0,
+        right: 0,
+        bottom: 0,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      };
+    });
+
+    // The overlay's coordinates are relative to the document body, so a
+    // scroll moves nothing it measures.
+    window.dispatchEvent(new Event('scroll'));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(measured, 'a scroll frame re-measured the overlay').not.toHaveBeenCalled();
+  });
+
   it('subtracts the body padding when no ResizeObserver content width is available', () => {
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
