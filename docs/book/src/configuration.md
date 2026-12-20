@@ -509,10 +509,11 @@ derives `<config_dir>/projects/<project key>/documents` - the same
 per-project directory that holds the project's transcripts and memory -
 automatically, so a fresh install needs no `document_roots` entry. A
 relative `$CLAUDE_CONFIG_DIR` is accepted as written but names no absolute
-directory, so it yields no derived documents directory: nothing is stamped
-into the session's system prompt, the derived root is not admitted to the
-read, and only the session's tree and any configured `document_roots`
-remain. With an absolute `<config_dir>`, a relative path resolves under the
+directory, so it yields no derived documents directory: no derived
+documents directory is stamped into the session's system prompt, the
+derived root is not admitted to the read, and only the session's tree and
+any configured `document_roots` remain. With an absolute `<config_dir>`, a
+relative path resolves under the
 session's tree first and then under the derived documents directory: a path
 that misses under the session tree falls back to the derived directory,
 while an absolute path under it is admitted like one under a configured
