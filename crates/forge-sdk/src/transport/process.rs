@@ -1057,8 +1057,8 @@ mod tests {
     /// binary both surface as `ENOENT`, so the error has to say which.
     /// The mirror case pins the other half: a genuinely missing binary
     /// still reports as one, so the cwd arm cannot swallow it.
-    #[test]
-    fn spawn_names_a_missing_cwd_apart_from_a_missing_binary() {
+    #[tokio::test]
+    async fn spawn_names_a_missing_cwd_apart_from_a_missing_binary() {
         let missing_cwd = std::env::temp_dir().join("forge-sdk-no-such-working-dir");
         assert!(!missing_cwd.exists(), "fixture precondition: {missing_cwd:?} must not exist");
         let missing_cwd = missing_cwd.to_string_lossy().into_owned();
@@ -1128,8 +1128,8 @@ mod tests {
 
     /// The spawn record must not render a credential. Two carriers
     /// reach it independently: the child environment, and argv.
-    #[test]
-    fn spawn_record_renders_no_declared_secret() {
+    #[tokio::test]
+    async fn spawn_record_renders_no_declared_secret() {
         use tracing_subscriber::layer::SubscriberExt;
 
         let options = options_with_secrets();
