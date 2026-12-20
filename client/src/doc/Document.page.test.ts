@@ -2402,6 +2402,7 @@ describe('the HTML and SVG document viewer', () => {
       reviewable?: boolean;
       threads?: unknown[];
       handoff?: string | null;
+      dictation?: boolean;
     } = {},
   ): ReturnType<typeof fakeDoc> {
     const path = options.path ?? HTML_PATH;
@@ -2422,11 +2423,40 @@ describe('the HTML and SVG document viewer', () => {
         reviewable,
         handoff: options.handoff ?? null,
         connection: page.connection,
+        dictation: options.dictation ?? false,
       },
     });
     flushSync();
     return page;
   }
+
+  /** The seat's record for the page's take: idle, a take running, or its words. */
+  function dictateSeat(composer: unknown): unknown {
+    return { wire: { composer }, refused: null };
+  }
+  const DICTATE_IDLE = {
+    take: null,
+    notice: null,
+    machine: null,
+    signIn: null,
+    bind: 'right_cmd',
+    mode: 'auto',
+  };
+  const DICTATE_TAKE = {
+    ...DICTATE_IDLE,
+    take: {
+      phase: 'recording',
+      levels: [],
+      peakDb: -50,
+      progress: { done: 0, total: null },
+      elapsedMs: 900,
+      floorDb: -50,
+    },
+  };
+  const DICTATE_LANDED = {
+    ...DICTATE_IDLE,
+    notice: { kind: 'landed', text: 'the second line reads well', truncated: false, generation: 1 },
+  };
 
   function shadowRoot(): ShadowRoot {
     const host = document.querySelector<HTMLElement>('.doc-html-host');
@@ -2942,6 +2972,98 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
       'Comment on Pricing · p',
     );
+  });
+
+  it('lands dictation in the HTML composer opened from the + door', async () => {
+    mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const door = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[aria-label="comment on Pricing · p"]',
+    );
+    if (door === null) throw new Error('the + door did not draw');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    expect(mic, 'the HTML composer draws its mic').not.toBeNull();
+    if (mic === null) throw new Error('the HTML composer drew no mic');
+
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-compose .takeline'),
+          "the take's bar takes the box's line",
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline'), 'the bar goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea')?.value,
+      'the landed words fill the HTML composer',
+    ).toBe('the second line reads well');
+  });
+
+  it('lands dictation in an HTML draft edit box', async () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-dictate',
+      line: 2,
+      text: 'an existing note',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-rail .doc-draft .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    expect(mic, 'the draft edit box draws its mic').not.toBeNull();
+    if (mic === null) throw new Error('the draft edit box drew no mic');
+
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-editbox .takeline'),
+          "the take's bar takes the edit box line",
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-editbox .mic')?.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-editbox .takeline'), 'the bar goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value,
+      'the landed words fill the edit box',
+    ).toBe('an existing note the second line reads well');
   });
 
   it('drives the HTML rail card flow through the same commands as markdown', async () => {
