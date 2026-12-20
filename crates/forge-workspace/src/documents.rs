@@ -11,6 +11,7 @@
 //! waits for its answer.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use forge_primitives::document::{DocumentHandOffAsk, DocumentHandOffEnding};
 use tokio::sync::oneshot;
@@ -182,6 +183,10 @@ impl Workspace {
     /// derived documents directory, ask the clients drawing that seat to
     /// open it, and park until the reader answers.
     ///
+    /// The seat's resolution snapshot, the byte ceiling and the whole-file
+    /// read all run on the blocking pool; registration then checks the
+    /// seat's captured epoch under the registry lock.
+    ///
     /// **The answer is a decision, not the open.** The reader accepts,
     /// reads and comments; the viewer's approve or feedback releases the
     /// call with the decision, note and filed review, `NotNow` releases it
@@ -189,7 +194,7 @@ impl Workspace {
     /// [`DocumentHandOffEnding::Abandoned`]. A refused read raises nothing
     /// and parks on nothing.
     pub async fn hand_off_document(
-        &self,
+        self: &Arc<Self>,
         seat: &SessionSlot,
         path: &str,
         reviewable: bool,
@@ -198,17 +203,20 @@ impl Workspace {
         // flight bumps the seat's epoch, so the registration below refuses
         // rather than parking an ask no occupant will own.
         let epoch = self.document_handoff_epoch(seat);
-        let access = self.document_access_for_session(seat);
-        let roots = access.admitted_roots();
-        let Some(cwd) = access.cwd else {
-            return Err(format!("forge holds no session for {}", seat.display()));
-        };
-        let documents_root = access.documents_root;
-        let ceiling = self.document_max_bytes();
+        let read_seat = seat.clone();
         let path = path.to_owned();
-        // The resolve and whole-file read touch the filesystem; run them on
-        // the blocking pool rather than the runtime thread before the park.
-        let read = tokio::task::spawn_blocking(move || {
+        let workspace = Arc::clone(self);
+        // The access snapshot (a git thread's worktree path can run git),
+        // the ceiling and the resolve/read all touch config or disk; run
+        // them on the blocking pool rather than the runtime thread.
+        let resolved = tokio::task::spawn_blocking(move || {
+            let access = workspace.document_access_for_session(&read_seat);
+            let roots = access.admitted_roots();
+            let documents_root = access.documents_root;
+            let Some(cwd) = access.cwd else {
+                return Err(format!("forge holds no session for {}", read_seat.display()));
+            };
+            let ceiling = workspace.document_max_bytes();
             crate::env::documents::read_with_documents_root(
                 &cwd,
                 &roots,
@@ -217,11 +225,11 @@ impl Workspace {
                 reviewable,
                 ceiling,
             )
+            .map(|read| read.path.to_string_lossy().into_owned())
+            .map_err(|refusal| refusal.to_string())
         })
         .await
-        .map_err(|error| format!("reading the document failed: {error}"))?
-        .map_err(|refusal| refusal.to_string())?;
-        let resolved = read.path.to_string_lossy().into_owned();
+        .map_err(|error| format!("reading the document failed: {error}"))??;
         // The ask carries what the AGENT asked for, not the document's own
         // reviewability: a reader can comment on any document a client can
         // read, so the flag is the hand-off's own fact and nothing gates on
