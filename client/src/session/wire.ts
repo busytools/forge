@@ -886,7 +886,9 @@ function isHtmlAnchor(value: unknown): value is HtmlAnchor {
     typeof held['prefix'] === 'string' &&
     typeof held['suffix'] === 'string' &&
     typeof held['occurrence'] === 'number' &&
-    Number.isFinite(held['occurrence']) &&
+    Number.isInteger(held['occurrence']) &&
+    held['occurrence'] >= 0 &&
+    held['occurrence'] <= 0xffffffff &&
     typeof held['label'] === 'string' &&
     typeof held['path'] === 'string'
   );

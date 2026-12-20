@@ -230,6 +230,24 @@ describe('the reviews parse', () => {
     };
     expect(threadWith(missingQuote).anchor.html, 'missing quote').toBeUndefined();
     expect(threadWith(wrongOccurrence).anchor.html, 'wrong occurrence type').toBeUndefined();
+    const valid = {
+      ...missingQuote,
+      quote: 'The model bills per seat.',
+      occurrence: 1,
+    };
+    expect(threadWith(valid).anchor.html, 'the valid anchor parses').toEqual(valid);
+    expect(
+      threadWith({ ...valid, occurrence: 0xffffffff }).anchor.html,
+      'the u32 ceiling crosses',
+    ).toEqual({ ...valid, occurrence: 0xffffffff });
+    for (const [label, occurrence] of [
+      ['fractional', 1.5],
+      ['negative', -1],
+      ['past u32', 0x1_0000_0000],
+      ['not finite', Number.NaN],
+    ] as const) {
+      expect(threadWith({ ...valid, occurrence }).anchor.html, label).toBeUndefined();
+    }
   });
 
   it('reads an absent review_id as a turn filed in no round', () => {
