@@ -2051,6 +2051,47 @@ describe('the chat column as it draws', () => {
     );
   });
 
+  it('hands focus from the refused zero-row Retry to the hold box when the refusal clears', async () => {
+    const why = 'the conversation is not held yet; asking again may find it';
+    const server = stub();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    await painted();
+    server.send({ kind: 'error', what: 'more', why });
+    flushSync();
+    expect(drawn(), 'precondition: the zero-row refusal drew').toContain(why);
+
+    const retry = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Retry',
+    );
+    if (retry === undefined) throw new Error('the refused zero-row conversation drew no Retry');
+    retry.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: Retry holds focus').toBe(retry);
+
+    const errors: string[] = [];
+    const onError = (event: ErrorEvent): void => {
+      errors.push(event.message);
+      event.preventDefault();
+    };
+    window.addEventListener('error', onError);
+    try {
+      server.answer([], null);
+      flushSync();
+    } finally {
+      window.removeEventListener('error', onError);
+    }
+
+    expect(errors, 'clearing the zero-row refusal raised an error').toEqual([]);
+    expect(drawn(), 'precondition: the refusal cleared').not.toContain(why);
+    const hold = document.querySelector<HTMLElement>('.conv');
+    if (hold === null) throw new Error('the cleared zero-row state drew no hold box');
+    expect(
+      document.activeElement,
+      'focus on the Retry control hands back to the hold box that replaces it',
+    ).toBe(hold);
+  });
+
   it('offers a retry control over a refused zero-row held conversation, re-asking its older cursor', async () => {
     // A refused page over held turns that fold to zero rows draws the refusal
     // and the hold line; the reader's way back is a Retry control that
