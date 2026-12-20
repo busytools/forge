@@ -22691,7 +22691,9 @@ provider = "anthropic"
         // not a reachability verdict, so it must not land in
         // NetworkFailed.
         assert_eq!(
-            classify_oauth_usage_error(&fetch(OauthUsageError::UaProbe("no binary".to_owned()))),
+            classify_oauth_usage_error(&fetch(OauthUsageError::UaProbe(
+                "the host could not produce it".to_owned()
+            ))),
             UsageFetchStatus::Other,
         );
         // A scope refusal is anomalous (OAuth tokens carry user:profile)
