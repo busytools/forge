@@ -3409,6 +3409,13 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelector('.doc-html-panel'), 'a held key does not close it').not.toBeNull();
   });
 
+  it('counts one comment in the singular on the narrow control', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    expect(control?.textContent?.trim()).toBe('1 comment');
+  });
+
   it('closes the narrow panel on a hardware Back popstate', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });

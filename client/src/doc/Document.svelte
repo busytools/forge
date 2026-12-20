@@ -2062,7 +2062,7 @@
             class="doc-html-comments"
             type="button"
             onclick={(event) => openPanel(null, event.currentTarget)}
-            >{htmlCommentCount} comments</button
+            >{htmlCommentCount} {htmlCommentCount === 1 ? 'comment' : 'comments'}</button
           >
         {/if}
         {#if panelOpen}
