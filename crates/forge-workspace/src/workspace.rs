@@ -6269,6 +6269,28 @@ impl Workspace {
     /// answer cannot grow with the project's history.
     const RESUME_CANDIDATES: usize = 50;
 
+    /// The catalog key for a session's cwd: the cached `project_key` of the
+    /// loaded project whose path is `cwd`, so a session recorded or read
+    /// from a project's directory sits under the key `list_projects` reads,
+    /// even when the directory does not exist yet and the loaded key
+    /// canonicalized an existing ancestor. A cwd no loaded project claims
+    /// keeps the CLI's on-disk key.
+    fn catalog_key_for_cwd(&self, cwd: &str) -> String {
+        let path = std::path::Path::new(cwd);
+        let config = self.config_arc();
+        if let Some(project) = config.projects.iter().find(|project| project.path.as_path() == path)
+        {
+            return project.project_key.clone();
+        }
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(project) =
+            self.test_extra_projects.lock().iter().find(|project| project.path.as_path() == path)
+        {
+            return project.project_key.clone();
+        }
+        forge_userdata::catalog::scan::project_key_for_directory(Some(cwd))
+    }
+
     /// The boot catalog's group for the project at `cwd`, or `None` while the
     /// boot scan has not landed: a group missing because nothing has scanned
     /// is not a project with no sessions.
@@ -6276,8 +6298,7 @@ impl Workspace {
         if !self.catalog_ready() {
             return None;
         }
-        let key =
-            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(cwd)));
+        let key = ProjectKey::new(self.catalog_key_for_cwd(cwd));
         let catalog = self.catalog.lock();
         Some(catalog.get(&key).cloned().unwrap_or_default())
     }
@@ -6463,14 +6484,16 @@ impl Workspace {
     }
 
     /// Insert (or update) a session entry under the project that
-    /// owns `cwd`. Called after every `Connected` migration so newly
-    /// spawned sessions surface in the
+    /// owns `cwd`, keyed by the loaded project's cached `project_key`
+    /// when a loaded project's path equals `cwd`, else the `claude` CLI's
+    /// on-disk key `project_key_for_directory` derives. Called after every
+    /// `Connected` migration so newly spawned sessions surface in the
     /// Projects-pane drilldown immediately, without forcing a full
     /// disk re-scan. The entry is placed at the head of the
     /// project's session list to match the most-recent-first ordering
     /// the scan produces.
     pub fn record_connected_session(&self, cwd: &str, session_id: &str, summary: Option<String>) {
-        let storage_key = forge_userdata::catalog::scan::project_key_for_directory(Some(cwd));
+        let storage_key = self.catalog_key_for_cwd(cwd);
         let key = ProjectKey::new(storage_key.clone());
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -32765,6 +32788,123 @@ provider = "anthropic"
             );
         }
         fs::write(project_dir.join(format!("{session_id}.jsonl")), body).expect("write jsonl");
+    }
+
+    /// A project directory that does not exist yet under a symlinked
+    /// ancestor keys the same at record time as at load: a connected
+    /// session lands under the loaded project's cached key, not one
+    /// re-derived from the raw cwd. Before the lookup,
+    /// `record_connected_session` hashed the raw symlink path while
+    /// `list_projects` read the canonicalized loaded key, so the recorded
+    /// row vanished from the project's session list.
+    #[tokio::test]
+    async fn a_connected_session_for_a_symlinked_missing_project_lands_under_the_loaded_key() {
+        use std::os::unix::fs::symlink;
+        let dir = tempdir().expect("tempdir");
+        let real = dir.path().join("real");
+        fs::create_dir_all(&real).expect("real dir");
+        let link = dir.path().join("link");
+        symlink(&real, &link).expect("symlink");
+        let project_path = link.join("proj");
+        assert!(!project_path.exists(), "the project directory is absent at load");
+        let toml = format!(
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+[[orgs.projects]]
+name = "proj"
+path = "{}"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+            project_path.display()
+        );
+        fs::write(forge_toml_path(dir.path()), toml).expect("write forge.toml");
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+
+        let cwd = workspace
+            .cwd_for_session(&SessionSlot::orchestrator("Default", "proj"))
+            .expect("the project's directory");
+        workspace.record_connected_session(&cwd, "live-uuid", None);
+
+        let listed = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "proj")
+            .expect("the project");
+        assert!(
+            listed.sessions.iter().any(|session| session.session.as_str() == "live-uuid"),
+            "the recorded session is under the loaded project key: {listed:?}",
+        );
+
+        ready_catalog(&workspace).await;
+        let held = workspace.catalog_sessions_for(&cwd).expect("the catalog scan has landed");
+        assert!(
+            held.iter().any(|info| info.session_id == "live-uuid"),
+            "the orchestrator's catalog read finds the recorded session: {held:?}",
+        );
+
+        let unclaimed = link.join("unclaimed-proj");
+        let unclaimed_cwd = unclaimed.display().to_string();
+        workspace.record_connected_session(&unclaimed_cwd, "unclaimed-uuid", None);
+        let key = ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
+            &unclaimed_cwd,
+        )));
+        let catalog = workspace.catalog.lock();
+        assert!(
+            catalog
+                .get(&key)
+                .is_some_and(|entries| entries.iter().any(|e| e.session_id == "unclaimed-uuid")),
+            "a cwd no loaded project claims records under project_key_for_directory",
+        );
+    }
+
+    /// A seeded project's cached key is what the lookup uses: the overlay
+    /// project's path appears after it was seeded, so a key re-derived
+    /// from the filesystem would canonicalise the symlinked ancestor and
+    /// land in another bucket than the one `list_projects` reads.
+    #[tokio::test]
+    async fn a_seeded_project_with_an_appearing_directory_records_under_its_seeded_key() {
+        use std::os::unix::fs::symlink;
+        let dir = tempdir().expect("tempdir");
+        let real = dir.path().join("real");
+        fs::create_dir_all(&real).expect("real dir");
+        let link = dir.path().join("link");
+        symlink(&real, &link).expect("symlink");
+        let project_path = link.join("seededproj");
+        assert!(!project_path.exists(), "the seeded path is absent at seed");
+        let (workspace, _updates) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        workspace.seed_test_project("seededproj", &project_path.to_string_lossy());
+        let seeded_key = workspace.project_key_for_name("seededproj").expect("the seeded project");
+        let project_cwd = project_path.to_string_lossy().into_owned();
+
+        fs::create_dir_all(&project_path).expect("the directory appears through the link");
+        workspace.record_connected_session(&project_cwd, "seeded-uuid", None);
+
+        let listed = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "seededproj")
+            .expect("the seeded project");
+        assert_eq!(listed.key, seeded_key, "the seeded key is the one list_projects reads");
+        assert!(
+            listed.sessions.iter().any(|session| session.session.as_str() == "seeded-uuid"),
+            "the recorded session is under the seeded key: {listed:?}",
+        );
+
+        ready_catalog(&workspace).await;
+        let held =
+            workspace.catalog_sessions_for(&project_cwd).expect("the catalog scan has landed");
+        assert!(
+            held.iter().any(|info| info.session_id == "seeded-uuid"),
+            "the orchestrator's catalog read finds the recorded session: {held:?}",
+        );
     }
 
     /// A spawn does not park on the background catalog scan. It reaches
