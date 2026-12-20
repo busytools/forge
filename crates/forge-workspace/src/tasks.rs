@@ -11670,6 +11670,136 @@ mod tests {
         );
     }
 
+    /// **An update that leaves the row's status unchanged records no
+    /// transition.** The write still lands, and history gains no entry.
+    #[test]
+    fn an_update_without_a_status_change_records_no_new_transition() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-transition-noop-update");
+        install_db(&ws, dir.path());
+        ws.push_task(sample_task("t-1", "proj"));
+        let before = history_of(&ws, "proj");
+        assert_eq!(
+            before.iter().map(|t| (t.from, t.to)).collect::<Vec<_>>(),
+            vec![(None, TaskStatus::Pending)],
+            "precondition: pushing the row recorded its creation",
+        );
+        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+            task.subject = "renamed".to_owned();
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        let after = history_of(&ws, "proj");
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "an update that keeps the status records no transition",
+        );
+        assert_eq!(
+            ws.tasks_for_project("proj")
+                .into_iter()
+                .find(|task| task.id == TaskId::from("t-1"))
+                .map(|task| task.subject),
+            Some("renamed".to_owned()),
+            "the update still landed",
+        );
+    }
+
+    /// **Restating an identical wait on an already-Waiting row records no
+    /// transition.** The first wait records `Pending -> Waiting`; the repeat
+    /// leaves history at that entry.
+    #[test]
+    fn a_restated_identical_wait_on_a_waiting_row_records_no_new_transition() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-transition-noop-wait");
+        install_db(&ws, dir.path());
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let wait = |ws: &Workspace| {
+            ws.wait_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                WaitingKind::Orchestrator,
+                None,
+                None,
+                &[],
+                None,
+            )
+            .expect("the owner may wait")
+        };
+        wait(&ws);
+        let before = history_of(&ws, "proj");
+        let moves: Vec<_> = before.iter().map(|t| (t.from, t.to)).collect();
+        assert_eq!(
+            moves,
+            vec![(None, TaskStatus::Pending), (Some(TaskStatus::Pending), TaskStatus::Waiting),],
+            "precondition: the first wait recorded its transition",
+        );
+        wait(&ws);
+        let after = history_of(&ws, "proj");
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "an identical restate on an already-Waiting row records no transition",
+        );
+    }
+
+    /// **expire_ask records its transition unconditionally.** A second expire
+    /// on the already-canceled row still lands and records
+    /// `Canceled -> Canceled`.
+    #[test]
+    fn expire_ask_records_its_transition_unconditionally() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-transition-expire-unconditional");
+        install_db(&ws, dir.path());
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("which shape".to_owned()),
+                question: None,
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                since: None,
+                raised_at: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+            }),
+            ..sample_task("b-1", "proj")
+        });
+        let now = SystemTime::now();
+        let first = ws
+            .expire_ask("proj", &TaskId::from("b-1"), now, "the ask expired")
+            .expect("the ask row expires");
+        assert_eq!(first.status, TaskStatus::Canceled, "the first expire cancels the row");
+        let second = ws
+            .expire_ask("proj", &TaskId::from("b-1"), now, "expired again")
+            .expect("a second expire still finds the row");
+        assert_eq!(second.status, TaskStatus::Canceled, "the row stays canceled");
+        let moves: Vec<_> = history_of(&ws, "proj")
+            .into_iter()
+            .filter(|transition| transition.task_id == TaskId::from("b-1"))
+            .map(|t| (t.from, t.to))
+            .collect();
+        assert_eq!(
+            moves,
+            vec![
+                (None, TaskStatus::Waiting),
+                (Some(TaskStatus::Waiting), TaskStatus::Canceled),
+                (Some(TaskStatus::Canceled), TaskStatus::Canceled),
+            ],
+            "the second expire records its transition unconditionally",
+        );
+    }
+
     /// A fresh wait that lands right after the tasks lock drops cannot place
     /// a stale `Waiting -> Pending` release after its own transition: the
     /// release's transition is recorded in the same critical section that
