@@ -40,7 +40,7 @@ PDFs and text.` when the path carries no extension.
 | A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` on its own line revealed on hover or focus                                                    | the answer's `threads` and the page's own drafts                                                                             |
 | An HTML document | one self-contained static file, parsed and sanitized, drawn inside an open shadow root in `.doc-body`: `<style>` blocks and inline SVG kept, scripts and active content removed; a reviewable one adds the targets, badges, doors and rail or panel, and a read-only one draws the same body with no comment chrome | the `document_read` answer: `document_kind` `html`, the bytes and the `threads` |
 | An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
-| An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) unless inside a `[data-anchor]` ancestor; hover or focus draws the `data-forge-active` outline and the `+` door, and a press on the target or its `+` opens the composer under the host, anchored to that element | the rendered shadow DOM and the target's captured anchor |
+| An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) unless inside a `[data-anchor]` ancestor; hover or focus draws the `data-forge-active` outline and the `+` door, and a press on the target or its `+` opens the composer under the host, anchored to that element (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its `<details>`; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
 | Numbered badges | one button per target holding at least one thread or draft, numbered in document order; named `Comment on <label>` or `<N> comments on <label>`, the active one accent-filled; a wide press highlights the target and scrolls its rail card, a narrow press opens the panel on that target | the answer's `threads`, the page's own drafts and the target index |
 | The comment rail | a sticky 320px column beside the host when the sheet's container is at least 1100px wide: thread cards and drafts in target order, a thread before a draft at the same target, each with its turns, `moved from N` and the usual resolve, edit and delete acts; a resolved thread collapses to its marker; an unplaced thread is not in the rail but in the end section | the placed threads, the drafts and the page's own opened set |
 | The narrow panel | when the sheet's content box is below 1100px the rail collapses to a fixed bottom sheet opened by the fixed `N comments` control or a badge; `close`, Escape and hardware Back close it and return focus to the opener | the placed threads, the drafts and the page's own panel state |
@@ -255,8 +255,9 @@ centred on the target's top edge, and the badge is centred 28px below it (on
 a coarse pointer the 44px boxes step the badge 20px further down, centres
 48px apart). Hover or focus draws the accent outline inside the shadow root
 (`data-forge-active`), and a press on the target or on `+` opens the composer
-under the host - a press on a link with an `href` is the link's, not a
-comment open. The composer is the Markdown composer's: `comment on this
+under the host - a press on a link with an `href` is the link's and a press
+on a `<summary>` toggles its `<details>`; neither opens the composer. The
+composer is the Markdown composer's: `comment on this
 part...`, `comment`, `cancel` and the mic, and a written comment is stored
 at once and drawn as a draft until the answer files it. At a wide sheet a
 sticky rail shows the cards in target order - a thread before a draft at the
@@ -454,7 +455,8 @@ the page draws.
 - **An HTML composer**: under the host, `comment on this part...` with
   `comment`, `cancel` and the mic; a written comment draws as `drafted` in
   the rail or panel until an answer files it, and a press on a link inside
-  the document is the link's and opens no composer.
+  the document is the link's and a press on a `<summary>` toggles its
+  `<details>`; neither opens a composer.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,
