@@ -23751,58 +23751,64 @@ mod tests {
         // anchored to rendered elements and placed by the client viewer, so
         // even bytes that WOULD place a Markdown thread (the same `# hi`
         // line as above) answer `resolution: null`, never an outdated
-        // landing, with the stored html anchor carried through.
-        let html_path = "/proj/docs/page.html";
-        let html_scope = forge_primitives::review::doc_scope_ref(html_path);
-        let html_anchor = HtmlAnchor {
-            key: Some("pricing".to_owned()),
-            quote: "# hi".to_owned(),
-            prefix: String::new(),
-            suffix: String::new(),
-            occurrence: 1,
-            label: "Document · p".to_owned(),
-            path: "article > p:nth-of-type(1)".to_owned(),
-        };
-        let html_thread = ReviewThread {
-            id: "h1".to_owned(),
-            anchor: ReviewAnchor {
-                path: html_path.to_owned(),
-                side: ReviewSide::New,
-                line: 1,
-                content_hash: 7,
-                context: vec!["# hi".to_owned()],
-                base_ref: html_scope.clone(),
-                html: Some(html_anchor.clone()),
-            },
-            comments: Vec::new(),
-            status: ReviewStatus::Open,
-            created_at: String::new(),
-            updated_at: String::new(),
-            commit: None,
-        };
-        assert!(workspace.upsert_review_thread("forge", &html_scope, html_thread));
-        let html = Ok(DocumentRead {
-            path: std::path::PathBuf::from(html_path),
-            kind: DocumentKind::Html,
-            bytes: b"# hi\n".to_vec(),
-            reviewable: true,
-            content_hash: 46,
-        });
-        let ServerMessage::DocumentRead { threads, .. } = document_answer(&surface, &seat, html)
-        else {
-            panic!("a read that landed is its own answer")
-        };
-        assert_eq!(threads.len(), 1, "the HTML scope's thread rides the answer");
-        assert!(
-            threads[0].resolution.is_none(),
-            "an HTML read carries no server-side landing: {:?}",
-            threads[0].resolution,
-        );
-        assert_eq!(
-            threads[0].thread.anchor.html,
-            Some(html_anchor),
-            "the stored html anchor survives the answer untouched",
-        );
+        // landing, with the stored html anchor carried through. Both kinds
+        // are exercised so dropping either from the skip cannot pass.
+        for (kind, path, label, content_hash) in [
+            (DocumentKind::Html, "/proj/docs/page.html", "HTML", 46),
+            (DocumentKind::Svg, "/proj/docs/chart.svg", "SVG", 47),
+        ] {
+            let scope = forge_primitives::review::doc_scope_ref(path);
+            let anchor = HtmlAnchor {
+                key: Some("pricing".to_owned()),
+                quote: "# hi".to_owned(),
+                prefix: String::new(),
+                suffix: String::new(),
+                occurrence: 1,
+                label: "Document · p".to_owned(),
+                path: "article > p:nth-of-type(1)".to_owned(),
+            };
+            let thread = ReviewThread {
+                id: format!("{label}-anchor"),
+                anchor: ReviewAnchor {
+                    path: path.to_owned(),
+                    side: ReviewSide::New,
+                    line: 1,
+                    content_hash: 7,
+                    context: vec!["# hi".to_owned()],
+                    base_ref: scope.clone(),
+                    html: Some(anchor.clone()),
+                },
+                comments: Vec::new(),
+                status: ReviewStatus::Open,
+                created_at: String::new(),
+                updated_at: String::new(),
+                commit: None,
+            };
+            assert!(workspace.upsert_review_thread("forge", &scope, thread));
+            let read = Ok(DocumentRead {
+                path: std::path::PathBuf::from(path),
+                kind,
+                bytes: b"# hi\n".to_vec(),
+                reviewable: true,
+                content_hash,
+            });
+            let ServerMessage::DocumentRead { threads, .. } =
+                document_answer(&surface, &seat, read)
+            else {
+                panic!("a read that landed is its own answer")
+            };
+            assert_eq!(threads.len(), 1, "the {label} scope's thread rides the answer");
+            assert!(
+                threads[0].resolution.is_none(),
+                "an {label} read carries no server-side landing: {:?}",
+                threads[0].resolution,
+            );
+            assert_eq!(
+                threads[0].thread.anchor.html,
+                Some(anchor),
+                "the stored html anchor survives the {label} answer untouched",
+            );
+        }
 
         // A scope with nothing in it crosses empty rather than carrying the
         // other document's rows - the control for the read's own scope.
