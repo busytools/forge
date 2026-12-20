@@ -664,6 +664,7 @@
   .hold { display: flex; align-items: center; gap: 9px; color: var(--accent);
     font-family: var(--mono); font-size: var(--fs-base); margin: 10px 0 2px; }
   .hold.off { color: var(--muted); }
+  .hold .sub { color: var(--dim); }
   .hold button.chip { background: none; cursor: pointer; }
   .hold button.chip:hover { border-color: var(--ctl); color: var(--text); }
   .hold button.chip:disabled { opacity: .5; cursor: default; }
@@ -4049,7 +4050,7 @@ branch main, nothing to commit</div>
         <div class="lab">refused, held turns fold to no rows</div>
         <div class="readwait"><div class="conv">
           <p class="hold off">This forge would not answer for this conversation: the record read did not finish inside its bound <button class="chip" type="button">Retry</button></p>
-          <div class="hold">Nothing to show here</div>
+          <div class="hold">Nothing to show here <span class="sub">this conversation's turns draw no chat rows</span></div>
         </div></div>
       </div>
     </div>
