@@ -290,11 +290,13 @@ its `edit` and `delete` acts; a resolved thread collapses to its marker and
 `reopen`/`collapse`, and an unplaced thread or draft is not in the rail but
 in the end section. The rail mounts only when at least one thread or draft
 is placed; with none the layout stays one full-width column and reserves no
-marker gutter. A card whose target sits in a closed `details` disclosure (or draws
-no rect) is listed all the same, labelled `Show <label> on the page (hidden
-in this view)`, with a dashed muted left edge: no badge or `+` door draws
-for it, and a press opens any closed details hiding it, marks the target and
-scrolls to it. Pressing a badge
+marker gutter. A thread or draft card whose target sits in a closed `details`
+disclosure (or draws no rect) is listed all the same, labelled `Show <label>
+on the page (hidden in this view)`, with a dashed muted left edge: no badge
+or `+` door draws for it, and a press opens any closed details hiding it,
+marks the target and scrolls to it. A collapsed resolved thread on such a
+target draws the same dashed edge and expanding it opens only the thread
+(not the target). Pressing a badge
 highlights the target and scrolls its rail card; pressing a card highlights
 the target in the body.
 When the sheet's content box is below the wide breakpoint the rail collapses
@@ -471,10 +473,12 @@ the page draws.
   press highlights the target in the body, and no panel opens.
 - **A card for a hidden target**: a target inside a closed details
   disclosure (or one that draws no rect) draws no badge or `+` door, and its
-  rail or panel card is still listed, labelled `Show <label> on the page
-  (hidden in this view)` with a dashed muted left edge; a press opens any
-  closed details hiding it, marks the target and scrolls to it. The narrow `N
-  comments` count includes it.
+  rail or panel card is still listed: a thread or draft card is labelled
+  `Show <label> on the page (hidden in this view)` with a dashed muted left
+  edge, and a press opens any closed details hiding it, marks the target and
+  scrolls to it. A collapsed resolved thread on such a target draws the same
+  dashed edge and expanding it opens only the thread (not the target). The
+  narrow `N comments` count includes it, resolved threads included.
 - **The 430 panel**: when the sheet's content box is below 1100px - the
   `.doc-body` `@container` query, not the window - the `N comments` control
   (or a badge press) opens a fixed bottom panel: the selected target's cards
