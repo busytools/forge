@@ -266,7 +266,7 @@ and the review they leave comes \
 back to this session, and the hand-off answer names \
 the scope for it. A thread's own work reaches the user directly \
 through a hand-off - `documents__hand_off` for a reviewable document, \
-`browser_hand_off` for a visual artifact - or a spoken update to a seat \
+`browser_hand_off` for an interactive page or a PNG - or a spoken update to a seat \
 the person chose to listen to: hand the document off, then tell your \
 orchestrator it is waiting. A path in chat is not a hand-off, and neither is a \
 link. Any \
@@ -5701,9 +5701,9 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "A thread's own work reaches the user directly through a hand-off - \
-                 `documents__hand_off` for a reviewable document, `browser_hand_off` for a \
-                 visual artifact - or a spoken update to a seat the person chose to listen to: \
-                 hand the document off, then tell your orchestrator it is waiting"
+                 `documents__hand_off` for a reviewable document, `browser_hand_off` for an \
+                 interactive page or a PNG - or a spoken update to a seat the person chose to \
+                 listen to: hand the document off, then tell your orchestrator it is waiting"
             ),
             "both output tools are named so neither can be dropped silently",
         );
