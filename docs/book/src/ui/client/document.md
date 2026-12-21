@@ -577,10 +577,10 @@ row stays to press again.
   target and scrolls to it. A collapsed resolved thread on such a target
   draws the same dashed edge and expanding it opens only the thread (not the
   target). The bar count includes it, resolved threads included.
-- **The 430 list**: when the body's container is below 1100px - the
-  `.doc-body` `@container` query, not the window - the bar's `N comments`
-  control opens a fixed bottom panel listing every card; `close`, Escape and
-  hardware Back close it and return focus to the opener.
+- **The comments list at a narrow layout**: when the body's container is
+  below 1100px - the `.doc-body` `@container` query, not the window - the
+  bar's `N comments` control opens a fixed bottom panel listing every card;
+  `close`, Escape and hardware Back close it and return focus to the opener.
 - **A moved HTML or SVG thread**: drawn in the track, inline layer or list
   with `moved from N` when its key or quote placed at a different ordinal,
   its turns intact and its margin marker at the new target.
