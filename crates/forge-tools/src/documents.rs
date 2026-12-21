@@ -14,8 +14,9 @@
 //! `review` family still hands off, but its description and answer name the
 //! family it lacks instead of telling it to call a tool it does not have.
 //! A detached client - or no client at all - leaves the call parked, and
-//! the ask is re-readable when a client returns; the call is abandoned only
-//! when the session waiting on it goes away before an answer.
+//! the ask is re-readable when a client returns; the call is abandoned when
+//! the waiting call is dropped (a cancelled turn) or the seat is torn down
+//! before an answer.
 //!
 //! **Any-caller and not toggleable, like the browser**: every session may
 //! hand a document out of its session tree, the project's documents
