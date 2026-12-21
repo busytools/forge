@@ -120,15 +120,18 @@ where the reader's card says the session asked for comments, and the \
 review the reader files arrives under the document's own scope. Passing \
 `reviewable: true` for a PDF is refused at the hand-off, before any ask, \
 with \"a PDF opens read-only; it cannot be handed reviewable\". \
-**The answer is \
-approve or send feedback**: feedback means revise the document, hand it \
-off again, and keep handing it off until the reader approves; approval \
-is the one signal to proceed, and neither may be read as the other; the \
-one feedback box reaches you with either \
-answer, though approve may leave it empty and send feedback may not. \
-The reader is asked to open it or not, and **this call waits for them**: \
-it answers when they approve, send feedback or say not now. The card is where \
-the reader decides this call, so never pre-ask the same decision in chat first.";
+**The reader \
+answers with one of three endings: approve, send feedback, or not now.** \
+Approve lets you proceed; send feedback sends the document back to revise \
+and hand off again, and you keep handing it off until the reader approves; \
+not now means the reader declined and is not reading it. Approval is the \
+one signal to proceed, and approve and send feedback may never be read as \
+each other; the one feedback box reaches you with either approve or send \
+feedback, though approve may leave it empty and send feedback may not. \
+A bare open answers nothing: a reader who opens the document and decides \
+nothing leaves the call parked, and **this call waits for them**. The card \
+is where the reader decides this call, so never pre-ask the same decision \
+in chat first.";
 
 /// What a session spawned without `review` reads instead, before it calls:
 /// the hand-off works and the reader may still review, but the review is
@@ -169,15 +172,18 @@ review the reader files arrives under the document's own scope. Passing \
 with \"a PDF opens read-only; it cannot be handed reviewable\". This \
 session was spawned without the `review` MCP family, so you cannot \
 read it back; the answer names the review's id and scope, which your \
-orchestrator reads with review__get. **The answer is \
-approve or send feedback**: feedback means revise the document, hand it \
-off again, and keep handing it off until the reader approves; approval \
-is the one signal to proceed, and neither may be read as the other; the \
-one feedback box reaches you with either \
-answer, though approve may leave it empty and send feedback may not. \
-The reader is asked to open it or not, and **this call waits for them**: \
-it answers when they approve, send feedback or say not now. The card is where \
-the reader decides this call, so never pre-ask the same decision in chat first.";
+orchestrator reads with review__get. **The reader \
+answers with one of three endings: approve, send feedback, or not now.** \
+Approve lets you proceed; send feedback sends the document back to revise \
+and hand off again, and you keep handing it off until the reader approves; \
+not now means the reader declined and is not reading it. Approval is the \
+one signal to proceed, and approve and send feedback may never be read as \
+each other; the one feedback box reaches you with either approve or send \
+feedback, though approve may leave it empty and send feedback may not. \
+A bare open answers nothing: a reader who opens the document and decides \
+nothing leaves the call parked, and **this call waits for them**. The card \
+is where the reader decides this call, so never pre-ask the same decision \
+in chat first.";
 
 /// The one tool: the hand-off itself.
 struct HandOffTool {
@@ -831,36 +837,37 @@ mod tests {
         }
     }
 
-    /// **The loop is stated before the call, in both descriptions.** A
-    /// session reads the paragraph at the moment it reaches for the tool:
-    /// the two outcomes, feedback's next step and approval's exclusivity,
-    /// and the note that rides them. The conduct block pins the same
-    /// contract for a session that never opens the tool.
+    /// **The three endings and the loop are stated before the call, in both
+    /// descriptions.** A session reads the paragraph at the moment it
+    /// reaches for the tool: the reader answers by approving, sending
+    /// feedback or saying not now; what each ending means; a bare open
+    /// answers nothing; and the note that rides approve and feedback. The
+    /// conduct block pins the same contract for a session that never opens
+    /// the tool.
     #[test]
     fn both_descriptions_state_the_hand_offs_loop() {
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
-            assert!(
-                description.contains("The answer is approve or send feedback"),
-                "the two outcomes are named (review_available: {review_available}): {description}",
-            );
-            assert!(
-                description.contains(
-                    "feedback means revise the document, hand it off again, and keep handing it \
-                     off until the reader approves; approval is the one signal to proceed, and \
-                     neither may be read as the other"
-                ),
-                "feedback's next step and approval's exclusivity are stated \
-                 (review_available: {review_available}): {description}",
-            );
-            assert!(
-                description.contains(
-                    "the one feedback box reaches you with either answer, though approve may \
-                     leave it empty and send feedback may not"
-                ),
-                "the box's delivery is stated (review_available: {review_available}): {description}",
-            );
+            for phrase in [
+                "The reader answers with one of three endings: approve, send feedback, or not now",
+                "Approve lets you proceed",
+                "send feedback sends the document back to revise and hand off again, and you keep \
+                 handing it off until the reader approves",
+                "not now means the reader declined and is not reading it",
+                "Approval is the one signal to proceed, and approve and send feedback may never be \
+                 read as each other",
+                "the one feedback box reaches you with either approve or send feedback, though \
+                 approve may leave it empty and send feedback may not",
+                "A bare open answers nothing: a reader who opens the document and decides nothing \
+                 leaves the call parked, and **this call waits for them**",
+            ] {
+                assert!(
+                    description.contains(phrase),
+                    "the hand-off's answer contract is stated (review_available: \
+                     {review_available}): {description}",
+                );
+            }
         }
     }
 
