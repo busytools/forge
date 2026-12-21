@@ -316,12 +316,13 @@
         <span class="hf-acts"><button class="hf-btn tn-control">take control</button></span>
       </div>
     </div>
-    <div class="tnote">the state is always words as well as colour: muted for the routine states
-      (<span class="mono">view only</span>, <span class="mono">the agent is running a command</span>,
+    <div class="tnote">the state is always words as well as colour: bad for a failure, accent while this client
+      holds control, else warn while a hand-off is parked - so <span class="mono">waiting for you</span> draws
+      warn, and another client's or the agent's hold and an exited shell also draw warn under a parked hand-off -
+      and muted otherwise (<span class="mono">view only</span>, <span class="mono">the agent is running a command</span>,
       <span class="mono">another client has the keyboard</span>, <span class="mono">the agent took the keyboard</span>,
       <span class="mono">the shell exited</span>, <span class="mono">the terminal closed</span>,
-      <span class="mono">opening the terminal</span>), warn for <span class="mono">waiting for you</span>, accent for
-      <span class="mono">you have control</span> and bad for a failure. The fixed <span class="mono">tn-state</span>
+      <span class="mono">opening the terminal</span>). The fixed <span class="mono">tn-state</span>
       slot keeps taking or giving up the keyboard from reflowing the bar; a longer refusal widens it for its own
       sentence. A take or release is drawn while the server answers - <b>taking control...</b>,
       <b>releasing...</b>, disabled until it lands - and a refusal replaces the state line in the server's own
