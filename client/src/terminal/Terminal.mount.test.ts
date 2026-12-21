@@ -786,6 +786,33 @@ describe('the raised terminal bar and deck', () => {
     ).toEqual(['prompt_under', 'respond_terminal_hand_off']);
   });
 
+  /**
+   * **A closing answer row does not drop the keyboard to the page.** The
+   * terminal's deck hides the answers while an answer crosses; focus that
+   * was on the pressed door returns to the note field rather than to body.
+   */
+  it('keeps focus in the deck when the answer row closes on a press', async () => {
+    const shared = openParked();
+    shared.deferred = true;
+    const done = buttonNamed('Done');
+    expect(done, 'the deck offers Done').not.toBeNull();
+    done?.focus();
+    expect(document.activeElement, 'precondition: the answer door holds focus').toBe(done);
+    done?.click();
+    flushSync();
+
+    expect(buttonNamed('Done'), 'precondition: the answer row unmounted').toBeNull();
+    expect(document.activeElement, 'focus does not fall to the body').not.toBe(document.body);
+    const field = document.querySelector<HTMLTextAreaElement>('.tn .hf-ask textarea');
+    expect(field, 'the deck still draws its note field').not.toBeNull();
+    expect(document.activeElement, 'the note field takes the focus').toBe(field);
+
+    shared.releaseDispatches();
+    await vi.waitFor(() =>
+      expect(link.hide, 'the surface comes down once the answer lands').toHaveBeenCalled(),
+    );
+  });
+
   it('draws a sending line in the deck while the answer crosses', async () => {
     const shared = openParked();
     shared.deferred = true;

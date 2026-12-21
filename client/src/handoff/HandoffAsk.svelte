@@ -85,10 +85,33 @@
   } = $props();
 
   const words = $derived(notes.trim() !== '');
-  const fieldHandle = $derived(field ?? ((): void => {}));
+  let askEl = $state<HTMLDivElement | null>(null);
+  let actsEl = $state<HTMLSpanElement | null>(null);
+  let noteEl = $state<HTMLElement | null>(null);
+  const fieldHandle = $derived.by(() => {
+    const forward = field;
+    return (el: HTMLElement | null) => {
+      noteEl = el;
+      forward?.(el);
+    };
+  });
+
+  /**
+   * **A closing action row does not drop the keyboard to the page.** The row
+   * unmounts when the answers go (an answer crossing, a take, a slow open);
+   * focus inside it returns to the note field, or to the deck root while a
+   * take owns the row.
+   */
+  $effect.pre(() => {
+    if (answers) return;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || actsEl?.contains(active) !== true) return;
+    const target = phase === null ? (noteEl ?? askEl) : askEl;
+    target?.focus({ preventScroll: true });
+  });
 </script>
 
-<div class="hf-ask">
+<div class="hf-ask" bind:this={askEl} tabindex="-1">
   {#if reason !== null && reason.trim() !== ''}
     <div class="hf-reason"><span class="tag">ask</span><span>{reason}</span></div>
   {/if}
@@ -125,7 +148,7 @@
       <DictateControl {dictate} {onpress} {onhold} {holdable} />
     {/if}
     {#if answers}
-      <span class="hf-acts-row">
+      <span class="hf-acts-row" bind:this={actsEl}>
         <button
           class="hf-btn p"
           type="button"
