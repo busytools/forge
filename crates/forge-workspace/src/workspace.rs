@@ -13380,6 +13380,9 @@ fn forge_toml_path(config_dir: &std::path::Path) -> PathBuf {
     crate::config::ensure_forge_data_dir(config_dir).expect("forge/ dir").join("forge.toml")
 }
 
+#[cfg(test)]
+type AccountSpec<'a> = (&'a str, &'a str, &'a [&'a str], &'a str, Option<&'a str>);
+
 /// Test helper: write a `forge.toml` into `config_dir` with one org (`org`,
 /// its `accounts` and any extra org lines), `projects` as
 /// `(name, path, model)` and `accounts` as
@@ -13391,27 +13394,29 @@ fn write_forge_toml(
     org_accounts: &[&str],
     org_extra: &str,
     projects: &[(&str, &str, Option<&str>)],
-    accounts: &[(&str, &str, &[&str], &str, Option<&str>)],
+    accounts: &[AccountSpec<'_>],
 ) {
+    use std::fmt::Write as _;
     let quoted = |names: &[&str]| {
         names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ")
     };
     let mut body =
-        format!("[[orgs]]\nname = \"{org}\"\naccounts = [{}]\n{org_extra}", quoted(org_accounts),);
+        format!("[[orgs]]\nname = \"{org}\"\naccounts = [{}]\n{org_extra}", quoted(org_accounts));
     for (name, path, model) in projects {
-        body.push_str(&format!("[[orgs.projects]]\nname = \"{name}\"\npath = \"{path}\"\n"));
+        let _ = write!(body, "[[orgs.projects]]\nname = \"{name}\"\npath = \"{path}\"\n");
         if let Some(model) = model {
-            body.push_str(&format!("model = \"{model}\"\n"));
+            let _ = writeln!(body, "model = \"{model}\"");
         }
     }
     for (display_name, token, models, provider, base_url) in accounts {
-        body.push_str(&format!(
+        let _ = write!(
+            body,
             "[[accounts]]\ndisplay_name = \"{display_name}\"\ntoken = \"{token}\"\n\
              models = [{}]\nprovider = \"{provider}\"\n",
             quoted(models),
-        ));
+        );
         if let Some(base_url) = base_url {
-            body.push_str(&format!("base_url = \"{base_url}\"\n"));
+            let _ = writeln!(body, "base_url = \"{base_url}\"");
         }
     }
     std::fs::write(forge_toml_path(config_dir), body).expect("write forge.toml");

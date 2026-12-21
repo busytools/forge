@@ -185,7 +185,8 @@ mod tests {
     #[test]
     fn the_served_record_cap_defaults_to_64_kb_and_zero_means_whole() {
         type Field = fn(&ServerConfig) -> u64;
-        let cases: [(&str, Field, u64, u64, &str, Option<(&str, u64)>); 4] = [
+        type Case = (&'static str, Field, u64, u64, &'static str, Option<(&'static str, u64)>);
+        let cases: [Case; 4] = [
             (
                 "tool_record_cap_kb",
                 |config: &ServerConfig| config.tool_record_cap_kb,
@@ -229,7 +230,7 @@ mod tests {
             if let Some((raw, expected)) = set {
                 let set: ServerConfig = serde_json::from_str(raw)
                     .unwrap_or_else(|error| panic!("{field}: a set value parses: {error}"));
-                assert_eq!(read(&set), expected, "{field}: a set value crosses as written",);
+                assert_eq!(read(&set), expected, "{field}: a set value crosses as written");
             }
         }
     }

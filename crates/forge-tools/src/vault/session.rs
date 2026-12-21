@@ -1409,7 +1409,7 @@ mod tests {
     #[tokio::test]
     async fn a_refresh_announces_only_a_changed_token() {
         for (next, announced) in [("same", false), ("next", true)] {
-            assert_eq!(rotation_announcement(next).await, announced, "refresh answering {next:?}",);
+            assert_eq!(rotation_announcement(next).await, announced, "refresh answering {next:?}");
         }
     }
 

@@ -1135,12 +1135,14 @@ mod tests {
     /// scope epoch is rejected while one at the current epoch lands.
     #[test]
     fn scope_epochs_isolate_clears_and_remember_for_seat_fences_each_scope() {
+        // Each clear and how far it moves every scope epoch.
+        type Clear = (&'static str, fn(&ApprovalCache), u64, u64, u64, u64);
+        type Fence = (&'static str, fn(&ApprovalCache), CacheKey, ValidationFact);
         let first = seat("first");
         let item_one = CacheScope::Item("item-1".to_owned());
         let item_two = CacheScope::Item("item-2".to_owned());
 
-        // Each clear and how far it moves every scope epoch.
-        let clears: [(&str, fn(&ApprovalCache), u64, u64, u64, u64); 4] = [
+        let clears: [Clear; 4] = [
             ("clear_searches", ApprovalCache::clear_searches, 1, 0, 0, 0),
             ("clear_folders", ApprovalCache::clear_folders, 1, 1, 0, 0),
             (
@@ -1245,7 +1247,7 @@ mod tests {
 
         // A seed carrying a moved scope epoch is rejected; one at the current
         // epoch lands, and scope clears leave the seat and clear epochs alone.
-        let fencing: [(&str, fn(&ApprovalCache), CacheKey, ValidationFact); 3] = [
+        let fencing: [Fence; 3] = [
             (
                 "item",
                 |cache: &ApprovalCache| cache.clear_item_and_searches("item-1"),
@@ -1305,7 +1307,7 @@ mod tests {
 
         // A clear leaves the scopes it does not target at their captured
         // epochs, so a seed captured there still lands.
-        let unaffected: [(&str, fn(&ApprovalCache), CacheKey, ValidationFact); 4] = [
+        let unaffected: [Fence; 4] = [
             (
                 "clear_searches",
                 ApprovalCache::clear_searches,
@@ -1465,13 +1467,14 @@ mod tests {
 
     #[test]
     fn an_in_flight_write_fences_its_scopes_until_it_settles() {
-        let first = seat("first");
-        let writes: [(
-            &str,
+        type Write = (
+            &'static str,
             fn(&ApprovalCache),
             fn(&ApprovalCache),
             Vec<(CacheScope, CacheKey, ValidationFact)>,
-        ); 3] = [
+        );
+        let first = seat("first");
+        let writes: [Write; 3] = [
             (
                 "item write",
                 |cache: &ApprovalCache| cache.begin_item_write("item-1"),

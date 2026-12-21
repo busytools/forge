@@ -3596,7 +3596,7 @@ token = "x"
             let message = error.to_string();
             assert!(message.contains(scope), "{case}: names the scope: {message}");
             assert!(message.contains("'typo'"), "{case}: names the label it asked for: {message}");
-            assert!(message.contains("real-one"), "{case}: names the labels that exist: {message}",);
+            assert!(message.contains("real-one"), "{case}: names the labels that exist: {message}");
         }
     }
 

@@ -1177,7 +1177,7 @@ mod tests {
         ];
         for (waiting, expected_on) in cases {
             let json = serde_json::to_value(&waiting).expect("serialize");
-            assert_eq!(json["on"], expected_on, "the blocker set is a JSON array: {expected_on}",);
+            assert_eq!(json["on"], expected_on, "the blocker set is a JSON array: {expected_on}");
             let back: Waiting = serde_json::from_value(json).expect("deserialize");
             assert_eq!(back, waiting, "a dependency wait keeps its blocker and round-trips");
         }

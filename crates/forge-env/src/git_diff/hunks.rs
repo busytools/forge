@@ -1030,7 +1030,8 @@ diff --git a/x.rs b/x.rs
 
     #[test]
     fn parse_hunk_header_parses_counts_and_refuses_malformed_input() {
-        let cases: [(&str, Option<(u32, u32, u32, u32)>); 5] = [
+        type Case = (&'static str, Option<(u32, u32, u32, u32)>);
+        let cases: [Case; 5] = [
             ("@@ -65,4 +65,12 @@", Some((65, 4, 65, 12))),
             // Per unified-diff spec, missing count means 1.
             ("@@ -42 +42 @@", Some((42, 1, 42, 1))),

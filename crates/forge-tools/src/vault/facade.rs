@@ -8244,7 +8244,7 @@ mod tests {
                         assert_eq!(note, expected, "{}", case.what);
                     }
                     other => {
-                        panic!("{}: a send-back must not run the search: {other:?}", case.what,);
+                        panic!("{}: a send-back must not run the search: {other:?}", case.what);
                     }
                 },
                 (None, _) => {
@@ -12340,7 +12340,7 @@ mod tests {
                 }
                 Expect::KeyUnverifiable => {
                     let error = result.expect_err("no key");
-                    assert!(matches!(error, VaultError::KeyUnverifiable), "{}: {error}", case.what,);
+                    assert!(matches!(error, VaultError::KeyUnverifiable), "{}: {error}", case.what);
                     assert!(
                         session.is_locked(),
                         "{}: an unverifiable key locks the session",
@@ -13813,8 +13813,6 @@ mod tests {
         assert_eq!(lines[1]["result"], "ok");
     }
 
-    /// **Whole-batch validation runs before any card parks.** An unlocked
-
     /// Multiple `get` actions with fields in one batch do not overwrite each
     /// other: each lands in its own private subdirectory, and a batch reveal
     /// answers paths and never a value: neither the card nor the result
@@ -14471,7 +14469,7 @@ mod tests {
             };
             let message = match result {
                 Err(error) => error.to_string(),
-                Ok(_) => panic!("the prepare refusal fails the batch"),
+                Ok(()) => panic!("the prepare refusal fails the batch"),
             };
             let (names_action, detail) = match case {
                 Case::FillOriginMismatch => ("action 1 (vault__fill)", "nothing was typed"),
@@ -15100,7 +15098,7 @@ mod tests {
                         .expect("the reveal root lists")
                         .map(|entry| entry.expect("an entry").file_name())
                         .collect();
-                    assert!(entries.is_empty(), "no `a-*` slot survives the decline: {entries:?}",);
+                    assert!(entries.is_empty(), "no `a-*` slot survives the decline: {entries:?}");
                 }
             }
         }
@@ -26168,10 +26166,10 @@ mod tests {
 
         #[derive(Clone, Copy)]
         enum Scenario {
-            GetRunPaused,
-            GetPreparePaused,
-            SearchPreparePaused,
-            FolderRunPaused,
+            GetRun,
+            GetPrepare,
+            SearchPrepare,
+            FolderRun,
         }
 
         struct Row {
@@ -26189,7 +26187,7 @@ mod tests {
         let rows = [
             Row {
                 what: "get run fetch",
-                scenario: Scenario::GetRunPaused,
+                scenario: Scenario::GetRun,
                 tool: VaultTool::Get,
                 pause: "the run's cipher read paused",
                 release: "the paused cipher read is released",
@@ -26200,7 +26198,7 @@ mod tests {
             },
             Row {
                 what: "get prepare fetch",
-                scenario: Scenario::GetPreparePaused,
+                scenario: Scenario::GetPrepare,
                 tool: VaultTool::Get,
                 pause: "the prepare fetch paused",
                 release: "the prepare fetch is released",
@@ -26211,7 +26209,7 @@ mod tests {
             },
             Row {
                 what: "search prepare fetch",
-                scenario: Scenario::SearchPreparePaused,
+                scenario: Scenario::SearchPrepare,
                 tool: VaultTool::Search,
                 pause: "the prepare sync paused",
                 release: "the prepare sync is released",
@@ -26222,7 +26220,7 @@ mod tests {
             },
             Row {
                 what: "folder_list run fetch",
-                scenario: Scenario::FolderRunPaused,
+                scenario: Scenario::FolderRun,
                 tool: VaultTool::FolderList,
                 pause: "the run's folders fetch paused",
                 release: "the run's folders fetch is released",
@@ -26238,7 +26236,7 @@ mod tests {
             let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
             let (release_tx, release_rx) = tokio::sync::oneshot::channel();
             let (workspace, facade, caller, _dir, mut rx, session) = match row.scenario {
-                Scenario::GetRunPaused | Scenario::GetPreparePaused => {
+                Scenario::GetRun | Scenario::GetPrepare => {
                     let cipher = encrypted_login(
                         &keys,
                         "item-1",
@@ -26282,7 +26280,7 @@ mod tests {
                     let address = serve_recorded_steps(steps).await.0;
                     unlocked_worker_workspace(address, keys.user_key.clone(), String::new())
                 }
-                Scenario::SearchPreparePaused => {
+                Scenario::SearchPrepare => {
                     let cipher = encrypted_login(
                         &keys,
                         "item-1",
@@ -26305,7 +26303,7 @@ mod tests {
                     .0;
                     unlocked_worker_workspace(address, keys.user_key.clone(), String::new())
                 }
-                Scenario::FolderRunPaused => {
+                Scenario::FolderRun => {
                     let sync = sync_json(Some("unlocked-key"), Vec::new(), Vec::new());
                     let folders = serde_json::json!({
                         "data": [folder_json(&keys, "folder-1", "Bank")],
@@ -26334,13 +26332,13 @@ mod tests {
             let f = Arc::clone(&facade);
             let c = caller.clone();
             let call = match row.scenario {
-                Scenario::GetRunPaused | Scenario::GetPreparePaused => {
+                Scenario::GetRun | Scenario::GetPrepare => {
                     tokio::spawn(async move { f.get(&c, "item-1", &["password".to_owned()]).await })
                 }
-                Scenario::SearchPreparePaused => {
+                Scenario::SearchPrepare => {
                     tokio::spawn(async move { f.search(&c, "bank", None, false).await })
                 }
-                Scenario::FolderRunPaused => tokio::spawn(async move { f.folder_list(&c).await }),
+                Scenario::FolderRun => tokio::spawn(async move { f.folder_list(&c).await }),
             };
             if row.pause_after_card {
                 let draft = parked_draft(&mut rx).await;
@@ -26349,11 +26347,11 @@ mod tests {
             }
             seen_rx.await.expect(row.pause);
             match row.scenario {
-                Scenario::GetRunPaused | Scenario::GetPreparePaused => {
+                Scenario::GetRun | Scenario::GetPrepare => {
                     session.invalidate_item_write("item-1");
                 }
-                Scenario::SearchPreparePaused => session.invalidate_create_write(),
-                Scenario::FolderRunPaused => session.invalidate_folder_write(),
+                Scenario::SearchPrepare => session.invalidate_create_write(),
+                Scenario::FolderRun => session.invalidate_folder_write(),
             }
             release_tx.send(()).expect(row.release);
             if !row.pause_after_card {
@@ -28076,7 +28074,7 @@ mod tests {
             let call = tokio::spawn(async move { run_call(tool, &f, &c).await });
             let draft = parked_draft(&mut rx).await;
             if case.locked {
-                assert!(draft.needs_unlock, "{}: the card asks for the master password", case.what,);
+                assert!(draft.needs_unlock, "{}: the card asks for the master password", case.what);
                 assert!(
                     resolve_with_password(&workspace, &caller, draft.id, "open sesame"),
                     "{}: the unlock answer lands",

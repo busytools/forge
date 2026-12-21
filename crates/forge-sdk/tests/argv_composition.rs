@@ -37,7 +37,8 @@ fn baseline_argv_leading_and_trailing_flags() {
 #[test]
 fn per_flag_argv_emits_the_options_value() {
     type Check = fn(&str, &[String]);
-    let cases: [(&str, fn() -> Vec<String>, Check); 8] = [
+    type Row = (&'static str, fn() -> Vec<String>, Check);
+    let cases: [Row; 8] = [
         (
             "system_prompt_none_emits_empty_string",
             || argv_of(OptionsBuilder::new()),

@@ -2309,7 +2309,8 @@ mod tests {
     /// a long queue stays one screen: four of each fact kind, three named.
     #[test]
     fn four_waits_are_named_three_and_counted() {
-        let cases: [(&str, fn(&Workspace), u64, &str, &str); 4] = [
+        type Case = (&'static str, fn(&Workspace), u64, &'static str, &'static str);
+        let cases: [Case; 4] = [
             (
                 "user",
                 |ws: &Workspace| {

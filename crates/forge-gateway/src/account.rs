@@ -1255,7 +1255,7 @@ mod tests {
 
             map.set_last_error(&k, status, None);
 
-            assert_eq!(map.loading_state(&k), LoadingState::Ready, "{status:?} preserves Ready",);
+            assert_eq!(map.loading_state(&k), LoadingState::Ready, "{status:?} preserves Ready");
             assert!(map.usage(&k).is_some(), "cache preserved under {status:?}");
         }
     }

@@ -430,7 +430,8 @@ mod tests_content_roundtrip {
 
     #[test]
     fn text_block_roundtrip() {
-        let cases: [(&str, serde_json::Value, fn(&ContentBlock) -> bool); 4] = [
+        type Case = (&'static str, serde_json::Value, fn(&ContentBlock) -> bool);
+        let cases: [Case; 4] = [
             ("text", json!({"type": "text", "text": "hello world"}), |block: &ContentBlock| {
                 matches!(block, ContentBlock::Text { .. })
             }),

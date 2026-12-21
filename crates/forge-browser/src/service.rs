@@ -12458,7 +12458,7 @@ mod tests {
                 let tabs = self.tabs.lock().unwrap_or_else(PoisonError::into_inner);
                 tabs.owner(tab).cloned()
             }
-            .unwrap_or_else(|| other_seat());
+            .unwrap_or_else(other_seat);
             // **A fixture that names no tab means the seat's own**: the ask
             // is about the tab its driver is on, which is what the
             // production reader captures.
@@ -14990,7 +14990,7 @@ mod server_guards {
                     "an event deferred while the host was replaced was wiped: {deferred:?}",
                 );
             } else {
-                assert!(!kept, "a stable pass kept an event it did not pair: {deferred:?}",);
+                assert!(!kept, "a stable pass kept an event it did not pair: {deferred:?}");
             }
         }
     }

@@ -9284,7 +9284,7 @@ provider = "anthropic"
             };
 
             crash_connected_occupant(&workspace, &slot);
-            assert!(session.test_has_seat_approvals(&slot), "{} ({})", case.premise, case.name,);
+            assert!(session.test_has_seat_approvals(&slot), "{} ({})", case.premise, case.name);
 
             forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
             let mut updates = workspace.subscribe_mirror();
@@ -12853,7 +12853,7 @@ provider = "anthropic"
             write_thread_engine_config(dir.path(), Some(case.project));
             let (launch, recorded, row) = thread_engine_spawn(dir.path(), case.stated).await;
             assert_eq!(launch, Some(case.launch), "{}", case.launch_msg);
-            assert_eq!(recorded, case.recorded, "{} ({})", case.recorded_msg, case.launch_msg,);
+            assert_eq!(recorded, case.recorded, "{} ({})", case.recorded_msg, case.launch_msg);
             assert_eq!(row, case.row, "{} ({})", case.row_msg, case.launch_msg);
         }
     }

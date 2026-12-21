@@ -2264,7 +2264,8 @@ port = 49201
     /// is the boundary this test does not cover.
     #[tokio::test]
     async fn the_boot_wave_starts_its_subsystems() {
-        let cases: [(&str, fn(&Workspace) -> bool, &str, &str); 6] = [
+        type Case<'a> = (&'a str, fn(&Workspace) -> bool, &'a str, &'a str);
+        let cases: [Case<'_>; 6] = [
             (
                 "usage poller",
                 Workspace::test_usage_poller_started,

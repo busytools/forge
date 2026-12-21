@@ -28505,7 +28505,7 @@ mod tests {
                     }],
                 },
             );
-            assert!(frames.is_empty(), "an unchanged record sent a patch ({case}): {frames:?}",);
+            assert!(frames.is_empty(), "an unchanged record sent a patch ({case}): {frames:?}");
             assert!(
                 !watching.patch_retries.contains_key(&subject),
                 "a successful read resets the retry budget ({case})",
@@ -28967,7 +28967,7 @@ mod tests {
                 );
             }
             let failed = records(&captured, "subject_patch_read_failed");
-            assert_eq!(failed.len(), 1, "the failed read is still recorded ({case}): {failed:?}",);
+            assert_eq!(failed.len(), 1, "the failed read is still recorded ({case}): {failed:?}");
             assert_eq!(
                 failed[0]["level"], "DEBUG",
                 "the failed read is debug ({case}): {}",
@@ -29241,7 +29241,7 @@ mod tests {
                     "the warn names the panicked subject ({case}): {}",
                     lines[0],
                 );
-                assert_eq!(lines[0]["attempt"], 1, "the panic is attempt 1 ({case}): {}", lines[0],);
+                assert_eq!(lines[0]["attempt"], 1, "the panic is attempt 1 ({case}): {}", lines[0]);
                 assert_eq!(
                     lines[0]["retried"], true,
                     "the panic retries once ({case}): {}",

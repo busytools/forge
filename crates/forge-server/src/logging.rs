@@ -583,7 +583,7 @@ mod tests {
         ];
         let directives: Vec<&str> = DEFAULT_LOG_DIRECTIVES.split(',').map(str::trim).collect();
         for (target, why) in cases {
-            assert!(directives.contains(&target), "{why} ({target}): {DEFAULT_LOG_DIRECTIVES}",);
+            assert!(directives.contains(&target), "{why} ({target}): {DEFAULT_LOG_DIRECTIVES}");
         }
         // A directive the parser rejects takes the whole filter with it
         // and leaves forge logging nothing, so the default set is

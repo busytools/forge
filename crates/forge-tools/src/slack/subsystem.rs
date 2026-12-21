@@ -7934,8 +7934,9 @@ mod tests {
     /// history and 60 reply calls a minute, past Tier 3.
     #[test]
     fn invalid_configs_are_refused_by_name_and_short_clocks_are_clamped() {
+        type Case = (&'static str, Vec<SlackConfig>, bool, Vec<&'static str>, &'static str);
         let http = reqwest::Client::new();
-        let cases: [(&str, Vec<SlackConfig>, bool, Vec<&str>, &str); 6] = [
+        let cases: [Case; 6] = [
             (
                 "duplicate workspace labels",
                 vec![cfg("acme", "xoxp-test"), cfg("acme", "xoxp-other")],
@@ -8477,7 +8478,8 @@ mod tests {
     /// produce a warn line per pass for each site.
     #[test]
     fn a_failing_store_access_warns_once_and_repeats_at_debug() {
-        let cases: [(&str, fn(&str)); 4] = [
+        type Case = (&'static str, fn(&str));
+        let cases: [Case; 4] = [
             ("mention set read", |name: &str| {
                 let h = harness();
                 h.store.fail_mention_reads.store(true, Ordering::SeqCst);
@@ -9786,7 +9788,15 @@ mod tests {
     /// deleted row leaves state behind for ever.
     #[test]
     fn a_failed_rewrite_still_settles_the_rows_it_removed() {
-        let cases: [(&str, fn(&Harness) -> Uuid, fn(&Harness, Uuid), &str, &[&str], &[&str]); 3] = [
+        type Case = (
+            &'static str,
+            fn(&Harness) -> Uuid,
+            fn(&Harness, Uuid),
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let cases: [Case; 3] = [
             (
                 "a watch rewrite",
                 |h: &Harness| {
@@ -9866,9 +9876,9 @@ mod tests {
                 );
             }
             h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
-            let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
+            let (capture, guard) = capture_logs(tracing::Level::DEBUG);
             action(&h, id);
-            drop(_guard);
+            drop(guard);
             let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
             assert!(
                 log.contains(event),
@@ -9876,7 +9886,7 @@ mod tests {
             );
             for parent in rows {
                 assert!(
-                    h.store.thread("acme", "C1", *parent).is_none(),
+                    h.store.thread("acme", "C1", parent).is_none(),
                     "{name}: the row is gone after the call: {parent}",
                 );
                 // The trailing prune settles the row the failed pass never
@@ -10231,7 +10241,8 @@ mod tests {
     /// as dead and deletes the thread it just anchored.
     #[test]
     fn every_per_row_reconcile_keeps_an_anchor_added_between_its_rows() {
-        let cases: [(&str, bool, fn(&Harness, Uuid, &str)); 3] = [
+        type Case = (&'static str, bool, fn(&Harness, Uuid, &str));
+        let cases: [Case; 3] = [
             ("the workspace prune", false, |h: &Harness, fresh: Uuid, name: &str| {
                 h.slack.prune_slack_threads("acme");
                 let threads = h.store.inner.lock().threads.clone();
@@ -10281,7 +10292,7 @@ mod tests {
                     "{name}: the row reconciled after the addition survives: {threads:?}",
                 );
                 let (_, row) = threads.iter().next().expect("the surviving row");
-                assert_eq!(row.owners, vec![owner("forge", Some("race"))], "{name}: and its owner",);
+                assert_eq!(row.owners, vec![owner("forge", Some("race"))], "{name}: and its owner");
             }),
         ];
         for (name, setup_watch, action) in cases {
@@ -10341,7 +10352,8 @@ mod tests {
     /// control confirms the guard is free outside the write too.
     #[test]
     fn every_guarded_write_releases_the_subscription_guard_across_its_store_write() {
-        let cases: [(&str, bool, bool, fn(&Harness, &ThreadOwnerAnchor)); 4] = [
+        type Case = (&'static str, bool, bool, fn(&Harness, &ThreadOwnerAnchor));
+        let cases: [Case; 4] = [
             ("the workspace prune", true, false, |h: &Harness, _anchor: &ThreadOwnerAnchor| {
                 h.slack.prune_slack_threads("acme");
             }),

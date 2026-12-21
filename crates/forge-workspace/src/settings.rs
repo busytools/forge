@@ -3505,7 +3505,7 @@ models = ["m"]
             client.keys.iter().map(|key| key.pattern.as_str()).collect();
         let catalogue_client: BTreeSet<&str> =
             all_keys().filter(|key| key.path.starts_with("client.")).map(|key| key.path).collect();
-        assert_eq!(client_patterns, catalogue_client, "the client area carries its own keys only",);
+        assert_eq!(client_patterns, catalogue_client, "the client area carries its own keys only");
     }
 
     /// A config that did not move carries the same document, so a reload can

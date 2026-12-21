@@ -6002,7 +6002,7 @@ mod tests {
     /// a login section re-added on the way to the row fails here too.
     #[tokio::test]
     async fn a_handoff_swaps_under_the_id_its_row_names() {
-        let (_dir, workspace, mut update_rx) = config_workspace();
+        let (dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -6011,11 +6011,11 @@ mod tests {
         // session.
         let session = "9cfe315c-1111-4111-8111-111111111111";
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new(session));
-        install_db(&workspace, _dir.path());
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/handoff-cut-project");
         seed_live_thread(&workspace, &slot, session);
         let cwd = workspace.cwd_for_session(&slot).expect("the seat's cwd resolves");
-        write_transcript(_dir.path(), &cwd, session, &["do the thing"]);
+        write_transcript(dir.path(), &cwd, session, &["do the thing"]);
 
         // **The production build is the log site.** Capture its own line so
         // deleting the call cannot leave the directive test passing against a
@@ -6257,7 +6257,7 @@ mod tests {
                 "{kind}: {in_flight}: {dispatched:?}",
             );
             if new_window {
-                assert!(!workspace.swap_in_progress(&slot), "{kind}: and the window is closed",);
+                assert!(!workspace.swap_in_progress(&slot), "{kind}: and the window is closed");
             }
         }
     }
@@ -6625,8 +6625,8 @@ mod tests {
     async fn a_started_thread_reply_settles_the_thread_high_water() {
         use forge_tools::slack::SlackStore as _;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "thread-stamp");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -6695,8 +6695,8 @@ mod tests {
     async fn a_reply_held_under_a_mentions_watch_does_not_settle_after_the_watch_flips_to_all() {
         use forge_tools::slack::SlackStore as _;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "mentions-flip");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -6771,8 +6771,8 @@ mod tests {
     async fn a_reply_held_under_an_all_watch_still_settles_after_the_watch_flips_to_mentions() {
         use forge_tools::slack::SlackStore as _;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "all-flip");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -6845,8 +6845,8 @@ mod tests {
     async fn a_thread_reply_below_the_conversation_cursor_does_not_settle_a_high_water() {
         use forge_tools::slack::SlackStore as _;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "read-not-carried");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -6901,8 +6901,8 @@ mod tests {
     async fn a_held_reply_below_a_pending_one_is_not_skipped_after_its_release() {
         use forge_tools::slack::SlackStore as _;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/slack-floor");
         let project_key = workspace.project_key_for_name("forge").expect("the seeded project");
         let slot = SessionSlot::thread("TestOrg", "forge", "floor-test");
@@ -7287,8 +7287,8 @@ mod tests {
     async fn a_drained_park_settles_the_stamp_its_park_carried() {
         use forge_tools::slack::SlackStore as _;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/slack-park-stamp");
         let project_key = workspace
             .list_projects()
@@ -7297,7 +7297,7 @@ mod tests {
             .expect("seeded project")
             .key;
         let slot = SessionSlot::thread("TestOrg", "forge", "park-stamp");
-        workspace.insert_live_thread(&project_key, cron_thread_entry("park-stamp", slot.clone()));
+        workspace.insert_live_thread(&project_key, cron_thread_entry("park-stamp", &slot));
         workspace.register_domain_session(slot.clone(), None);
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
@@ -7450,8 +7450,8 @@ mod tests {
     async fn a_participant_who_lacks_a_carried_correction_holds_the_mark() {
         use forge_tools::slack::SlackStore as _;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/slack-park-participant");
         let project_key = workspace
             .list_projects()
@@ -7460,8 +7460,7 @@ mod tests {
             .expect("seeded project")
             .key;
         let slot = SessionSlot::thread("TestOrg", "forge", "park-participant");
-        workspace
-            .insert_live_thread(&project_key, cron_thread_entry("park-participant", slot.clone()));
+        workspace.insert_live_thread(&project_key, cron_thread_entry("park-participant", &slot));
         workspace.register_domain_session(slot.clone(), None);
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
@@ -7531,8 +7530,8 @@ mod tests {
     async fn a_destination_whose_own_post_covers_the_correction_settles_the_mark() {
         use forge_tools::slack::SlackStore as _;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("own-post".to_owned()),
@@ -7568,8 +7567,8 @@ mod tests {
     /// nothing, so the walk still re-offers the older one (#3284).
     #[tokio::test]
     async fn a_newer_covered_correction_does_not_hide_an_older_uncovered_one() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("edit-proof".to_owned()),
@@ -7604,8 +7603,8 @@ mod tests {
     /// the walk's own rule (#3284).
     #[tokio::test]
     async fn a_cross_project_dm_destination_holds_the_mark() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("dm-proof".to_owned()),
@@ -7683,7 +7682,7 @@ mod tests {
             .expect("seeded project")
             .key;
         let slot = SessionSlot::thread("TestOrg", "forge", "single-gate");
-        workspace.insert_live_thread(&project_key, cron_thread_entry("single-gate", slot.clone()));
+        workspace.insert_live_thread(&project_key, cron_thread_entry("single-gate", &slot));
         workspace.register_domain_session(slot.clone(), None);
 
         let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
@@ -7712,8 +7711,8 @@ mod tests {
     /// read and its write takes no stamp from the old row (#3284).
     #[tokio::test]
     async fn a_recreated_row_takes_no_edit_stamp() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("recreate".to_owned()),
@@ -8137,8 +8136,8 @@ mod tests {
     async fn a_mentions_only_parked_deliverys_drain_does_not_stamp() {
         use forge_tools::slack::SlackStore as _;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "park-mentions");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("park-session"));
@@ -8238,8 +8237,8 @@ mod tests {
     /// race-only; this drives the fast-path loser against an adopted window.
     #[tokio::test]
     async fn a_losers_settle_leaves_an_adopted_window_to_its_winner() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/w1-adopted");
         let view =
             workspace.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded");
@@ -8361,7 +8360,7 @@ mod tests {
                 });
                 let (not_sent, queued) = ending(&drain_updates(&mut update_rx));
                 assert_eq!(not_sent, 1, "{kind}: the prompt ends once, from the held copy");
-                assert_eq!(queued, 0, "{kind}: and the queue's copy is not announced beside it",);
+                assert_eq!(queued, 0, "{kind}: and the queue's copy is not announced beside it");
                 assert!(
                     task.domain.lock().queued_prompt("slack-1").is_none(),
                     "{kind}: the queue copy leaves with the held copy's ending",
@@ -8377,7 +8376,7 @@ mod tests {
                 assert_eq!(queued, 0, "{kind}: and no re-announcement");
             } else {
                 assert_eq!(not_sent, 1, "{kind}: the prompt ends once, from the held copy");
-                assert_eq!(queued, 0, "{kind}: and the queue's copy is not announced beside it",);
+                assert_eq!(queued, 0, "{kind}: and the queue's copy is not announced beside it");
             }
         }
     }
@@ -8504,8 +8503,8 @@ mod tests {
     /// M4).
     #[tokio::test]
     async fn a_refused_new_mints_no_id() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "refused-mint");
         workspace.record_session_id(slot.org(), slot.project(), slot.label(), "stored-id");
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -8836,7 +8835,7 @@ mod tests {
             );
 
             task.translate_event(connected_event("new-session-id", "/tmp/forge"));
-            assert!(!workspace.window_in_progress(&slot), "{kind}: the named successor closes it",);
+            assert!(!workspace.window_in_progress(&slot), "{kind}: the named successor closes it");
             assert!(
                 workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
                     command,
@@ -9863,7 +9862,7 @@ mod tests {
                 _ => task.run().await,
             }
 
-            assert!(!workspace.pool.lock().contains_key(&slot), "{kind}: premise: {premise}",);
+            assert!(!workspace.pool.lock().contains_key(&slot), "{kind}: premise: {premise}");
             if kind == "failed-spawn" {
                 let entries = workspace.list_live_threads(&project_key);
                 assert_eq!(
@@ -9900,7 +9899,7 @@ mod tests {
             ("crash-exit", "crash-seat", "pooled-session"),
             ("drop", "dropped-connected", "dropped-session"),
         ] {
-            let (_dir, workspace, _rx) = config_workspace();
+            let (dir, workspace, _rx) = config_workspace();
             let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
             workspace.test_install_vault_session(Arc::clone(&session));
             let slot = SessionSlot::thread("TestOrg", "forge", slot_label);
@@ -9915,7 +9914,7 @@ mod tests {
                 // the crash heal-eligible rather than an ad-hoc death the
                 // supervisor leaves alone.
                 workspace.attach_store_for_test(
-                    crate::store::Db::open(&_dir.path().join("db.redb")).expect("open db"),
+                    crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
                 );
                 workspace.seed_test_project("forge", "/tmp/crash-seat");
                 let project = workspace.project_key_for_name("forge").expect("seeded project");
@@ -10336,8 +10335,8 @@ mod tests {
     /// would then claim to have joined.
     #[tokio::test]
     async fn a_handoff_does_not_persist_its_successor_before_it_connects() {
-        let (_dir, workspace, mut update_rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, mut update_rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -10516,8 +10515,8 @@ mod tests {
     async fn every_result_settles_the_seat_to_idle() {
         use crate::store::sessions::SeatState;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::thread("TestOrg", "forge", "settling");
         workspace.record_session_id("TestOrg", "forge", "settling", "id-1");
         let (mut task, _agent_rx) = command_task_for(&workspace, &key);
@@ -10560,8 +10559,8 @@ mod tests {
     async fn a_settle_does_not_erase_the_handoff_turn_it_starts() {
         use crate::store::sessions::SeatState;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.record_session_id("TestOrg", "forge", "orchestrator", "id-1");
         workspace.record_seat_state(&key, SeatState::InTurn);
@@ -10600,8 +10599,8 @@ mod tests {
     async fn a_transport_death_leaves_an_interrupted_turn_in_turn() {
         use crate::store::sessions::SeatState;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::thread("TestOrg", "forge", "dying");
         workspace.record_session_id("TestOrg", "forge", "dying", "id-1");
         workspace.record_seat_state(&key, SeatState::InTurn);
@@ -10627,8 +10626,8 @@ mod tests {
     async fn a_resume_swap_leaves_the_seat_idle() {
         use crate::store::sessions::SeatState;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.record_session_id("TestOrg", "forge", "orchestrator", "old-id");
         workspace.record_seat_state(&key, SeatState::InTurn);
@@ -10722,8 +10721,8 @@ mod tests {
     async fn a_queued_prompt_start_marks_the_seat_in_turn() {
         use crate::store::sessions::SeatState;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::thread("TestOrg", "forge", "queued-start");
         workspace.record_session_id(key.org(), key.project(), key.label(), "id-1");
         workspace.record_seat_state(&key, SeatState::Idle);
@@ -10954,8 +10953,8 @@ mod tests {
     async fn a_cancelled_judgment_short_settles_the_committed_turn() {
         use crate::store::sessions::SeatState;
 
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -11163,8 +11162,8 @@ mod tests {
     /// left every live handoff unmeasured.
     #[tokio::test]
     async fn a_replacement_connect_arms_the_successor_measurement() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -11200,8 +11199,8 @@ mod tests {
     /// against the brief.
     #[tokio::test]
     async fn a_reconnect_of_the_same_successor_keeps_its_count() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -11500,7 +11499,7 @@ mod tests {
     /// the turns it reached land on the record it arrived by.
     #[tokio::test]
     async fn a_successor_swapped_out_early_records_the_turns_it_reached() {
-        let (_dir, workspace, mut update_rx) = config_workspace();
+        let (dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -11513,7 +11512,7 @@ mod tests {
         // The transcript the successor ran: three real prompts and the brief.
         let cwd = workspace.cwd_for_session(&slot).expect("the seat's cwd resolves");
         write_transcript(
-            _dir.path(),
+            dir.path(),
             &cwd,
             mid,
             &[
@@ -11525,7 +11524,7 @@ mod tests {
         );
 
         // The record the successor arrived by, and the watch production arms.
-        let db = crate::store::Db::open(&_dir.path().join("db.redb")).expect("open db");
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
         crate::store::handoffs::put(&db, &manual_handoff_record(&slot, "pre-session-id", mid), &[])
             .expect("the record this occupant arrived by");
         workspace.install_db_for_test(db);
@@ -11573,7 +11572,7 @@ mod tests {
     /// used to drop it.
     #[tokio::test]
     async fn a_successor_replaced_by_another_occupant_records_the_turns_it_reached() {
-        let (_dir, workspace, _rx) = config_workspace();
+        let (dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -11587,12 +11586,12 @@ mod tests {
         seed_live_thread(&workspace, &slot, mid);
         let cwd = workspace.cwd_for_session(&slot).expect("the seat's cwd resolves");
         write_transcript(
-            _dir.path(),
+            dir.path(),
             &cwd,
             mid,
             &["HANDOFF - pre -> mid", "take the parser", "actually, the client row first"],
         );
-        let db = crate::store::Db::open(&_dir.path().join("db.redb")).expect("open db");
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
         crate::store::handoffs::put(&db, &manual_handoff_record(&slot, "pre-session-id", mid), &[])
             .expect("the record this occupant arrived by");
         workspace.install_db_for_test(db);
@@ -12767,8 +12766,8 @@ mod tests {
     /// thread - alive-looking and doing nothing.
     #[test]
     fn a_thread_that_runs_new_is_re_delivered_its_charter() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.seed_test_session_charter(&slot, "mind the queues", false);
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -12919,8 +12918,8 @@ mod tests {
     /// in a row nobody is watching, and block there unseen.
     #[test]
     fn a_respawned_thread_keeps_its_own_denials() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.seed_test_session_charter(&slot, "review the diff", false);
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -12953,8 +12952,8 @@ mod tests {
     /// respawn, and still keeps the worktree pins that make it a thread.
     #[test]
     fn a_respawned_interactive_thread_keeps_the_question() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.seed_test_session_charter(&slot, "review the diff", true);
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -16137,8 +16136,8 @@ provider = "anthropic"
     /// through the task's own workspace handle.
     #[test]
     fn a_published_frame_clears_the_stored_pr_attempt_through_the_task() {
-        let (_dir, workspace, _rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::from_str_for_test("test");
         let (handle, _agent_cmds) = Agent::testing_stub();
         let arc = Arc::new(handle);
@@ -16660,10 +16659,10 @@ provider = "anthropic"
         }
     }
 
-    fn cron_thread_entry(label: &str, slot: crate::SessionSlot) -> crate::threads::ThreadEntry {
+    fn cron_thread_entry(label: &str, slot: &crate::SessionSlot) -> crate::threads::ThreadEntry {
         crate::threads::ThreadEntry {
             spawned_by: crate::SessionSlot::orchestrator(slot.org(), slot.project()),
-            ..thread_entry(label, &slot, forge_primitives::ThreadLiveness::Running)
+            ..thread_entry(label, slot, forge_primitives::ThreadLiveness::Running)
         }
     }
 
@@ -16692,8 +16691,8 @@ provider = "anthropic"
     /// place that identity survives an asleep fire.
     #[tokio::test]
     async fn first_connected_drains_pending_cron_prompts_and_records_their_blocks() {
-        let (_dir, workspace, _update_rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _update_rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("cron-drain", "/tmp/cron-drain");
         // The slot production derives for the seeded project, and the
         // bucket the drain reads.
@@ -16772,7 +16771,7 @@ provider = "anthropic"
         // A missed cron for the thread + an on-time orchestrator cron for the project.
         let thread_slot = crate::SessionSlot::thread("TestOrg", "wdp", "reviewer");
         let orchestrator_slot = crate::SessionSlot::orchestrator("TestOrg", "wdp");
-        workspace.insert_live_thread(&key, cron_thread_entry("reviewer", thread_slot.clone()));
+        workspace.insert_live_thread(&key, cron_thread_entry("reviewer", &thread_slot));
         workspace.park_cron(&thread_slot, &test_cron("c-thread", "thread work"), true);
         workspace.park_cron(
             &orchestrator_slot,
@@ -16824,8 +16823,8 @@ provider = "anthropic"
     /// invite - would put the first schedule on every row.
     #[tokio::test]
     async fn a_drain_records_each_entrys_own_block_in_a_multi_fire_bucket() {
-        let (_dir, workspace, _update_rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, _update_rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("cron-drain", "/tmp/cron-drain");
         let session_key = SessionSlot::orchestrator("TestOrg", "cron-drain");
         let parked_ids = [
@@ -17429,8 +17428,8 @@ provider = "anthropic"
     /// plain and nothing else in the suite notices.
     #[tokio::test]
     async fn a_resumed_window_carries_its_cron_blocks() {
-        let (_dir, workspace, mut update_rx) = config_workspace();
-        install_db(&workspace, _dir.path());
+        let (dir, workspace, mut update_rx) = config_workspace();
+        install_db(&workspace, dir.path());
         crate::store::cron_names::put(
             workspace.db.lock().as_ref().expect("db installed"),
             "forge_prompt_resume_1",
@@ -19145,11 +19144,11 @@ provider = "anthropic"
     /// recorded, and its prose stays the raw prompt like every other source.
     #[tokio::test]
     async fn every_delivery_source_draws_its_row_at_started() {
-        let (_dir, workspace, _rx) = config_workspace();
+        let (dir, workspace, _rx) = config_workspace();
         // The fired cron's pairing is a store write the delivery made before
         // this row, so the live attach reads the same record the read path
         // would.
-        let db = crate::store::Db::open(&_dir.path().join("db.redb")).expect("open db");
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
         crate::store::cron_names::put(
             &db,
             "cron-1",
@@ -20518,7 +20517,7 @@ mod connected_hook_tests {
         label: &str,
     ) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        install_db(&workspace, dir.path());
+        install_db(workspace, dir.path());
         let project_path = dir.path().join("proj-x");
         std::fs::create_dir_all(&project_path).expect("create the project dir");
         let project_path = project_path.to_string_lossy().into_owned();

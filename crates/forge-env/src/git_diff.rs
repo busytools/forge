@@ -3347,8 +3347,9 @@ mod tests {
             "top files by churn, alpha tie-break, truncated to the top count",
         );
         assert_eq!(stats.total_files, 4 + TOP_FILE_COUNT);
-        assert_eq!(stats.total_added, 1 + 50 + 50 + 10 + 20 * TOP_FILE_COUNT as u32);
-        assert_eq!(stats.total_removed, 10 + 10 + 5 + 5 * TOP_FILE_COUNT as u32);
+        let top = u32::try_from(TOP_FILE_COUNT).expect("TOP_FILE_COUNT fits in u32");
+        assert_eq!(stats.total_added, 1 + 50 + 50 + 10 + 20 * top);
+        assert_eq!(stats.total_removed, 10 + 10 + 5 + 5 * top);
     }
 
     /// Cache hit: same branch, same pushed sha, fetched inside the

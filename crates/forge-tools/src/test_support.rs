@@ -80,9 +80,9 @@ pub(crate) fn assert_warned_once_then_debug(
     debug_repeats: usize,
     trigger: impl FnOnce(),
 ) -> String {
-    let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
+    let (capture, guard) = capture_logs(tracing::Level::DEBUG);
     trigger();
-    drop(_guard);
+    drop(guard);
     let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
     assert_warn_once_in_log(&log, event, debug_repeats);
     log

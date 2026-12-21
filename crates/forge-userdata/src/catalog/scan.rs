@@ -3788,11 +3788,12 @@ mod tests {
         let head_row = "{\"type\":\"user\",\"timestamp\":\"2026-04-22T00:00:00.000Z\",\"message\":{\"content\":\"hello\"}}\n";
         let filler = "{\"type\":\"assistant\",\"message\":{\"content\":\"x\"}}\n";
         let build = |tag: &str, filler_before_tag: usize| {
+            use std::fmt::Write as _;
             let mut body = String::from(head_row);
             while body.len() < filler_before_tag {
                 body.push_str(filler);
             }
-            body.push_str(&format!("{{\"type\":\"tag\",\"tag\":\"{tag}\"}}\n"));
+            let _ = writeln!(body, "{{\"type\":\"tag\",\"tag\":\"{tag}\"}}");
             while body.len() < window * 3 {
                 body.push_str(filler);
             }

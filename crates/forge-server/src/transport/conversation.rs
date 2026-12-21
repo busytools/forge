@@ -6240,10 +6240,12 @@ mod tests {
 
         // One live seat's read charged about 54.1 MB, so a bound at or under
         // twice that leaves no room for the second seat's burst.
-        assert!(
-            CONVERSATION_READ_CACHE_BYTES > 2 * 54_100_000,
-            "the shipped bound holds two measured seats: {CONVERSATION_READ_CACHE_BYTES}",
-        );
+        const {
+            assert!(
+                CONVERSATION_READ_CACHE_BYTES > 2 * 54_100_000,
+                "the shipped bound holds two measured seats",
+            );
+        }
         assert_eq!(
             cache.cache_bytes.load(Ordering::Relaxed),
             CONVERSATION_READ_CACHE_BYTES,

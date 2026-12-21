@@ -4159,8 +4159,7 @@ mod tests {
                  refusal closes the cut; for a PR already in hand under no override, the \
                  user's word gates the merge; a refusal closes the cut."
             ),
-            "the update description does not scope the purpose endpoint and its refusal: {}",
-            description,
+            "the update description does not scope the purpose endpoint and its refusal: {description}",
         );
         for stale in [
             "a merged PR, or equally a reviewed local head",
@@ -4168,8 +4167,7 @@ mod tests {
         ] {
             assert!(
                 !description.contains(stale),
-                "the update description still carries the old merge endpoint ({stale}): {}",
-                description,
+                "the update description still carries the old merge endpoint ({stale}): {description}",
             );
         }
         for clause in [

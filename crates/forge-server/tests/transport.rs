@@ -919,7 +919,7 @@ async fn showing_a_seat_that_spent_a_failure_mark_patches_the_home() {
         )
         .await;
         let (subject, ..) = snapshot_answering(&mut socket).await;
-        assert_eq!(subject, Subject::Home, "{case}: precondition: the connection holds the home",);
+        assert_eq!(subject, Subject::Home, "{case}: precondition: the connection holds the home");
         if death {
             // The crash is readable on the row before anyone has shown the seat.
             assert!(
@@ -3931,7 +3931,7 @@ async fn a_command_that_answers_through_a_reply_requires_reply_to() {
             panic!("{case}: {silent}");
         };
         assert_eq!(what, "reply_to", "{case}: the refusal names the field: {why}");
-        assert!(why.contains("reply_to"), "{case}: and says which field in the sentence: {why}",);
+        assert!(why.contains("reply_to"), "{case}: and says which field in the sentence: {why}");
         if refused_before_dispatch {
             assert!(
                 fleet.dispatched().is_empty(),
@@ -4452,7 +4452,7 @@ async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
         let ServerMessage::Error { what, why, ask, .. } = next_server(&mut socket).await else {
             panic!("{case}: an unknown client message is answered, not dropped");
         };
-        assert_eq!(what, "client_message", "{case}: the refusal a client console reports: {why}",);
+        assert_eq!(what, "client_message", "{case}: the refusal a client console reports: {why}");
         if case == "v59 extensions subscribe" {
             assert_eq!(ask, Some(1), "{case}: the ask the subscribe carried is echoed");
         }
@@ -9831,18 +9831,18 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
     enum Write {
         Reply,
         Resolve,
-        ThreadWrite,
+        Thread,
         ThreadDelete,
-        StatusWrite,
+        Status,
         Seal,
     }
 
     for write in [
         Write::Reply,
         Write::Resolve,
-        Write::ThreadWrite,
+        Write::Thread,
         Write::ThreadDelete,
-        Write::StatusWrite,
+        Write::Status,
         Write::Seal,
     ] {
         let (url, fleet) = a_server_on_the_feature_branch().await;
@@ -9869,7 +9869,7 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
                 );
                 "a session's review resolve"
             }
-            Write::ThreadWrite => "a second client's thread write",
+            Write::Thread => "a second client's thread write",
             Write::ThreadDelete => {
                 assert!(
                     fleet.workspace().upsert_review_thread(
@@ -9881,7 +9881,7 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
                 );
                 "a second client's thread delete"
             }
-            Write::StatusWrite => {
+            Write::Status => {
                 assert!(
                     fleet.workspace().upsert_review_thread(
                         "proj",
@@ -9905,7 +9905,7 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
             }
         };
 
-        let mut watcher = if matches!(write, Write::ThreadWrite) {
+        let mut watcher = if matches!(write, Write::Thread) {
             a_seat_watcher(&url).await
         } else {
             let mut watcher = connect(&url).await;
@@ -9926,7 +9926,7 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
                     Some(1),
                     "{case}: precondition: the thread holds its written comment: {plain}",
                 ),
-                Write::Resolve | Write::StatusWrite => assert_eq!(
+                Write::Resolve | Write::Status => assert_eq!(
                     plain["reviews"]["threads"]["value"][0]["status"], "Open",
                     "{case}: precondition: the thread is open: {plain}",
                 ),
@@ -9940,7 +9940,7 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
                     Some(0),
                     "{case}: precondition: the seat holds no sealed review: {plain}",
                 ),
-                Write::ThreadWrite => unreachable!("the fresh seat is watched by a_seat_watcher"),
+                Write::Thread => unreachable!("the fresh seat is watched by a_seat_watcher"),
             }
             watcher
         };
@@ -9975,7 +9975,7 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
                     .expect("the resolve lands");
                 None
             }
-            Write::ThreadWrite => Some(
+            Write::Thread => Some(
                 written_by_a_second_client(
                     &url,
                     Command::UpsertReviewThread {
@@ -10001,7 +10001,7 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
                 )
                 .await,
             ),
-            Write::StatusWrite => Some(
+            Write::Status => Some(
                 dispatched_by_a_second_client(
                     &url,
                     Command::SetReviewThreadStatus {
@@ -10046,7 +10046,7 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
                 patch["reviews"]["threads"]["value"][0]["status"], "Resolved",
                 "{case}: the patch did not carry the resolution: {patch}",
             ),
-            Write::ThreadWrite => {
+            Write::Thread => {
                 let rows =
                     patch["reviews"]["threads"]["value"].as_array().expect("the threads read");
                 assert!(
@@ -10071,7 +10071,7 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
                     "{case}: the patch still carries the thread the other client deleted: {patch}",
                 );
             }
-            Write::StatusWrite => assert_eq!(
+            Write::Status => assert_eq!(
                 patch["reviews"]["threads"]["value"][0]["status"], "Resolved",
                 "{case}: the patch did not carry the status the other client set: {patch}",
             ),

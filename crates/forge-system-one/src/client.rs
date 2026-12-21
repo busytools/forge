@@ -402,7 +402,8 @@ mod tests {
 
     #[tokio::test]
     async fn error_bodies_are_carried() {
-        let cases: [(&str, u16, &str, fn(&str) -> bool); 3] = [
+        type Case = (&'static str, u16, &'static str, fn(&str) -> bool);
+        let cases: [Case; 3] = [
             (
                 "a typesafe detail body",
                 422,

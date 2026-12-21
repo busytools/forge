@@ -3262,7 +3262,8 @@ mod tests_message_extras {
     /// and a zero-hook row that still decodes cleanly.
     #[test]
     fn stop_hook_summary_decodes_from_wire_shape() {
-        let cases: [(&str, serde_json::Value, fn(&Message)); 5] = [
+        type Case = (&'static str, serde_json::Value, fn(&Message));
+        let cases: [Case; 5] = [
             (
                 "a rich stop_hook_summary row",
                 json!({

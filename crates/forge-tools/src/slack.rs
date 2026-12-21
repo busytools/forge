@@ -7105,9 +7105,9 @@ mod tests {
     /// beside the log. The guard spans the await: a current-thread test
     /// stays on its thread, so the dispatcher holds for every poll.
     async fn captured<F: std::future::Future>(future: F) -> (F::Output, String) {
-        let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
+        let (capture, guard) = capture_logs(tracing::Level::DEBUG);
         let output = future.await;
-        drop(_guard);
+        drop(guard);
         let log = String::from_utf8(capture.0.lock().clone()).expect("utf-8");
         (output, log)
     }
@@ -13909,12 +13909,12 @@ mod tests {
                     },
                 );
 
-                let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
+                let (capture, guard) = capture_logs(tracing::Level::DEBUG);
                 // A 7 s clock: the batch's share admits both parents this pass.
                 sweep_scope(&host, &host, "acme", SweepScope::Conversations, 7)
                     .await
                     .expect("the pass");
-                drop(_guard);
+                drop(guard);
                 let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
                 assert_warn_once_in_log(&log, "slack_batch_replies_read_failed", 1);
             }),
@@ -13935,7 +13935,7 @@ mod tests {
                 host.seed_history("D1", vec![history_message("100.0", "U9", "already delivered")]);
                 host.fail_sweep_marks();
 
-                let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
+                let (capture, guard) = capture_logs(tracing::Level::DEBUG);
                 let first = sweep_scope(
                     &host,
                     &host,
@@ -13960,7 +13960,7 @@ mod tests {
                     DEFAULT_DM_POLL_SECONDS,
                 )
                 .await;
-                drop(_guard);
+                drop(guard);
                 first.expect("the first pass does not fail on a mark");
                 second.expect("the second pass does not fail on a mark");
                 dms.expect("the DM pass does not fail on a mark");
@@ -14025,7 +14025,7 @@ mod tests {
                 );
                 host.fail_thread_generation.store(true, std::sync::atomic::Ordering::SeqCst);
 
-                let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
+                let (capture, guard) = capture_logs(tracing::Level::DEBUG);
                 sweep(&host, &host, "acme").await.expect("the first pass");
                 // The second pass counts on its own: the first pass's second
                 // arm already emits a debug line, so an unqualified count would
@@ -14038,7 +14038,7 @@ mod tests {
                 host.set_watermark("acme", "C1", "050.0");
                 host.forget_deliveries();
                 sweep(&host, &host, "acme").await.expect("the second pass");
-                drop(_guard);
+                drop(guard);
 
                 let bytes = capture.0.lock();
                 let log = String::from_utf8_lossy(&bytes).into_owned();
@@ -15013,7 +15013,9 @@ mod tests {
     /// the mark makes the next pass start where the last one aborted.
     #[tokio::test]
     async fn a_throttled_pass_resumes_at_the_conversation_it_stopped_on() {
-        let cases: [(&str, fn() -> FakeHost, Duration, &str, &[&str]); 4] = [
+        type Case =
+            (&'static str, fn() -> FakeHost, Duration, &'static str, &'static [&'static str]);
+        let cases: [Case; 4] = [
             (
                 "a window read",
                 || {
