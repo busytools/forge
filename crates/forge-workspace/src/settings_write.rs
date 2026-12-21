@@ -1194,18 +1194,57 @@ enabled = true
     }
 
     /// **A rename and an edit of the same entry share one batch.** The edit
-    /// is located by the pre-edit name, so the rename must be applied after
-    /// it whatever order the batch arrived in.
+    /// is located by the pre-edit name, so the rename is applied after it
+    /// whatever order the batch arrived in, for a project, a Slack workspace
+    /// and an org with its project.
     #[test]
-    fn a_rename_and_an_edit_of_the_same_entry_apply_together() {
+    fn renames_and_edits_of_pre_edit_names_apply_together() {
         let document = document(FIXTURE);
-        let rename =
-            set_edit(&document, "orgs.Acme.Corp.projects.api.v2.name", serde_json::json!("api.v3"));
-        let edit =
-            set_edit(&document, "orgs.Acme.Corp.projects.api.v2.max_threads", serde_json::json!(4));
-        let out = apply(FIXTURE, &[rename, edit], &document).expect("both apply");
-        assert!(out.contains("name = \"api.v3\""), "the rename landed: {out}");
-        assert!(out.contains("max_threads = 4"), "the edit landed: {out}");
+        let cases: [(&str, Vec<SettingsEditRequest>, &[&str]); 3] = [
+            (
+                "project rename and edit",
+                vec![
+                    set_edit(
+                        &document,
+                        "orgs.Acme.Corp.projects.api.v2.name",
+                        serde_json::json!("api.v3"),
+                    ),
+                    set_edit(
+                        &document,
+                        "orgs.Acme.Corp.projects.api.v2.max_threads",
+                        serde_json::json!(4),
+                    ),
+                ],
+                &["name = \"api.v3\"", "max_threads = 4"],
+            ),
+            (
+                "slack rename and token edit",
+                vec![
+                    set_edit(&document, "slack.Work.token", serde_json::json!("xoxp-new")),
+                    set_edit(&document, "slack.Work.workspace", serde_json::json!("Home")),
+                ],
+                &["workspace = \"Home\"", "xoxp-new"],
+            ),
+            (
+                "org and project renames",
+                vec![
+                    set_edit(&document, "orgs.Acme.Corp.name", serde_json::json!("Acme.Labs")),
+                    set_edit(
+                        &document,
+                        "orgs.Acme.Corp.projects.api.v2.name",
+                        serde_json::json!("api.v3"),
+                    ),
+                ],
+                &["name = \"Acme.Labs\"", "name = \"api.v3\""],
+            ),
+        ];
+
+        for (name, edits, expected) in cases {
+            let out = apply(FIXTURE, &edits, &document).expect("both apply");
+            for needle in expected {
+                assert!(out.contains(needle), "{name}: missing {needle:?}: {out}");
+            }
+        }
     }
 
     /// **A dotted org's project is located by the row's own names.** A path
@@ -1224,18 +1263,6 @@ enabled = true
         assert!(out.contains("permission_mode = \"plan\""), "{out}");
     }
 
-    /// **A Slack workspace renamed and its token edited share one batch.**
-    /// The token edit is keyed by the pre-edit name, so the rename goes last.
-    #[test]
-    fn a_slack_rename_and_token_edit_apply_together() {
-        let document = document(FIXTURE);
-        let rename = set_edit(&document, "slack.Work.workspace", serde_json::json!("Home"));
-        let token = set_edit(&document, "slack.Work.token", serde_json::json!("xoxp-new"));
-        let out = apply(FIXTURE, &[token, rename], &document).expect("both apply");
-        assert!(out.contains("workspace = \"Home\""), "{out}");
-        assert!(out.contains("xoxp-new"), "{out}");
-    }
-
     /// **A CRLF file keeps its endings inside a multi-line string too,**
     /// where the newline is content rather than layout.
     #[test]
@@ -1246,19 +1273,6 @@ enabled = true
         let out = apply(raw, &[edit], &document).expect("the edit applies");
         assert!(out.contains("one\r\ntwo"), "the string kept its own newline: {out:?}");
         assert!(!out.replace("\r\n", "").contains('\n'), "no bare LF was introduced: {out:?}");
-    }
-
-    /// **A project renamed with its org in one batch applies both.** The
-    /// project's path is keyed by the org's pre-edit name, so it goes first.
-    #[test]
-    fn an_org_and_its_project_rename_together() {
-        let document = document(FIXTURE);
-        let org = set_edit(&document, "orgs.Acme.Corp.name", serde_json::json!("Acme.Labs"));
-        let project =
-            set_edit(&document, "orgs.Acme.Corp.projects.api.v2.name", serde_json::json!("api.v3"));
-        let out = apply(FIXTURE, &[org, project], &document).expect("both renames apply");
-        assert!(out.contains("name = \"Acme.Labs\""), "{out}");
-        assert!(out.contains("name = \"api.v3\""), "{out}");
     }
 
     /// **A creation batch appends the account's table.** The display_name

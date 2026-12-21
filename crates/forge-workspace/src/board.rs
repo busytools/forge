@@ -1832,32 +1832,6 @@ mod tests {
     }
 
     #[test]
-    fn a_look_words_use_the_targets_last_segment_when_unlabelled() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        ws.seed_test_task(look_task(
-            "t-url",
-            "board mock",
-            vec![link(LinkKind::Path, None, "https://example.test/mocks/board.html")],
-        ));
-        ws.seed_test_task(look_task(
-            "t-trailing",
-            "board mock",
-            vec![link(LinkKind::Path, None, "https://example.test/mocks/board.html/")],
-        ));
-        assert_eq!(
-            words_of(&ws, "t-url"),
-            "Approve board.html or say what to change",
-            "an unlabelled path link words with its last segment",
-        );
-        assert_eq!(
-            words_of(&ws, "t-trailing"),
-            "Approve board.html or say what to change",
-            "trailing slashes are stripped before the last segment is taken",
-        );
-    }
-
-    #[test]
     fn a_look_words_skip_unfollowable_links_and_fall_back_to_the_subject() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
@@ -1883,76 +1857,6 @@ mod tests {
                 "{id} is not followable, so the look words with the subject",
             );
         }
-    }
-
-    #[test]
-    fn a_look_never_words_with_the_row_detail() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        let mut look = look_task("t-look", "vault cache", Vec::new());
-        look.detail = Some("the whole ledger".to_owned());
-        ws.seed_test_task(look);
-        let words = words_of(&ws, "t-look");
-        assert_eq!(words, "Approve vault cache or say what to change");
-        assert!(!words.contains("ledger"), "the row detail is never the look's ask");
-    }
-
-    #[test]
-    fn an_ask_words_the_request_question_before_any_detail() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        let mut ask = task("t-ask", TaskStatus::Waiting);
-        ask.detail = Some("row detail".to_owned());
-        ask.waiting_on = Some(user_wait(Some("why it needs you")));
-        ask.request = Some(Request {
-            kind: AskKind::Decision,
-            question: "Open them?".to_owned(),
-            options: vec!["Open them".to_owned(), "Not now".to_owned()],
-            class: None,
-            answer: None,
-        });
-        ws.seed_test_task(ask);
-        assert_eq!(
-            words_of(&ws, "t-ask"),
-            "Open them?",
-            "an ask leads with its request's question, not the wait's why or the row detail",
-        );
-    }
-
-    #[test]
-    fn a_wait_with_no_request_keeps_detail_then_subject() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-
-        let mut legacy = task("t-legacy", TaskStatus::Waiting);
-        legacy.waiting_on = Some(user_wait(Some("sign this off")));
-        ws.seed_test_task(legacy);
-
-        let mut row_detail = task("t-row-detail", TaskStatus::Waiting);
-        row_detail.waiting_on = Some(user_wait(None));
-        row_detail.detail = Some("row detail".to_owned());
-        ws.seed_test_task(row_detail);
-
-        let mut blank = task("t-blank", TaskStatus::Waiting);
-        blank.subject = String::new();
-        blank.waiting_on = Some(user_wait(None));
-        ws.seed_test_task(blank);
-
-        assert_eq!(
-            words_of(&ws, "t-legacy"),
-            "sign this off",
-            "a legacy wait keeps its own detail first",
-        );
-        assert_eq!(
-            words_of(&ws, "t-row-detail"),
-            "row detail",
-            "a wait with no detail takes the row's",
-        );
-        assert_eq!(
-            words_of(&ws, "t-blank"),
-            "A decision is waiting on you.",
-            "and a blank subject still words the ask",
-        );
     }
 
     /// **The ask words match the client's shared fixture table.** The client

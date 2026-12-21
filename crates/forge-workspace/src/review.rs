@@ -1172,32 +1172,7 @@ mod tests {
 
     #[test]
     fn review_thread_crud_round_trips_through_the_workspace() {
-        use forge_primitives::review::{
-            ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
-        };
-        let make = |id: &str, line: u32| ReviewThread {
-            id: id.to_owned(),
-            anchor: ReviewAnchor {
-                path: "src/x.rs".to_owned(),
-                side: ReviewSide::New,
-                line,
-                content_hash: u64::from(line),
-                context: vec!["ctx".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: vec![ReviewComment {
-                author: ReviewAuthor::User,
-                text: format!("c{id}"),
-                at: "2026-07-19T10:00:00Z".to_owned(),
-                review_id: None,
-            }],
-            status: ReviewStatus::Open,
-            created_at: "2026-07-19T10:00:00Z".to_owned(),
-            updated_at: "2026-07-19T10:00:00Z".to_owned(),
-            commit: None,
-        };
-
+        use forge_primitives::review::ReviewStatus;
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.install_db_for_test(
@@ -1206,8 +1181,8 @@ mod tests {
 
         assert!(ws.load_review_threads("forge", "feat").expect("load").is_empty(), "empty on miss");
 
-        ws.upsert_review_thread("forge", "feat", make("a", 10));
-        ws.upsert_review_thread("forge", "feat", make("b", 20));
+        ws.upsert_review_thread("forge", "feat", sweep_thread("a"));
+        ws.upsert_review_thread("forge", "feat", sweep_thread("b"));
         assert_eq!(ws.load_review_threads("forge", "feat").expect("load").len(), 2);
 
         ws.set_review_thread_status("forge", "feat", "a", ReviewStatus::Resolved);
@@ -1216,7 +1191,7 @@ mod tests {
         assert_eq!(loaded.iter().find(|t| t.id == "b").expect("b").status, ReviewStatus::Open);
 
         // A different (project, branch) is scoped separately.
-        seed(&ws, "forge", "other", &[make("c", 30)]);
+        seed(&ws, "forge", "other", &[sweep_thread("c")]);
         assert_eq!(
             ws.load_review_threads("forge", "feat").expect("load").len(),
             2,
@@ -1643,32 +1618,6 @@ mod tests {
 
     #[test]
     fn submit_review_files_listed_threads_through_the_workspace() {
-        use forge_primitives::review::{
-            ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
-        };
-        let make = |id: &str| ReviewThread {
-            id: id.to_owned(),
-            anchor: ReviewAnchor {
-                path: "src/x.rs".to_owned(),
-                side: ReviewSide::New,
-                line: 1,
-                content_hash: 1,
-                context: vec!["ctx".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: vec![ReviewComment {
-                author: ReviewAuthor::User,
-                text: format!("c{id}"),
-                at: "2026-07-23T10:00:00Z".to_owned(),
-                review_id: None,
-            }],
-            status: ReviewStatus::Open,
-            created_at: "2026-07-23T10:00:00Z".to_owned(),
-            updated_at: "2026-07-23T10:00:00Z".to_owned(),
-            commit: None,
-        };
-
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.install_db_for_test(
@@ -1676,7 +1625,7 @@ mod tests {
         );
 
         assert!(ws.load_reviews("forge", "feat").expect("load").is_empty(), "empty on miss");
-        seed(&ws, "forge", "feat", &[make("a"), make("b"), make("c")]);
+        seed(&ws, "forge", "feat", &[sweep_thread("a"), sweep_thread("b"), sweep_thread("c")]);
 
         let filed = |id: &str| {
             ws.load_review_threads("forge", "feat")
@@ -2026,37 +1975,12 @@ mod tests {
 
     #[test]
     fn drain_review_activity_batches_one_notice_per_review_routed_to_origin() {
-        use forge_primitives::review::{
-            ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
-        };
-        let make = |id: &str| ReviewThread {
-            id: id.to_owned(),
-            anchor: ReviewAnchor {
-                path: "src/x.rs".to_owned(),
-                side: ReviewSide::New,
-                line: 1,
-                content_hash: 1,
-                context: vec!["ctx".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: vec![ReviewComment {
-                author: ReviewAuthor::User,
-                text: format!("look at {id}"),
-                at: "2026-07-23T10:00:00Z".to_owned(),
-                review_id: None,
-            }],
-            status: ReviewStatus::Open,
-            created_at: "2026-07-23T10:00:00Z".to_owned(),
-            updated_at: "2026-07-23T10:00:00Z".to_owned(),
-            commit: None,
-        };
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        seed(&ws, "forge", "feat", &[make("a"), make("b"), make("c")]);
+        seed(&ws, "forge", "feat", &[sweep_thread("a"), sweep_thread("b"), sweep_thread("c")]);
         let reviewer = SessionSlot::from_str_for_test("reviewer");
         let thread = SessionSlot::from_str_for_test("thread");
         ws.submit_review(
@@ -2223,37 +2147,12 @@ mod tests {
         // clone each, and reset here so a re-run in one process starts clean.
         static SUBMITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         static DRAINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        use forge_primitives::review::{
-            ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
-        };
-        let make = |id: &str| ReviewThread {
-            id: id.to_owned(),
-            anchor: ReviewAnchor {
-                path: "src/x.rs".to_owned(),
-                side: ReviewSide::New,
-                line: 1,
-                content_hash: 1,
-                context: vec!["ctx".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: vec![ReviewComment {
-                author: ReviewAuthor::User,
-                text: format!("look at {id}"),
-                at: "2026-07-23T10:00:00Z".to_owned(),
-                review_id: None,
-            }],
-            status: ReviewStatus::Open,
-            created_at: "2026-07-23T10:00:00Z".to_owned(),
-            updated_at: "2026-07-23T10:00:00Z".to_owned(),
-            commit: None,
-        };
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        seed(&ws, "forge", "feat", &[make("a"), make("b"), make("c")]);
+        seed(&ws, "forge", "feat", &[sweep_thread("a"), sweep_thread("b"), sweep_thread("c")]);
         let reviewer = SessionSlot::from_str_for_test("reviewer");
         let thread = SessionSlot::from_str_for_test("thread");
         ws.submit_review(

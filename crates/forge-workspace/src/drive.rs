@@ -1584,168 +1584,6 @@ mod tests {
             .collect()
     }
 
-    /// The drive's prompts name the skills that work the board and the cut: the
-    /// stopped-orchestrator nudge sends it to `forge-board-sweep`, and the
-    /// hand-over custody fact names `forge-anchor` and `forge-land`.
-    #[test]
-    fn drive_prompts_name_the_board_anchor_and_land_skills() {
-        let nudge =
-            Claims { ready: vec!["subject t-1".to_owned()], ..Claims::default() }.nudge(PROJECT);
-        assert!(
-            nudge.contains("Run forge-board-sweep to work the board."),
-            "the nudge names the board-sweep skill: {nudge}",
-        );
-
-        let custody = Claims {
-            blocked_on_orchestrator: vec![BlockedOnOrchestrator::HandOver {
-                waiting: "subject t-hand-over".to_owned(),
-            }],
-            ..Claims::default()
-        }
-        .nudge(PROJECT);
-        assert!(
-            custody.contains(
-                "\"subject t-hand-over\" handed over to you - anchor it with forge-anchor and \
-                 land it with forge-land, held for the cut's merge or close"
-            ),
-            "the custody fact names forge-anchor and forge-land: {custody}",
-        );
-    }
-
-    /// Every thread reach-out nudge names the board-sweep skill: each
-    /// reach-out kind and the plural form for a thread holding several
-    /// waiting rows.
-    #[test]
-    fn thread_reach_out_prompts_name_the_board_sweep_skill() {
-        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
-        let user_wait = |verification: bool| Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification,
-            parked: false,
-            replan: false,
-            question: None,
-            due: None,
-            acknowledged_at: None,
-            snoozed: None,
-            expired_at: None,
-            since: None,
-            raised_at: None,
-        };
-        let user_ask = |id: &str| {
-            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
-            row.waiting_on = Some(user_wait(false));
-            row
-        };
-        let user_look = |id: &str| {
-            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
-            row.verify = Some(forge_primitives::tasks::Verify::User);
-            row.waiting_on = Some(user_wait(true));
-            row
-        };
-        let stale_park = |id: &str| {
-            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
-            row.waiting_on = Some(user_wait(true));
-            row
-        };
-        let cases: Vec<(&str, &str, Vec<Task>)> = vec![
-            (
-                "orchestrator answer",
-                "waits on your orchestrator's answer",
-                vec![answer_wait("t-1", thread.clone())],
-            ),
-            ("user ask", "waits on the user.", vec![user_ask("t-1")]),
-            ("user look", "waits on the user's look", vec![user_look("t-1")]),
-            ("stale park", "waits on a stale park", vec![stale_park("t-1")]),
-            (
-                "several waits",
-                "2 rows of yours are waiting",
-                vec![answer_wait("t-1", thread.clone()), answer_wait("t-2", thread.clone())],
-            ),
-        ];
-
-        for (name, marker, rows) in cases {
-            let dir = tempdir().expect("tempdir");
-            let ws = fixture(dir.path());
-            let _rx = live_orchestrator(&ws);
-            orchestrator_in_turn(&ws);
-            live_thread(&ws, "w-1");
-            let _trx = ws.install_testing_stub(&thread);
-            for row in rows {
-                ws.seed_test_task(row);
-            }
-            let deliver = Recording::default();
-
-            assert_eq!(pass(&ws, &deliver, 1_000), 1, "{name}: {:?}", deliver.seen.lock());
-            let seen = deliver.seen.lock();
-            assert_eq!(seen[0].0, thread, "{name}: the nudge reaches the thread");
-            assert!(seen[0].1.contains(marker), "{name}: {marker:?} missing: {}", seen[0].1);
-            assert!(
-                seen[0].1.contains("Run forge-board-sweep to work the board."),
-                "{name}: the prompt names the board-sweep skill: {}",
-                seen[0].1,
-            );
-        }
-    }
-
-    /// Every ask-lifecycle nudge names the board-sweep skill: the escalate
-    /// and reask deadline defaults and the forgotten-acknowledgement nudge.
-    #[test]
-    fn ask_lifecycle_prompts_name_the_board_sweep_skill() {
-        let cases: Vec<(&str, &str, Task, u64)> = vec![
-            (
-                "escalate",
-                "default is escalate",
-                ask(
-                    "t-1",
-                    forge_primitives::tasks::AskKind::Decision,
-                    Some(deadline(500, DefaultIfIgnored::Escalate)),
-                    None,
-                    None,
-                ),
-                1_000,
-            ),
-            (
-                "reask",
-                "default is reask",
-                ask(
-                    "t-1",
-                    forge_primitives::tasks::AskKind::Clarification,
-                    Some(deadline(500, DefaultIfIgnored::Reask)),
-                    None,
-                    None,
-                ),
-                1_000,
-            ),
-            (
-                "forgotten acknowledgement",
-                "was acknowledged",
-                ask("t-1", forge_primitives::tasks::AskKind::Decision, None, Some(epoch(0)), None),
-                4 * 3_600 + 1,
-            ),
-        ];
-
-        for (name, marker, row, now) in cases {
-            let dir = tempdir().expect("tempdir");
-            let ws = fixture(dir.path());
-            let _rx = live_orchestrator(&ws);
-            orchestrator_in_turn(&ws);
-            ws.seed_test_task(row);
-            let deliver = Recording::default();
-
-            assert_eq!(pass(&ws, &deliver, now), 1, "{name}: {:?}", deliver.seen.lock());
-            let seen = deliver.seen.lock();
-            assert_eq!(seen[0].0, orchestrator(), "{name}: the nudge reaches the orchestrator");
-            assert!(seen[0].1.contains(marker), "{name}: {marker:?} missing: {}", seen[0].1);
-            assert!(
-                seen[0].1.contains("Run forge-board-sweep to work the board."),
-                "{name}: the prompt names the board-sweep skill: {}",
-                seen[0].1,
-            );
-        }
-    }
-
     /// A stopped orchestrator holding a row in progress is the first cause: the
     /// nudge names the row and asks it to continue, hand off, or say why.
     #[test]
@@ -2468,116 +2306,107 @@ mod tests {
     }
 
     /// **Each fact names [`DRIVE_NAMES`] subjects and counts the rest**, so
-    /// a long queue stays one screen: four user waits, three named.
+    /// a long queue stays one screen: four of each fact kind, three named.
     #[test]
-    fn four_user_waits_are_named_three_and_counted() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        let _rx = live_orchestrator(&ws);
-        for index in 1..=4 {
-            waiting_on_user(&ws, &format!("t-{index}"), false, None);
-        }
-        let deliver = Recording::default();
+    fn four_waits_are_named_three_and_counted() {
+        let cases: [(&str, fn(&Workspace), u64, &str, &str); 4] = [
+            (
+                "user",
+                |ws: &Workspace| {
+                    for index in 1..=4 {
+                        waiting_on_user(ws, &format!("t-{index}"), false, None);
+                    }
+                },
+                1_000,
+                "4 rows waiting on the user",
+                "t",
+            ),
+            (
+                "dependency",
+                |ws: &Workspace| {
+                    for index in 1..=4 {
+                        ws.seed_test_task(task(&format!("b-{index}"), TaskStatus::Completed, None));
+                        waiting_on_row(
+                            ws,
+                            &format!("d-{index}"),
+                            None,
+                            &format!("b-{index}"),
+                            None,
+                        );
+                    }
+                },
+                1_000,
+                "4 rows waiting on another row",
+                "d",
+            ),
+            (
+                "resource",
+                |ws: &Workspace| {
+                    for index in 1..=4 {
+                        let mut row = task(&format!("r-{index}"), TaskStatus::Waiting, None);
+                        row.waiting_on = Some(Waiting {
+                            kind: Some(WaitingKind::Resource),
+                            detail: None,
+                            on: Vec::new(),
+                            verification: false,
+                            parked: false,
+                            replan: false,
+                            question: None,
+                            due: None,
+                            acknowledged_at: None,
+                            snoozed: None,
+                            expired_at: None,
+                            since: None,
+                            raised_at: None,
+                        });
+                        ws.seed_test_task(row);
+                    }
+                },
+                1_000,
+                "4 rows waiting on a resource",
+                "r",
+            ),
+            (
+                "unmoved",
+                |ws: &Workspace| {
+                    for index in 1..=4 {
+                        let mut held = task(
+                            &format!("t-{index}"),
+                            TaskStatus::Pending,
+                            Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+                        );
+                        held.updated_at = epoch(1_000);
+                        ws.seed_test_task(held);
+                    }
+                },
+                1_000 + crate::board::STALLED_THREAD_SECS + 60,
+                "4 rows in flight and not moving",
+                "t",
+            ),
+        ];
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
-        let text = &deliver.seen.lock()[0].1;
-        assert!(text.contains("4 rows waiting on the user"), "{text}");
-        for index in 1..=3 {
-            assert!(text.contains(&format!("\"subject t-{index}\"")), "named: {text}");
-        }
-        assert!(text.contains("and 1 more"), "{text}");
-        assert!(!text.contains("\"subject t-4\""), "the fourth is counted, not named: {text}");
-    }
+        for (name, seed, now, marker, prefix) in cases {
+            let dir = tempdir().expect("tempdir");
+            let ws = fixture(dir.path());
+            let _rx = live_orchestrator(&ws);
+            seed(&ws);
+            let deliver = Recording::default();
 
-    /// Four dependency waits: three named, the fourth counted.
-    #[test]
-    fn four_dependency_waits_are_named_three_and_counted() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        let _rx = live_orchestrator(&ws);
-        for index in 1..=4 {
-            ws.seed_test_task(task(&format!("b-{index}"), TaskStatus::Completed, None));
-            waiting_on_row(&ws, &format!("d-{index}"), None, &format!("b-{index}"), None);
-        }
-        let deliver = Recording::default();
-
-        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
-        let text = &deliver.seen.lock()[0].1;
-        assert!(text.contains("4 rows waiting on another row"), "{text}");
-        for index in 1..=3 {
-            assert!(text.contains(&format!("\"subject d-{index}\"")), "named: {text}");
-        }
-        assert!(text.contains("and 1 more"), "{text}");
-        assert!(!text.contains("\"subject d-4\""), "the fourth is counted, not named: {text}");
-    }
-
-    /// Four resource waits: three named, the fourth counted.
-    #[test]
-    fn four_resource_waits_are_named_three_and_counted() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        let _rx = live_orchestrator(&ws);
-        let resource = |id: &str| {
-            let mut row = task(id, TaskStatus::Waiting, None);
-            row.waiting_on = Some(Waiting {
-                kind: Some(WaitingKind::Resource),
-                detail: None,
-                on: Vec::new(),
-                verification: false,
-                parked: false,
-                replan: false,
-                question: None,
-                due: None,
-                acknowledged_at: None,
-                snoozed: None,
-                expired_at: None,
-                since: None,
-                raised_at: None,
-            });
-            row
-        };
-        for index in 1..=4 {
-            ws.seed_test_task(resource(&format!("r-{index}")));
-        }
-        let deliver = Recording::default();
-
-        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
-        let text = &deliver.seen.lock()[0].1;
-        assert!(text.contains("4 rows waiting on a resource"), "{text}");
-        for index in 1..=3 {
-            assert!(text.contains(&format!("\"subject r-{index}\"")), "named: {text}");
-        }
-        assert!(text.contains("and 1 more"), "{text}");
-        assert!(!text.contains("\"subject r-4\""), "the fourth is counted, not named: {text}");
-    }
-
-    /// Four in-flight rows with no live owner: three named, the fourth
-    /// counted.
-    #[test]
-    fn four_unmoved_rows_are_named_three_and_counted() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        let _rx = live_orchestrator(&ws);
-        for index in 1..=4 {
-            let mut held = task(
-                &format!("t-{index}"),
-                TaskStatus::Pending,
-                Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+            assert_eq!(pass(&ws, &deliver, now), 1, "{name}: {:?}", deliver.seen.lock());
+            let text = &deliver.seen.lock()[0].1;
+            assert!(text.contains(marker), "{name}: {text}");
+            for index in 1..=3 {
+                assert!(
+                    text.contains(&format!("\"subject {prefix}-{index}\"")),
+                    "{name}: named: {text}",
+                );
+            }
+            assert!(text.contains("and 1 more"), "{name}: {text}");
+            assert!(
+                !text.contains(&format!("\"subject {prefix}-4\"")),
+                "{name}: the fourth is counted, not named: {text}",
             );
-            held.updated_at = epoch(1_000);
-            ws.seed_test_task(held);
         }
-        let deliver = Recording::default();
-
-        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
-        assert_eq!(pass(&ws, &deliver, now), 1, "{:?}", deliver.seen.lock());
-        let text = &deliver.seen.lock()[0].1;
-        assert!(text.contains("4 rows in flight and not moving"), "{text}");
-        for index in 1..=3 {
-            assert!(text.contains(&format!("\"subject t-{index}\"")), "named: {text}");
-        }
-        assert!(text.contains("and 1 more"), "{text}");
-        assert!(!text.contains("\"subject t-4\""), "the fourth is counted, not named: {text}");
     }
 
     /// **A live thread holding an orchestrator wait is nudged directly**, so
@@ -2619,6 +2448,11 @@ mod tests {
             seen[0].1,
         );
         assert!(seen[0].1.contains("`agents__send_message`"), "{}", seen[0].1);
+        assert!(
+            seen[0].1.contains("Run forge-board-sweep to work the board."),
+            "the prompt names the board-sweep skill: {}",
+            seen[0].1,
+        );
     }
 
     /// A live thread holding a user wait is nudged to route it through its
@@ -2652,9 +2486,19 @@ mod tests {
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
-        let text = &deliver.seen.lock()[0].1;
+        let seen = deliver.seen.lock();
+        assert_eq!(
+            seen[0].0,
+            SessionSlot::thread("TestOrg", PROJECT, "w-1"),
+            "the nudge reaches the thread holding the row",
+        );
+        let text = &seen[0].1;
         assert!(text.contains("waits on the user"), "{text}");
         assert!(text.contains("so it re-raises the ask to the user"), "{text}");
+        assert!(
+            text.contains("Run forge-board-sweep to work the board."),
+            "the prompt names the board-sweep skill: {text}",
+        );
     }
 
     /// **A live thread holding a parked user wait is not nudged.** The
@@ -2816,9 +2660,19 @@ mod tests {
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
-        let text = &deliver.seen.lock()[0].1;
+        let seen = deliver.seen.lock();
+        assert_eq!(
+            seen[0].0,
+            SessionSlot::thread("TestOrg", PROJECT, "w-1"),
+            "the nudge reaches the thread holding the row",
+        );
+        let text = &seen[0].1;
         assert!(text.contains("waits on the user's look"), "{text}");
         assert!(text.contains("so it re-raises the look to the user"), "{text}");
+        assert!(
+            text.contains("Run forge-board-sweep to work the board."),
+            "the prompt names the board-sweep skill: {text}",
+        );
     }
 
     /// **A live thread holding a stale park is nudged to clear it.** A
@@ -2853,9 +2707,19 @@ mod tests {
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
-        let text = &deliver.seen.lock()[0].1;
+        let seen = deliver.seen.lock();
+        assert_eq!(
+            seen[0].0,
+            SessionSlot::thread("TestOrg", PROJECT, "w-1"),
+            "the nudge reaches the thread holding the row",
+        );
+        let text = &seen[0].1;
         assert!(text.contains("waits on a stale park"), "{text}");
         assert!(text.contains("so it clears the stale park"), "{text}");
+        assert!(
+            text.contains("Run forge-board-sweep to work the board."),
+            "the prompt names the board-sweep skill: {text}",
+        );
     }
 
     /// **A verification wait under no gate is a stale park, not a look.**
@@ -2911,11 +2775,16 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_000), 1, "one message, not one per row");
         let seen = deliver.seen.lock();
         assert_eq!(seen.len(), 1, "one message for the thread");
+        assert_eq!(seen[0].0, thread, "the nudge reaches the thread holding the rows");
         let text = &seen[0].1;
         assert!(text.contains("4 rows of yours are waiting"), "{text}");
         assert!(text.contains("\"subject t-1\", \"subject t-2\", \"subject t-3\""), "{text}");
         assert!(text.contains("and 1 more"), "{text}");
         assert!(!text.contains("\"subject t-4\""), "the fourth is counted, not named: {text}");
+        assert!(
+            text.contains("Run forge-board-sweep to work the board."),
+            "the prompt names the board-sweep skill: {text}",
+        );
     }
 
     /// A burst of waiting threads is served [`DRIVE_THREAD_NUDGES_PER_PASS`]
@@ -4177,6 +4046,7 @@ mod tests {
         assert_eq!(seen[0].0, orchestrator());
         assert!(seen[0].1.contains("went unanswered"), "{}", seen[0].1);
         for clause in [
+            "default is escalate",
             "AskUserQuestion",
             "(the row's question and options; for a look, approve or send back)",
             "record the answer on the row",
@@ -4184,6 +4054,7 @@ mod tests {
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
             "never a report line alone",
+            "Run forge-board-sweep to work the board.",
         ] {
             assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
         }
@@ -4216,7 +4087,9 @@ mod tests {
 
         assert_eq!(pass(&ws, &deliver, 1_000), 2, "the reask lands, and the drive names the wait");
         let seen = deliver.seen.lock();
+        assert_eq!(seen[0].0, orchestrator(), "the nudge reaches the orchestrator");
         for clause in [
+            "default is reask",
             "ask the user again",
             "AskUserQuestion",
             "(the row's question and options; for a look, approve or send back)",
@@ -4225,6 +4098,7 @@ mod tests {
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
             "never a report line alone",
+            "Run forge-board-sweep to work the board.",
         ] {
             assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
         }
@@ -4326,8 +4200,10 @@ mod tests {
             "the forgetting lands, and the drive names the wait",
         );
         let seen = deliver.seen.lock();
+        assert_eq!(seen[0].0, orchestrator(), "the nudge reaches the orchestrator");
         assert!(seen[0].1.contains("acknowledged"), "{}", seen[0].1);
         for clause in [
+            "was acknowledged",
             "AskUserQuestion",
             "(the row's question and options; for a look, approve or send back)",
             "record the answer on the row",
@@ -4335,6 +4211,7 @@ mod tests {
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
             "never a report line alone",
+            "Run forge-board-sweep to work the board.",
         ] {
             assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
         }

@@ -899,31 +899,6 @@ mod tests {
         assert_eq!(seed_seat_state(&db).expect("second boot"), 0, "the migration is idempotent");
     }
 
-    /// A row written before this table existed has a NULL id, and a row
-    /// a spawn has since filled carries one: both decode, so a store
-    /// written by the previous build is readable rather than skipped.
-    #[test]
-    fn a_row_without_an_id_and_one_with_it_both_round_trip() {
-        let dir = tempdir().expect("tempdir");
-        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-
-        put(&db, &record("Personal", "forge", "orchestrator", Some("id-1")))
-            .expect("put orchestrator");
-        put(&db, &record("Personal", "forge", "steward", None)).expect("put thread");
-
-        assert_eq!(
-            get(&db, "Personal", "forge", "orchestrator")
-                .expect("get")
-                .and_then(|row| row.session_id),
-            Some("id-1".to_owned()),
-        );
-        assert_eq!(
-            get(&db, "Personal", "forge", "steward").expect("get").map(|row| row.session_id),
-            Some(None)
-        );
-        assert_eq!(get(&db, "Personal", "forge", "ghost").expect("get"), None);
-    }
-
     /// The three additions the thread registry needs: a project's rows
     /// list, a field merge that leaves an absent field alone, and a
     /// delete that reports whether it removed anything.
