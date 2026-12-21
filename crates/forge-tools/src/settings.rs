@@ -458,87 +458,6 @@ mod tests {
         );
     }
 
-    /// The tools are the shipped instruction: every one says the config is
-    /// read and edited here, not through the filesystem, and none names a
-    /// path.
-    #[test]
-    fn every_tool_says_the_config_is_read_and_edited_here() {
-        for description in [
-            Index { facade: MockSettingsFacade::new().into_arc(), slot: slot() }.description(),
-            Get { facade: MockSettingsFacade::new().into_arc(), slot: slot() }.description(),
-            Set { facade: MockSettingsFacade::new().into_arc(), slot: slot() }.description(),
-            Unset { facade: MockSettingsFacade::new().into_arc(), slot: slot() }.description(),
-        ] {
-            assert!(
-                description.contains(SHIPPED),
-                "the shipped text is missing from a tool description: {description}",
-            );
-            assert!(
-                !description.contains("forge.toml") && !description.contains(".toml"),
-                "a tool description advertises the config path: {description}",
-            );
-        }
-    }
-
-    /// **The `set` split is the shipped text a caller reads before
-    /// acting**: `set` is the file's own presence, `value` the effective
-    /// answer, and the index states the same `unset`.
-    #[test]
-    fn the_get_description_states_the_set_split() {
-        let tool = Get { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
-        let description = tool.description();
-        for needed in [
-            "`set` says whether the config file itself names the key",
-            "`value` is the key's effective value",
-            "`settings__index` states the same `unset` for it",
-        ] {
-            assert!(description.contains(needed), "the description states {needed}: {description}");
-        }
-    }
-
-    /// The hold is stated before a caller acts, and `__set` says there is no
-    /// unparked write path.
-    #[test]
-    fn the_write_tools_state_the_hold() {
-        let set = Set { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
-        assert!(set.description().contains("ALWAYS held for the reader's approval"));
-        assert!(set.description().contains("no unparked write path"));
-        assert!(
-            set.description().contains("never pre-ask the same decision in chat first"),
-            "the card is the approval, not a formality after a chat ask: {}",
-            set.description(),
-        );
-        assert!(
-            set.description().contains(
-                "The card - that dock prompt - is the approval for this \
-                                        call"
-            ),
-            "the premise survives a trim that drops the ban: {}",
-            set.description(),
-        );
-        let unset = Unset { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
-        assert!(unset.description().contains("ALWAYS held for the reader's approval"));
-        assert!(
-            unset.description().contains("never pre-ask the same decision in chat first"),
-            "the card is the approval, not a formality after a chat ask: {}",
-            unset.description(),
-        );
-        assert!(
-            unset.description().contains("The card - that dock - is the approval for this call"),
-            "the premise survives a trim that drops the ban: {}",
-            unset.description(),
-        );
-    }
-
-    /// The cross-project read rule is stated where a reader reaches for it.
-    #[test]
-    fn get_states_the_cross_project_rule() {
-        let get = Get { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
-        assert!(get.description().contains("another project's key is refused by name"));
-        assert!(get.description().contains("agents__send_message"));
-        assert!(get.description().contains("report the need to your reader"));
-    }
-
     #[tokio::test]
     async fn index_returns_the_facades_text_and_takes_no_arguments() {
         let facade = MockSettingsFacade::new();
@@ -660,29 +579,84 @@ mod tests {
         assert!(mock.set_calls.lock().is_empty(), "nothing reached the facade");
     }
 
-    /// `settings__set` takes one argument - a list of edits - and says why a
-    /// batch exists: a section whose keys are mutually required is one save.
+    /// **The tools' descriptions and schemas are shipped text**: every tool
+    /// says the config is read and edited here (never a path), `get` states
+    /// the set split and the cross-project rule, the write tools state the
+    /// hold, and `set` states the batch form and the account-creation route.
     #[test]
-    fn set_states_the_batch_form() {
+    fn tool_descriptions_and_schemas_carry_the_shipped_rules() {
+        let index = Index { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
+        let get = Get { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
         let set = Set { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
+        let unset = Unset { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
+        let get_desc = get.description();
+        let set_desc = set.description();
+        let unset_desc = unset.description();
+        for (name, description) in [
+            ("settings__index", index.description()),
+            ("settings__get", get_desc),
+            ("settings__set", set_desc),
+            ("settings__unset", unset_desc),
+        ] {
+            assert!(
+                description.contains(SHIPPED),
+                "{name}: the shipped text is missing from a tool description: {description}",
+            );
+            assert!(
+                !description.contains("forge.toml") && !description.contains(".toml"),
+                "{name}: a tool description advertises the config path: {description}",
+            );
+        }
+
+        for needed in [
+            "`set` says whether the config file itself names the key",
+            "`value` is the key's effective value",
+            "`settings__index` states the same `unset` for it",
+            "another project's key is refused by name",
+            "agents__send_message",
+            "report the need to your reader",
+        ] {
+            assert!(get_desc.contains(needed), "the description states {needed}: {get_desc}");
+        }
+
+        for (name, description, clauses) in [
+            (
+                "settings__set",
+                set_desc,
+                vec![
+                    "ALWAYS held for the reader's approval",
+                    "no unparked write path",
+                    "The card - that dock prompt - is the approval for this call",
+                ],
+            ),
+            (
+                "settings__unset",
+                unset_desc,
+                vec![
+                    "ALWAYS held for the reader's approval",
+                    "The card - that dock - is the approval for this call",
+                ],
+            ),
+        ] {
+            for clause in clauses {
+                assert!(description.contains(clause), "{name} states {clause}: {description}");
+            }
+            assert!(
+                description.contains("never pre-ask the same decision in chat first"),
+                "{name}: the card is the approval, not a formality after a chat ask: {description}",
+            );
+        }
+
         let schema = set.input_schema();
         assert_eq!(schema["properties"]["edits"]["type"], "array");
         assert!(schema["properties"].get("key").is_none(), "one shape, not two");
         assert_eq!(schema["required"], serde_json::json!(["edits"]));
         let item = &schema["properties"]["edits"]["items"];
         assert_eq!(item["required"], serde_json::json!(["key", "value"]));
-        let description = set.description();
-        assert!(description.contains("one validated save"), "{description}");
-        assert!(description.contains("mutually required"), "{description}");
-    }
+        for needed in ["one validated save", "mutually required"] {
+            assert!(set_desc.contains(needed), "settings__set states {needed}: {set_desc}");
+        }
 
-    /// **The account-creation route is shipped text**: a caller reads the
-    /// concrete paths, the one-batch form, the org attach, the masked token
-    /// and the anthropic base_url rule before it acts.
-    #[test]
-    fn set_states_the_account_creation_route() {
-        let set = Set { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
-        let description = set.description();
         for needed in [
             "`accounts.<name>.display_name` with the value exactly equal to `<name>`",
             "`accounts.<name>.provider`",
@@ -693,49 +667,32 @@ mod tests {
             "A new account's name may not extend another account's",
             "the list is replaced whole",
         ] {
-            assert!(description.contains(needed), "the description states {needed}: {description}");
+            assert!(set_desc.contains(needed), "the description states {needed}: {set_desc}");
         }
-        assert!(
-            description.contains("`accounts.<name>.model_slugs.<model>`"),
-            "the optional slug key is named: {description}",
-        );
-        assert!(
-            description.contains("`accounts.<name>.model_aliases.<model>`"),
-            "the optional alias key is named: {description}",
-        );
-        assert!(
-            description.contains("`accounts.<name>.env.<KEY>`"),
-            "the optional env key is named: {description}",
-        );
-        assert!(
-            description.contains("`orgs.<org>.accounts` (or `fallback_accounts`)"),
-            "the org attach is named: {description}",
-        );
-        assert!(
-            description.contains("one save and one approval"),
-            "the one-save form is stated: {description}",
-        );
-        assert!(
-            description.contains("The approval card shows the account token masked"),
-            "the masking is stated: {description}",
-        );
-        assert!(
-            description.contains(
+        for (needed, why) in [
+            ("`accounts.<name>.model_slugs.<model>`", "the optional slug key is named"),
+            ("`accounts.<name>.model_aliases.<model>`", "the optional alias key is named"),
+            ("`accounts.<name>.env.<KEY>`", "the optional env key is named"),
+            ("`orgs.<org>.accounts` (or `fallback_accounts`)", "the org attach is named"),
+            ("one save and one approval", "the one-save form is stated"),
+            ("The approval card shows the account token masked", "the masking is stated"),
+            (
                 "an `anthropic` account may carry a `base_url` to reach an \
                  Anthropic-compatible endpoint, and the gateway forwards that account's \
-                 child traffic there"
+                 child traffic there",
+                "the anthropic base_url rule is stated",
             ),
-            "the anthropic base_url rule is stated: {description}",
-        );
+        ] {
+            assert!(set_desc.contains(needed), "{why}: {set_desc}");
+        }
 
-        let index = Index { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
+        let index_desc = index.description();
         assert!(
-            index.description().contains(
+            index_desc.contains(
                 "the `accounts[]` instances are the declared accounts, and a new account is \
                  created through settings__set by writing its required keys in one batch"
             ),
-            "the index names the creation route: {}",
-            index.description(),
+            "the index names the creation route: {index_desc}",
         );
     }
 
