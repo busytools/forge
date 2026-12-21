@@ -57,10 +57,11 @@ async fn default_init_omits_conditional_fields() {
 /// external servers).
 #[tokio::test]
 async fn in_process_servers_ride_the_initialize_body() {
-    let server = forge_sdk::mcp::McpServerBuilder::new("forge", "0.1.0").build();
-    let req = capture_init(|b| b.mcp_server("forge", server)).await;
-    assert_eq!(req["sdkMcpServers"], serde_json::json!(["forge"]));
-    assert_eq!(req["sdkMcpServerConfigs"], serde_json::json!({"forge": {}}));
+    let forge = forge_sdk::mcp::McpServerBuilder::new("forge", "0.1.0").build();
+    let probe = forge_sdk::mcp::McpServerBuilder::new("probe", "0.1.0").build();
+    let req = capture_init(|b| b.mcp_server("forge", forge).mcp_server("probe", probe)).await;
+    assert_eq!(req["sdkMcpServers"], serde_json::json!(["forge", "probe"]));
+    assert_eq!(req["sdkMcpServerConfigs"], serde_json::json!({"forge": {}, "probe": {}}));
 }
 
 #[tokio::test]
