@@ -1981,12 +1981,12 @@ describe('the hand-off answers', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       buttonByText('Approve').click();
-      for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
-      flushSync();
-      expect(
-        document.querySelector('.hf-ask .hf-line')?.textContent,
-        'the refusal draws where the answer was pressed',
-      ).toContain('no longer waiting');
+      await vi.waitFor(() => {
+        expect(
+          document.querySelector('.hf-ask .hf-line')?.textContent,
+          'the refusal draws where the answer was pressed',
+        ).toContain('no longer waiting');
+      });
 
       await vi.advanceTimersByTimeAsync(1400);
       flushSync();
