@@ -32113,8 +32113,9 @@ mod kick_dispatcher_tests {
     }
 
     /// `start_kick_dispatcher` is idempotent: a second call after the
-    /// receiver has been taken finds the slot empty and no-ops, so each kick
-    /// is delivered once and no second drainer consumes the next one.
+    /// receiver has been taken finds the slot empty and no-ops, so two
+    /// queued kicks still stagger one per interval and no second drainer
+    /// consumes the second before the interval passes.
     #[tokio::test(start_paused = true)]
     async fn a_second_start_kick_dispatcher_does_not_duplicate_deliveries() {
         let (workspace, _update_rx) = Workspace::testing_stub();
@@ -32122,14 +32123,29 @@ mod kick_dispatcher_tests {
         workspace.start_kick_dispatcher();
         workspace.start_kick_dispatcher();
 
-        let key = sk("only");
-        workspace.enqueue_kick(KickRequest { slot: key.clone(), prompt_body: "k".into() });
+        let first = sk("first");
+        let second = sk("second");
+        for key in [&first, &second] {
+            workspace.enqueue_kick(KickRequest {
+                slot: key.clone(),
+                prompt_body: format!("kick {}", key.display()),
+            });
+        }
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
         assert_dispatched_kick_keys(
             &workspace,
-            std::slice::from_ref(&key),
-            "the second start is ignored",
+            std::slice::from_ref(&first),
+            "only the first kick dispatches before the stagger interval",
+        );
+
+        tokio::time::advance(KICK_DISPATCH_INTERVAL).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_dispatched_kick_keys(
+            &workspace,
+            std::slice::from_ref(&second),
+            "the second kick dispatches after the stagger interval",
         );
 
         tokio::time::advance(KICK_DISPATCH_INTERVAL).await;
