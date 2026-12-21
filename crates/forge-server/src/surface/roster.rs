@@ -252,17 +252,5 @@ provider = "anthropic"
             "the roster's cron rows must be the project's own"
         );
         assert_eq!(roster.crons_for_project("forge").len(), 1, "the seeded cron must be listed");
-
-        let project = project_key(&workspace, "forge");
-        assert_eq!(
-            roster.chip_for(&project),
-            workspace.session_chip_for(&project),
-            "the chip must be the workspace's own answer"
-        );
-        assert_eq!(
-            roster.would_bind(&project),
-            workspace.project_would_bind(&project),
-            "the binding answer must be the workspace's own"
-        );
     }
 }

@@ -1024,6 +1024,19 @@ mod tests {
         }
     }
 
+    /// Encode `message`, assert the wire carries `kind`, and decode it back,
+    /// answering the JSON and the decoded frame.
+    fn round_trip<T: Serialize, U: serde::de::DeserializeOwned>(
+        message: &T,
+        kind: &str,
+    ) -> (String, U) {
+        let json = serde_json::to_string(message).expect("encode");
+        assert!(json.contains(&format!("\"kind\":\"{kind}\"")), "{json}");
+        let decoded = serde_json::from_str(&json)
+            .unwrap_or_else(|error| panic!("{json} decoded into another message: {error}"));
+        (json, decoded)
+    }
+
     /// **The pool's fields are inline, not nested, and every field the client
     /// narrows crosses.** The client reads the frame's payload with the same
     /// function it reads a home snapshot's `accounts` field with, so
@@ -1080,11 +1093,8 @@ mod tests {
     #[test]
     fn a_browser_file_dialog_and_its_answer_round_trip() {
         let ask = ServerMessage::BrowserFileDialog { id: 7, tab: 2, multiple: true };
-        let json = serde_json::to_string(&ask).expect("encode");
-        assert!(json.contains("\"kind\":\"browser_file_dialog\""), "{json}");
-        let ServerMessage::BrowserFileDialog { id, tab, multiple } =
-            serde_json::from_str(&json).expect("decode")
-        else {
+        let (json, decoded) = round_trip::<_, ServerMessage>(&ask, "browser_file_dialog");
+        let ServerMessage::BrowserFileDialog { id, tab, multiple } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert_eq!((id, multiple), (7, true));
@@ -1093,11 +1103,8 @@ mod tests {
             id: 7,
             files: vec![BrowserFileWire { name: "cv.pdf".to_owned(), data: "AAEC".to_owned() }],
         };
-        let json = serde_json::to_string(&answer).expect("encode");
-        assert!(json.contains("\"kind\":\"browser_file_answer\""), "{json}");
-        let ClientMessage::BrowserFileAnswer { id, files } =
-            serde_json::from_str(&json).expect("decode")
-        else {
+        let (json, decoded) = round_trip::<_, ClientMessage>(&answer, "browser_file_answer");
+        let ClientMessage::BrowserFileAnswer { id, files } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert_eq!(id, 7);
@@ -1114,10 +1121,8 @@ mod tests {
             dropped: false,
             lost: None,
         };
-        let json = serde_json::to_string(&saved).expect("encode");
-        assert!(json.contains("\"kind\":\"browser_download\""), "{json}");
-        let ServerMessage::BrowserDownload { tab, name, data, error, dropped, lost } =
-            serde_json::from_str(&json).expect("decode")
+        let (json, decoded) = round_trip::<_, ServerMessage>(&saved, "browser_download");
+        let ServerMessage::BrowserDownload { tab, name, data, error, dropped, lost } = decoded
         else {
             panic!("{json} decoded into another message")
         };
@@ -1136,10 +1141,8 @@ mod tests {
             dropped: false,
             lost: None,
         };
-        let json = serde_json::to_string(&refused).expect("encode");
-        let ServerMessage::BrowserDownload { data, error, dropped, .. } =
-            serde_json::from_str(&json).expect("decode")
-        else {
+        let (json, decoded) = round_trip::<_, ServerMessage>(&refused, "browser_download");
+        let ServerMessage::BrowserDownload { data, error, dropped, .. } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert!(data.is_none(), "a refusal carries no bytes");
@@ -1159,13 +1162,11 @@ mod tests {
             dropped: true,
             lost: Some(2),
         };
-        let json = serde_json::to_string(&dropped).expect("encode");
+        let (json, decoded) = round_trip::<_, ServerMessage>(&dropped, "browser_download");
         assert!(json.contains("\"dropped\":true"), "the wire key the shell reads: {json}");
         assert!(json.contains("\"lost\":2"), "and the count the title is read from: {json}");
         assert!(!json.contains("\"tab\""), "a profile-level loss names no tab: {json}");
-        let ServerMessage::BrowserDownload { dropped, lost, tab, .. } =
-            serde_json::from_str(&json).expect("decode")
-        else {
+        let ServerMessage::BrowserDownload { dropped, lost, tab, .. } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert!(dropped, "and it round-trips as a drop");
@@ -1186,11 +1187,8 @@ mod tests {
             tab: Some(3),
             reply_to: Some(41),
         };
-        let json = serde_json::to_string(&attached).expect("encode");
-        assert!(json.contains("\"kind\":\"browser_view\""), "{json}");
-        let ClientMessage::BrowserView { seat, tab, reply_to } =
-            serde_json::from_str(&json).expect("decode")
-        else {
+        let (json, decoded) = round_trip::<_, ClientMessage>(&attached, "browser_view");
+        let ClientMessage::BrowserView { seat, tab, reply_to } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert_eq!(seat, SessionSlot::orchestrator("TestOrg", "proj"), "the seat crosses");
@@ -1204,11 +1202,9 @@ mod tests {
             tab: None,
             reply_to: Some(43),
         };
-        let json = serde_json::to_string(&start).expect("encode");
+        let (json, decoded) = round_trip::<_, ClientMessage>(&start, "browser_view");
         assert!(json.contains("\"tab\":null"), "no tab is JSON null: {json}");
-        let ClientMessage::BrowserView { tab, reply_to, .. } =
-            serde_json::from_str(&json).expect("decode")
-        else {
+        let ClientMessage::BrowserView { tab, reply_to, .. } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert_eq!(tab, None, "the start door survives the wire");
@@ -1219,11 +1215,8 @@ mod tests {
             target: "page-3".to_owned(),
             reply_to: Some(42),
         };
-        let json = serde_json::to_string(&paged).expect("encode");
-        assert!(json.contains("\"kind\":\"browser_view_page\""), "{json}");
-        let ClientMessage::BrowserViewPage { seat, target, reply_to } =
-            serde_json::from_str(&json).expect("decode")
-        else {
+        let (json, decoded) = round_trip::<_, ClientMessage>(&paged, "browser_view_page");
+        let ClientMessage::BrowserViewPage { seat, target, reply_to } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert_eq!(seat, SessionSlot::orchestrator("TestOrg", "proj"), "the seat crosses");
@@ -1239,10 +1232,9 @@ mod tests {
             viewer: 9,
             editable: true,
         };
-        let json = serde_json::to_string(&view).expect("encode");
-        assert!(json.contains("\"kind\":\"browser_view\""), "{json}");
+        let (json, decoded) = round_trip::<_, ServerMessage>(&view, "browser_view");
         let ServerMessage::BrowserView { id, tab, controller, viewers, viewer, editable, .. } =
-            serde_json::from_str(&json).expect("decode")
+            decoded
         else {
             panic!("{json} decoded into another message")
         };
@@ -1264,12 +1256,9 @@ mod tests {
                 modifiers: forge_primitives::browser::InputModifiers::default(),
             },
         };
-        let json = serde_json::to_string(&input).expect("encode");
-        assert!(json.contains("\"kind\":\"browser_input\""), "{json}");
+        let (json, decoded) = round_trip::<_, ClientMessage>(&input, "browser_input");
         assert!(json.contains("\"action\":\"press\""), "the gesture crosses as itself: {json}");
-        let ClientMessage::BrowserInput { seq, event } =
-            serde_json::from_str(&json).expect("decode")
-        else {
+        let ClientMessage::BrowserInput { seq, event } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert_eq!(seq, 4);
@@ -1318,14 +1307,12 @@ mod tests {
                 }),
             }],
         };
-        let json = serde_json::to_string(&list).expect("encode");
-        assert!(json.contains("\"kind\":\"browser_tabs\""), "{json}");
+        let (json, decoded) = round_trip::<_, ServerMessage>(&list, "browser_tabs");
         assert!(
             json.contains("\"dialog\":{\"kind\":\"confirm\""),
             "the dialog crosses with its kind: {json}"
         );
-        let ServerMessage::BrowserTabs { id, up, connected, closing_at_ms, rows, .. } =
-            serde_json::from_str(&json).expect("decode")
+        let ServerMessage::BrowserTabs { id, up, connected, closing_at_ms, rows, .. } = decoded
         else {
             panic!("{json} decoded into another message")
         };
@@ -1370,9 +1357,9 @@ mod tests {
             }],
             cursor: None,
         };
-        let json = serde_json::to_string(&page).expect("encode");
+        let (json, decoded) = round_trip::<_, ServerMessage>(&page, "page");
         assert!(json.contains("\"cron\":{\"cron_id\":\"c1\""), "{json}");
-        let ServerMessage::Page { turns, .. } = serde_json::from_str(&json).expect("decode") else {
+        let ServerMessage::Page { turns, .. } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert_eq!(
@@ -1394,11 +1381,8 @@ mod tests {
             path: "docs/readme.md".to_owned(),
             reviewable: true,
         };
-        let json = serde_json::to_string(&asked).expect("encode");
-        assert!(json.contains("\"kind\":\"document_read\""), "{json}");
-        let ClientMessage::DocumentRead { session, path, reviewable } =
-            serde_json::from_str(&json).expect("decode")
-        else {
+        let (json, decoded) = round_trip::<_, ClientMessage>(&asked, "document_read");
+        let ClientMessage::DocumentRead { session, path, reviewable } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert_eq!(session, seat, "the seat whose tree the path resolves against");
@@ -1415,8 +1399,7 @@ mod tests {
             threads: Vec::new(),
             reviews: Vec::new(),
         };
-        let json = serde_json::to_string(&answer).expect("encode");
-        assert!(json.contains("\"kind\":\"document_read\""), "{json}");
+        let (json, decoded) = round_trip::<_, ServerMessage>(&answer, "document_read");
         assert!(
             json.contains("\"content_hash\":\"18446744073709551615\""),
             "the document's hash crosses as decimal digits, as a thread's anchor does: {json}",
@@ -1430,7 +1413,7 @@ mod tests {
             content_hash,
             threads,
             reviews,
-        } = serde_json::from_str(&json).expect("decode")
+        } = decoded
         else {
             panic!("{json} decoded into another message")
         };
@@ -1461,14 +1444,12 @@ mod tests {
                 threads: Vec::new(),
                 reviews: Vec::new(),
             };
-            let json = serde_json::to_string(&answer).expect("encode");
+            let (json, decoded) = round_trip::<_, ServerMessage>(&answer, "document_read");
             assert!(
                 json.contains(&format!("\"document_kind\":\"{name}\"")),
                 "the kind crosses as its own name: {json}",
             );
-            let ServerMessage::DocumentRead { document_kind, .. } =
-                serde_json::from_str(&json).expect("decode")
-            else {
+            let ServerMessage::DocumentRead { document_kind, .. } = decoded else {
                 panic!("{json} decoded into another message")
             };
             assert_eq!(document_kind, kind);
@@ -1489,10 +1470,8 @@ mod tests {
                 "ms": 120.5,
             })],
         };
-        let json = serde_json::to_string(&batch).expect("encode");
-        assert!(json.contains("\"kind\":\"client_perf\""), "{json}");
-        let ClientMessage::ClientPerf { records } = serde_json::from_str(&json).expect("decode")
-        else {
+        let (json, decoded) = round_trip::<_, ClientMessage>(&batch, "client_perf");
+        let ClientMessage::ClientPerf { records } = decoded else {
             panic!("{json} decoded into another message")
         };
         assert_eq!(records.len(), 1);
@@ -1508,10 +1487,7 @@ mod tests {
             review: false,
             ask: 5,
         };
-        let json = serde_json::to_string(&sent).expect("encode");
-        assert!(json.contains("\"kind\":\"subscribe\""), "{json}");
-
-        let back: ClientMessage = serde_json::from_str(&json).expect("decode");
+        let (json, back) = round_trip::<_, ClientMessage>(&sent, "subscribe");
         let ClientMessage::Subscribe { what, answering, ask, .. } = back else {
             panic!("{json} decoded into another message");
         };
@@ -2260,8 +2236,14 @@ mod tests {
             push: None,
         };
         assert_eq!(
-            serde_json::to_string(&message).expect("the snapshot encodes"),
-            r#"{"kind":"snapshot","subject":"home","version":1,"data":{},"ask":7}"#,
+            serde_json::to_value(&message).expect("the snapshot encodes"),
+            serde_json::json!({
+                "kind": "snapshot",
+                "subject": "home",
+                "version": 1,
+                "data": {},
+                "ask": 7,
+            }),
             "an answer carries ask and no push",
         );
     }
@@ -2278,8 +2260,14 @@ mod tests {
             push: Some(SnapshotPush::Replacement),
         };
         assert_eq!(
-            serde_json::to_string(&replacement).expect("the snapshot encodes"),
-            r#"{"kind":"snapshot","subject":"home","version":1,"data":{},"push":"replacement"}"#,
+            serde_json::to_value(&replacement).expect("the snapshot encodes"),
+            serde_json::json!({
+                "kind": "snapshot",
+                "subject": "home",
+                "version": 1,
+                "data": {},
+                "push": "replacement",
+            }),
             "a replacement push carries push and no ask",
         );
         let session = ServerMessage::Snapshot {
@@ -2290,8 +2278,14 @@ mod tests {
             push: Some(SnapshotPush::Session),
         };
         assert_eq!(
-            serde_json::to_string(&session).expect("the snapshot encodes"),
-            r#"{"kind":"snapshot","subject":"home","version":1,"data":{},"push":"session"}"#,
+            serde_json::to_value(&session).expect("the snapshot encodes"),
+            serde_json::json!({
+                "kind": "snapshot",
+                "subject": "home",
+                "version": 1,
+                "data": {},
+                "push": "session",
+            }),
             "a session push carries push and no ask",
         );
     }
