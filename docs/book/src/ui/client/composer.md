@@ -159,12 +159,14 @@ shell.** A browser, terminal or document hand-off's card is one `HandoffCard`
 `document hand-off · <name>`), the agent's reason, the description and the
 verbs - **Open browser** / **Open terminal** / **Open document**, **Done** on
 browser and terminal or **Approve** on the document, and **Not now**; every
-kind folds to its bar. While the browser or terminal surface is up its live
-line replaces the description and the actions - `the browser is open over the
-window`, `the terminal is open over the window` - and a lowered browser
-takeover's note words are named on the card instead, since the composer is
-behind it. The document ask carries a reason and may be approved from the
-card without opening. Once the browser or terminal takeover is up, the
+kind folds to its bar. Once the terminal surface is live, or the browser
+surface is live on the tab the hand-off named (or when the ask named no tab),
+the live line replaces the description and the actions - `the terminal is open
+over the window`, `the browser is open over the window` - while a followed
+person window or another tab keeps the description and the actions; a lowered
+browser takeover's note words are named on the card instead, since the
+composer is behind it. The document ask carries a reason and may be approved
+from the card without opening. Once the browser or terminal takeover is up, the
 composer draws its shared hand-off shell: `HandoffBar` at the top and the
 docked `HandoffAsk` deck at the bottom while the ask is parked - the reason,
 the note row with its mic, and **Done**, **send feedback** once the note has
