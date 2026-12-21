@@ -522,12 +522,16 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   `drafted` until an answer files it.
 - **A take running**: the take's bar takes the box's own line - the
   composer's own reading, `ready`, `recording` and `transcribing` - and the
-  words land at the end of the box when the take settles.
+  words land at the end of the box when the take settles. In the deck the
+  take's card replaces the box and the answer buttons are hidden while its
+  feedback take runs.
 - **The microphone opening**: a slow open draws `opening the microphone...`
   in the deck's line and the answers wait while it opens.
-- **An answer sending**: the pressed button says `approving...` or
-  `sending...`, both disable and **Not now** disables while the round files
-  and the call is answered.
+- **An answer sending**: pressing **Approve** or **send feedback** relabels
+  that button `approving...` or `sending...`, and all three answer buttons
+  disable while the round files and the call is answered; pressing **Not
+  now** draws `sending...` in the deck's line during its beat while the three
+  buttons stay disabled.
 - **A refused answer**: the core's own words in the deck's line and all three
   buttons live again. A refused FILING keeps the drafts exactly where they
   were; a refused answer after the filing keeps the review it filed and its
