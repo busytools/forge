@@ -219,10 +219,12 @@
     },
     onDropped: () => landing.drop(),
     onLine: (line) => {
+      if (takeIn !== 'notes') return;
       dictateLine = line;
       landing.drop();
     },
     onRefused: (line) => {
+      if (takeIn !== 'notes') return;
       dictateLine = line;
     },
   });
@@ -253,10 +255,12 @@
   /** What the deck's take card is doing: only a take this deck began, never
    *  this surface's own `phase` (which is never null). */
   const deckPhase = $derived(takeIn === 'notes' ? rowPhase : null);
+  /** Whether the deck's own microphone open has outlasted the delay. */
+  const deckOpening = $derived(takeIn === 'notes' && openingShown);
   /** Whether the deck may answer: no take, no open in flight and no answer
    *  already crossing. */
   const answers = $derived(
-    handOff.current !== null && !handOff.current.sending && deckPhase === null && !openingShown,
+    handOff.current !== null && !handOff.current.sending && deckPhase === null && !deckOpening,
   );
 
   /** The answer's working line while it crosses, its refusal first, then the
@@ -265,7 +269,7 @@
     if (handOff.current?.sending === true) return { tone: 'muted', text: 'sending...' };
     const refused = handOff.current?.line ?? null;
     if (refused !== null) return refused;
-    if (dictateLine === null) return null;
+    if (takeIn !== 'notes' || dictateLine === null) return null;
     return { tone: dictateLine.tone === 'bad' ? 'bad' : 'muted', text: dictateLine.text };
   });
 
@@ -616,7 +620,7 @@
       phase={deckPhase}
       wire={rowWire}
       silent={rowSilent}
-      opening={openingShown}
+      opening={deckOpening}
       line={deckLine}
       placeholder="an optional note for the agent"
       holdable={true}

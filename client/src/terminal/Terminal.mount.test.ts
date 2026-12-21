@@ -546,6 +546,71 @@ describe('the raised terminal bar and deck', () => {
   });
 
   /**
+   * **An open and its failure belong to the ask that pressed.** Ask A's slow
+   * open outlives A: with B parked the deck must not draw A's opening wait,
+   * hold B's answers back, or show A's refusal when A's capture fails.
+   */
+  it("keeps an ask's slow open and refusal out of the next ask deck", async () => {
+    let rejectOpen: (why: unknown) => void = () => {};
+    const pending = new Promise<MicSource>((_, reject) => {
+      rejectOpen = reject;
+    });
+    setPlatform(fakePlatform({ openMic: () => pending }));
+    const shared = openParked(true);
+    handOff.current = {
+      id: 'ask-a',
+      reason: REASON,
+      terminal: 1,
+      line: null,
+      sending: false,
+      respond: () => {},
+    };
+    flushSync();
+    vi.useFakeTimers();
+    const mic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(mic, 'the deck drew its mic').not.toBeNull();
+    mic?.click();
+    flushSync();
+    vi.advanceTimersByTime(OPEN_DRAWN_MS + 1);
+    flushSync();
+    expect(
+      document.querySelector('.tn .hf-ask .hf-line')?.textContent,
+      'precondition: ask A draws its slow open',
+    ).toContain('opening the microphone...');
+    expect(buttonNamed('Done'), 'precondition: ask A holds its answers').toBeNull();
+
+    handOff.current = {
+      id: 'ask-b',
+      reason: REASON,
+      terminal: 1,
+      line: null,
+      sending: false,
+      respond: () => {},
+    };
+    flushSync();
+
+    expect(
+      document.querySelector('.tn .hf-ask .hf-line'),
+      "ask B does not draw ask A's opening line",
+    ).toBeNull();
+    expect(
+      buttonNamed('Done'),
+      "and ask B can answer while ask A's open is still settling",
+    ).not.toBeNull();
+
+    rejectOpen(new DOMException('refused', 'NotAllowedError'));
+    await pending.catch(() => {});
+    flushSync();
+
+    expect(
+      document.querySelector('.tn .hf-ask .hf-line'),
+      "ask A's failed capture does not leave its refusal in ask B's deck",
+    ).toBeNull();
+    expect(buttonNamed('Done'), 'ask B still offers its answers').not.toBeNull();
+    expect(shared.sent, 'nothing was sent by the stale refusal').toEqual([]);
+  });
+
+  /**
    * **The deck's note field is named, not only placeheld.** A screen reader
    * reads the placeholder as a hint, not the field's name.
    */
