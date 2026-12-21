@@ -332,6 +332,14 @@ const PRES_RELS_NO_SLIDE: &str = r#"<?xml version="1.0" encoding="UTF-8" standal
 </Relationships>
 "#;
 
+const PRES_RELS_PREFIXED: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<rel:Relationships xmlns:rel="http://schemas.openxmlformats.org/package/2006/relationships">
+  <rel:Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+  <rel:Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <rel:Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="slideLayouts/slideLayout1.xml"/>
+</rel:Relationships>
+"#;
+
 const SLIDE_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
@@ -1001,6 +1009,79 @@ fn add_slide_refuses_unreadable_content_types_without_mutating_the_package() -> 
     )?;
     if fs::read(&pkg)? != before_pkg {
         return Err("truncated content types pptx mutated the package".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn add_slide_refuses_uneditable_presentation_rels_without_mutating_the_package() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("add_slide_pres_rels")?;
+    let presentation =
+        presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
+    let self_closing = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>
+"#;
+    let truncated = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+"#;
+    let cases = [
+        (
+            "prefixed",
+            PRES_RELS_PREFIXED,
+            "ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag",
+        ),
+        (
+            "self_closing",
+            self_closing,
+            "ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag",
+        ),
+        (
+            "wrong_root",
+            WRONG_ROOT_XML,
+            "ppt/_rels/presentation.xml.rels has unexpected root element <foo>",
+        ),
+        ("truncated", truncated, "ppt/_rels/presentation.xml.rels is unreadable"),
+    ];
+    for (name, pres_rels, needle) in cases {
+        for source in ["slide1.xml", "slideLayout1.xml"] {
+            let deck = base.join(format!("deck-{name}-{source}"));
+            write_deck(&deck, &presentation, true)?;
+            write_file(&deck, "ppt/_rels/presentation.xml.rels", pres_rels)?;
+            let before = snapshot(&deck)?;
+            let deck_s = path_str(&deck)?;
+            let output = o.script(&o.pptx_script("add_slide.py"), &[&deck_s, source], &deck)?;
+            assert_refused(&output, &format!("{name} {source}"), 1, &[needle])?;
+            if snapshot(&deck)? != before {
+                return Err(format!("case {name} {source} mutated the package").into());
+            }
+            if deck.join("ppt/slides/slide2.xml").exists()
+                || deck.join("ppt/slides/_rels/slide2.xml.rels").exists()
+            {
+                return Err(format!("case {name} {source} wrote slide2").into());
+            }
+        }
+    }
+    let tagged = base.join("deck-prefixed-tags");
+    write_deck(&tagged, &presentation, true)?;
+    write_file(&tagged, "ppt/_rels/presentation.xml.rels", PRES_RELS_PREFIXED)?;
+    write_file(&tagged, "ppt/slides/_rels/slide1.xml.rels", SLIDE_RELS_LEGIT_TAGS)?;
+    write_file(&tagged, "ppt/tags/tag1.xml", TAGS_PART)?;
+    let before_tagged = snapshot(&tagged)?;
+    let tagged_s = path_str(&tagged)?;
+    let output = o.script(&o.pptx_script("add_slide.py"), &[&tagged_s, "slide1.xml"], &tagged)?;
+    assert_refused(
+        &output,
+        "prefixed with tags",
+        1,
+        &["ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag"],
+    )?;
+    if snapshot(&tagged)? != before_tagged {
+        return Err("prefixed presentation rels with tags mutated the package".into());
+    }
+    if tagged.join("ppt/tags/tag2.xml").exists() {
+        return Err("prefixed presentation rels copied tag2.xml".into());
     }
     Ok(())
 }

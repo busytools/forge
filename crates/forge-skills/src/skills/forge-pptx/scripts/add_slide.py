@@ -80,6 +80,7 @@ NOTES_SLIDE_TYPE_RE = re.compile(r"""Type=["'][^"']*/relationships/notesSlide["'
 TAGS_TYPE_RE = re.compile(r"""Type=["'][^"']*/relationships/tags["']""")
 TAGS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.tags+xml"
 CONTENT_TYPES_CLOSING_TAG = "</Types>"
+RELATIONSHIPS_CLOSING_TAG = "</Relationships>"
 RELATIONSHIP_RE = re.compile(r"<Relationship\b[^>]*?(?:/>|>.*?</Relationship\s*>)", re.DOTALL)
 SLIDE_PART_RE = re.compile(r"slide[0-9]+\.xml")
 SLIDE_LAYOUT_PART_RE = re.compile(r"slideLayout[0-9]+\.xml")
@@ -215,6 +216,33 @@ def _read_content_types(unpacked_dir: Path) -> tuple[Path, str]:
     if CONTENT_TYPES_CLOSING_TAG not in text:
         _die(
             "[Content_Types].xml is missing its closing </Types> tag; refusing to add a slide"
+        )
+    return path, text
+
+
+def _read_presentation_rels(unpacked_dir: Path) -> tuple[Path, str]:
+    path = unpacked_dir / "ppt" / "_rels" / "presentation.xml.rels"
+    if not path.is_file():
+        _die("ppt/_rels/presentation.xml.rels not found - is this an unpacked PPTX?")
+    text = path.read_text(encoding="utf-8")
+    try:
+        root = ET.fromstring(text)
+    except (ET.ParseError, DefusedXmlException, ValueError) as e:
+        _die(
+            f"ppt/_rels/presentation.xml.rels is unreadable ({e}); "
+            "refusing to add a slide"
+        )
+    tag = root.tag if isinstance(root.tag, str) else ""
+    root_name = tag.rsplit("}", 1)[-1]
+    if root_name != "Relationships":
+        _die(
+            f"ppt/_rels/presentation.xml.rels has unexpected root element <{root_name}> "
+            "(expected <Relationships>); refusing to add a slide"
+        )
+    if RELATIONSHIPS_CLOSING_TAG not in text:
+        _die(
+            "ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag; "
+            "refusing to add a slide"
         )
     return path, text
 
@@ -471,10 +499,8 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
     _content_types_path, content_types_text = _read_content_types(unpacked_dir)
     if f'PartName="/ppt/slides/{dest}"' in content_types_text:
         stale.append("[Content_Types].xml")
-    pres_rels = unpacked_dir / "ppt" / "_rels" / "presentation.xml.rels"
-    if pres_rels.exists() and _find_slide_relationship(
-        pres_rels.read_text(encoding="utf-8"), dest
-    ):
+    _pres_rels_path, pres_rels_text = _read_presentation_rels(unpacked_dir)
+    if _find_slide_relationship(pres_rels_text, dest):
         stale.append("presentation.xml.rels")
     if stale:
         _die(
@@ -614,8 +640,7 @@ def _add_to_content_types(unpacked_dir: Path, dest: str) -> None:
 
 
 def _add_to_presentation_rels(unpacked_dir: Path, dest: str) -> str:
-    pres_rels_path = unpacked_dir / "ppt" / "_rels" / "presentation.xml.rels"
-    pres_rels = pres_rels_path.read_text(encoding="utf-8")
+    pres_rels_path, pres_rels = _read_presentation_rels(unpacked_dir)
 
     existing = _find_slide_relationship(pres_rels, dest)
     if existing:
@@ -629,8 +654,15 @@ def _add_to_presentation_rels(unpacked_dir: Path, dest: str) -> str:
     rid = f"rId{max(used) + 1 if used else 1}"
 
     new_rel = f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/{dest}"/>'
-    pres_rels = pres_rels.replace("</Relationships>", f"  {new_rel}\n</Relationships>")
-    pres_rels_path.write_text(pres_rels, encoding="utf-8")
+    updated = pres_rels.replace(
+        RELATIONSHIPS_CLOSING_TAG, f"  {new_rel}\n{RELATIONSHIPS_CLOSING_TAG}"
+    )
+    if updated == pres_rels or new_rel not in updated:
+        _die(
+            "ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag; "
+            "refusing to add a slide"
+        )
+    pres_rels_path.write_text(updated, encoding="utf-8")
 
     return rid
 
@@ -681,6 +713,7 @@ def _insert_into_sld_id_lst(
     if f'{rel_id_attr}="{rid}"' in searchable:
         _die(f"presentation.xml already references {rid}; refusing to add a duplicate")
 
+    original_xml = xml
     xml = _insert_sld_id_entry(
         xml,
         entry,
@@ -690,6 +723,8 @@ def _insert_into_sld_id_lst(
         sld_id_tag,
         rel_id_attr,
     )
+    if xml == original_xml:
+        _die("presentation.xml did not take the new slide entry - refusing to write it")
 
     updated = _parse_presentation(xml)
     updated_lst = _sld_id_lst(updated)
