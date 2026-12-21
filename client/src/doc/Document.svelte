@@ -1311,6 +1311,9 @@
     deckLine = null;
     takeIn = null;
     notNowPrompted = false;
+    dictateLine = null;
+    pressedFeedback = false;
+    dictate.panel = false;
   });
 
   /**

@@ -4706,6 +4706,56 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  it('clears the deck dictation state when the parked ask changes', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1', dictation: true });
+    const store = {
+      value: {
+        subscribe: (fn: (value: unknown) => void) => {
+          fn({});
+          return () => {};
+        },
+      },
+      snapshot: () => null,
+      updates: () => [],
+      state: () => ({ kind: 'loading' as const }),
+      dropped: () => 0,
+      version: () => null,
+      unexpected: () => [],
+    };
+    page.connection.subscribe = () =>
+      store as unknown as ReturnType<typeof page.connection.subscribe>;
+    page.connection.unsubscribe = () => {};
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the mic is gone');
+    });
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'the settings panel opens').not.toBeNull();
+
+    // The ask leaves and another look at the same ask comes back: the
+    // deck's stale line and panel belong to the old ask, not this one.
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask')).toBeNull();
+    pushAsk('h-1');
+    expect(document.querySelector('.hf-ask .pop'), 'the stale panel is gone').toBeNull();
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'the stale line is gone',
+    ).not.toContain('the mic is gone');
+  });
+
   it('hides the reason row when the pending ask carries no reason', () => {
     mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
     pushAsk('h-1', '');
