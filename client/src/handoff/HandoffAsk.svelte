@@ -107,15 +107,19 @@
   $effect.pre(() => {
     const rowAnswers = answers;
     const rowPhase = phase;
-    const disabledActs = new Set<string>();
-    if (primaryDisabled) disabledActs.add('primary');
-    if (feedbackDisabled || onfeedback === null || (showFeedback !== 'always' && !words)) {
-      disabledActs.add('feedback');
-    }
-    if (notNowDisabled || onnotnow === null) disabledActs.add('notnow');
+    const primaryGone = primaryDisabled;
+    const feedbackGone =
+      feedbackDisabled || onfeedback === null || (showFeedback !== 'always' && !words);
+    const notNowGone = notNowDisabled || onnotnow === null;
     const active = document.activeElement;
     if (!(active instanceof HTMLElement) || actsEl?.contains(active) !== true) return;
-    if (!rowAnswers || disabledActs.has(active.dataset.act ?? '')) {
+    const act = active.dataset.act ?? '';
+    const doomed =
+      !rowAnswers ||
+      (act === 'primary' && primaryGone) ||
+      (act === 'feedback' && feedbackGone) ||
+      (act === 'notnow' && notNowGone);
+    if (doomed) {
       const target = rowPhase === null ? (noteEl ?? askEl) : askEl;
       target?.focus({ preventScroll: true });
     }
