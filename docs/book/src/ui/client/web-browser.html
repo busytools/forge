@@ -510,6 +510,28 @@
   </div>
 
   <div class="tile">
+    <div class="tcap"><b>an answer crossing</b> - the deck's line says sending... and the answers wait disabled</div>
+    <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+      <div class="hf" style="min-height:0;">
+        <div class="hf-ask" style="border-top:0">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-line muted">sending...</div>
+          <div class="hf-row">
+            <input class="hf-field typed" value="the upload form rejected the file" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p off">Done</span>
+              <span class="hf-btn off">send feedback</span>
+              <span class="hf-btn d off">Not now</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tnote">pressing <b>Done</b>, <b>send feedback</b> or <b>Not now</b> draws <b>sending...</b> in the deck's line and disables the three answer buttons in place until the answer lands; a refusal draws its sentence in the same line and releases them.</div>
+  </div>
+
+  <div class="tile">
     <div class="tcap"><b>an answer that did not leave</b> - the words stay, and the deck's line says why</div>
     <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
       <div class="hf" style="min-height:0;">
