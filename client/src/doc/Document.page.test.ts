@@ -2145,6 +2145,61 @@ describe('the hand-off answers', () => {
       vi.useRealTimers();
     }
   });
+
+  /** **A refusal sentence belongs to the press that earned it.** An answer
+   *  after a Not now refusal draws its own words instead of the old line. */
+  it("draws the answer's refusal over an earlier Not now refusal", async () => {
+    const page = drawReviewable();
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+
+    page.answerReject = 'the store is not open';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'the store is not open',
+      );
+    });
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'the Not now refusal is gone',
+    ).not.toContain('Not sent');
+  });
+
+  /** **Not now clears the refusal an earlier answer drew.** A stale answer
+   *  refusal must not reappear under the next press. */
+  it('clears an earlier answer refusal when Not now is pressed', async () => {
+    const page = drawReviewable();
+    page.answerReject = 'the store is not open';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'the store is not open',
+      );
+    });
+
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'a note';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line'),
+      'the old answer refusal is gone',
+    ).toBeNull();
+  });
 });
 
 /**

@@ -2243,6 +2243,7 @@
       return;
     }
     feedbackHint = false;
+    deckLine = null;
     cancelBeat();
     pendingAnswer = outcome;
     finishState = { kind: 'sending', answer: outcome };
@@ -2291,6 +2292,7 @@
   async function notNow(text: string): Promise<void> {
     if (handoff === null || pendingAnswer !== null) return;
     cancelBeat();
+    finishState = { kind: 'idle' };
     pendingAnswer = 'not_now';
     deckLine = null;
     const words = text.trim();
