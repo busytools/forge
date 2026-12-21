@@ -3119,7 +3119,7 @@
       wire={rowWire}
       silent={rowSilent}
       opening={openingShown}
-      answers={!openingShown}
+      answers={!openingShown && !(takeIn === 'feedback' && rowPhase !== null)}
       line={deckStatusLine}
       hint={handoffHint}
       hintWarn={feedbackHint && feedbackText.trim() === ''}

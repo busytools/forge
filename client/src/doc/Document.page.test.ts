@@ -2197,6 +2197,37 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **The deck's answers wait while its own take runs.** The buttons sit
+   *  beside the one box whose words they would send, so they must not answer
+   *  with words still being spoken. */
+  it('withdraws the deck answers while its feedback take runs', async () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    expect(
+      document.querySelector('.hf-ask .hf-acts-row'),
+      'the deck answers stand down while its take runs',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('button')].some(
+        (button) => button.textContent?.trim() === 'Approve',
+      ),
+      'and Approve is not pressable mid-take',
+    ).toBe(false);
+  });
+
   /**
    * **The seat's carried words are the composer's to place, not this page's**
    * (#1360), even after this page has had a take of its own: the guard reads
