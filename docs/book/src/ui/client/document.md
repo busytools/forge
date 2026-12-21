@@ -123,13 +123,16 @@ such as `.rs` or `.toml` - that is not UTF-8 is refused at the READ:
 decoding it here would draw replacement characters as if they were the
 document.
 
-**A PDF opens read-only, and the reviewable flag on one is refused with the
-reason.** The refusal is the read's own and happens before any raise: the
-hand-off tool answers with the sentence and nothing asks the reader, and an
-address read back from the URL carries no hand-off, so the viewer never asks
-for one reviewable - the sentence reaches a reader as the tool's answer and
-as a raw read's error, never as a drawn line, because the kind is the path's
-extension and a `.pdf` path is refused at the hand-off itself. A
+**A PDF opens read-only, and asking for one reviewable is refused with the
+reason.** A PDF hand-off opens read-only with `reviewable` absent or false.
+`reviewable: true` on a PDF is refused before any ask is raised: the
+hand-off tool answers with the read's own sentence - `a PDF opens read-only;
+it cannot be handed reviewable` - and nothing asks the reader; a raw read
+with `reviewable: true` on a PDF fails with the same sentence. The kind is
+the path's extension, so the refusal happens on the read before any viewer
+draws it: an address read back from the URL carries no `reviewable` flag,
+and the viewer asks with `reviewable: true` only when the route came from an
+ask's Open, which a PDF hand-off can never carry. A
 PDF rides the platform's own viewer: WKWebView renders one natively (the
 desktop app; measured), every browser does (Chromium measured), and the
 Android WebView is the one surface with no PDF viewer of its own, where
