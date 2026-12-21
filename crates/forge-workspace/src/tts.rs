@@ -461,6 +461,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let mut config = crate::config::LoadedConfig::empty_for_test();
         config.tts.enabled = true;
+        config.tts.models_dir = Some(dir.path().join("models").to_string_lossy().into_owned());
         let (workspace, _updates) =
             crate::Workspace::testing_stub_with_config(dir.path().to_path_buf(), config)
                 .expect("the stub builds");
@@ -469,11 +470,20 @@ mod tests {
 
         // The save lands, and the key is marked restart.
         let mut saved = crate::config::LoadedConfig::empty_for_test();
+        // The clone carries the running config's tts settings (including the
+        // fixture models dir) into the replacement config.
+        saved.tts = workspace.config_arc().tts.clone();
         saved.tts.enabled = false;
         *workspace.config.write() = std::sync::Arc::new(saved);
 
         assert!(workspace.voice_enabled(), "the running service still answers on");
         assert!(workspace.voices().enabled, "the home read follows the service");
+        assert_eq!(
+            workspace.voices().models_dir,
+            Some(dir.path().join("models")),
+            "the saved config kept {} rather than falling back to the platform cache",
+            dir.path().join("models").display()
+        );
     }
 
     /// The speaking row follows the install in flight: a boot's download is

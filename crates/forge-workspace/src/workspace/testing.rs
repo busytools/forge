@@ -439,13 +439,28 @@ impl Workspace {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn testing_stub_with_slack(
         config_dir: PathBuf,
-        config: LoadedConfig,
+        mut config: LoadedConfig,
         slack: Arc<forge_tools::slack::SlackWorkspaces>,
         systemone: Option<Arc<forge_system_one::SystemOneClient>>,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<SeatUpdate>) {
         // Mirror the boot-time `ensure_forge_data_dir`: stub-based tests
         // that exercise the cron / state stores expect `forge/` present.
         let _ = crate::config::ensure_forge_data_dir(&config_dir);
+        // An unset tts or dictate models_dir on a stub config defaults inside
+        // the stub's own app-support base, so a stub workspace leaves the
+        // machine's cache alone; explicit values stay as given. Stub
+        // workspaces only: `new_for_test` is intentionally untouched and an
+        // unset models_dir there still resolves to the platform cache
+        // (`dirs::cache_dir()/forge-tts`, `dirs::cache_dir()/forge-dictate`).
+        let app_support_base = config_dir.join("app-support");
+        if config.tts.models_dir.is_none() {
+            config.tts.models_dir =
+                Some(app_support_base.join("tts-models").to_string_lossy().into_owned());
+        }
+        if config.dictate.models_dir.is_none() {
+            config.dictate.models_dir =
+                Some(app_support_base.join("dictate-models").to_string_lossy().into_owned());
+        }
         let update_tx = UpdateFanout::default();
         // A stub's caller stands in for the frontend, so it answers.
         let update_rx = update_tx.subscribe(SubscriberRole::Answering);
@@ -461,7 +476,7 @@ impl Workspace {
         ));
         // `new_for_test`'s convention: the stub's whole app-support base
         // sits under the test's own config dir.
-        let app_support = Some(config_dir.join("app-support"));
+        let app_support = Some(app_support_base);
         let pending_seq: Arc<Mutex<HashMap<SessionSlot, u64>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let vault_ports = Arc::new(crate::vault_host::VaultPorts::new(
@@ -1529,5 +1544,54 @@ mod tests {
         )
         .expect("an empty config builds");
         assert!(workspace.systemone.read().is_none(), "an absent section must not build a client");
+    }
+
+    /// An unset tts or dictate models_dir on a stub config resolves under the
+    /// stub's own app-support base, never the platform-cache paths
+    /// `dirs::cache_dir()/forge-tts` and `dirs::cache_dir()/forge-dictate`;
+    /// explicit values stay as given. The roles are enabled in both the unset
+    /// and explicit cases.
+    #[test]
+    fn a_testing_stub_keeps_model_dirs_inside_its_app_support_base() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = LoadedConfig::empty_for_test();
+        config.tts.enabled = true;
+        config.dictate.enabled = true;
+        let (workspace, _rx) =
+            Workspace::testing_stub_with_config(dir.path().to_path_buf(), config)
+                .expect("a stub builds");
+        let tts = workspace.config_arc().tts.models_dir();
+        let dictate = workspace.dictate_models_dir();
+        assert_eq!(
+            tts,
+            Some(dir.path().join("app-support").join("tts-models")),
+            "the unset tts models dir sits under the stub's app-support base"
+        );
+        assert_eq!(
+            dictate,
+            Some(dir.path().join("app-support").join("dictate-models")),
+            "the unset dictate models dir sits under the stub's app-support base"
+        );
+
+        let explicit = tempfile::tempdir().expect("tempdir");
+        let mut config = LoadedConfig::empty_for_test();
+        config.tts.enabled = true;
+        config.dictate.enabled = true;
+        config.tts.models_dir = Some(explicit.path().join("tts").to_string_lossy().into_owned());
+        config.dictate.models_dir =
+            Some(explicit.path().join("dictate").to_string_lossy().into_owned());
+        let (workspace, _rx) =
+            Workspace::testing_stub_with_config(dir.path().to_path_buf(), config)
+                .expect("a stub builds");
+        assert_eq!(
+            workspace.config_arc().tts.models_dir(),
+            Some(explicit.path().join("tts")),
+            "an explicit tts models dir is preserved"
+        );
+        assert_eq!(
+            workspace.dictate_models_dir(),
+            Some(explicit.path().join("dictate")),
+            "an explicit dictate models dir is preserved"
+        );
     }
 }
