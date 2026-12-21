@@ -11567,6 +11567,64 @@ mod tests {
         );
     }
 
+    /// **A failed respawn command dispatch restores the previous occupant's
+    /// remembered documents root.** The task stamps the new root before
+    /// forwarding `/resume` to its handle; a closed handle command channel
+    /// fails the dispatch, and the rollback puts the old root back.
+    #[tokio::test]
+    async fn a_failed_respawn_command_dispatch_rolls_back_the_remembered_documents_root() {
+        let (_dir, workspace) = workspace_with_account_config_dir("");
+        let key = SessionSlot::orchestrator("Default", "forge");
+        let (mut task, agent_rx) = command_task_for(&workspace, &key);
+        // Drop the stub handle's command receiver so the forward fails with
+        // a closed dispatcher channel.
+        drop(agent_rx);
+        workspace.pool.lock().insert(
+            key.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&task.handle),
+                account: forge_gateway::AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: Some(forge_gateway::binding::Registration {
+                    org: "Default".to_owned(),
+                    project: "forge".to_owned(),
+                    session: "old-id".to_owned(),
+                    account: forge_gateway::AccountKey("Acct".to_owned()),
+                    provider: forge_primitives::account::Provider::Anthropic,
+                }),
+                session_id: "old-id".to_owned(),
+            },
+        );
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-id"));
+        let derived = workspace
+            .documents_root_for_session(&key)
+            .expect("the loaded project derives a documents root");
+        let previous = std::path::PathBuf::from("/old-occupant/documents");
+        assert_ne!(
+            derived, previous,
+            "the fixture separates the stamped root from the previous one",
+        );
+        workspace.remember_documents_root(&key, Some("/old-occupant/documents"));
+        assert_eq!(
+            workspace.remembered_documents_root(&key),
+            Some(previous.clone()),
+            "the control: the seat carries a remembered root",
+        );
+
+        task.execute_command(Command::ResumeSession {
+            key: key.clone(),
+            session_id: "new-id".to_owned(),
+            cwd: "/tmp/forge".to_owned(),
+            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+        });
+
+        assert_eq!(
+            workspace.remembered_documents_root(&key),
+            Some(previous),
+            "a failed respawn dispatch restores the old occupant's remembered root",
+        );
+    }
+
     /// **A queued prompt's start is a turn start too.** `route` writes
     /// `in_turn` only for a prompt that commits a turn; one queued behind a
     /// running turn gets its own Result, so the CLI's `started` frame is the

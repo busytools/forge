@@ -46,11 +46,16 @@ impl Roster {
 
     /// The document roots `slot`'s project resolves against: its configured
     /// `document_roots` entries in `forge.toml`, `~`-expanded and absolute at
-    /// load (the loader refuses a relative entry), plus its derived documents
-    /// directory when absolute and not already listed. Non-absolute entries
-    /// are filtered out, matching the read's admission rule; empty when the
-    /// slot names no loaded project, or when the project declares no roots
-    /// and its derived directory is not absolute (a relative config dir).
+    /// load (the loader refuses a relative entry), plus the seat's documents
+    /// root: the remembered launch root when present, else the live derived
+    /// root when absolute and not already listed. The cwd and configured
+    /// roots come from one config snapshot, and a remembered root is
+    /// returned even when no loaded project resolves. Non-absolute entries
+    /// are filtered out, matching the read's admission rule; the list is
+    /// empty only when the slot names no loaded project and holds no
+    /// remembered root, or when the project declares no roots, has no
+    /// remembered root, and the config dir is relative so the derived root
+    /// is not absolute.
     pub fn document_roots_for(&self, slot: &SessionSlot) -> Vec<PathBuf> {
         self.workspace.document_roots_for_session(slot)
     }

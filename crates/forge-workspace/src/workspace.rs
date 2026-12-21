@@ -2261,6 +2261,22 @@ fn seats_resolving_forge_from(
     seats
 }
 
+// How many times [`Workspace::off_runtime_worker`] took the `block_in_place`
+// branch on this thread, so the worker and blocking-pool tests can prove the
+// offload happened on the thread that ran the work. Per-thread so both
+// closures read their own thread's count. Test-only.
+#[cfg(test)]
+thread_local! {
+    static OFF_RUNTIME_WORKER_BLOCK_IN_PLACE: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Read this thread's [`OFF_RUNTIME_WORKER_BLOCK_IN_PLACE`] count. Test-only.
+#[cfg(test)]
+fn off_runtime_worker_block_in_place_count() -> usize {
+    OFF_RUNTIME_WORKER_BLOCK_IN_PLACE.with(std::cell::Cell::get)
+}
+
 impl Workspace {
     /// The seats whose launch can resolve the built-in `forge` engine, from
     /// the live config and store. The boot's PATH warning is owed only when
@@ -6260,6 +6276,8 @@ impl Workspace {
             handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
         });
         if on_runtime_worker {
+            #[cfg(test)]
+            OFF_RUNTIME_WORKER_BLOCK_IN_PLACE.with(|count| count.set(count.get() + 1));
             return tokio::task::block_in_place(work);
         }
         work()
@@ -9625,8 +9643,19 @@ impl Workspace {
         // path then disconnects its subprocess (see the doc above).
         let _ = self.command_senders.lock().drain().collect::<Vec<_>>();
         let _ = self.domain_handles.lock().drain().collect::<Vec<_>>();
-        self.session_documents_roots.lock().clear();
-        drop(self.pool.lock().drain().collect::<Vec<_>>());
+        // **The remembered-root clear takes the pool lock first**, the order
+        // the spawn commit path takes (pool -> session_documents_roots): an
+        // in-flight spawn that passed `mint_session_teardown` before the gate
+        // went up can still remember its root under the pool lock, so holding
+        // the pool across the drain and the clear makes that remember complete
+        // before the clear runs, and the clear covers it.
+        let drained: Vec<_> = {
+            let mut pool = self.pool.lock();
+            let drained: Vec<_> = pool.drain().collect();
+            self.session_documents_roots.lock().clear();
+            drained
+        };
+        drop(drained);
 
         let deadline = tokio::time::Instant::now() + wait;
         loop {
@@ -11855,7 +11884,7 @@ impl Workspace {
 
     /// The documents root remembered for `session_key` from its launch
     /// stamp, if any.
-    fn remembered_documents_root(&self, session_key: &SessionSlot) -> Option<PathBuf> {
+    pub(crate) fn remembered_documents_root(&self, session_key: &SessionSlot) -> Option<PathBuf> {
         self.session_documents_roots.lock().get(session_key).and_then(|entry| entry.root.clone())
     }
 
@@ -11864,7 +11893,7 @@ impl Workspace {
     /// stale stamp cannot outlive the settings it was taken from (a relative
     /// config dir derives no root). Each write takes a fresh attempt token so
     /// a rollback can only undo its own write.
-    fn remember_documents_root(
+    pub(crate) fn remember_documents_root(
         &self,
         slot: &SessionSlot,
         documents_root: Option<&str>,
@@ -11975,12 +12004,14 @@ impl Workspace {
 
     /// The document roots the seat resolves against: its project's
     /// configured `document_roots` entries, `~`-expanded and absolute at load
-    /// (the loader refuses a relative entry), plus the seat's documents root
+    /// (the loader refuses a relative entry), plus the seat's documents root:
+    /// the remembered launch root when present, else the live derived root,
     /// when it is absolute and not already listed. Non-absolute entries are
     /// filtered out so a hand-built [`DocumentAccess`] matches the read's
-    /// admission rule; the list is empty when the slot names no loaded
-    /// project, or when the project declares no roots and the config dir is
-    /// relative (its derived root is not absolute either).
+    /// admission rule; the list is empty only when the slot names no loaded
+    /// project and holds no remembered root, or when the project declares no
+    /// roots, has no remembered root, and the config dir is relative so the
+    /// derived root is not absolute.
     pub fn document_roots_for_session(&self, session_key: &SessionSlot) -> Vec<PathBuf> {
         self.document_access_for_session(session_key).admitted_roots()
     }
@@ -19798,6 +19829,55 @@ provider = "anthropic"
             workspace.remembered_documents_root(&slot),
             Some(PathBuf::from("/committed/documents")),
             "dropping an armed rollback leaves the committed remembered root in place",
+        );
+    }
+
+    /// **A spawn refused before the pool-insert commit point leaves a
+    /// remembered documents root untouched.** The root is remembered only at
+    /// the commit, so the non-opening spawn refused on a `Closed` seat never
+    /// overwrites the root that seat already carries.
+    #[tokio::test]
+    async fn a_refused_spawn_leaves_the_remembered_documents_root_unchanged() {
+        use crate::store::sessions::SeatState;
+
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        let workspace = resume_workspace(dir.path(), project.path());
+        let key = SessionSlot::orchestrator("Default", "forge");
+        workspace.record_session_id("Default", "forge", "orchestrator", "existing-id");
+        workspace.record_seat_state(&key, SeatState::Closed);
+        workspace.remember_documents_root(&key, Some("/existing/documents"));
+        let existing = Some(PathBuf::from("/existing/documents"));
+        assert_eq!(
+            workspace.remembered_documents_root(&key),
+            existing,
+            "the control: the seat carries a remembered root",
+        );
+        let (handle, _agent_rx) = Workspace::testing_stub_handle();
+        workspace.install_test_spawn_handle(handle);
+
+        let outcome = workspace.get_agent_handle_at_key(
+            SessionTarget::Session(key.clone()),
+            SessionLaunchSettings::default(),
+            None,
+            &crate::protocol::SpawnRole::Orchestrator,
+            false,
+            SpawnFreshness::Resume,
+        );
+        let Err(error) = outcome else {
+            panic!("the non-opening spawn on a closed seat is refused");
+        };
+        assert!(
+            matches!(
+                error.downcast_ref::<WorkspaceError>(),
+                Some(WorkspaceError::SeatClosedDuringSpawn { .. })
+            ),
+            "the refusal is the closed-seat one: {error:#}",
+        );
+        assert_eq!(
+            workspace.remembered_documents_root(&key),
+            existing,
+            "a spawn refused before the commit point leaves the existing root alone",
         );
     }
 
@@ -32437,7 +32517,7 @@ provider = "anthropic"
     /// The live catalog key's canonicalization walk is a filesystem call:
     /// on a multi-threaded runtime worker it runs through `block_in_place`,
     /// and from the blocking pool (whose thread also reports `MultiThread`)
-    /// it stays inline safely. Both paths resolve the same key
+    /// it takes the same branch safely. Both paths resolve the same key
     /// `project_key_for_project_path` derives, and the unmatched-cwd fallback
     /// resolves `project_key_for_directory` the same way, with no panic, and
     /// `list_projects` exercises that resolution over the loaded config.
@@ -32471,20 +32551,53 @@ provider = "anthropic"
         let worker_absent_expected = absent_expected.clone();
         let worker_unmatched_expected = unmatched_expected.clone();
         tokio::spawn(async move {
+            let before = off_runtime_worker_block_in_place_count();
             assert_eq!(Workspace::live_project_key_for_path(&worker_path), worker_expected);
+            assert_eq!(
+                off_runtime_worker_block_in_place_count(),
+                before + 1,
+                "live_project_key_for_path took block_in_place on the worker thread",
+            );
+
+            let before = off_runtime_worker_block_in_place_count();
             assert_eq!(
                 Workspace::live_project_key_for_path(&worker_absent),
                 worker_absent_expected,
             );
+            assert_eq!(
+                off_runtime_worker_block_in_place_count(),
+                before + 1,
+                "the absent-tail key took block_in_place on the worker thread",
+            );
+
+            let before = off_runtime_worker_block_in_place_count();
             assert_eq!(worker_ws.catalog_key_for_cwd(&worker_cwd), worker_expected);
+            assert_eq!(
+                off_runtime_worker_block_in_place_count(),
+                before + 1,
+                "catalog_key_for_cwd took block_in_place on the worker thread",
+            );
+
+            let before = off_runtime_worker_block_in_place_count();
             assert_eq!(
                 worker_ws.catalog_key_for_cwd(&worker_unmatched_cwd),
                 worker_unmatched_expected,
                 "the unmatched-cwd fallback resolves on the worker without panicking",
             );
+            assert_eq!(
+                off_runtime_worker_block_in_place_count(),
+                before + 1,
+                "catalog_key_for_cwd's unmatched fallback took block_in_place on the worker thread",
+            );
+
+            let before = off_runtime_worker_block_in_place_count();
             assert!(
                 worker_ws.list_projects().iter().any(|view| view.name == "live"),
                 "list_projects resolves the live key on the worker",
+            );
+            assert!(
+                off_runtime_worker_block_in_place_count() > before,
+                "list_projects resolves its live keys through block_in_place on the worker thread",
             );
         })
         .await
@@ -32496,21 +32609,88 @@ provider = "anthropic"
         let blocking_absent = absent_tail.clone();
         let blocking_cwd = cwd.clone();
         tokio::task::spawn_blocking(move || {
+            let before = off_runtime_worker_block_in_place_count();
             assert_eq!(Workspace::live_project_key_for_path(&blocking_path), expected);
-            assert_eq!(Workspace::live_project_key_for_path(&blocking_absent), absent_expected,);
+            assert_eq!(
+                off_runtime_worker_block_in_place_count(),
+                before + 1,
+                "live_project_key_for_path took block_in_place from the blocking pool",
+            );
+
+            let before = off_runtime_worker_block_in_place_count();
+            assert_eq!(Workspace::live_project_key_for_path(&blocking_absent), absent_expected);
+            assert_eq!(
+                off_runtime_worker_block_in_place_count(),
+                before + 1,
+                "the absent-tail key took block_in_place from the blocking pool",
+            );
+
+            let before = off_runtime_worker_block_in_place_count();
             assert_eq!(blocking_ws.catalog_key_for_cwd(&blocking_cwd), expected);
+            assert_eq!(
+                off_runtime_worker_block_in_place_count(),
+                before + 1,
+                "catalog_key_for_cwd took block_in_place from the blocking pool",
+            );
+
+            let before = off_runtime_worker_block_in_place_count();
             assert_eq!(
                 blocking_ws.catalog_key_for_cwd(&unmatched_cwd),
                 unmatched_expected,
                 "the unmatched-cwd fallback resolves from the blocking pool without panicking",
             );
+            assert_eq!(
+                off_runtime_worker_block_in_place_count(),
+                before + 1,
+                "catalog_key_for_cwd's unmatched fallback took block_in_place from the blocking pool",
+            );
+
+            let before = off_runtime_worker_block_in_place_count();
             assert!(
                 blocking_ws.list_projects().iter().any(|view| view.name == "live"),
                 "list_projects resolves the live key from the blocking pool",
             );
+            assert!(
+                off_runtime_worker_block_in_place_count() > before,
+                "list_projects resolves its live keys through block_in_place from the blocking pool",
+            );
         })
         .await
         .expect("the blocking-pool resolution completes without panicking");
+    }
+
+    /// A current-thread runtime has no other worker to yield to, so
+    /// `off_runtime_worker` runs the walk inline and the thread-local
+    /// offload counter does not move. This is the control for the
+    /// multi-thread assertions above: removing the `block_in_place` branch
+    /// fails them, and the counter still starts and stays put here.
+    #[tokio::test]
+    async fn live_project_key_resolves_inline_on_a_current_thread_runtime() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let unmatched_path = dir.path().join("unmatched");
+        std::fs::create_dir_all(&unmatched_path).expect("unmatched dir");
+        let cfg = dir.path().join("cfg");
+        let ws = ws_with_loaded_projects(
+            &cfg,
+            vec![loaded_project_with_roots("TestOrg", "inline", &project_path, Vec::new())],
+        );
+        let cwd = project_path.to_string_lossy().into_owned();
+        let unmatched_cwd = unmatched_path.to_string_lossy().into_owned();
+        let expected = crate::config::project_key_for_project_path(&project_path);
+        let unmatched_expected =
+            forge_userdata::catalog::scan::project_key_for_directory(Some(unmatched_cwd.as_str()));
+
+        let before = off_runtime_worker_block_in_place_count();
+        assert_eq!(Workspace::live_project_key_for_path(&project_path), expected);
+        assert_eq!(ws.catalog_key_for_cwd(&cwd), expected);
+        assert_eq!(ws.catalog_key_for_cwd(&unmatched_cwd), unmatched_expected);
+        assert_eq!(
+            off_runtime_worker_block_in_place_count(),
+            before,
+            "a current-thread runtime resolves the live key inline with no block_in_place offload",
+        );
     }
 
     /// The derived root is `<config_dir>/projects/<key>/documents`, keyed on
@@ -32895,6 +33075,75 @@ provider = "anthropic"
             ws.remembered_documents_root(&slot),
             Some(previous),
             "a failed dispatch puts the old occupant's remembered root back",
+        );
+    }
+
+    /// **A failed respawn dispatch through the test fallback leaves the
+    /// previous occupant's remembered root intact.** The fallback stamps the
+    /// new root before handing the command to the pooled handle; a closed
+    /// handle channel fails the dispatch, and the rollback restores the root
+    /// the stamp replaced.
+    #[test]
+    fn a_failed_respawn_dispatch_fallback_rolls_back_the_remembered_documents_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let cfg = dir.path().join("cfg");
+        let ws = ws_with_loaded_projects(
+            &cfg,
+            vec![loaded_project_with_roots("TestOrg", "respawn", &project_path, Vec::new())],
+        );
+        let slot = SessionSlot::orchestrator("TestOrg", "respawn");
+        let (owner, owner_rx) = Workspace::testing_stub_handle();
+        drop(owner_rx);
+        let owner = Arc::new(owner);
+        ws.pool.lock().insert(
+            slot.clone(),
+            PooledAgent {
+                handle: Arc::clone(&owner),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: Some(forge_gateway::binding::Registration {
+                    org: "TestOrg".to_owned(),
+                    project: "respawn".to_owned(),
+                    session: "old-id".to_owned(),
+                    account: AccountKey("Acct".to_owned()),
+                    provider: forge_primitives::account::Provider::Anthropic,
+                }),
+                session_id: "old-id".to_owned(),
+            },
+        );
+        let domain = ws.register_domain_session(slot.clone(), Some(Arc::clone(&owner)));
+        domain.lock().session_id = Some(forge_primitives::SessionId::new("old-id"));
+        let stamped = expected_documents_root(&cfg, &project_path);
+        assert_eq!(
+            ws.documents_root_for_session(&slot),
+            Some(stamped.clone()),
+            "the loaded project resolves the derived root the stamp will write",
+        );
+        let previous = PathBuf::from("/old-occupant/documents");
+        assert_ne!(stamped, previous, "the fixture separates the stamp's new root from it");
+        ws.remember_documents_root(&slot, Some("/old-occupant/documents"));
+        assert_eq!(ws.remembered_documents_root(&slot), Some(previous.clone()), "the control");
+
+        let refused = ws.dispatch(crate::protocol::Command::ResumeSession {
+            key: slot.clone(),
+            session_id: "new-id".to_owned(),
+            cwd: project_path.to_string_lossy().into_owned(),
+            launch_settings: SessionLaunchSettings::default(),
+        });
+        let error = refused.expect_err("the closed handle channel fails the dispatch");
+        assert!(
+            matches!(
+                &error,
+                crate::protocol::DispatchError::SessionClosed(seen) if seen == &slot
+            ),
+            "the fallback reports the closed command channel: {error:?}",
+        );
+        assert_eq!(
+            ws.remembered_documents_root(&slot),
+            Some(previous),
+            "a failed dispatch restores the old occupant's remembered root",
         );
     }
 
