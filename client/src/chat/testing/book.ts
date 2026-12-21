@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { repoPath } from '../../repo';
 
-/** The app's own stylesheet, which every sheet guard reads. */
+/** The app's own stylesheet, for the chat sheet guards that import this helper. */
 export const SHEET = readFileSync(repoPath('client/src/assets/web.css'), 'utf8');
 
 /** The book's session page, the visual truth every surface drawing is pinned against. */
