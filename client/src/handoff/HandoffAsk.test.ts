@@ -298,18 +298,18 @@ describe('the shared hand-off ask deck', () => {
     flushSync();
 
     expect(field.isConnected, 'the take card replaced the field').toBe(false);
-    await vi.waitFor(() => {
-      const active = document.activeElement;
-      const cancel = body.querySelector('[aria-label="abandon the take"]');
-      expect(active, 'focus does not fall to the page body').not.toBe(document.body);
+    await vi.waitFor(() =>
       expect(
-        active === body.querySelector('.hf-ask') || active === cancel,
-        'the take card or the deck root takes the focus',
-      ).toBe(true);
-    });
-
+        body.querySelector('[aria-label="abandon the take"]'),
+        'the take card mounted its cancel door',
+      ).not.toBeNull(),
+    );
     const cancel = body.querySelector<HTMLButtonElement>('[aria-label="abandon the take"]');
     if (cancel === null) throw new Error('the card drew no cancel');
+    await vi.waitFor(() =>
+      expect(document.activeElement, 'the take card cancel door takes the focus').toBe(cancel),
+    );
+
     cancel.focus();
     flushSync();
     expect(document.activeElement, 'precondition: the cancel door holds focus').toBe(cancel);
