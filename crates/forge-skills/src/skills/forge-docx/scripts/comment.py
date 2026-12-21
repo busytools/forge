@@ -24,6 +24,7 @@ After running, add markers to word/document.xml so the comment is visible:
 
 import argparse
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -180,6 +181,22 @@ _COMMENT_OVERRIDES = [
 ]
 
 
+def _validate_comment_relationships(unpacked_dir: Path) -> None:
+    rels_path = unpacked_dir / "word" / "_rels" / "document.xml.rels"
+    if not rels_path.exists():
+        return
+    dom = defusedxml.minidom.parseString(rels_path.read_text(encoding="utf-8"))
+    comment_types = {rel_type for rel_type, _ in _COMMENT_RELS}
+    for rel in dom.getElementsByTagName("Relationship"):
+        if rel.getAttribute("Type") not in comment_types:
+            continue
+        opc_target(
+            rel.getAttribute("Target"),
+            "word/document.xml",
+            rel.getAttribute("TargetMode"),
+        )
+
+
 def _ensure_comment_relationships(unpacked_dir: Path) -> None:
     rels_path = unpacked_dir / "word" / "_rels" / "document.xml.rels"
     if not rels_path.exists():
@@ -256,6 +273,8 @@ def add_comment(
     if not word.exists():
         raise FileNotFoundError(f"{word} not found (not an unpacked .docx?)")
 
+    _validate_comment_relationships(unpacked_dir)
+
     comments = word / "comments.xml"
     if comment_id is None:
         comment_id = _next_comment_id(comments)
@@ -265,14 +284,18 @@ def add_comment(
         parent_para = _find_para_id(comments, parent_id) if comments.exists() else None
         if not parent_para:
             raise ValueError(f"parent comment {parent_id} not found")
+        if not re.fullmatch(r"[0-9A-Fa-f]{8}", parent_para):
+            raise ValueError(
+                f"parent comment {parent_id} has a malformed w14:paraId: {parent_para!r}"
+            )
 
     para_id, durable_id = _generate_hex_id(), _generate_hex_id()
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    if not comments.exists():
-        shutil.copy(TEMPLATE_DIR / "comments.xml", comments)
     _ensure_comment_relationships(unpacked_dir)
     _ensure_comment_content_types(unpacked_dir)
+    if not comments.exists():
+        shutil.copy(TEMPLATE_DIR / "comments.xml", comments)
     _append_xml(
         comments,
         "w:comments",
@@ -285,15 +308,17 @@ def add_comment(
     ext = word / "commentsExtended.xml"
     if not ext.exists():
         shutil.copy(TEMPLATE_DIR / "commentsExtended.xml", ext)
+    para_attr = xml_escape(para_id, {'"': "&quot;"})
     if parent_para is not None:
+        parent_attr = xml_escape(parent_para, {'"': "&quot;"})
         _append_xml(
             ext, "w15:commentsEx",
-            f'<w15:commentEx w15:paraId="{para_id}" w15:paraIdParent="{parent_para}" w15:done="0"/>',
+            f'<w15:commentEx w15:paraId="{para_attr}" w15:paraIdParent="{parent_attr}" w15:done="0"/>',
         )
     else:
         _append_xml(
             ext, "w15:commentsEx",
-            f'<w15:commentEx w15:paraId="{para_id}" w15:done="0"/>',
+            f'<w15:commentEx w15:paraId="{para_attr}" w15:done="0"/>',
         )
 
     ids = word / "commentsIds.xml"

@@ -36,7 +36,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from xml.parsers.expat import ExpatError
-from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import escape as xml_escape, quoteattr
 
 import defusedxml.ElementTree as ET
 import defusedxml.minidom
@@ -160,14 +160,11 @@ def duplicate_slide(unpacked_dir: Path, source: str, after: str | None = None) -
     dest = f"slide{next_num}.xml"
     after_rid = _precheck_registration(unpacked_dir, after, dest)
 
-    shutil.copy2(source_slide, slides_dir / dest)
-
     source_rels = rels_dir / f"{source}.rels"
     shared_parts: list[str] = []
+    rels_content = ""
     if source_rels.exists():
-        dest_rels = rels_dir / f"{dest}.rels"
-        shutil.copy2(source_rels, dest_rels)
-        rels_content = dest_rels.read_text(encoding="utf-8")
+        rels_content = source_rels.read_text(encoding="utf-8")
         rels_content = RELATIONSHIP_RE.sub(
             lambda m: "" if NOTES_SLIDE_TYPE_RE.search(m.group(0)) else m.group(0),
             rels_content,
@@ -177,11 +174,16 @@ def duplicate_slide(unpacked_dir: Path, source: str, after: str | None = None) -
             if TAGS_TYPE_RE.search(m.group(0)) else m.group(0),
             rels_content,
         )
-        dest_rels.write_text(rels_content, encoding="utf-8")
         shared_parts = sorted({
             t for t in re.findall(r'Type="[^"]*/relationships/(\w+)"', rels_content)
             if t in SHARED_PART_TYPES
         })
+
+    shutil.copy2(source_slide, slides_dir / dest)
+    if source_rels.exists():
+        dest_rels = rels_dir / f"{dest}.rels"
+        shutil.copy2(source_rels, dest_rels)
+        dest_rels.write_text(rels_content, encoding="utf-8")
 
     _register_slide(unpacked_dir, dest, source, after_rid)
     if shared_parts:
@@ -198,7 +200,14 @@ def _with_own_tags_part(unpacked_dir: Path, relationship: str, slide_part: str) 
         source = opc_target(target.group(1), slide_part) if target else None
     except ValueError:
         source = None
-    if source is None or not (unpacked_dir / source).is_file():
+    if source is None:
+        return relationship
+    source_rel = (unpacked_dir / source).relative_to(unpacked_dir).as_posix()
+    if not source_rel.startswith("ppt/tags/"):
+        _die(f"tags part {source_rel!r} is not under ppt/tags/ - refusing to add a slide")
+    if any(ch in source_rel for ch in "<>&\"'"):
+        _die(f"tags part {source_rel!r} contains XML metacharacters - refusing to add a slide")
+    if not (unpacked_dir / source).is_file():
         return relationship
 
     tags_dir = (unpacked_dir / source).parent
@@ -210,12 +219,12 @@ def _with_own_tags_part(unpacked_dir: Path, relationship: str, slide_part: str) 
     shutil.copy2(unpacked_dir / source, copy)
 
     part = copy.relative_to(unpacked_dir).as_posix()
-    override = f'<Override PartName="/{part}" ContentType="{TAGS_CONTENT_TYPE}"/>'
+    override = f'<Override PartName={quoteattr("/" + part)} ContentType="{TAGS_CONTENT_TYPE}"/>'
     content_types_path.write_text(
         content_types.replace("</Types>", f"  {override}\n</Types>"), encoding="utf-8"
     )
     relative = posixpath.relpath(part, posixpath.dirname(slide_part))
-    return relationship.replace(target.group(0), f'Target="{relative}"')
+    return relationship.replace(target.group(0), f"Target={quoteattr(relative)}")
 
 
 def _qualify(prefix: str, local: str) -> str:

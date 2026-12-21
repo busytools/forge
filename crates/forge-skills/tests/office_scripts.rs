@@ -338,6 +338,38 @@ const SLIDE_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes
 </Relationships>
 "#;
 
+const SLIDE_RELS_CRAFTED_TAGS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags" Target="../tags%22/%3E%3CInjected%20z%3D%22x/tag1.xml"/>
+</Relationships>
+"#;
+
+const SLIDE_RELS_LEGIT_TAGS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags" Target="../tags/tag1.xml"/>
+</Relationships>
+"#;
+
+const SLIDE_RELS_TAGS_QUOTE_IN_NAME: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags" Target="../tags/tag%221.xml"/>
+</Relationships>
+"#;
+
+const SLIDE_RELS_TAGS_ANGLE_IN_NAME: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags" Target="../tags/tag%22%3E%3CInjected%20z%3D%22x1.xml"/>
+</Relationships>
+"#;
+
+const TAGS_PART: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:tagLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:tag name="x" val="y"/></p:tagLst>
+"#;
+
 const LAYOUT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
@@ -360,6 +392,32 @@ const DOC_CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalo
 
 const DOC_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>
+"#;
+
+const DOC_RELS_ESCAPING_COMMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../../../escape.xml"/>
+</Relationships>
+"#;
+
+const CRAFTED_PARENT_COMMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">
+  <w:comment w:id="0" w:author="A" w:date="2026-01-01T00:00:00Z" w:initials="A">
+    <w:p w14:paraId="x&quot;/&gt;&lt;w15:commentEx w15:paraId=&quot;inj&quot; w15:done=&quot;0&quot;/&gt;" w14:textId="77777777">
+      <w:r><w:t>parent</w:t></w:r>
+    </w:p>
+  </w:comment>
+</w:comments>
+"#;
+
+const VALID_PARENT_COMMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">
+  <w:comment w:id="0" w:author="A" w:date="2026-01-01T00:00:00Z" w:initials="A">
+    <w:p w14:paraId="1A2B3C4D" w14:textId="77777777">
+      <w:r><w:t>parent</w:t></w:r>
+    </w:p>
+  </w:comment>
+</w:comments>
 "#;
 
 const DOCUMENT: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -549,6 +607,13 @@ for rel in root:
     print(rel.get("Target"))
 "#;
 
+const ZIP_ENTRY_CONTENT_HITS: &str = r"
+import sys, zipfile
+needle = sys.argv[2].encode()
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    print(sum(1 for info in zf.infolist() if needle in zf.read(info)))
+";
+
 const PRES_RELS_SLIDE9: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
@@ -713,6 +778,107 @@ fn add_slide_refuses_traversal_and_nonconforming_sources() -> TestResult<()> {
         || part_deck.join("ppt/slides/_rels/slide2.xml.rels").exists()
     {
         return Err("add_slide part escape wrote slide2 or its rels".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn add_slide_refuses_tags_target_outside_ppt_tags_without_injection() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("i4_add_slide_tags")?;
+    let presentation =
+        presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
+    let deck = base.join("crafted");
+    write_deck(&deck, &presentation, true)?;
+    write_file(&deck, "ppt/slides/_rels/slide1.xml.rels", SLIDE_RELS_CRAFTED_TAGS)?;
+    write_file(&deck, "ppt/tags\"/><Injected z=\"x/tag1.xml", TAGS_PART)?;
+    let deck_zip = base.join("crafted.pptx");
+    zip_dir(&o, &deck, &deck_zip, &base)?;
+    let before = fs::read(&deck_zip)?;
+    let deck_zip_s = path_str(&deck_zip)?;
+    let output = o.script(&o.pptx_script("add_slide.py"), &[&deck_zip_s, "slide1.xml"], &base)?;
+    assert_refused(&output, "crafted tags target", 1, &["not under ppt/tags/"])?;
+    if fs::read(&deck_zip)? != before {
+        return Err("crafted tags target mutated the package".into());
+    }
+    let scanned = o.code(ZIP_ENTRY_CONTENT_HITS, &[&deck_zip_s, "<Injected"], &base)?;
+    assert_ok(&scanned, "scan package entries")?;
+    let hits = String::from_utf8_lossy(&scanned.stdout);
+    if hits.trim() != "0" {
+        return Err(format!("injected element found in {hits} zip entries").into());
+    }
+    let before_dir = snapshot(&deck)?;
+    let deck_dir_s = path_str(&deck)?;
+    let output = o.script(&o.pptx_script("add_slide.py"), &[&deck_dir_s, "slide1.xml"], &deck)?;
+    assert_refused(&output, "crafted tags target directory", 1, &["not under ppt/tags/"])?;
+    if snapshot(&deck)? != before_dir {
+        return Err("crafted tags target mutated the unpacked package".into());
+    }
+
+    let good = base.join("good");
+    write_deck(&good, &presentation, true)?;
+    write_file(&good, "ppt/slides/_rels/slide1.xml.rels", SLIDE_RELS_LEGIT_TAGS)?;
+    write_file(&good, "ppt/tags/tag1.xml", TAGS_PART)?;
+    let good_s = path_str(&good)?;
+    let output = o.script(&o.pptx_script("add_slide.py"), &[&good_s, "slide1.xml"], &good)?;
+    assert_ok(&output, "legitimate tags part")?;
+    if !good.join("ppt/tags/tag2.xml").is_file() {
+        return Err("legitimate tags part was not copied to tag2".into());
+    }
+    let rels = fs::read_to_string(good.join("ppt/slides/_rels/slide2.xml.rels"))?;
+    if !rels.contains("Target=\"../tags/tag2.xml\"") {
+        return Err(format!("legitimate tags rel target wrong: {rels}").into());
+    }
+    let ct = fs::read_to_string(good.join("[Content_Types].xml"))?;
+    if !ct.contains("PartName=\"/ppt/tags/tag2.xml\"") {
+        return Err(format!("legitimate tags content type wrong: {ct}").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn add_slide_refuses_xml_metacharacters_in_tags_part_names() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("i4_add_slide_tags_metachar")?;
+    let presentation =
+        presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
+    let cases = [
+        ("quote", SLIDE_RELS_TAGS_QUOTE_IN_NAME, "ppt/tags/tag\"1.xml"),
+        ("angle", SLIDE_RELS_TAGS_ANGLE_IN_NAME, "ppt/tags/tag\"><Injected z=\"x1.xml"),
+    ];
+    for (label, rels, tags_part) in cases {
+        let deck = base.join(format!("{label}-dir"));
+        write_deck(&deck, &presentation, true)?;
+        write_file(&deck, "ppt/slides/_rels/slide1.xml.rels", rels)?;
+        write_file(&deck, tags_part, TAGS_PART)?;
+        let before_dir = snapshot(&deck)?;
+        let deck_dir_s = path_str(&deck)?;
+        let output =
+            o.script(&o.pptx_script("add_slide.py"), &[&deck_dir_s, "slide1.xml"], &deck)?;
+        assert_refused(&output, label, 1, &["contains XML metacharacters"])?;
+        if snapshot(&deck)? != before_dir {
+            return Err(format!("{label} tags part name mutated the unpacked package").into());
+        }
+
+        let zip_deck = base.join(format!("{label}-zip"));
+        write_deck(&zip_deck, &presentation, true)?;
+        write_file(&zip_deck, "ppt/slides/_rels/slide1.xml.rels", rels)?;
+        write_file(&zip_deck, tags_part, TAGS_PART)?;
+        let pkg = base.join(format!("{label}.pptx"));
+        zip_dir(&o, &zip_deck, &pkg, &base)?;
+        let before = fs::read(&pkg)?;
+        let pkg_s = path_str(&pkg)?;
+        let output = o.script(&o.pptx_script("add_slide.py"), &[&pkg_s, "slide1.xml"], &base)?;
+        assert_refused(&output, label, 1, &["contains XML metacharacters"])?;
+        if fs::read(&pkg)? != before {
+            return Err(format!("{label} tags part name mutated the package").into());
+        }
+        let scanned = o.code(ZIP_ENTRY_CONTENT_HITS, &[&pkg_s, "<Injected"], &base)?;
+        assert_ok(&scanned, "scan package entries")?;
+        let hits = String::from_utf8_lossy(&scanned.stdout);
+        if hits.trim() != "0" {
+            return Err(format!("{label} injected element found in {hits} zip entries").into());
+        }
     }
     Ok(())
 }
@@ -1592,6 +1758,71 @@ fn comment_adds_comment_on_a_valid_docx() -> TestResult<()> {
         if !doc.join("word").join(file).is_file() {
             return Err(format!("comment satellite {file} missing").into());
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn comment_refuses_escaping_relationship_without_mutating_the_package() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("m8_comment_escape")?;
+    let doc = base.join("doc");
+    write_docx(&doc)?;
+    write_file(&doc, "word/_rels/document.xml.rels", DOC_RELS_ESCAPING_COMMENTS)?;
+    let before = snapshot(&doc)?;
+    let doc_s = path_str(&doc)?;
+    let output = o.script(&o.docx_script("comment.py"), &[&doc_s, "injected"], &base)?;
+    assert_refused(
+        &output,
+        "escaping comments relationship",
+        1,
+        &["relationship target escapes the package"],
+    )?;
+    if snapshot(&doc)? != before {
+        return Err("refused comment mutated the package".into());
+    }
+    if doc.join("word/comments.xml").exists() {
+        return Err("refused comment left word/comments.xml".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn comment_refuses_malformed_parent_para_id_and_nests_a_valid_reply() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("m9_comment_para_id")?;
+    let doc = base.join("doc");
+    write_docx(&doc)?;
+    write_file(&doc, "word/comments.xml", CRAFTED_PARENT_COMMENTS)?;
+    let before = snapshot(&doc)?;
+    let doc_s = path_str(&doc)?;
+    let output =
+        o.script(&o.docx_script("comment.py"), &[&doc_s, "a reply", "--parent", "0"], &base)?;
+    assert_refused(&output, "malformed parent paraId", 1, &["malformed w14:paraId"])?;
+    if snapshot(&doc)? != before {
+        return Err("refused reply mutated the package".into());
+    }
+    if doc.join("word/commentsExtended.xml").exists() {
+        return Err("refused reply wrote word/commentsExtended.xml".into());
+    }
+
+    let good = base.join("good");
+    write_docx(&good)?;
+    write_file(&good, "word/comments.xml", VALID_PARENT_COMMENTS)?;
+    let good_s = path_str(&good)?;
+    let output =
+        o.script(&o.docx_script("comment.py"), &[&good_s, "a reply", "--parent", "0"], &base)?;
+    assert_ok(&output, "valid parent reply")?;
+    let ext = fs::read_to_string(good.join("word/commentsExtended.xml"))?;
+    if !ext.contains("w15:paraIdParent=\"1A2B3C4D\"") {
+        return Err(format!("valid parent reply did not nest: {ext}").into());
+    }
+    if ext.matches("<w15:commentEx").count() != 1 {
+        return Err(format!("valid parent reply wrote wrong commentEx count: {ext}").into());
+    }
+    let comments = fs::read_to_string(good.join("word/comments.xml"))?;
+    if comments.matches("<w:comment ").count() != 2 || !comments.contains("a reply") {
+        return Err(format!("valid parent reply was not added to comments.xml: {comments}").into());
     }
     Ok(())
 }
