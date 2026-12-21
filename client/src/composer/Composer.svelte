@@ -1962,11 +1962,18 @@
     const tabbables = (): HTMLElement[] => {
       const at = rootOf();
       if (at === null) return [];
+      // **Only genuinely focusable controls**: an `[href]` selector also
+      // matches the SVG `<use href>` icons inside buttons, and focusing one
+      // is a no-op that stalls the Tab cycle.
       const all = [
-        ...at.querySelectorAll<HTMLElement>(
-          'textarea, input, button, [href], [tabindex]:not([tabindex="-1"])',
-        ),
-      ].filter((el) => !el.hasAttribute('disabled') && el.offsetParent !== null);
+        ...at.querySelectorAll<HTMLElement>('a[href], button, input, textarea, select, [tabindex]'),
+      ].filter(
+        (el) =>
+          el instanceof HTMLElement &&
+          el.tabIndex >= 0 &&
+          !el.hasAttribute('disabled') &&
+          el.offsetParent !== null,
+      );
       // **The field leads whatever else the box holds.** The live row's chips
       // sit above it in the DOM, and a Tab from the page must still come to
       // the box's own keyboard rather than to a strip button.

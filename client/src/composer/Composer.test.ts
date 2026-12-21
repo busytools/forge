@@ -1831,6 +1831,68 @@ describe('the box', () => {
   });
 
   /**
+   * **An icon's SVG `<use>` is not a tab stop.** The ask chip on the live row
+   * carries an icon whose `<use href>` matched the old `[href]` selector, and
+   * focusing an SVG use is a no-op, so forward Tab stalled on `document
+   * waiting` and the dock card's own doors were unreachable.
+   */
+  it('walks the dock card doors instead of stalling on an SVG use node', () => {
+    open({ record: record({ pending_asks: [documentHandOffAsk()] }) });
+    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.parentElement;
+      },
+    });
+    try {
+      const chip = document.querySelector<HTMLButtonElement>('.comp .live-door[data-ask]');
+      if (!(chip instanceof HTMLButtonElement)) throw new Error('the ask chip was not drawn');
+      expect(chip.textContent, 'the chip names the waiting document').toContain('document waiting');
+      expect(
+        chip.querySelector('svg use[href]'),
+        'precondition: the chip icon carries an SVG use href',
+      ).not.toBeNull();
+      chip.focus();
+      flushSync();
+      expect(document.activeElement, 'precondition: the chip holds focus').toBe(chip);
+
+      const visited: string[] = [];
+      let wrapped = false;
+      for (let steps = 0; steps < 24; steps += 1) {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            code: 'Tab',
+            key: 'Tab',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        flushSync();
+        const active = document.activeElement;
+        if (!(active instanceof HTMLElement)) {
+          throw new Error('Tab left focus off an element');
+        }
+        if (active === chip) {
+          wrapped = true;
+          break;
+        }
+        const label =
+          active.textContent?.trim() || active.getAttribute('aria-label') || active.title || '';
+        visited.push(label);
+      }
+      expect(wrapped, 'Tab cycles back to the ask chip').toBe(true);
+      expect(visited, 'the dock card doors are reachable by forward Tab').toContain(
+        'Open document',
+      );
+      expect(visited, 'and so is Approve').toContain('Approve');
+      expect(visited, 'and so is Not now').toContain('Not now');
+    } finally {
+      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
+    }
+  });
+
+  /**
    * **The landing itself is what moves the keyboard, when it has somewhere to
    * move it to.** The case above lands while the field is unmounted - the take
    * card has its row - so the field mounts back afterwards and its own mount
