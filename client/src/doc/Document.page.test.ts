@@ -4836,7 +4836,7 @@ describe('the HTML and SVG document viewer', () => {
       slot: SLOT,
       path: HTML_PATH,
       reviewable: true,
-      handoff: 'h-1' as string | null,
+      handoff: 'h-1',
       connection: page.connection,
     });
     app = mount(Document, { target: document.body, props });
