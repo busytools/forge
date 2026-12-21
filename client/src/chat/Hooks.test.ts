@@ -251,6 +251,25 @@ describe('the hook batch a turn carries', () => {
   });
 
   /**
+   * The classifier's spellings, named directly: a predicate that lost the
+   * `details.leaf` form, or one that missed the hook classes the same box
+   * wears, would report both sheets clean without reading the box.
+   */
+  it('names a row box and nothing inside or beside it', () => {
+    expect(rowBox('.leaf'), 'the shared box').toBe(true);
+    expect(rowBox('details.leaf'), 'the box with its element named').toBe(true);
+    expect(rowBox('details.leaf.hookrow'), 'a row wearing the box').toBe(true);
+    expect(rowBox('.hookbatch'), 'the batch class on the box').toBe(true);
+    expect(rowBox('details.hookgroup'), 'the group class on the box').toBe(true);
+    expect(rowBox('details.hookfoot'), 'the foot chip').toBe(true);
+    expect(rowBox('.conv details.leaf'), 'the box reached through an ancestor').toBe(true);
+    expect(rowBox('details.leaf > summary'), 'the row inside the box').toBe(false);
+    expect(rowBox('.leaf .tn'), 'a rule for something inside it').toBe(false);
+    expect(rowBox('.leaves'), 'the list around it').toBe(false);
+    expect(rowBox('.leafy'), 'a name that merely starts the same').toBe(false);
+  });
+
+  /**
    * The book's page is the drawing the surface is judged by, and the row moved
    * into the tool list: a sample left under the turn as a line of its own would
    * draw the shape this cut removed.

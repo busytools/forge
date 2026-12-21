@@ -377,6 +377,43 @@ describe('the hook run row', () => {
   });
 
   /**
+   * The control's own filter, pinned in both directions.
+   *
+   * **The one matcher in this file that decides another check's input**, so it
+   * is the one that most needs saying what it reads: the subject, never the
+   * reach. A rule that reaches the row without answering for it must stay OUT
+   * of the control, and a rule for the row or its surroundings must stay in, or
+   * the comparison either hides a hole or reds a good sheet.
+   */
+  it('keeps the control to what answers for the row', () => {
+    for (const kept of [
+      '.hookrow',
+      'details.hookrow',
+      '.hookrow:hover',
+      '.body',
+      '.term',
+      '.conv',
+      ':root',
+    ]) {
+      expect(answersFor(kept), `${kept} answers for the row or what wraps it`).toBe(true);
+    }
+    // The subject is what decides, not the ancestor: a rule written FOR the
+    // summary or for a div is kept out even when the row is in its selector,
+    // because what it styles is not what this comparison reads.
+    for (const dropped of [
+      'details > div',
+      'details.hookrow > div',
+      'details.hookrow > summary',
+      'div',
+      '.nm',
+      '.ev',
+      '.term .pfx',
+    ]) {
+      expect(answersFor(dropped), `${dropped} answers for neither`).toBe(false);
+    }
+  });
+
+  /**
    * The allowlists held to the sheets that justify them.
    *
    * **Widening one is otherwise silent**: adding a property to the list and the
@@ -427,6 +464,58 @@ describe('the hook run row', () => {
     expect(rowRules(BOOK).map(ruleText), 'and the drawing mirrors every one of them').toEqual(
       app.map(ruleText),
     );
+  });
+
+  it('reads a rule stepped into an at-rule as a different rule', () => {
+    // The control the comparison above needs. Without the prelude in the string
+    // it compares, the same rule at the top level in one sheet and inside a
+    // media query in the other compares EQUAL, and a responsive tweak to this
+    // row made in one sheet alone leaves the pin green - which is the shape of
+    // instrument the rest of this file exists to refuse.
+    const flat = '.hookrow { margin: 3px 0; }';
+    const stepped = '@media (min-width: 900px) { .hookrow { margin: 3px 0; } }';
+    // And the other shape an at-rule has: one that ends at its semicolon owns no
+    // block, and left in the walker's buffer it becomes the next rule's prelude.
+    const stated = '@import url("x.css");\n.hookrow { margin: 3px 0; }';
+
+    expect(rowRules(flat).map(ruleText), 'a sheet of one plain rule').toEqual([
+      '.hookrow { margin: 3px 0 }',
+    ]);
+    expect(rowRules(stepped).map(ruleText), 'and the same rule inside a query').toEqual([
+      '@media (min-width: 900px) .hookrow { margin: 3px 0 }',
+    ]);
+    expect(rowRules(stated).map(ruleText), 'and one after a statement at-rule').toEqual([
+      '.hookrow { margin: 3px 0 }',
+    ]);
+    expect(rowRules(flat), 'which are not the same rule').not.toEqual(rowRules(stepped));
+  });
+
+  it('reads a selector that spells a class away from its compound', () => {
+    // The control the matcher needs, and the one this check has been caught
+    // without twice: `div.body` and `.body.clamped` NAME the body's class
+    // wherever the class sits in the compound, and a matcher reading only the
+    // first class let both past the guard and the mirror alike. What this says
+    // is what the matcher reads, not what the cascade applies - `.body.clamped`
+    // needs an element wearing both classes, which today's markup has not got.
+    const spellings: Array<[string, string]> = [
+      ['div.body', 'body'],
+      ['.body.clamped', 'body'],
+      [':is(.body)', 'body'],
+      ['.term.fail', 'term'],
+    ];
+
+    for (const [spelling, name] of spellings) {
+      expect(classesIn(spelling), `the classes ${spelling} names`).toContain(name);
+      expect(
+        bodyRules(`${spelling} { color: var(--dim); }`).length,
+        `${spelling} reaches the body's classes`,
+      ).toBeGreaterThan(0);
+    }
+    expect(reachesRow('details.hookrow > div'), 'a row-scoped rule reaches the row').toBe(true);
+    expect(
+      reachesBody('details.hookrow > div'),
+      "and names none of the body's classes, which is why the scope has to be the row",
+    ).toEqual([]);
   });
 
   it('draws the row in the book, open and closed', () => {
