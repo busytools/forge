@@ -2,8 +2,8 @@
 
 The input surface at the foot of [a session page](./session.md): one card whose top row says
 what this seat is doing and whose body holds exactly one thing - the field, an ask, a take's
-card, or the reason it cannot take input. The queued prompts that pile above it are [the
-queue](./queue.md)'s page. The drawing it is held against is
+card (a take is one dictation pass), or the reason it cannot take input. The queued prompts
+that pile above it are [the queue](./queue.md)'s page. The drawing it is held against is
 [web-composer.html](./web-composer.html), beside this page.
 
 **The surface is the chat column's in-flow foot.** On the session page the
