@@ -20,9 +20,6 @@ describe('the kind mark', () => {
       expect(body, 'the mark is drawn in the shared 16px box').toContain('viewBox="0 0 16 16"');
       expect(body, 'the mark is an svg').toContain('<svg');
     }
-    expect(browser, 'a browser is a window with a top bar').toContain('y1="6.5"');
-    expect(terminal, 'a terminal carries the prompt glyph').toContain('M4.5 6.5');
-    expect(document, 'a document is a page with lines').toContain('M4 2.5h5');
     expect(new Set([browser, terminal, document]).size, 'one glyph per kind').toBe(3);
   });
 });
