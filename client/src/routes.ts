@@ -254,6 +254,15 @@ export function routeForPop(current: Route, pathname: string): Route {
  */
 export const DOC_PANEL_STATE = 'docPanel';
 
+/**
+ * The per-open token the same panel entry carries beside the marker.
+ *
+ * A reload leaves the marker in history with no panel open, and a later open
+ * pushes another marked entry over it; the token tells this open's entry from
+ * an older one, so a back onto the older entry cannot pass for the live panel.
+ */
+export const DOC_PANEL_TOKEN = 'docPanelToken';
+
 /** Whether a history state is a document viewer's narrow-panel entry. */
 export function isDocPanelState(state: unknown): boolean {
   return (
@@ -280,14 +289,15 @@ export function goTo(route: Route): void {
   // **A document panel's history entry is cleaned on the way out.** The
   // viewer pushes a marked entry at its own URL while its narrow panel is
   // open; pushing the next route on top of it would bury a marked entry
-  // the shell's popstate handler always steps backward over, making the
-  // page just left unreachable by Forward. Clearing the mark leaves the
-  // entry as the document's own address before the next route is pushed.
+  // the shell's popstate handler steps backward over, making the page just
+  // left unreachable by Forward. Clearing the mark and its token leaves
+  // the entry as the document's own address before the next route is pushed.
   if (isDocPanelState(history.state)) {
     const state: Record<string, unknown> = {
       ...(history.state as Record<string, unknown>),
     };
     delete state[DOC_PANEL_STATE];
+    delete state[DOC_PANEL_TOKEN];
     history.replaceState(Object.keys(state).length === 0 ? null : state, '', location.href);
   }
   currentRoute.set(route);

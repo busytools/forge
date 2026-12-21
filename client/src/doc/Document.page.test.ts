@@ -18,6 +18,17 @@ vi.mock('../session/live', () => ({
   }),
 }));
 
+/** The dictation settings panel reads the models on mount; a page test's
+ *  fake socket has no models subscription, so the read stands as empty. */
+vi.mock('../models/live', () => ({
+  watchModels: () => ({
+    subscribe: (fn: (read: { wire: null; refused: null }) => void) => {
+      fn({ wire: null, refused: null });
+      return () => {};
+    },
+  }),
+}));
+
 /** Hand the page the record it would have folded out of a frame. */
 function push(read: unknown): void {
   for (const fn of [...seat.listeners]) fn(read);
@@ -4547,7 +4558,9 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the control opens the panel').not.toBeNull();
 
-    // A hardware Back lands on the entry before the panel's own.
+    // A hardware Back lands on the entry before the panel's own. jsdom does
+    // not move history on a dispatched popstate, so the replaceState stands
+    // in for the popped entry's state (null).
     history.replaceState(null, '', location.href);
     window.dispatchEvent(new PopStateEvent('popstate'));
     flushSync();
@@ -4578,6 +4591,65 @@ describe('the HTML and SVG document viewer', () => {
     expect(sent, 'the take behind the modal was not cancelled').not.toContain('dictate_stop');
   });
 
+  it('ignores a held Escape repeat after the narrow panel closed over a take', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      dictation: true,
+    });
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[aria-label="comment on Pricing · p"]',
+    );
+    if (door === null) throw new Error('the + door did not draw');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the HTML composer drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'precondition: dictation settings open',
+    ).not.toBeNull();
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    control?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
+
+    const first = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(first);
+    flushSync();
+    expect(first.defaultPrevented, 'the open panel consumes the first Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the narrow panel closed').toBeNull();
+    expect(JSON.stringify(page.sent), 'the take was not cancelled').not.toContain('dictate_stop');
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'the dictation settings stay open',
+    ).not.toBeNull();
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', repeat: true, bubbles: true }),
+    );
+    flushSync();
+    expect(JSON.stringify(page.sent), 'the held repeat sent no stop for the take').not.toContain(
+      'dictate_stop',
+    );
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'dictate.panel is unchanged',
+    ).not.toBeNull();
+    expect(back, 'the panel stepped back once').toHaveBeenCalledTimes(1);
+  });
+
   it('strips file prompt keys from the panel history entry', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     history.replaceState({ base: true, forgeFilePrompt: true, forgeFilePromptToken: 4 }, '');
@@ -4599,6 +4671,10 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     const panelState = history.state as Record<string, unknown>;
     expect(panelState['docPanel'], 'precondition: panel entry').toBe(true);
+    expect(
+      typeof panelState['docPanelToken'],
+      'precondition: the entry carries this open real token',
+    ).toBe('string');
     // A nested overlay closing returns to the panel entry and fires popstate
     // with the panel's own state still current; the panel must stay.
     window.dispatchEvent(new PopStateEvent('popstate'));
