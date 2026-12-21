@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import Dock from './Dock.svelte';
 import { surface as browserSurface } from '../browser/surface.svelte';
+import { boxed } from '../session/testing/props.svelte';
 import { surface as terminalSurface } from '../terminal/surface.svelte';
 import type { Ask } from './wire';
 
@@ -52,27 +53,55 @@ function documentAsk(): Ask {
   };
 }
 
-function mountDock(ask: Ask, options: { carried?: string | null } = {}): void {
-  app = mount(Dock, {
-    target: document.body,
-    props: {
-      ask,
-      slot: SLOT,
-      connection: {
-        claimVaultEnrolment: () => {},
-        dispatch: (command: unknown, slot: unknown) => {
-          dispatched.push([command, slot]);
-          return Promise.resolve();
-        },
-        onMessage: () => () => {},
+type DockProps = {
+  ask: Ask;
+  slot: typeof SLOT;
+  connection: {
+    claimVaultEnrolment: () => void;
+    dispatch: (command: unknown, slot: unknown) => Promise<unknown>;
+    onMessage: () => () => void;
+  };
+  onanswer: (id: string | null) => void;
+  carried: string | null;
+  answered: boolean;
+};
+
+function mountDock(
+  ask: Ask,
+  options: {
+    carried?: string | null;
+    /** The wire's answer dispatch; a case holds one open by returning a
+     *  promise it resolves itself. */
+    dispatch?: (command: unknown, slot: unknown) => Promise<unknown>;
+  } = {},
+): DockProps {
+  let mark: (() => void) | null = null;
+  // **The parent marks the prompt answered as its answer crosses**, which is
+  // what stands the card down while the dispatch is still open.
+  const props = boxed<DockProps>({
+    ask,
+    slot: SLOT,
+    connection: {
+      claimVaultEnrolment: () => {},
+      dispatch: (command: unknown, slot: unknown) => {
+        dispatched.push([command, slot]);
+        return options.dispatch === undefined ? Promise.resolve() : options.dispatch(command, slot);
       },
-      onanswer: (id: string | null) => {
-        answered.push(id);
-      },
-      carried: options.carried ?? null,
+      onMessage: () => () => {},
     },
+    onanswer: (id: string | null) => {
+      answered.push(id);
+      mark?.();
+    },
+    carried: options.carried ?? null,
+    answered: false,
   });
+  mark = () => {
+    props.answered = true;
+  };
+  app = mount(Dock, { target: document.body, props });
   flushSync();
+  return props;
 }
 
 /** The button in the card's action row whose label is `label`. */
@@ -156,6 +185,46 @@ describe('the dock hand-off cards', () => {
       ],
     ]);
     expect(answered, 'the ask is marked answered once the answer crossed').toEqual(['document-1']);
+  });
+
+  it('sends one approve while the first answer is still crossing', async () => {
+    const heldGate = { release: (): void => undefined };
+    const gate = new Promise<void>((resolve) => {
+      heldGate.release = () => resolve();
+    });
+    const props = mountDock(documentAsk(), {
+      dispatch: () => gate,
+    });
+
+    action('Approve').click();
+    flushSync();
+    expect(props.answered, 'the ask is marked answered as the answer crosses').toBe(true);
+    action('Approve').click();
+    flushSync();
+
+    expect(dispatched, 'a second press while the answer crosses sends nothing').toEqual([
+      [
+        {
+          answer_document_hand_off: {
+            key: SLOT,
+            id: 'document-1',
+            answer: { approve: { review_id: null, note: null } },
+          },
+        },
+        SLOT,
+      ],
+    ]);
+    expect(answered, 'the ask is marked answered once').toEqual(['document-1']);
+
+    heldGate.release();
+    await gate;
+    flushSync();
+
+    expect(dispatched, 'the settled crossing sent one answer').toHaveLength(1);
+    expect(answered, 'and was marked answered once').toEqual(['document-1']);
+    expect(textOf('.dock .answering'), 'the dock says the answer is on its way').toContain(
+      'sending',
+    );
   });
 
   it('keeps the browser card actions and note, and draws the live line while its page is up', () => {
