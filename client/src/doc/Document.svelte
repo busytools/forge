@@ -1268,6 +1268,16 @@
    *  not-now beat before the page leaves. */
   const ANSWER_BEAT_MS = 1200;
 
+  /** The confirmation beat that will leave the viewer, if one is running. */
+  let beatTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** A new press, a refusal, or the page leaving calls off the beat it supersedes. */
+  function cancelBeat(): void {
+    if (beatTimer === null) return;
+    clearTimeout(beatTimer);
+    beatTimer = null;
+  }
+
   /** A refusal or landing line the deck carries in its own slot. */
   let deckLine = $state<HandoffLine | null>(null);
 
@@ -1387,6 +1397,7 @@
         return;
       if (pendingAnswer === null) return;
       if (pendingAnswer === 'not_now') {
+        cancelBeat();
         pendingAnswer = null;
         deckLine = { tone: 'bad', text: message.why };
         return;
@@ -1395,6 +1406,7 @@
       // answer: the refusal can land after the dispatch's promise settled.
       if (finishState.kind !== 'sending' && finishState.kind !== 'done') return;
       if (finishState.answer === 'done') return;
+      cancelBeat();
       pendingAnswer = null;
       finishState = { kind: 'refused', answer: finishState.answer, why: message.why };
     });
@@ -1406,6 +1418,7 @@
   $effect(() => {
     return () => {
       left = true;
+      cancelBeat();
     };
   });
 
@@ -2230,6 +2243,7 @@
       return;
     }
     feedbackHint = false;
+    cancelBeat();
     pendingAnswer = outcome;
     finishState = { kind: 'sending', answer: outcome };
     const filed = await fileDrafts(outcome);
@@ -2276,6 +2290,7 @@
    *  as a prompt under the answer, so nothing typed is dropped. */
   async function notNow(text: string): Promise<void> {
     if (handoff === null || pendingAnswer !== null) return;
+    cancelBeat();
     pendingAnswer = 'not_now';
     deckLine = null;
     const words = text.trim();
@@ -2317,7 +2332,9 @@
   /** Leave for the session after the Not now beat, unless a refusal landed
    *  inside it (the listener clears `pendingAnswer` and draws its line). */
   function returnNotNow(): void {
-    setTimeout(() => {
+    cancelBeat();
+    beatTimer = setTimeout(() => {
+      beatTimer = null;
       if (left) return;
       if (pendingAnswer !== 'not_now') return;
       pendingAnswer = null;
@@ -2333,6 +2350,7 @@
    * reader is still owed the way back.
    */
   async function done(): Promise<void> {
+    cancelBeat();
     finishState = { kind: 'sending', answer: 'done' };
     const filed = await fileDrafts('done');
     if (filed === null) return;
@@ -2351,7 +2369,9 @@
    *  confirmation first when `after` gives it a beat to be read. */
   function returnTo(outcome: Finish, number: number | null, after: number): void {
     finishState = { kind: 'done', answer: outcome, number };
-    setTimeout(() => {
+    cancelBeat();
+    beatTimer = setTimeout(() => {
+      beatTimer = null;
       if (left) return;
       // A refusal that arrived during the beat overrides the confirmation:
       // the page stays and draws it rather than leaving as though the call

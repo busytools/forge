@@ -2088,6 +2088,63 @@ describe('the hand-off answers', () => {
       vi.useRealTimers();
     }
   });
+
+  /** **A retried answer owns its own beat.** The beat of a refused press
+   *  must not fire under the next press and walk the page away from it. */
+  it('does not cut a retry short with the previous answer beat', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(
+        document.querySelector('.doc-left'),
+        'the first confirmation beat starts',
+      ).not.toBeNull();
+
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
+      expect(
+        document.querySelector('.doc-left'),
+        'the refusal withdraws the confirmation',
+      ).toBeNull();
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'no longer waiting',
+      );
+
+      await vi.advanceTimersByTimeAsync(500);
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(document.querySelector('.doc-left')?.textContent, 'the retry confirms').toContain(
+        'approved',
+      );
+
+      // Past the first beat, inside the retry's own.
+      await vi.advanceTimersByTimeAsync(800);
+      flushSync();
+      expect(get(currentRoute), 'the first beat does not fire under the retry').toMatchObject({
+        name: 'doc',
+      });
+      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
+
+      await vi.advanceTimersByTimeAsync(1200);
+      flushSync();
+      expect(get(currentRoute), "the retry's own beat still lands").toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 /**
