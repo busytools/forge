@@ -2426,18 +2426,28 @@
 
 {#snippet controls()}
   {#if htmlKind !== null && held.reviewable && htmlCommentCount > 0}
-    <button
-      class="hf-btn sm"
-      type="button"
-      aria-pressed={layoutWide ? trackOpen : panelOpen}
-      onclick={(event) => pressCommentCount(event.currentTarget)}
-      onkeydown={(event) => {
-        // A held Enter or Space is one press, not a toggle storm: the native
-        // button activates on keydown, so preventing the repeat's default
-        // stops the repeated click.
-        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
-      }}>{htmlCommentCount} {htmlCommentCount === 1 ? 'comment' : 'comments'}</button
-    >
+    <!-- **A count with no placeable card is a statement, not a toggle.** The
+         track and the panel only draw cards; an unplaced comment still
+         counts, and pressing a toggle that shows nothing would claim a
+         state with no surface behind it. -->
+    {#if htmlCards.length > 0}
+      <button
+        class="hf-btn sm"
+        type="button"
+        aria-pressed={layoutWide ? trackOpen : panelOpen}
+        onclick={(event) => pressCommentCount(event.currentTarget)}
+        onkeydown={(event) => {
+          // A held Enter or Space is one press, not a toggle storm: the native
+          // button activates on keydown, so preventing the repeat's default
+          // stops the repeated click.
+          if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+        }}>{htmlCommentCount} {htmlCommentCount === 1 ? 'comment' : 'comments'}</button
+      >
+    {:else}
+      <span class="hf-btn sm"
+        >{htmlCommentCount} {htmlCommentCount === 1 ? 'comment' : 'comments'}</span
+      >
+    {/if}
   {/if}
 {/snippet}
 

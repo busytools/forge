@@ -3662,6 +3662,26 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe('2 comments');
   });
 
+  /** **The comment count stays honest with nothing placeable.** An unplaced
+   *  thread still counts, but with no card to show the count is a plain
+   *  statement rather than a toggle over an absent track. */
+  it('keeps the comment count honest when nothing is placed', () => {
+    const gone = anchorFor('gone-key', 'Not in document.', 'Document · p');
+    mountHtml('<p>Other words.</p>', {
+      threads: [htmlThread('gone', gone)],
+      wide: true,
+    });
+
+    const control = commentsControl();
+    expect(control?.textContent?.trim(), 'the unplaced thread is counted').toBe('1 comment');
+    expect(control?.getAttribute('aria-pressed'), 'with no pressed state').toBeNull();
+    control?.click();
+    flushSync();
+    expect(control?.getAttribute('aria-pressed'), 'a press claims no state').toBeNull();
+    expect(document.querySelector('.doc-html-track'), 'and no margin track draws').toBeNull();
+    expect(document.querySelector('.doc-html-panel'), 'nor a narrow panel').toBeNull();
+  });
+
   it('measures the wide layout on the content box, not the padded box', () => {
     const callbacks: ((entries: ResizeObserverEntry[]) => void)[] = [];
     class StubObserver {
