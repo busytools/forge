@@ -352,6 +352,23 @@ mod tests {
         assert_eq!(serde_json::from_value::<ReviewAnchor>(json).expect("decodes").html, Some(html));
     }
 
+    /// The side spellings cross the wire as `Old` and `New`: every stored
+    /// anchor carries one and the client sends its side back on each reply,
+    /// so a rename or a case change silently unreads the stored threads.
+    #[test]
+    fn review_side_crosses_the_wire_as_old_and_new() {
+        for (side, wire) in [(ReviewSide::Old, "Old"), (ReviewSide::New, "New")] {
+            assert_eq!(
+                serde_json::to_string(&side).expect("serialize"),
+                format!("\"{wire}\""),
+                "the side serializes to its stored spelling",
+            );
+            let decoded: ReviewSide =
+                serde_json::from_str(&format!("\"{wire}\"")).expect("deserialize");
+            assert_eq!(decoded, side, "the wire literal names the same side");
+        }
+    }
+
     /// A blob stored before the HTML anchor existed has no `html` key and
     /// must decode it as `None`, with its other fields intact.
     #[test]
