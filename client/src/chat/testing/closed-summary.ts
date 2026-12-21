@@ -15,8 +15,9 @@ interface ClosedSummary {
 }
 
 /**
- * A closed row carries its summary and nothing else, and its body draws only
- * onto the open - the rows say what each surface shows and hides.
+ * A closed row carries its summary (ending in a `</summary>` closing tag) and
+ * nothing else, and its body draws only onto the open - the rows say what each
+ * surface shows and hides.
  */
 export function closedSummary({
   closed,
@@ -26,7 +27,9 @@ export function closedSummary({
   drawn = [],
 }: ClosedSummary): void {
   for (const [message, text] of shown) expect(closed, message).toContain(text);
-  const under = closed.slice(closed.indexOf('</summary>'));
+  const at = closed.indexOf('</summary>');
+  expect(at, `closed row has a </summary> closing tag: ${closed}`).toBeGreaterThan(-1);
+  const under = closed.slice(at + '</summary>'.length);
   for (const [message, text] of hidden) expect(under, message).not.toContain(text);
   for (const [message, text] of drawn) expect(open ?? '', message).toContain(text);
 }
