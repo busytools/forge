@@ -18,8 +18,8 @@
 //! when the session waiting on it goes away before an answer.
 //!
 //! **Any-caller and not toggleable, like the browser**: every session may
-//! hand a document out of its session tree, its project documents
-//! directory, or under one of its project's configured `document_roots` -
+//! hand a document out of its session tree, the project's documents
+//! directory, or under one of the project's configured `document_roots` -
 //! so there is nothing a project could withhold. Every state the read can
 //! refuse is the call's failure, with the read's own sentence in it.
 
@@ -88,9 +88,9 @@ impl ToolProvider for DocumentTools {
 /// What the model reads about the tool before calling it: what it hands
 /// over, when `reviewable` earns its place, and which moment this answers.
 const DESCRIPTION: &str = "\
-Hand the reader a document from this session's working tree, its project's \
-derived documents directory, or one of the project's document roots, opened \
-in their own viewer. This tool is for \
+Hand the reader a document from this session's working tree, the project's \
+documents directory, or one of the project's document roots, opened in \
+their own viewer. This tool is for \
 documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
 an interactive page - an HTML mockup you drive, a live app or a form - or a \
 PNG goes to the browser instead: navigate to it and hand off that tab with \
@@ -98,9 +98,9 @@ PNG goes to the browser instead: navigate to it and hand off that tab with \
 document is the thing the reader should see - a plan, a report, a spec - \
 rather than part of the conversation; a document the reader is meant to \
 review goes here with `reviewable: true`, never as a path or link in \
-chat. `path` is relative to the working directory or to the seat's project \
-documents directory, or absolute under one of the project's `document_roots` \
-or that documents directory. Pass `reason`: what the person should do with \
+chat. `path` is relative to the working directory or the project's documents \
+directory, or absolute under one of the project's `document_roots` or the \
+project's documents directory. Pass `reason`: what the person should do with \
 it, in your own words; it is what they read while deciding. An HTML document \
 written for a reader uses the shipped `d-*` design vocabulary from the \
 forge-document template (a TLDR band, callouts, steps, stat tiles, tables and \
@@ -139,9 +139,9 @@ in chat first.";
 /// the orchestrator's to read, so the plain description would promise it back. The
 /// paragraphs it shares with `DESCRIPTION` change in both.
 const DESCRIPTION_WITHOUT_REVIEW: &str = "\
-Hand the reader a document from this session's working tree, its project's \
-derived documents directory, or one of the project's document roots, opened \
-in their own viewer. This tool is for \
+Hand the reader a document from this session's working tree, the project's \
+documents directory, or one of the project's document roots, opened in \
+their own viewer. This tool is for \
 documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
 an interactive page - an HTML mockup you drive, a live app or a form - or a \
 PNG goes to the browser instead: navigate to it and hand off that tab with \
@@ -149,9 +149,9 @@ PNG goes to the browser instead: navigate to it and hand off that tab with \
 document is the thing the reader should see - a plan, a report, a spec - \
 rather than part of the conversation; a document the reader is meant to \
 review goes here with `reviewable: true`, never as a path or link in \
-chat. `path` is relative to the working directory or to the seat's project \
-documents directory, or absolute under one of the project's `document_roots` \
-or that documents directory. Pass `reason`: what the person should do with \
+chat. `path` is relative to the working directory or the project's documents \
+directory, or absolute under one of the project's `document_roots` or the \
+project's documents directory. Pass `reason`: what the person should do with \
 it, in your own words; it is what they read while deciding. An HTML document \
 written for a reader uses the shipped `d-*` design vocabulary from the \
 forge-document template (a TLDR band, callouts, steps, stat tiles, tables and \
@@ -217,9 +217,9 @@ impl Tool for HandOffTool {
                 "path": {
                     "type": "string",
                     "description": "The document's path, relative to the working directory or \
-                                    to the seat's project documents directory, or absolute \
-                                    under one of the project's `document_roots` or that \
-                                    documents directory.",
+                                    the project's documents directory, or absolute under one of \
+                                    the project's `document_roots` or the project's documents \
+                                    directory.",
                 },
                 "reviewable": {
                     "type": "boolean",
@@ -278,8 +278,8 @@ impl HandOffTool {
     async fn hand_off(&self, args: Value) -> Result<String, String> {
         let Some(path) = args.get("path").and_then(Value::as_str) else {
             return Err("documents__hand_off needs `path`: the document's path, relative to this \
-                 session's working directory or its project's derived documents directory, or \
-                 absolute under one of the project's document_roots or that derived documents \
+                 session's working directory or the project's documents directory, or \
+                 absolute under one of the project's document_roots or the project's documents \
                  directory"
                 .to_owned());
         };
@@ -751,6 +751,60 @@ mod tests {
             .expect("the reviewable description is a string");
         for phrase in shared {
             assert!(reviewable.contains(phrase), "the schema states it: {reviewable}");
+        }
+    }
+
+    /// **One name for the project's documents directory, on every surface.**
+    /// The system prompt calls it the project's documents directory, and the
+    /// descriptions and schema resolve a path relative to the working
+    /// directory or it, or absolute under one of the project's
+    /// `document_roots` or it.
+    #[test]
+    fn both_descriptions_and_the_schema_name_the_project_documents_directory() {
+        let stale = [
+            "derived documents directory",
+            "seat's project documents directory",
+            "that documents directory",
+        ];
+        for review_available in [true, false] {
+            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
+            let description = tool.description();
+            for phrase in [
+                "Hand the reader a document from this session's working tree, the project's \
+                 documents directory, or one of the project's document roots",
+                "`path` is relative to the working directory or the project's documents \
+                 directory, or absolute under one of the project's `document_roots` or the \
+                 project's documents directory",
+            ] {
+                assert!(
+                    description.contains(phrase),
+                    "the description names the project's documents directory \
+                     (review_available: {review_available}): {description}",
+                );
+            }
+            for phrase in stale {
+                assert!(
+                    !description.contains(phrase),
+                    "the description uses one name (review_available: {review_available}): \
+                     {phrase} in {description}",
+                );
+            }
+        }
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let path = spec.schema["properties"]["path"]["description"]
+            .as_str()
+            .expect("the path description is a string");
+        assert!(
+            path.contains(
+                "The document's path, relative to the working directory or the project's \
+                 documents directory, or absolute under one of the project's `document_roots` \
+                 or the project's documents directory"
+            ),
+            "the schema names the project's documents directory: {path}",
+        );
+        for phrase in stale {
+            assert!(!path.contains(phrase), "the schema uses one name: {phrase} in {path}");
         }
     }
 
