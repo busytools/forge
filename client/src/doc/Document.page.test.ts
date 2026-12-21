@@ -1881,6 +1881,44 @@ describe('the hand-off answers', () => {
     expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
   });
 
+  /** **Not now waits while an approval is in flight.** Filing the drafts is
+   *  an awaited review submit; Not now meanwhile would answer the call twice
+   *  and leave before the review landed. */
+  it('disables Not now while an approval with drafts is in flight', async () => {
+    const page = drawReviewable();
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('Approve').click();
+    flushSync();
+    const notNow = buttonByText('Not now');
+    expect(notNow.disabled, 'Not now is held while the review is filing').toBe(true);
+    notNow.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
+    });
+    const sent = page.sent as Record<string, Record<string, unknown>>[];
+    const answers = sent
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map(
+        (command) =>
+          (command['answer_document_hand_off'] as { answer?: unknown } | undefined)?.answer,
+      );
+    expect(answers, 'the call is answered once, with the approval only').toEqual([
+      { approve: { review_id: 'r9', note: null } },
+    ]);
+  });
+
   /** **No outcome chosen is no answer**: writing a comment files nothing
    *  and releases nothing, and the two answers stay the only doors out. */
   it('leaves the parked call held when no answer is chosen', () => {

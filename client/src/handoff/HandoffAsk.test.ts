@@ -195,13 +195,14 @@ describe('the shared hand-off ask deck', () => {
       notNowLabel: 'Later',
       primaryDisabled: true,
       feedbackDisabled: true,
+      notNowDisabled: true,
       onfeedback: () => {},
       onnotnow: () => {},
       notes: 'words',
     });
     expect(action(body, 'Approve')?.disabled, 'a disabled primary is drawn dead').toBe(true);
     expect(action(body, 'send back')?.disabled, 'and a disabled feedback too').toBe(true);
-    expect(action(body, 'Later'), 'Not now takes the surface label').not.toBeNull();
+    expect(action(body, 'Later')?.disabled, 'and a held Not now too').toBe(true);
   });
 
   it('presses the microphone through the shared dictation control', () => {

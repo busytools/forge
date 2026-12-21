@@ -3028,13 +3028,13 @@
       primaryLabel={finishState.kind === 'sending' && finishState.answer === 'approve'
         ? 'approving...'
         : 'Approve'}
-      primaryDisabled={finishState.kind === 'sending'}
+      primaryDisabled={finishState.kind === 'sending' || pendingAnswer !== null}
       onprimary={() => void answer('approve')}
       showFeedback="always"
       feedbackLabel={finishState.kind === 'sending' && finishState.answer === 'feedback'
         ? 'sending...'
         : 'send feedback'}
-      feedbackDisabled={finishState.kind === 'sending'}
+      feedbackDisabled={finishState.kind === 'sending' || pendingAnswer !== null}
       onfeedback={(text: string) => {
         if (text === '') {
           feedbackHint = true;
@@ -3043,6 +3043,7 @@
         }
         void answer('feedback');
       }}
+      notNowDisabled={pendingAnswer !== null || finishState.kind === 'sending'}
       onnotnow={(text: string) => void notNow(text)}
     />
   {:else if finishState.kind === 'done'}
