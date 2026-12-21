@@ -168,10 +168,11 @@ the browser surface is live on the tab the hand-off named (or when the ask
 named no tab), the live line replaces the description and the actions - `the
 terminal is open over the window`, `the browser is open over the window` -
 while a followed person window or another tab keeps the description and the
-actions; when the browser takeover lowers, words a take landed in its note
-field go to the chat's draft and the card names them instead, since the
-composer is behind it, while words typed in the field stay in it and the card
-names none. Each card's answer verb - **Done** on browser and terminal,
+actions; when the browser takeover lowers, the note field's words go to the
+chat's draft and the card names them instead once a take has landed in that
+field - any words typed in the same field go with them - since the composer is
+behind it, while words typed with no landed take stay in the field and the
+card names none. Each card's answer verb - **Done** on browser and terminal,
 **Approve** on the document - answers from the dock without opening. Once
 the browser takeover is up, the composer's
 `TakeoverBar` draws the shared hand-off shell for it: `HandoffBar` at the top
