@@ -179,6 +179,21 @@ _COMMENT_OVERRIDES = [
     ("/word/commentsIds.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsIds+xml"),
     ("/word/commentsExtensible.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtensible+xml"),
 ]
+_COMMENT_PART_ROOTS = {
+    "comments.xml": "w:comments",
+    "commentsExtended.xml": "w15:commentsEx",
+    "commentsIds.xml": "w16cid:commentsIds",
+    "commentsExtensible.xml": "w16cex:commentsExtensible",
+}
+
+
+def _validate_root_element(xml_path: Path, expected_root: str, label: str) -> None:
+    dom = defusedxml.minidom.parseString(xml_path.read_text(encoding="utf-8"))
+    actual = dom.documentElement.tagName
+    if actual != expected_root:
+        raise ValueError(
+            f"{label} has unexpected root element <{actual}> (expected <{expected_root}>)"
+        )
 
 
 def _validate_comment_relationships(unpacked_dir: Path) -> None:
@@ -200,12 +215,15 @@ def _validate_comment_relationships(unpacked_dir: Path) -> None:
 def _validate_comment_parts(unpacked_dir: Path) -> None:
     content_types = unpacked_dir / "[Content_Types].xml"
     if content_types.exists():
-        defusedxml.minidom.parseString(content_types.read_text(encoding="utf-8"))
+        _validate_root_element(content_types, "Types", "[Content_Types].xml")
+    rels_path = unpacked_dir / "word" / "_rels" / "document.xml.rels"
+    if rels_path.exists():
+        _validate_root_element(rels_path, "Relationships", "word/_rels/document.xml.rels")
     word = unpacked_dir / "word"
-    for _, target in _COMMENT_RELS:
+    for target, root_tag in _COMMENT_PART_ROOTS.items():
         part = word / target
         if part.exists():
-            defusedxml.minidom.parseString(part.read_text(encoding="utf-8"))
+            _validate_root_element(part, root_tag, f"word/{target}")
 
 
 def _ensure_comment_relationships(unpacked_dir: Path) -> None:

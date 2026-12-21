@@ -408,6 +408,10 @@ const MALFORMED_COMMENTS_EXTENDED: &str = r#"<?xml version="1.0" encoding="UTF-8
   <w15:commentEx w15:paraId="1A2B3C4D" w15:done="0">
 "#;
 
+const WRONG_ROOT_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<foo/>
+"#;
+
 const DOC_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>
 "#;
@@ -1856,6 +1860,32 @@ fn comment_refuses_malformed_comments_extended_without_mutating_the_package() ->
     assert_refused(&output, "malformed commentsExtended", 1, &[])?;
     if snapshot(&doc)? != before {
         return Err("refused comment mutated the package".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn comment_refuses_wrong_root_comment_parts_without_mutating_the_package() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("comment_wrong_root")?;
+    for (name, part) in
+        [("comments", "word/comments.xml"), ("commentsExtended", "word/commentsExtended.xml")]
+    {
+        let doc = base.join(name);
+        write_docx(&doc)?;
+        write_file(&doc, part, WRONG_ROOT_XML)?;
+        let before = snapshot(&doc)?;
+        let doc_s = path_str(&doc)?;
+        let output = o.script(&o.docx_script("comment.py"), &[&doc_s, "hello"], &base)?;
+        assert_refused(
+            &output,
+            &format!("wrong-root {part}"),
+            1,
+            &["unexpected root element <foo>"],
+        )?;
+        if snapshot(&doc)? != before {
+            return Err(format!("refused comment on wrong-root {part} mutated the package").into());
+        }
     }
     Ok(())
 }
