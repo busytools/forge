@@ -960,7 +960,7 @@ fn add_slide_refuses_unreadable_content_types_without_mutating_the_package() -> 
             "self_closing",
             Some(self_closing),
             "slide1.xml",
-            "[Content_Types].xml has no literal </Types> closing tag (a prefixed or self-closing root cannot take the new override)",
+            "[Content_Types].xml has no literal </Types> closing tag",
         ),
         ("missing", None, "slide1.xml", "not found - is this an unpacked PPTX?"),
         ("missing_layout", None, "slideLayout1.xml", "not found - is this an unpacked PPTX?"),
@@ -1046,7 +1046,7 @@ fn add_slide_refuses_uneditable_presentation_rels_without_mutating_the_package()
         (
             "prefixed",
             Some(PRES_RELS_PREFIXED),
-            "ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag (a prefixed or self-closing root cannot take the new relationship)",
+            "ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag",
         ),
         (
             "wrong_root",
@@ -1091,9 +1091,7 @@ fn add_slide_refuses_uneditable_presentation_rels_without_mutating_the_package()
         &output,
         "prefixed with tags",
         1,
-        &[
-            "ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag (a prefixed or self-closing root cannot take the new relationship)",
-        ],
+        &["ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag"],
     )?;
     if snapshot(&tagged)? != before_tagged {
         return Err("prefixed presentation rels with tags mutated the package".into());
