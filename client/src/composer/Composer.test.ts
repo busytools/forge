@@ -11372,13 +11372,12 @@ describe('the dock', () => {
     );
     releasePrompt();
     await promptDone;
-    // Let the prompt's continuation settle before reopening the takeover.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    flushSync();
-    expect(
-      commands(harness).map((command) => Object.keys(command)[0]),
-      'the prompt crossed and the ending was not sent',
-    ).toEqual(['prompt_under']);
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the prompt crossed and the ending was not sent',
+      ).toEqual(['prompt_under']),
+    );
 
     action('Open browser').click();
     await raised();
@@ -11443,13 +11442,12 @@ describe('the dock', () => {
     );
     releaseEnding();
     await endingDone;
-    // Let the ending's continuation settle before reopening the takeover.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    flushSync();
-    expect(
-      commands(harness).map((command) => Object.keys(command)[0]),
-      'the ending crossed',
-    ).toEqual(['respond_browser_hand_off']);
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the ending crossed',
+      ).toEqual(['respond_browser_hand_off']),
+    );
 
     action('Open browser').click();
     await raised();
