@@ -3191,7 +3191,7 @@
     />
   {:else if finishState.kind === 'done'}
     <p class="doc-left">{finishLine}</p>
-  {:else if held.path !== null}
+  {:else if held.state !== 'reading'}
     <div class="doc-bottom">
       {#if deckLine !== null}
         <p class="doc-said" style="margin: 0; text-align: left">{deckLine.text}</p>

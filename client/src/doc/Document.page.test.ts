@@ -1372,6 +1372,29 @@ describe('the reviewable document', () => {
     expect(fake.sent, 'a viewer with nothing to release sends nothing').toEqual([]);
   });
 
+  /** **The door opens even when the document never did.** A deep link to a
+   *  missing document has no path to file but still has its way back. */
+  it('draws the done door after a refused deep-link read', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: false });
+    const fake = fakeDoc({ kind: 'refused', why: 'no document at /proj/docs/gone.md' });
+    app = mount(Document, {
+      target: document.body,
+      props: { slot: SLOT, path: PATH, reviewable: false, connection: fake.connection },
+    });
+    flushSync();
+    expect(document.querySelector('.doc-said')?.textContent).toContain('no document at');
+    const done = document.querySelector<HTMLButtonElement>('.doc-bottom .hf-btn');
+    expect(done, 'the done door draws on a refused read').not.toBeNull();
+    done?.click();
+    await vi.waitFor(
+      () => {
+        expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+      },
+      { timeout: 3000 },
+    );
+    expect(fake.sent, 'a refused read has nothing to file').toEqual([]);
+  });
+
   /** **A refused deep-link filing draws its sentence and keeps the drafts.**
    *  A deep link has no deck to carry the refusal line, so the bottom slot
    *  states it beside the done row rather than going silent. */
