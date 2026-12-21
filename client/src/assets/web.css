@@ -1835,9 +1835,9 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
   font: inherit; font-size: 13.5px; }
 .hf-field.typed { color: var(--text); }
-/* The hint takes the theme's quietest ink rather than the UA's default gray,
-   which measures 4.10:1 on the field's `--s1` ground; `--dim` clears AA at
-   4.87:1 there. */
+/* The field's placeholder takes the theme's quietest ink rather than the UA's
+   default gray, which measures 4.10:1 on the field's `--s1` ground; `--dim`
+   clears AA at 4.87:1 there. */
 .hf-field::placeholder { color: var(--dim); }
 .hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
   background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
