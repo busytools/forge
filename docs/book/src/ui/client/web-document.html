@@ -100,6 +100,9 @@
         flex-wrap: wrap; }
       .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
       .hf-line.bad { color: var(--bad); }
+      .hf-ring { width: 14px; height: 14px; border-radius: 999px; border: 2px solid var(--line);
+        border-top-color: var(--accent); display: inline-block; margin-right: 8px;
+        vertical-align: -2px; }
       .hf-hint { font-size: 12px; color: var(--dim); }
       .hf-hint.warn { color: var(--warn); }
 
@@ -714,7 +717,7 @@
           and the track is open. The bar carries back to chat, the title (<b>document hand-off &middot; plan.html</b> from an
           ask's Open; <b>document &middot; plan.md</b> on a deep link), the path as its subtitle and the comment count
           (<b>3 comments</b> here; it includes resolved and unplaced comments). The docked deck is the shared
-          <b>HandoffAsk</b>: the reason, the feedback box, the hint, and <b>Approve</b>, <b>send feedback</b>, <b>Not now</b>.
+          <b>HandoffAsk</b>: the reason, the optional status line above the row, the feedback box, the hint, and <b>Approve</b>, <b>send feedback</b>, <b>Not now</b>.
           The specimen carries three comments: one open thread with a reply, one draft, one resolved line, with the
           selection pill above the marked words, the margin markers on the rendered targets and the composer opening at
           its anchor.</div>
@@ -1052,8 +1055,19 @@
         </div>
 
         <div class="state">
-          <div class="cap"><b>the answer states</b> - sending, a refused answer, and send feedback with nothing written</div>
+          <div class="cap"><b>the deck states</b> - the opening line, sending, a refused answer, and send feedback with nothing written</div>
           <div class="doc-shell doc-page short">
+            <div class="hf-ask" style="border-top:0">
+              <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
+              <div class="hf-line muted"><span class="hf-ring" aria-hidden="true"></span>opening the microphone...</div>
+              <div class="hf-row">
+                <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
+                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+              </div>
+              <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
+            </div>
+          </div>
+          <div class="doc-shell doc-page short" style="margin-top:10px">
             <div class="hf-ask" style="border-top:0">
               <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
               <div class="hf-row">
@@ -1062,7 +1076,7 @@
                 <span class="hf-acts-row">
                   <button class="hf-btn p" disabled>approving...</button>
                   <button class="hf-btn" disabled>send feedback</button>
-                  <button class="hf-btn d">Not now</button>
+                  <button class="hf-btn d" disabled>Not now</button>
                 </span>
               </div>
               <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
@@ -1127,7 +1141,7 @@
             <b>done</b> row, naming the drafts it would file (<b>done (2)</b>; <b>done</b> with none). It files the round,
             leaves the review-ready line in the chat and returns to the session. A parked hand-off draws the deck in
             the same slot; a refused answer keeps the drafts and any filed review, and draws its words in the deck's
-            line with both buttons live again.</p>
+            line with the buttons live again.</p>
         </div>
       </div>
 

@@ -78,7 +78,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | Could not be placed   | for markdown and text, only a thread whose captured line is past this version's last line; for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the anchor's line against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
-| The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag, the feedback box (`feedback on the document...`, two rows, its mic and dictation panel), the hint under the row, then **Approve**, **send feedback** and **Not now**; after an answer, the finish line; on a deep link, the one `done` row naming the drafts it would file | the parked ask, the page's finish state and the drafts |
+| The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag, its status line - `opening the microphone...`, the take card's line, the refusal sentence - above the row, the feedback box (`feedback on the document...`, two rows, its mic and dictation panel), the hint under the row, then **Approve**, **send feedback** and **Not now**; after an answer, the finish line; on a deep link, the one `done` row naming the drafts it would file | the parked ask, the page's finish state and the drafts |
 | The answer            | **Approve** and **send feedback**, with the one feedback box above them. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and, when the drafts file a round, the round's summary; either answer files the drafts as one round and answers the parked call. **Not now** answers the decline, and words in the box go as a prompt under that answer so nothing typed is dropped. An empty feedback press turns the hint into the warning and sends nothing | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
 | The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts, pushes the review-ready line and returns                                                                                                                               | `submit_review`'s reply                                                                                                      |
 | The chat line         | `Review #N ready on the document - scope doc:<path>. Read it back under that scope`, the page's own nudge                                                                               | the page's own dispatch after the round is filed                                                                             |
@@ -466,9 +466,10 @@ note, so the reader's words reach the agent on either ending - and on a
 Approve may go with it empty; send feedback requires words, and the row says
 so in a hint under the box - an empty press turns that hint into the warning
 and keeps the button in the tab order. While an answer is sending the
-pressed button says `approving...` or `sending...` and both disable; a
-refused answer draws its words in the deck's line and both buttons live
-again, with the drafts and any filed review kept for the retry.
+pressed button says `approving...` or `sending...`, both disable, and
+**Not now** disables too while an answer is in flight; a refused answer
+draws its words in the deck's line and the buttons live again, with the
+drafts and any filed review kept for the retry.
 
 **The done is the review-left event on a deep link.** `done (n)` submits the
 drafted threads as one round through the same command a code review uses,
@@ -512,9 +513,11 @@ drafts stay where they were, and the `done (n)` row stays to press again.
 - **A take running**: the take's bar takes the box's own line - the
   composer's own reading, `ready`, `recording` and `transcribing` - and the
   words land at the end of the box when the take settles.
+- **The microphone opening**: a slow open draws `opening the microphone...`
+  in the deck's line and the answers wait while it opens.
 - **An answer sending**: the pressed button says `approving...` or
-  `sending...` and both disable while the round files and the call is
-  answered.
+  `sending...`, both disable and **Not now** disables while the round files
+  and the call is answered.
 - **A refused answer**: the core's own words in the deck's line and both
   buttons live again. A refused FILING keeps the drafts exactly where they
   were; a refused answer after the filing keeps the review it filed and its
