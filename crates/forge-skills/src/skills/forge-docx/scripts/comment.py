@@ -103,12 +103,23 @@ def _encode_smart_quotes(text: str) -> str:
     return text
 
 
+def _parse_wrapper(content: str):
+    ns_attrs = " ".join(f'xmlns:{k}="{v}"' for k, v in NS.items())
+    return defusedxml.minidom.parseString(f"<root {ns_attrs}>{content}</root>")
+
+
+def _validate_fragment_xml(label: str, content: str) -> None:
+    try:
+        _parse_wrapper(content)
+    except (ExpatError, ValueError) as exc:
+        raise ValueError(f"{label} content is not well-formed XML: {exc}") from exc
+
+
 def _append_xml(xml_path: Path, root_tag: str, content: str) -> None:
     dom = defusedxml.minidom.parseString(xml_path.read_text(encoding="utf-8"))
     root = dom.getElementsByTagName(root_tag)[0]
-    ns_attrs = " ".join(f'xmlns:{k}="{v}"' for k, v in NS.items())
-    wrapper_dom = defusedxml.minidom.parseString(f"<root {ns_attrs}>{content}</root>")
-    for child in wrapper_dom.documentElement.childNodes:  
+    wrapper_dom = _parse_wrapper(content)
+    for child in wrapper_dom.documentElement.childNodes:
         if child.nodeType == child.ELEMENT_NODE:
             root.appendChild(dom.importNode(child, True))
     output = _encode_smart_quotes(dom.toxml(encoding="UTF-8").decode("utf-8"))
@@ -321,51 +332,55 @@ def add_comment(
 
     para_id, durable_id = _generate_hex_id(), _generate_hex_id()
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    para_attr = xml_escape(para_id, {'"': "&quot;"})
+
+    comment_fragment = COMMENT_XML.format(
+        id=comment_id, author=author, date=ts, initials=initials,
+        para_id=para_id, text=text,
+    )
+    if parent_para is not None:
+        parent_attr = xml_escape(parent_para, {'"': "&quot;"})
+        ext_fragment = (
+            f'<w15:commentEx w15:paraId="{para_attr}" '
+            f'w15:paraIdParent="{parent_attr}" w15:done="0"/>'
+        )
+    else:
+        ext_fragment = f'<w15:commentEx w15:paraId="{para_attr}" w15:done="0"/>'
+    ids_fragment = (
+        f'<w16cid:commentId w16cid:paraId="{para_id}" w16cid:durableId="{durable_id}"/>'
+    )
+    extensible_fragment = (
+        f'<w16cex:commentExtensible w16cex:durableId="{durable_id}" w16cex:dateUtc="{ts}"/>'
+    )
+
+    for label, fragment in [
+        ("word/comments.xml", comment_fragment),
+        ("word/commentsExtended.xml", ext_fragment),
+        ("word/commentsIds.xml", ids_fragment),
+        ("word/commentsExtensible.xml", extensible_fragment),
+    ]:
+        _validate_fragment_xml(label, fragment)
 
     _ensure_comment_relationships(unpacked_dir)
     _ensure_comment_content_types(unpacked_dir)
     if not comments.exists():
         shutil.copy(TEMPLATE_DIR / "comments.xml", comments)
-    _append_xml(
-        comments,
-        "w:comments",
-        COMMENT_XML.format(
-            id=comment_id, author=author, date=ts, initials=initials,
-            para_id=para_id, text=text,
-        ),
-    )
+    _append_xml(comments, "w:comments", comment_fragment)
 
     ext = word / "commentsExtended.xml"
     if not ext.exists():
         shutil.copy(TEMPLATE_DIR / "commentsExtended.xml", ext)
-    para_attr = xml_escape(para_id, {'"': "&quot;"})
-    if parent_para is not None:
-        parent_attr = xml_escape(parent_para, {'"': "&quot;"})
-        _append_xml(
-            ext, "w15:commentsEx",
-            f'<w15:commentEx w15:paraId="{para_attr}" w15:paraIdParent="{parent_attr}" w15:done="0"/>',
-        )
-    else:
-        _append_xml(
-            ext, "w15:commentsEx",
-            f'<w15:commentEx w15:paraId="{para_attr}" w15:done="0"/>',
-        )
+    _append_xml(ext, "w15:commentsEx", ext_fragment)
 
     ids = word / "commentsIds.xml"
     if not ids.exists():
         shutil.copy(TEMPLATE_DIR / "commentsIds.xml", ids)
-    _append_xml(
-        ids, "w16cid:commentsIds",
-        f'<w16cid:commentId w16cid:paraId="{para_id}" w16cid:durableId="{durable_id}"/>',
-    )
+    _append_xml(ids, "w16cid:commentsIds", ids_fragment)
 
     extensible = word / "commentsExtensible.xml"
     if not extensible.exists():
         shutil.copy(TEMPLATE_DIR / "commentsExtensible.xml", extensible)
-    _append_xml(
-        extensible, "w16cex:commentsExtensible",
-        f'<w16cex:commentExtensible w16cex:durableId="{durable_id}" w16cex:dateUtc="{ts}"/>',
-    )
+    _append_xml(extensible, "w16cex:commentsExtensible", extensible_fragment)
 
     action = "reply" if parent_id is not None else "comment"
     return comment_id, para_id, f"Added {action} id={comment_id} (paraId={para_id})"

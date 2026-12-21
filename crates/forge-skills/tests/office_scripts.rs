@@ -2051,6 +2051,44 @@ fn comment_refuses_wrong_root_comment_parts_without_mutating_the_package() -> Te
 }
 
 #[test]
+fn comment_refuses_illegal_control_characters_without_mutating_the_package() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("comment_illegal_control")?;
+    let doc = base.join("doc");
+    write_docx(&doc)?;
+    let before = snapshot(&doc)?;
+    let doc_s = path_str(&doc)?;
+    let output = o.script(&o.docx_script("comment.py"), &[&doc_s, "bad\u{000b}text"], &base)?;
+    assert_refused(&output, "illegal control character", 1, &[])?;
+    if snapshot(&doc)? != before {
+        return Err("refused comment with control character mutated the package".into());
+    }
+    if !String::from_utf8_lossy(&output.stderr).contains("comments.xml") {
+        return Err(format!("refusal did not name the fragment: {}", combined(&output)).into());
+    }
+    Ok(())
+}
+
+#[test]
+fn comment_refuses_malformed_raw_xml_without_mutating_the_package() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("comment_malformed_raw")?;
+    let doc = base.join("doc");
+    write_docx(&doc)?;
+    let before = snapshot(&doc)?;
+    let doc_s = path_str(&doc)?;
+    let output = o.script(&o.docx_script("comment.py"), &[&doc_s, "<w:p>", "--raw"], &base)?;
+    assert_refused(&output, "malformed raw XML", 1, &[])?;
+    if snapshot(&doc)? != before {
+        return Err("refused comment with malformed raw XML mutated the package".into());
+    }
+    if !String::from_utf8_lossy(&output.stderr).contains("comments.xml") {
+        return Err(format!("refusal did not name the fragment: {}", combined(&output)).into());
+    }
+    Ok(())
+}
+
+#[test]
 fn comment_refuses_malformed_parent_para_id_and_nests_a_valid_reply() -> TestResult<()> {
     let o = Office::new()?;
     let base = o.work("m9_comment_para_id")?;
