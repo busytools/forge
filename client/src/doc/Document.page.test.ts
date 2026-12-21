@@ -2740,7 +2740,7 @@ describe("the block's own take", () => {
     const opened = new Promise<never>((_resolve, reject) => {
       rejectOpen = reject;
     });
-    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    const openSpy = vi.spyOn(Microphone, 'open').mockReturnValue(opened);
     const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
     if (mic === null) throw new Error('the deck drew no mic');
     mic.click();
@@ -2763,6 +2763,32 @@ describe("the block's own take", () => {
         'the failed open draws its own line',
       ).toContain('the mic is gone');
     });
+
+    // A Not now refusal draws the deck's own line instead of a refused
+    // answer; the next take's opening line must replace that one too.
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the Not now refusal draws its own line',
+      ).toContain('Not sent - the connection is down.');
+    });
+
+    openSpy.mockReturnValue(new Promise<never>(() => {}));
+    const micAgain = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (micAgain === null) throw new Error('the deck drew no mic');
+    micAgain.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the opening line replaces the Not now line',
+      ).toContain('opening the microphone...');
+    });
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'and the Not now line is gone',
+    ).not.toContain('Not sent');
   });
 
   /** **The deck's answers wait while its own take runs.** The buttons sit
