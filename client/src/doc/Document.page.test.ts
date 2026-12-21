@@ -2005,24 +2005,31 @@ describe('the hand-off answers', () => {
   it('draws a socket refusal that lands after the answer beat starts', async () => {
     currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
     const page = drawReviewable();
-
-    buttonByText('Approve').click();
-    await vi.waitFor(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
       expect(document.querySelector('.doc-left'), 'the confirmation beat starts').not.toBeNull();
-    });
-    page.emit({
-      kind: 'error',
-      what: 'respond_document_hand_off',
-      why: 'that document hand-off is no longer waiting',
-      seat: SLOT,
-    });
-    flushSync();
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
 
-    expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('no longer waiting');
-    expect(document.querySelector('.doc-left'), 'the confirmation is withdrawn').toBeNull();
-    expect(buttonByText('Approve'), 'the deck draws the parked ask again').toBeDefined();
-    await new Promise((resolve) => setTimeout(resolve, 1400));
-    expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'no longer waiting',
+      );
+      expect(document.querySelector('.doc-left'), 'the confirmation is withdrawn').toBeNull();
+      expect(buttonByText('Approve'), 'the deck draws the parked ask again').toBeDefined();
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /** **Not now waits while an approval is in flight.** Filing the drafts is
@@ -5277,25 +5284,30 @@ describe('the HTML and SVG document viewer', () => {
     mountHtml(SAMPLE_HTML, { handoff: 'h-1', dictation: true });
     const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
     if (mic === null) throw new Error('the deck drew no mic');
-    mic.click();
-    flushSync();
-    expect(
-      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
-      'a quick press flashes nothing',
-    ).not.toContain('opening the microphone');
-    await new Promise((resolve) => setTimeout(resolve, 260));
-    flushSync();
-    expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
-      'opening the microphone...',
-    );
-    expect(
-      document.querySelector('.hf-ask .hf-line .hf-ring'),
-      'the ring says the open is working',
-    ).not.toBeNull();
-    expect(
-      document.querySelector('.hf-ask .hf-acts-row'),
-      'answers stand down while the microphone opens',
-    ).toBeNull();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mic.click();
+      flushSync();
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'a quick press flashes nothing',
+      ).not.toContain('opening the microphone');
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'opening the microphone...',
+      );
+      expect(
+        document.querySelector('.hf-ask .hf-line .hf-ring'),
+        'the ring says the open is working',
+      ).not.toBeNull();
+      expect(
+        document.querySelector('.hf-ask .hf-acts-row'),
+        'answers stand down while the microphone opens',
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('clears the deck dictation state when the parked ask changes', async () => {
@@ -5560,23 +5572,31 @@ describe('the HTML and SVG document viewer', () => {
     document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
     flushSync();
 
-    buttonByText('Not now').click();
-    // Let the write resolve and the pre-navigation beat start before the
-    // refusal lands, as a socket's error frame does.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    page.emit({
-      kind: 'error',
-      what: 'respond_document_hand_off',
-      why: 'that document hand-off is no longer waiting',
-      seat: SLOT,
-    });
-    flushSync();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      // Let the write resolve and the pre-navigation beat start before the
+      // refusal lands, as a socket's error frame does.
+      await vi.advanceTimersByTimeAsync(0);
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
 
-    expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('no longer waiting');
-    expect(document.querySelector('.doc-draft'), 'the draft stays').not.toBeNull();
-    expect(buttonByText('Not now'), 'the deck keeps the parked ask').toBeDefined();
-    await new Promise((resolve) => setTimeout(resolve, 1400));
-    expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'no longer waiting',
+      );
+      expect(document.querySelector('.doc-draft'), 'the draft stays').not.toBeNull();
+      expect(buttonByText('Not now'), 'the deck keeps the parked ask').toBeDefined();
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /** A selection range inside the shadow root's first match, in viewport terms
