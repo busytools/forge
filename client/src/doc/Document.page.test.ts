@@ -2100,7 +2100,13 @@ describe('the hand-off answers', () => {
     expect(buttonByText('Not now').disabled, 'including its Not now').toBe(false);
 
     release();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'answer_document_hand_off' in command,
+        ),
+      ).toBe(true);
+    });
     flushSync();
     expect(document.querySelector('.doc-left'), 'the old answer draws no confirmation').toBeNull();
     expect(buttonByText('Approve').disabled, "and the new ask's deck stays live").toBe(false);
@@ -2231,7 +2237,13 @@ describe('the hand-off answers', () => {
     flushSync();
     release();
     await heldDone;
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'prompt_under' in command,
+        ),
+      ).toBe(true);
+    });
     flushSync();
 
     const answers = (page.sent as Record<string, Record<string, unknown>>[])
