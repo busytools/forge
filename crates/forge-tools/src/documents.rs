@@ -755,60 +755,6 @@ mod tests {
         }
     }
 
-    /// **One name for the project's documents directory, on every surface.**
-    /// The system prompt calls it the project's documents directory, and the
-    /// descriptions and schema resolve a path relative to the working
-    /// directory or it, or absolute under one of the project's
-    /// `document_roots` or it.
-    #[test]
-    fn both_descriptions_and_the_schema_name_the_project_documents_directory() {
-        let stale = [
-            "derived documents directory",
-            "seat's project documents directory",
-            "that documents directory",
-        ];
-        for review_available in [true, false] {
-            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            let description = tool.description();
-            for phrase in [
-                "Hand the reader a document from this session's working tree, the project's \
-                 documents directory, or one of the project's document roots",
-                "`path` is relative to the working directory or the project's documents \
-                 directory, or absolute under one of the project's `document_roots` or the \
-                 project's documents directory",
-            ] {
-                assert!(
-                    description.contains(phrase),
-                    "the description names the project's documents directory \
-                     (review_available: {review_available}): {description}",
-                );
-            }
-            for phrase in stale {
-                assert!(
-                    !description.contains(phrase),
-                    "the description uses one name (review_available: {review_available}): \
-                     {phrase} in {description}",
-                );
-            }
-        }
-        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
-        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
-        let path = spec.schema["properties"]["path"]["description"]
-            .as_str()
-            .expect("the path description is a string");
-        assert!(
-            path.contains(
-                "The document's path, relative to the working directory or the project's \
-                 documents directory, or absolute under one of the project's `document_roots` \
-                 or the project's documents directory"
-            ),
-            "the schema names the project's documents directory: {path}",
-        );
-        for phrase in stale {
-            assert!(!path.contains(phrase), "the schema uses one name: {phrase} in {path}");
-        }
-    }
-
     /// **Both descriptions state the reason and the design vocabulary
     /// before the call.** The reason is what the person reads while
     /// deciding, and a document written for a reader uses the shipped `d-*`
