@@ -42,9 +42,8 @@
   <button class="hf-btn d" type="button" onclick={onback}>back to chat</button>
   <span class="hf-kind" aria-hidden="true"><KindMark {kind} /></span>
   <span class="hf-title">{title}</span>
-  {#if subtitle !== null && subtitle !== ''}<span
-      class="hf-sub"
-      title={subtitleTitle ?? undefined}>{subtitle}</span
+  {#if subtitle !== null && subtitle !== ''}<span class="hf-sub" title={subtitleTitle ?? undefined}
+      >{subtitle}</span
     >{/if}
   {#if stateWord !== null}<span
       class="hf-state {stateWord.tone ?? 'muted'} {stateClass}"
