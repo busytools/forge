@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5137,6 +5139,128 @@ describe('the HTML and SVG document viewer', () => {
     document.querySelector('.doc-canvas')?.dispatchEvent(new Event('scroll'));
     flushSync();
     expect(document.querySelector('.doc-html-pill'), 'scrolling clears the pill').toBeNull();
+  });
+
+  it('draws no pill for a collapsed selection and clears it on selectionchange', () => {
+    mountHtml(SAMPLE_HTML);
+    const host = document.querySelector<HTMLElement>('.doc-html-host');
+    if (host === null) throw new Error('no host');
+    const collapsed = {
+      rangeCount: 0,
+      isCollapsed: true,
+      anchorNode: null,
+      anchorOffset: 0,
+      focusNode: null,
+      focusOffset: 0,
+      toString: () => '',
+      getRangeAt: () => {
+        throw new Error('a collapsed selection has no range');
+      },
+    };
+    const selection = vi
+      .spyOn(window, 'getSelection')
+      .mockReturnValue(collapsed as unknown as Selection);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill'), 'an empty selection draws no pill').toBeNull();
+
+    selectShadowText('p', 4, 12);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill'), 'a selection raises the pill').not.toBeNull();
+
+    selection.mockReturnValue(collapsed as unknown as Selection);
+    document.dispatchEvent(new Event('selectionchange'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-pill'),
+      'selectionchange clearing the selection drops the pill',
+    ).toBeNull();
+  });
+
+  it('draws no pill for a selection outside every reviewable target', () => {
+    mountHtml(SAMPLE_HTML);
+    const host = document.querySelector<HTMLElement>('.doc-html-host');
+    if (host === null) throw new Error('no host');
+
+    const outside = document.createElement('p');
+    outside.textContent = 'outside the document';
+    document.body.appendChild(outside);
+    const outsideText = outside.firstChild;
+    if (outsideText === null) throw new Error('no outside text');
+    const outsideRange = document.createRange();
+    outsideRange.setStart(outsideText, 0);
+    outsideRange.setEnd(outsideText, 4);
+    const selection = vi.spyOn(window, 'getSelection').mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: outsideText,
+      anchorOffset: 0,
+      focusNode: outsideText,
+      focusOffset: 4,
+      toString: () => 'outs',
+      getRangeAt: (index: number) => {
+        if (index !== 0) throw new Error('the selection has one range');
+        return outsideRange;
+      },
+    } as unknown as Selection);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-pill'),
+      'a selection outside the shadow root draws no pill',
+    ).toBeNull();
+
+    const article = shadowRoot().querySelector('article');
+    if (article === null) throw new Error('no article wrapper');
+    const wrapperRange = document.createRange();
+    wrapperRange.setStart(article, 0);
+    wrapperRange.setEnd(article, 1);
+    selection.mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: article,
+      anchorOffset: 0,
+      focusNode: article,
+      focusOffset: 1,
+      toString: () => 'PricingThe model bills per seat.',
+      getRangeAt: (index: number) => {
+        if (index !== 0) throw new Error('the selection has one range');
+        return wrapperRange;
+      },
+    } as unknown as Selection);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-pill'),
+      'a selection outside any target draws no pill',
+    ).toBeNull();
+  });
+
+  it('disables the comment doors motion under reduced motion', () => {
+    const sheet = readFileSync('src/assets/web.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const blocks = [
+      ...sheet.matchAll(
+        /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,
+      ),
+    ].map((match) => match[1] ?? '');
+    const block = blocks.find(
+      (text) => text.includes('.doc-add') && text.includes('.doc-html-add'),
+    );
+    expect(block, 'a reduced-motion block covers both comment doors').toBeDefined();
+    const rules = [...(block ?? '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
+      selector: match[1] ?? '',
+      body: match[2] ?? '',
+    }));
+    for (const selector of ['.doc-add', '.doc-html-add']) {
+      const rule = rules.find((candidate) =>
+        candidate.selector.split(',').some((part) => part.trim().endsWith(selector)),
+      );
+      expect(rule, `reduced motion covers ${selector}`).toBeDefined();
+      expect(rule?.body ?? '', `${selector} turns its transition off`).toMatch(
+        /transition:\s*none/,
+      );
+    }
   });
 
   it('focuses the anchor composer, pads its block host, and returns focus to the marker on cancel', () => {
