@@ -256,10 +256,7 @@
   /** Whether the deck may answer: no take, no open in flight and no answer
    *  already crossing. */
   const answers = $derived(
-    handOff.current !== null &&
-      !handOff.current.sending &&
-      deckPhase === null &&
-      !openingShown,
+    handOff.current !== null && !handOff.current.sending && deckPhase === null && !openingShown,
   );
 
   /** The answer's working line while it crosses, its refusal first, then the

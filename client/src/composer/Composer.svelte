@@ -2265,9 +2265,7 @@
 
   /** Whether the parked ask's answer is crossing: the deck draws it as
    *  working and holds its actions disabled in place. */
-  const takeoverSending = $derived(
-    takeoverAsk !== null && answeredFor === takeoverAsk.request.id,
-  );
+  const takeoverSending = $derived(takeoverAsk !== null && answeredFor === takeoverAsk.request.id);
 
   /** The note goes as a prompt before the ending, so the session reads it beside the answer. */
   async function takeoverAnswerWithText(
