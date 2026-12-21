@@ -132,8 +132,10 @@ describe('the salvage copies', () => {
     // seventeen. 264 with the settings page gone: its drawing left the sweep
     // with the page and took the palette's eighteen with it. 248 with the
     // extensions page gone: its drawing left the sweep with the page and took
-    // the sixteen palette tokens it declared with it.
-    expect(compared, 'the sweep no longer reaches the same tokens').toBe(248);
+    // the sixteen palette tokens it declared with it. 250 after the hand-off
+    // family drawings landed: the rewritten document drawing declares `--teal`
+    // and `--violet` beside its `--doc-*` mappings, both in the app palette.
+    expect(compared, 'the sweep no longer reaches the same tokens').toBe(250);
   });
 
   /**
