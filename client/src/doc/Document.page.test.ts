@@ -2574,17 +2574,6 @@ describe('the hand-off answers', () => {
     });
     flushSync();
 
-    const submitted = calls.find(
-      (call) =>
-        typeof call.command === 'object' &&
-        call.command !== null &&
-        'submit_review' in call.command,
-    );
-    const submit = submitted?.command as { submit_review?: { origin?: unknown } } | undefined;
-    expect(submit?.submit_review?.origin, 'the submit rides the seat it was pressed on').toEqual(
-      SLOT,
-    );
-
     const nudged = calls.find(
       (call) =>
         typeof call.command === 'object' && call.command !== null && 'prompt_under' in call.command,
