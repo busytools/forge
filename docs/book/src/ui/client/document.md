@@ -276,11 +276,11 @@ The vocabulary, every class styled from the theme tokens with zero author CSS:
 
 The shipped `forge-document` skill sets the authoring convention for these
 classes, and its `references/document-template.html` writes documents in
-this vocabulary with no author CSS: a section opens with a one-line
-`d-claim`, carries at least one structured block (`d-kpis`, `d-callout`,
-`d-steps`, `d-cols`, `d-table`, `d-figure` or `d-code`), and its prose
-paragraphs run two sentences or fewer. An author stylesheet is optional and
-still wins where it is set.
+this vocabulary with no author CSS: a content section (not the header band or
+the TLDR block) opens with a one-line `d-claim`, carries at least one
+structured block (`d-kpis`, `d-callout`, `d-steps`, `d-cols`, `d-table`,
+`d-figure` or `d-code`), and its prose paragraphs run two sentences or fewer.
+An author stylesheet is optional and still wins where it is set.
 
 **An HTML or SVG comment anchors to an element, by a stable key and a quote
 fallback.** Every section, paragraph, list item, figure, table and SVG `<g>`
