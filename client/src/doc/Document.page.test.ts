@@ -102,6 +102,7 @@ vi.mock('../composer/mic', () => ({
 import { currentRoute } from '../routes';
 import { Microphone } from '../composer/mic';
 import { anchorHash } from '../review/write';
+import { boxed } from '../session/testing/props.svelte';
 import { addDraft, clearDrafts, docScope, draftsFor } from './comments';
 import { TRUNCATED } from '../composer/view';
 import { fakeDoc, SLOT, type DocAnswer } from './testing';
@@ -4812,6 +4813,54 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
       'the stale line is gone',
     ).not.toContain('the mic is gone');
+  });
+
+  it('clears the deck note and line when a new parked ask arrives', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'html',
+      bytes: enc(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1' as string | null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1', 'the first parked ask', HTML_PATH);
+
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'notes for the first ask';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+
+    // The same viewer is handed a new parked ask: the note and the line
+    // belong to the old one.
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the spec', HTML_PATH);
+    flushSync();
+
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+      'the old note is cleared',
+    ).toBe('');
+    expect(document.querySelector('.hf-ask .hf-line'), 'the old deck line is gone').toBeNull();
+    expect(document.querySelector('.hf-ask .hf-reason')?.textContent).toContain(
+      'a second look at the spec',
+    );
   });
 
   it('hides the reason row when the pending ask carries no reason', () => {
