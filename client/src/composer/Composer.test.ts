@@ -607,11 +607,13 @@ function action(label: string): HTMLElement {
 }
 
 /** A button on the takeover's bar, which the composer draws outside the dock. */
-function barAction(label: string): HTMLElement {
-  const found = [...document.querySelectorAll('.takeover-region .hf-btn')].find((button) =>
-    button.textContent?.trim().startsWith(label),
+function barAction(label: string): HTMLButtonElement {
+  const found = [...document.querySelectorAll<HTMLButtonElement>('.takeover-region .hf-btn')].find(
+    (button) => button.textContent?.trim().startsWith(label),
   );
-  if (!(found instanceof HTMLElement)) throw new Error(`the takeover bar drew no ${label}`);
+  if (!(found instanceof HTMLButtonElement)) {
+    throw new Error(`the takeover bar drew no ${label}`);
+  }
   return found;
 }
 
