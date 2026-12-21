@@ -864,15 +864,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_name_status_modified() {
-        let raw = "M\tpath/to/file.rs";
-        let files = parse_name_status(raw);
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].path, "path/to/file.rs");
-        assert_eq!(files[0].status, FileStatus::Modified);
-    }
-
-    #[test]
     fn parse_name_status_all_codes() {
         let raw = "\
 M\ta.rs
@@ -1038,30 +1029,20 @@ diff --git a/x.rs b/x.rs
     }
 
     #[test]
-    fn parse_hunk_header_with_counts() {
-        let (o_s, o_c, n_s, n_c) = parse_hunk_header("@@ -65,4 +65,12 @@").unwrap();
-        assert_eq!((o_s, o_c, n_s, n_c), (65, 4, 65, 12));
-    }
-
-    #[test]
-    fn parse_hunk_header_omitted_counts() {
-        // Per unified-diff spec, missing count means 1.
-        let (o_s, o_c, n_s, n_c) = parse_hunk_header("@@ -42 +42 @@").unwrap();
-        assert_eq!((o_s, o_c, n_s, n_c), (42, 1, 42, 1));
-    }
-
-    #[test]
-    fn parse_hunk_header_with_trailing_context() {
-        // Real git output appends the enclosing function name after
-        // the second @@. Parser must ignore it.
-        let (o_s, _, n_s, _) = parse_hunk_header("@@ -10,2 +10,3 @@ fn foo() {").unwrap();
-        assert_eq!((o_s, n_s), (10, 10));
-    }
-
-    #[test]
-    fn parse_hunk_header_malformed() {
-        assert!(parse_hunk_header("not a hunk header").is_none());
-        assert!(parse_hunk_header("@@ -x,y +1,2 @@").is_none());
+    fn parse_hunk_header_parses_counts_and_refuses_malformed_input() {
+        let cases: [(&str, Option<(u32, u32, u32, u32)>); 5] = [
+            ("@@ -65,4 +65,12 @@", Some((65, 4, 65, 12))),
+            // Per unified-diff spec, missing count means 1.
+            ("@@ -42 +42 @@", Some((42, 1, 42, 1))),
+            // Real git output appends the enclosing function name after
+            // the second @@. Parser must ignore it.
+            ("@@ -10,2 +10,3 @@ fn foo() {", Some((10, 2, 10, 3))),
+            ("not a hunk header", None),
+            ("@@ -x,y +1,2 @@", None),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(parse_hunk_header(raw), expected, "header {raw:?}");
+        }
     }
 
     #[test]

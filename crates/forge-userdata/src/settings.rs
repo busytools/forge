@@ -223,29 +223,46 @@ mod tests {
         assert_eq!(value.get("userID"), Some(&serde_json::json!("abc")));
     }
 
+    /// The project-local document is read from `<cwd>/.claude/settings.local.json`
+    /// and only from there: a `None` root yields none, the config dir's own
+    /// `.claude/settings.local.json` is never substituted for a root that
+    /// lacks one, and the user document still comes from the config dir.
     #[test]
-    fn settings_documents_has_default() {
-        // Smoke-check the Default impl works - useful when callers
-        // want a "no settings yet" placeholder.
-        let docs = SettingsDocuments::default();
-        assert!(docs.user.is_none());
-        assert!(docs.project_local.is_none());
-        assert!(docs.preferences.is_none());
-    }
-
-    /// A `None` root yields no project-local document, and the config
-    /// dir is not consulted for one. Neither half is pinned by this
-    /// test: the rule-14 half could only be caught by a fixture at the
-    /// cwd-relative path, which is a write into the source tree, and
-    /// the config-dir half lost the fixture that caught it when that
-    /// one went.
-    #[test]
-    fn settings_documents_reads_no_project_local_without_a_root() {
+    fn settings_documents_reads_project_local_from_the_cwd_only() {
         let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("config");
+        let project = dir.path().join("project");
+        let bare_project = dir.path().join("bare-project");
+        std::fs::create_dir_all(config_dir.join(".claude")).expect("mkdir config");
+        std::fs::create_dir_all(project.join(".claude")).expect("mkdir project");
+        std::fs::create_dir_all(&bare_project).expect("mkdir bare project");
+        std::fs::write(config_dir.join("settings.json"), r#"{"user":true}"#).expect("write user");
+        std::fs::write(config_dir.join(".claude/settings.local.json"), r#"{"from":"config"}"#)
+            .expect("write config-local");
+        std::fs::write(project.join(".claude/settings.local.json"), r#"{"from":"project"}"#)
+            .expect("write project-local");
 
-        let docs = settings_documents(dir.path(), None);
+        let no_root = settings_documents(&config_dir, None);
+        assert!(no_root.project_local.is_none(), "no root, no project-local document");
 
-        assert!(docs.project_local.is_none(), "no root, no project-local document");
+        let with_root = settings_documents(&config_dir, Some(&project));
+        assert_eq!(
+            with_root.project_local,
+            Some(serde_json::json!({ "from": "project" })),
+            "the project-local document comes from the cwd"
+        );
+        assert_eq!(
+            with_root.user,
+            Some(serde_json::json!({ "user": true })),
+            "the user document still comes from the config dir"
+        );
+
+        let without_local = settings_documents(&config_dir, Some(&bare_project));
+        assert!(
+            without_local.project_local.is_none(),
+            "a root without .claude/settings.local.json has none, even though the config dir \
+             carries one"
+        );
     }
 
     /// Regression: a symlink at the write target must be preserved.

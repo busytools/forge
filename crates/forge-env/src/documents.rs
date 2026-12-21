@@ -628,25 +628,36 @@ mod tests {
     /// Nothing outside the session's tree reads, and every shape of escape
     /// is refused BY NAME: a `..` walk, an absolute path, and a symlink that
     /// points out from inside. The targets all EXIST, so `missing` cannot be
-    /// what refuses them.
+    /// what refuses them. A configured document root is the control: roots
+    /// widen, they never admit an outside path.
     #[test]
     fn a_path_outside_the_session_tree_is_refused_by_name() {
         let dir = fixture();
         let base = dir.path().canonicalize().expect("the fixture canonicalizes");
         let cwd = base.join("tree").join("inner");
         std::fs::create_dir_all(&cwd).expect("the session tree");
+        std::fs::create_dir_all(base.join("vault")).expect("a root that holds nothing for it");
         write(&base, "outside.md", b"secret");
         std::os::unix::fs::symlink(base.join("outside.md"), cwd.join("link.md"))
             .expect("the escaping symlink");
         let absolute = base.join("outside.md").to_str().expect("utf8").to_owned();
+        let vault = vec![dir.path().join("vault")];
 
-        for probe in ["../../outside.md".to_owned(), absolute, "link.md".to_owned()] {
-            let refusal = read(&cwd, &[], &probe, false, CEILING).expect_err("escapes never read");
-            assert!(
-                matches!(refusal, DocumentRefusal::OutsideTheTree { .. }),
-                "{probe}: {refusal:?}"
-            );
-            assert!(refusal.to_string().contains(&probe), "the refusal names {probe}: {refusal}");
+        for with_roots in [false, true] {
+            let roots = if with_roots { vault.clone() } else { Vec::new() };
+            let label = if with_roots { "a configured root" } else { "no roots" };
+            for probe in ["../../outside.md", absolute.as_str(), "link.md"] {
+                let refusal =
+                    read(&cwd, &roots, probe, false, CEILING).expect_err("escapes never read");
+                assert!(
+                    matches!(refusal, DocumentRefusal::OutsideTheTree { .. }),
+                    "{label} / {probe}: {refusal:?}"
+                );
+                assert!(
+                    refusal.to_string().contains(probe),
+                    "{label} / the refusal names {probe}: {refusal}"
+                );
+            }
         }
     }
 
@@ -697,33 +708,6 @@ mod tests {
 
         let inside = read(&cwd, &roots, "inside.md", false, CEILING).expect("the tree reads");
         assert_eq!(inside.path, cwd.join("inside.md"), "the tree is not narrowed by the roots");
-    }
-
-    /// Outside the tree AND outside every root is the refusal it always
-    /// was, in the same sentence: a `..` walk, an absolute path and a
-    /// symlink pointing out are all refused by name with roots in play.
-    #[test]
-    fn a_path_outside_the_tree_and_every_root_still_refuses_by_name() {
-        let dir = fixture();
-        let base = dir.path().canonicalize().expect("canonical");
-        let cwd = base.join("tree");
-        std::fs::create_dir_all(&cwd).expect("the session tree");
-        std::fs::create_dir_all(base.join("vault")).expect("a root that holds nothing for it");
-        write(&base, "outside.md", b"secret");
-        std::os::unix::fs::symlink(base.join("outside.md"), cwd.join("link.md"))
-            .expect("the escaping symlink");
-        let absolute = base.join("outside.md").to_str().expect("utf8").to_owned();
-        let roots = vec![dir.path().join("vault")];
-
-        for probe in ["../outside.md".to_owned(), absolute, "link.md".to_owned()] {
-            let refusal =
-                read(&cwd, &roots, &probe, false, CEILING).expect_err("escapes never read");
-            assert!(
-                matches!(refusal, DocumentRefusal::OutsideTheTree { .. }),
-                "{probe}: {refusal:?}"
-            );
-            assert!(refusal.to_string().contains(&probe), "the refusal names {probe}: {refusal}");
-        }
     }
 
     /// A symlink under a root that points out of every root refuses:
@@ -890,11 +874,13 @@ mod tests {
         assert!(document.bytes.is_empty());
     }
 
-    /// **A commentable extension that does not decode is still REFUSED**,
-    /// as it always was: the hand-off cannot carry comments on bytes it
-    /// cannot read, and a corrupt markdown file must not silently become a
-    /// binary. A kind outside that set - an image, an unknown extension -
-    /// is a binary read, which the Files reader draws as its notice.
+    /// **A commentable or reviewable extension that does not decode is
+    /// still REFUSED**, as it always was: the hand-off cannot carry comments
+    /// on bytes it cannot read, and a corrupt markdown file must not silently
+    /// become a binary. HTML and SVG are reviewable document kinds, so the
+    /// same UTF-8 rule covers them too. A kind outside that set - an image,
+    /// an unknown extension - is a binary read, which the Files reader draws
+    /// as its notice.
     #[test]
     fn a_non_utf8_document_is_refused_when_commentable_and_binary_otherwise() {
         let dir = fixture();
@@ -902,12 +888,14 @@ mod tests {
         write(dir.path(), "broken.md", &bytes);
         write(dir.path(), "broken.txt", &bytes);
         write(dir.path(), "broken.rs", &bytes);
+        write(dir.path(), "broken.html", &bytes);
+        write(dir.path(), "broken.svg", &bytes);
         write(dir.path(), "blob.png", &bytes);
         write(dir.path(), "noext", &bytes);
 
-        for probe in ["broken.md", "broken.txt", "broken.rs"] {
+        for probe in ["broken.md", "broken.txt", "broken.rs", "broken.html", "broken.svg"] {
             let refusal = read(dir.path(), &[], probe, false, CEILING)
-                .expect_err("a commentable extension must decode");
+                .expect_err("a commentable or reviewable extension must decode");
             assert!(matches!(refusal, DocumentRefusal::NotUtf8 { .. }), "{probe}: {refusal:?}");
             assert!(refusal.to_string().contains("UTF-8"), "{probe}: names the reason: {refusal}");
         }
@@ -917,23 +905,6 @@ mod tests {
                 read(dir.path(), &[], probe, false, CEILING).expect("a binary read is a read");
             assert!(!binary.reviewable, "{probe}: binary is not reviewable");
             assert_eq!(binary.kind, DocumentKind::Other(ext.to_owned()), "{probe}: its extension");
-        }
-    }
-
-    /// HTML and SVG are reviewable document kinds, so the same UTF-8 rule
-    /// the hand-off has always applied to commentable files covers them too.
-    #[test]
-    fn non_utf8_html_is_refused() {
-        let dir = fixture();
-        let bytes = [0xff, 0xfe, 0x00, 0x01];
-        write(dir.path(), "broken.html", &bytes);
-        write(dir.path(), "broken.svg", &bytes);
-
-        for probe in ["broken.html", "broken.svg"] {
-            let refusal = read(dir.path(), &[], probe, false, CEILING)
-                .expect_err("a reviewable document must decode");
-            assert!(matches!(refusal, DocumentRefusal::NotUtf8 { .. }), "{probe}: {refusal:?}");
-            assert!(refusal.to_string().contains("UTF-8"), "{probe}: names the reason: {refusal}");
         }
     }
 
@@ -1146,9 +1117,10 @@ mod tests {
     }
 
     /// A canonicalize error that is not `NotFound` is unreadable, never a
-    /// cwd miss that falls through to the documents root.
+    /// miss that falls through to the next candidate - on either the cwd
+    /// candidate or the documents-root one.
     #[test]
-    fn a_non_missing_cwd_candidate_error_is_unreadable() {
+    fn a_non_missing_candidate_error_is_unreadable() {
         let dir = fixture();
         let base = dir.path().canonicalize().expect("canonical");
         let cwd = base.join("tree");
@@ -1156,48 +1128,27 @@ mod tests {
         std::fs::create_dir_all(&cwd).expect("the session tree");
         write(&base, "tree/blocker.md", b"a file");
         write(&base, "documents/blocker.md/child.md", b"# documents copy\n");
-
-        let refusal = read_with_documents_root(
-            &cwd,
-            &[],
-            Some(documents.as_path()),
-            "blocker.md/child.md",
-            false,
-            CEILING,
-        )
-        .expect_err("a file in the parent position is unreadable");
-
-        assert!(
-            matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == "blocker.md/child.md"),
-            "{refusal:?}",
-        );
-    }
-
-    /// A documents-root candidate whose metadata or canonicalization fails
-    /// for a reason other than `NotFound` is unreadable, not missing.
-    #[test]
-    fn a_non_missing_documents_root_candidate_error_is_unreadable() {
-        let dir = fixture();
-        let base = dir.path().canonicalize().expect("canonical");
-        let cwd = base.join("tree");
-        let documents = base.join("documents");
-        std::fs::create_dir_all(&cwd).expect("the session tree");
         write(&base, "documents/blocks.md", b"a file");
 
-        let refusal = read_with_documents_root(
-            &cwd,
-            &[],
-            Some(documents.as_path()),
-            "blocks.md/child.md",
-            false,
-            CEILING,
-        )
-        .expect_err("a file in the parent position is unreadable");
+        for (label, probe) in [
+            ("the cwd candidate", "blocker.md/child.md"),
+            ("the documents-root candidate", "blocks.md/child.md"),
+        ] {
+            let refusal = read_with_documents_root(
+                &cwd,
+                &[],
+                Some(documents.as_path()),
+                probe,
+                false,
+                CEILING,
+            )
+            .expect_err("a file in the parent position is unreadable");
 
-        assert!(
-            matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == "blocks.md/child.md"),
-            "{refusal:?}",
-        );
+            assert!(
+                matches!(&refusal, DocumentRefusal::Unreadable { path, .. } if path == probe),
+                "{label}: {refusal:?}",
+            );
+        }
     }
 
     /// An unreadable documents root reports unreadable naming the path,
@@ -1425,15 +1376,17 @@ mod tests {
 
     /// A relative path that leaves the cwd through a symlink into the
     /// derived documents root reads as an in-root document: the canonical
-    /// candidate is judged against the derived root as well as the cwd.
+    /// candidate is judged against the derived root as well as the cwd. A
+    /// documents root reached through a symlink resolves through its
+    /// canonical target and returns the canonical path.
     #[test]
-    fn a_symlinked_cwd_path_into_the_documents_root_is_admitted() {
+    fn a_symlinked_documents_root_and_cwd_path_resolve() {
         let dir = fixture();
         let base = dir.path().canonicalize().expect("canonical");
         let cwd = base.join("tree");
-        let documents = base.join("documents");
         std::fs::create_dir_all(&cwd).expect("the session tree");
         write(&base, "documents/specs/x.html", b"<p>x</p>");
+        let documents = base.join("documents");
         std::os::unix::fs::symlink(&documents, cwd.join("derived")).expect("the symlink");
 
         let document = read_with_documents_root(
@@ -1445,33 +1398,22 @@ mod tests {
             CEILING,
         )
         .expect("the symlinked path into the derived root resolves");
-
         assert_eq!(document.path, base.join("documents/specs/x.html"));
         assert_eq!(document.bytes, b"<p>x</p>");
-    }
 
-    /// A documents root reached through a symlink resolves through its
-    /// canonical target and returns the canonical path.
-    #[test]
-    fn a_symlinked_documents_root_resolves() {
-        let dir = fixture();
-        let base = dir.path().canonicalize().expect("canonical");
-        let cwd = base.join("tree");
-        std::fs::create_dir_all(&cwd).expect("the session tree");
         write(&base, "vault/specs/x.html", b"<p>vaulted</p>");
         std::os::unix::fs::symlink(base.join("vault"), base.join("spelled")).expect("symlink");
-        let documents = base.join("spelled");
+        let spelled = base.join("spelled");
 
         let document = read_with_documents_root(
             &cwd,
             &[],
-            Some(documents.as_path()),
+            Some(spelled.as_path()),
             "specs/x.html",
             false,
             CEILING,
         )
         .expect("a symlinked documents root resolves");
-
         assert_eq!(document.path, base.join("vault/specs/x.html"));
         assert_eq!(document.bytes, b"<p>vaulted</p>");
     }

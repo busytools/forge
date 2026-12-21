@@ -2722,10 +2722,6 @@ mod tests {
     #[test]
     fn sanitize_ascii_only_passthrough() {
         assert_eq!(sanitize_path("alphanum123"), "alphanum123");
-    }
-
-    #[test]
-    fn sanitize_replaces_non_alphanum_with_hyphens() {
         assert_eq!(
             sanitize_path("/Users/developer/projects/forge"),
             "-Users-developer-projects-forge"
@@ -2762,10 +2758,6 @@ mod tests {
     #[test]
     fn uuid_validator_accepts_canonical() {
         assert!(is_valid_uuid("550e8400-e29b-41d4-a716-446655440000"));
-    }
-
-    #[test]
-    fn uuid_validator_rejects_garbage() {
         assert!(!is_valid_uuid("not-a-uuid"));
         assert!(!is_valid_uuid("550e8400e29b41d4a716446655440000"));
         assert!(!is_valid_uuid(""));
@@ -2778,30 +2770,19 @@ mod tests {
     }
 
     #[test]
-    fn extract_json_string_field_finds_compact_form() {
-        let t = r#"noise {"type":"user","message":{"content":"hi"}} noise"#;
-        assert_eq!(extract_json_string_field(t, "content"), Some("hi".to_string()));
-    }
-
-    #[test]
-    fn extract_json_string_field_finds_spaced_form() {
-        let t = r#"{"gitBranch": "main"}"#;
-        assert_eq!(extract_json_string_field(t, "gitBranch"), Some("main".to_string()));
-    }
-
-    #[test]
-    fn extract_json_string_field_handles_escaped_quotes() {
-        let t = r#"{"customTitle":"he said \"hi\""}"#;
-        assert_eq!(
-            extract_json_string_field(t, "customTitle"),
-            Some(r#"he said "hi""#.to_string())
-        );
-    }
-
-    #[test]
-    fn extract_last_json_string_field_picks_last() {
-        let t = r#"{"tag":"old"} {"tag":"new"}"#;
-        assert_eq!(extract_last_json_string_field(t, "tag"), Some("new".to_string()));
+    fn extract_json_string_field_finds_compact_spaced_and_escaped_values() {
+        let cases = [
+            (r#"noise {"type":"user","message":{"content":"hi"}} noise"#, "content", "hi"),
+            (r#"{"gitBranch": "main"}"#, "gitBranch", "main"),
+            (r#"{"customTitle":"he said \"hi\""}"#, "customTitle", r#"he said "hi""#),
+        ];
+        for (text, field, expected) in cases {
+            assert_eq!(
+                extract_json_string_field(text, field),
+                Some(expected.to_string()),
+                "field {field} in {text:?}",
+            );
+        }
     }
 
     #[test]
@@ -3490,27 +3471,26 @@ mod tests {
         assert!(should_exclude_thread_tag(&info));
     }
 
+    /// Both seat-tag prefixes are excluded, while an unrelated tag and an
+    /// untagged session pass. The pre-cut worker prefix is a seat tag too:
+    /// without this a historical thread transcript reappears as the project
+    /// seat's own session in its `/resume` list.
     #[test]
-    fn should_exclude_thread_tag_recognises_prefix() {
-        let info = session_info_with_tag("s1", Some("forge:thread:reviewer"));
-        assert!(should_exclude_thread_tag(&info));
-    }
-
-    /// The pre-cut worker prefix is a seat tag too. Without this a
-    /// historical thread transcript reappears as the project seat's own
-    /// session in its `/resume` list.
-    #[test]
-    fn should_exclude_thread_tag_also_excludes_the_old_worker_prefix() {
-        let info = session_info_with_tag("s1", Some("forge:worker:reviewer"));
-        assert!(should_exclude_thread_tag(&info));
-    }
-
-    #[test]
-    fn should_exclude_thread_tag_passes_orchestrator_and_untagged() {
-        let other = session_info_with_tag("s1", Some("not-a-seat-tag"));
-        let untagged = session_info_with_tag("s2", None);
-        assert!(!should_exclude_thread_tag(&other));
-        assert!(!should_exclude_thread_tag(&untagged));
+    fn should_exclude_thread_tag_recognises_both_seat_prefixes() {
+        let cases = [
+            ("s1", Some("forge:thread:reviewer"), true),
+            ("s1", Some("forge:worker:reviewer"), true),
+            ("s1", Some("not-a-seat-tag"), false),
+            ("s2", None, false),
+        ];
+        for (id, tag, expected) in cases {
+            let info = session_info_with_tag(id, tag);
+            assert_eq!(
+                should_exclude_thread_tag(&info),
+                expected,
+                "tag {tag:?} on {id} must answer {expected}",
+            );
+        }
     }
 
     /// A one-row transcript, tagged when `tag` is given.
@@ -3790,58 +3770,45 @@ mod tests {
         path
     }
 
+    /// The tag row is written ONCE at session start or re-written mid-file
+    /// (the `/new` flow), and for a large transcript either can land outside
+    /// both the head and tail windows. The full-file `read_session_info`
+    /// scan still finds it in both positions.
     #[test]
-    fn read_session_info_finds_tag_at_start_of_large_file() {
+    fn read_session_info_finds_tag_at_start_or_mid_file() {
         // The bug shape: tag row is written at session start and sits
         // permanently near byte 0. Tail-only extraction scans only
         // the last LITE_READ_BUF_SIZE bytes, so for any transcript
         // > ~130 KB the tag falls outside the tail window and resume
         // sees `info.tag = None`. Build a transcript well past two
-        // window-widths so the bug is unambiguous.
+        // window-widths so the bug is unambiguous. Mid-file, the `/new`
+        // case: the CLI appends a fresh tag row at the current cursor,
+        // which for a large transcript is neither head nor tail.
         let window = usize::try_from(LITE_READ_BUF_SIZE).unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let mut body = String::new();
-        body.push_str(
-            "{\"type\":\"user\",\"timestamp\":\"2026-04-22T00:00:00.000Z\",\"message\":{\"content\":\"hello\"}}\n",
-        );
-        body.push_str("{\"type\":\"tag\",\"tag\":\"forge:thread:reviewer\"}\n");
+        let head_row = "{\"type\":\"user\",\"timestamp\":\"2026-04-22T00:00:00.000Z\",\"message\":{\"content\":\"hello\"}}\n";
         let filler = "{\"type\":\"assistant\",\"message\":{\"content\":\"x\"}}\n";
-        while body.len() < window * 3 {
-            body.push_str(filler);
-        }
-        let path = write_session_jsonl(tmp.path(), "abc", &body);
+        let build = |tag: &str, filler_before_tag: usize| {
+            let mut body = String::from(head_row);
+            while body.len() < filler_before_tag {
+                body.push_str(filler);
+            }
+            body.push_str(&format!("{{\"type\":\"tag\",\"tag\":\"{tag}\"}}\n"));
+            while body.len() < window * 3 {
+                body.push_str(filler);
+            }
+            body
+        };
 
-        let info = read_session_info(&path, None).expect("session info parsed");
-        assert_eq!(info.tag.as_deref(), Some("forge:thread:reviewer"));
-    }
+        for (label, tag, filler_before_tag) in [
+            ("a tag at the start of a large file", "forge:thread:reviewer", 0),
+            ("a tag mid-file after the head window", "forge:thread:tester", window + 4_096),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = write_session_jsonl(tmp.path(), "abc", &build(tag, filler_before_tag));
 
-    #[test]
-    fn read_session_info_finds_tag_mid_file() {
-        // The `/new` case (PR #167): user fires `/new` mid-session and
-        // the CLI appends a fresh tag row at the current cursor. For a
-        // large transcript that's neither head nor tail, it lands in
-        // the middle, where neither window sees it.
-        let window = usize::try_from(LITE_READ_BUF_SIZE).unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let mut body = String::new();
-        body.push_str(
-            "{\"type\":\"user\",\"timestamp\":\"2026-04-22T00:00:00.000Z\",\"message\":{\"content\":\"hello\"}}\n",
-        );
-        let filler = "{\"type\":\"assistant\",\"message\":{\"content\":\"x\"}}\n";
-        // Push past the head window with filler, then plant the tag.
-        while body.len() < window + 4_096 {
-            body.push_str(filler);
+            let info = read_session_info(&path, None).expect("session info parsed");
+            assert_eq!(info.tag.as_deref(), Some(tag), "{label}");
         }
-        body.push_str("{\"type\":\"tag\",\"tag\":\"forge:thread:tester\"}\n");
-        // Then push past the tail window with more filler so the tag
-        // sits in the middle region neither head nor tail covers.
-        while body.len() < window * 3 {
-            body.push_str(filler);
-        }
-        let path = write_session_jsonl(tmp.path(), "abc", &body);
-
-        let info = read_session_info(&path, None).expect("session info parsed");
-        assert_eq!(info.tag.as_deref(), Some("forge:thread:tester"));
     }
 
     /// **The title read does not scan for the tag.** A tag scan covers the

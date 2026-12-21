@@ -408,43 +408,37 @@ mod tests {
     }
 
     #[test]
-    fn substring_match_holds_for_wrapped_shell_invocation() {
-        // The user-typed command resolves out of the real wrapper.
-        let tool_command = "gh run watch 123 --exit-status";
-        assert!(process_cmdline_matches_tool_input(REAL_WRAPPER, tool_command));
-    }
-
-    #[test]
-    fn wrapped_multiline_command_matches_after_normalize() {
-        // The failure the idealized fixture hid: `proc.cmd()` joins argv
-        // with single spaces, so a multi-line / multi-space wire command
-        // is not a raw substring of the captured cmdline. Normalizing
-        // whitespace on both sides (after unwrapping) makes it match.
-        let tool_command = "gh run watch 123\n  --exit-status";
-        assert!(process_cmdline_matches_tool_input(REAL_WRAPPER, tool_command));
-    }
-
-    #[test]
     fn the_split_predicate_matches_the_recorded_pre_change_behaviour() {
         // Expected column captured from process_cmdline_matches_tool_input
         // before the split. Literal on purpose: asserting the helpers compose
         // to the predicate they are defined from would be one expression
         // against itself.
-        let cases: [(&str, &str, bool); 10] = [
+        let cases: [(&str, &str, bool); 13] = [
             // The real wrapper unwraps to the eval'd command.
             (REAL_WRAPPER, "gh run watch 123 --exit-status", true),
             // Same wrapper, a command it does not carry.
             (REAL_WRAPPER, "gh run watch 999", false),
+            // The failure the idealized fixture hid: `proc.cmd()` joins argv
+            // with single spaces, so a multi-line / multi-space wire command
+            // is not a raw substring of the captured cmdline. Normalizing
+            // whitespace on both sides (after unwrapping) makes it match.
+            (REAL_WRAPPER, "gh run watch 123\n  --exit-status", true),
             // A bare non-wrapper cmdline matches itself.
             ("rustc --crate-name forge_tui", "rustc --crate-name forge_tui", true),
+            ("cargo build --release", "cargo build --release", true),
             // Whitespace-collapsed on both sides.
             ("cargo  nextest\n run", "cargo nextest run", true),
             ("cargo nextest run", "cargo\nnextest\nrun", true),
             // A needle longer than the haystack never matches.
             ("cargo nextest", "cargo nextest run", false),
+            // Different commands do not match.
+            ("rustc --crate-name forge_tui", "cargo nextest run", false),
             // A wrapper the unwrap recognises for a different shape.
             ("/bin/zsh -c -l source x && eval 'echo hi'", "echo hi", true),
-            // The `'"'"'` single-quote escape the wrapper applies.
+            // The `'"'"'` single-quote escape the wrapper applies. Without the
+            // un-escape the `'"'"'`-vs-`'` mismatch breaks the substring
+            // match, so the OS process never correlates to its wire tool call
+            // (renders as a raw unmatched row + a synthetic duplicate).
             (SINGLE_QUOTE_WRAPPER, "echo 'sq-marker'; sleep 40", true),
             // Empty and whitespace-only commands match nothing.
             ("anything", "", false),
@@ -502,33 +496,6 @@ mod tests {
     }
 
     #[test]
-    fn single_quote_command_matches_its_wrapper() {
-        // Without the un-escape the `'"'"'`-vs-`'` mismatch breaks the
-        // substring match, so the OS process never correlates to its wire
-        // tool call (renders as a raw unmatched row + a synthetic duplicate).
-        assert!(process_cmdline_matches_tool_input(
-            SINGLE_QUOTE_WRAPPER,
-            "echo 'sq-marker'; sleep 40"
-        ));
-    }
-
-    #[test]
-    fn exact_match_holds() {
-        assert!(process_cmdline_matches_tool_input(
-            "cargo build --release",
-            "cargo build --release"
-        ));
-    }
-
-    #[test]
-    fn unrelated_command_does_not_match() {
-        assert!(!process_cmdline_matches_tool_input(
-            "rustc --crate-name forge_tui",
-            "cargo nextest run"
-        ));
-    }
-
-    #[test]
     fn partial_word_does_not_match_false_positive() {
         // Defensive: "cargo" alone shouldn't match a row that just
         // happens to contain "cargo" - but our substring rule says
@@ -569,15 +536,5 @@ mod tests {
         // What we DO assert: scanned_at is recent + no panic.
         let age = SystemTime::now().duration_since(snapshot.scanned_at).map_or(0, |d| d.as_secs());
         assert!(age <= 5, "scanned_at must be recent");
-    }
-
-    #[test]
-    fn scan_for_self_pid_runs_without_panic() {
-        // Walking the test runner's own PID should yield a snapshot
-        // (possibly empty if no children exist). Mainly testing
-        // that the scan path doesn't trip over its own foot when
-        // self_pid filter applies.
-        let me = std::process::id();
-        let _ = scan(me, &[]);
     }
 }

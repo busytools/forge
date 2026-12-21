@@ -333,7 +333,8 @@ mod tests {
     /// **The ceiling answers a short read rather than a refusal.** The size
     /// is known first, so a file the ceiling cannot hold is read to the
     /// ceiling and flagged - a line the ceiling cuts in half is dropped, so
-    /// every line answered is a line of the file.
+    /// every line answered is a line of the file - and the answer carries
+    /// only whole lines inside the ceiling whatever the file's size.
     #[tokio::test]
     async fn the_ceiling_carries_whole_lines_and_says_what_it_dropped() {
         let dir = tempfile::tempdir().expect("a directory");
@@ -347,6 +348,13 @@ mod tests {
         assert_eq!(cut.lines, vec!["alpha"], "the whole lines the ceiling reaches");
         assert!(cut.truncated, "and the read says it stopped short");
 
+        // A ceiling that lands mid-line drops the partial line entirely.
+        let mid_line = read_file_lines_within(dir.path(), &head, "small.txt", 8, TEST_GIT_BUDGET)
+            .await
+            .expect("the read answers");
+        assert_eq!(mid_line.lines, vec!["alpha"], "a line the ceiling cuts in half is dropped");
+        assert!(mid_line.truncated, "and the read says it stopped short");
+
         let whole = read_file_lines_within(dir.path(), &head, "small.txt", 18, TEST_GIT_BUDGET)
             .await
             .expect("the read answers");
@@ -355,10 +363,15 @@ mod tests {
 
         // An empty file is a legitimate empty answer, not a refusal.
         std::fs::write(dir.path().join("empty.txt"), "").expect("write");
+        let mut big = String::new();
+        for _ in 0..2000 {
+            big.push_str("line\n");
+        }
+        std::fs::write(dir.path().join("big.txt"), big).expect("write");
         let out = StdCommand::new("git")
             .arg("-C")
             .arg(dir.path())
-            .args(["add", "empty.txt"])
+            .args(["add", "empty.txt", "big.txt"])
             .output()
             .expect("add");
         assert!(out.status.success());
@@ -376,6 +389,19 @@ mod tests {
                 .expect("an empty file reads");
         assert!(empty.lines.is_empty());
         assert!(!empty.truncated);
+
+        // A file far past the ceiling answers a short read bounded by it.
+        let bounded =
+            read_file_lines_within(dir.path(), &empty_head, "big.txt", 64, TEST_GIT_BUDGET)
+                .await
+                .expect("the read answers");
+        assert!(bounded.truncated, "a file past the ceiling answers a short read");
+        assert!(
+            bounded.lines.iter().map(|line| line.len() + 1).sum::<usize>() <= 64,
+            "and every line it carries is inside the ceiling: {:?}",
+            bounded.lines,
+        );
+        assert!(bounded.lines.len() > 1, "with the whole lines the ceiling reaches");
     }
 
     /// **A file between the git layer's subprocess bound and the caller's
@@ -521,45 +547,5 @@ mod tests {
             .expect("the read answers");
         assert_eq!(read.lines.len(), MAX_READ_LINES, "the cap's own count");
         assert!(read.truncated, "and the read says it stopped");
-    }
-
-    /// The capped read stops at the ceiling, whatever the file's size: the
-    /// allocation is the harness's, so this holds at any size the fixture
-    /// can write.
-    #[tokio::test]
-    async fn the_capped_read_never_carries_more_than_the_ceiling() {
-        let dir = tempfile::tempdir().expect("a directory");
-        repo(dir.path());
-        let mut big = String::new();
-        for _ in 0..2000 {
-            big.push_str("line\n");
-        }
-        std::fs::write(dir.path().join("big.txt"), big).expect("write");
-        let git = |args: &[&str]| {
-            let out = StdCommand::new("git")
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_COMMON_DIR")
-                .arg("-C")
-                .arg(dir.path())
-                .args(args)
-                .output()
-                .expect("run git");
-            assert!(out.status.success());
-        };
-        git(&["add", "big.txt"]);
-        git(&["commit", "-qm", "big"]);
-
-        let head = head_of(dir.path());
-        let read = read_file_lines_within(dir.path(), &head, "big.txt", 64, TEST_GIT_BUDGET)
-            .await
-            .expect("the read answers");
-        assert!(read.truncated, "a file past the ceiling answers a short read");
-        assert!(
-            read.lines.iter().map(|line| line.len() + 1).sum::<usize>() <= 64,
-            "and every line it carries is inside the ceiling: {:?}",
-            read.lines,
-        );
-        assert!(read.lines.len() > 1, "with the whole lines the ceiling reaches");
     }
 }
