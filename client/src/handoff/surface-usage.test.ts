@@ -62,7 +62,10 @@ describe('the hand-off surfaces', () => {
     expect(DOCK, 'renders HandoffCard').toContain('<HandoffCard');
   });
 
-  it('has no dead .tb-* rules left in the sheet', () => {
+  it('has no dead .tb-* or removed document chrome rules left in the sheet', () => {
     expect(SHEET).not.toMatch(/\.tb-(row|title|hint|shown|acts|btn|nav|ask|feedback|line|field)\b/);
+    for (const old of OLD_CHROME) {
+      expect(SHEET, `the sheet still styles .${old}`).not.toMatch(new RegExp(`\\.${old}\\b`));
+    }
   });
 });
