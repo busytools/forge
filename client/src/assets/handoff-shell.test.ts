@@ -131,4 +131,11 @@ describe('the shared hand-off shell', () => {
       'the coarse small-button rule sits before the base rule it must override',
     ).toBeGreaterThan(baseIndex);
   });
+
+  it('inks the primary bar button with the background token', () => {
+    expect(SHEET, 'a hardcoded accent-button ink survives in the sheet').not.toContain('#180c02');
+    expect(baseRule('.hf-btn.p').body, 'the primary bar button lost its token ink').toMatch(
+      /(?:^|[;{])\s*color:\s*var\(--bg\)\s*;/,
+    );
+  });
 });
