@@ -17,8 +17,8 @@ the subtitle while an ask is parked, the state word in its tone, and the
 controls; the **deck** (`HandoffAsk`) is the bottom row while an ask is parked
 - the agent's reason under the `ask` tag, an optional status line, the note
 row with its mic, and the answer row (**Done**, **send feedback** once the
-note has words, and **Not now**), a running take's card taking the note
-field's place; the **card** (`HandoffCard`) is the dock's ask card - the kind
+note has words, and **Not now**), a running take's card (a take is one
+dictation pass) taking the note field's place; the **card** (`HandoffCard`) is the dock's ask card - the kind
 mark, the needs-you tag, the title, the agent's reason, a fixed description of
 what Open does beside that reason, its verbs, and a fold control in its head
 that collapses the card to one bar. `Terminal.svelte` draws the bar and deck
