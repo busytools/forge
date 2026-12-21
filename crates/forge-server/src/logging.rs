@@ -621,9 +621,9 @@ mod tests {
         // the watched command wrote that cannot be decoded is that command's
         // own output. Without the directive the record never lands at all.
         assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::output_tail=debug"));
-        // `forge_workspace::documents` carries the document hand-off record a
-        // `debug` lands nowhere without its own directive: the hand-off is
-        // the only trace of what the card was asked to show.
+        // `forge_workspace::documents` carries the document hand-off record
+        // (slot, ok, ms, "a document hand-off returned"), which is `debug`
+        // and lands nowhere without its own directive.
         let documents_target = "forge_workspace::documents=debug";
         assert!(
             DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == documents_target),

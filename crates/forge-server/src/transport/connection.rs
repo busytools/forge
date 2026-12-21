@@ -167,6 +167,18 @@ struct PendingPush {
     deadline: tokio::time::Instant,
 }
 
+impl Drop for PendingPush {
+    fn drop(&mut self) {
+        // Every removal path cancels the blocking closure: a timeout after the
+        // answer, a refusal, or the connection's teardown drops the entry
+        // without aborting it first. The success path removes the entry only
+        // after the frame is already built, so the store is a no-op there.
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 /// What this connection is watching, and which of it is on screen.
 ///
 /// The two travel together because only a subject this connection watches can
@@ -2674,8 +2686,8 @@ struct PushEncodeJob {
     cause: SnapshotPush,
     peer: std::net::SocketAddr,
     bound: Duration,
-    /// Sets when the push is superseded or pruned so the blocking encode
-    /// stops instead of building a frame for one task that has already ended.
+    /// Set when the push is abandoned so the blocking encode stops instead of
+    /// building a frame for a push that has already been superseded or pruned.
     cancel: Arc<AtomicBool>,
 }
 
@@ -2957,7 +2969,9 @@ where
     let Some(push) = watching.pushes.remove(slot) else {
         return Ok(());
     };
-    if let Some(cancel) = push.cancel {
+    // Store before aborting the task; the entry's own `Drop` also sets the
+    // flag, but the prune must stop the closure before the abort lands.
+    if let Some(cancel) = &push.cancel {
         cancel.store(true, Ordering::SeqCst);
     }
     if let Some(task) = &push.task {
@@ -4723,6 +4737,14 @@ static PUSH_ENCODE_DONE: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSen
 #[cfg(any(test, feature = "testing"))]
 static PUSH_ENCODE_BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// How many pushed snapshot payloads the blocking encoders serialised to
+/// completion. A test reads it after releasing an abandoned encode to prove
+/// the cancel-checking writer stopped serialisation before it finished.
+/// Test-only.
+#[cfg(any(test, feature = "testing"))]
+static PUSH_ENCODE_SERIALISED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// Signals the armed push encode's completion when the blocking closure
 /// ends: after the frame is built, and through a panic unwind. Test-only.
 #[cfg(any(test, feature = "testing"))]
@@ -4770,8 +4792,8 @@ enum PushEncodeBlockError {
     Cancelled,
 }
 
-/// Why a pushed snapshot's chunked gzip ended without a body: an I/O failure
-/// (which still crosses as the text frame) or a cancelled push.
+/// Why a pushed snapshot's chunked gzip ended without a body: an I/O failure,
+/// which falls back to the uncompressed text frame, or a cancelled push.
 enum PushEncodeGzipError {
     Cancelled,
     Io,
@@ -4888,6 +4910,7 @@ async fn push_encode(job: PushEncodeJob) -> Result<EncodedPush, PushFailure> {
     let shared =
         Arc::new(ServerMessage::Snapshot { subject, version, data, ask: None, push: Some(cause) });
     let body = Arc::clone(&shared);
+    let join_cancel = Arc::clone(&cancel);
     let join = tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "testing"))]
         let _done = push_encode_done_guard();
@@ -4899,6 +4922,10 @@ async fn push_encode(job: PushEncodeJob) -> Result<EncodedPush, PushFailure> {
             let mut writer = CancelCheckingWriter { inner: &mut buf, cancel: &cancel };
             serde_json::to_writer(&mut writer, &*body)
         };
+        #[cfg(any(test, feature = "testing"))]
+        if encoded.is_ok() {
+            PUSH_ENCODE_SERIALISED.fetch_add(1, Ordering::SeqCst);
+        }
         if cancel.load(Ordering::SeqCst) {
             return Err(PushEncodeBlockError::Cancelled);
         }
@@ -4923,8 +4950,8 @@ async fn push_encode(job: PushEncodeJob) -> Result<EncodedPush, PushFailure> {
                 Err(PushEncodeGzipError::Cancelled) => {
                     return Err(PushEncodeBlockError::Cancelled);
                 }
-                // A body that cannot be compressed still crosses as the text
-                // frame the client knows.
+                // An I/O failure in the gzip falls back to the uncompressed
+                // text frame.
                 Err(PushEncodeGzipError::Io) => Message::Text(text.into()),
             }
         };
@@ -4939,7 +4966,7 @@ async fn push_encode(job: PushEncodeJob) -> Result<EncodedPush, PushFailure> {
         Ok(Ok(Ok((frame, prep_ms)))) => (frame, prep_ms),
         Ok(Ok(Err(PushEncodeBlockError::Cancelled))) => {
             tracing::debug!(
-                event_name = "snapshot_push_encode_cancelled",
+                event_name = "snapshot_push_encode_superseded",
                 slot = %slot.display(),
                 peer = %peer,
                 push = push_label(cause),
@@ -4983,6 +5010,7 @@ async fn push_encode(job: PushEncodeJob) -> Result<EncodedPush, PushFailure> {
             )));
         }
         Err(_elapsed) => {
+            join_cancel.store(true, Ordering::SeqCst);
             tracing::warn!(
                 target: "forge_server::transport",
                 event_name = "snapshot_push_encode_unfinished",
@@ -18643,15 +18671,23 @@ mod tests {
         (release_tx, entered_rx)
     }
 
-    /// Reset the built-frame counter before a test expects a fresh encode count.
+    /// Reset the built-frame and completed-serialisation counters before a
+    /// test expects fresh encode counts.
     fn reset_push_encode_built() {
         PUSH_ENCODE_BUILT.store(0, Ordering::SeqCst);
+        PUSH_ENCODE_SERIALISED.store(0, Ordering::SeqCst);
     }
 
     /// How many pushed snapshot frames the blocking encoders built since the
     /// reset.
     fn push_encode_built() -> usize {
         PUSH_ENCODE_BUILT.load(Ordering::SeqCst)
+    }
+
+    /// How many pushed snapshot payloads serialised to completion since the
+    /// reset.
+    fn push_encode_serialised() -> usize {
+        PUSH_ENCODE_SERIALISED.load(Ordering::SeqCst)
     }
 
     /// Wait until the armed push encode's next signal - its park entry, or its
@@ -18981,7 +19017,15 @@ mod tests {
         .await;
         // Release the abandoned blocking encode and fence with a ping: once
         // its pong crossed, any late completion had its chance to land.
+        reset_push_encode_built();
         let _ = release_tx.send(());
+        await_entered(&mut entered_rx).await;
+        assert_eq!(push_encode_built(), 0, "the abandoned encode built no frame");
+        assert_eq!(
+            push_encode_serialised(),
+            0,
+            "the abandoned encode stopped serialising before it finished",
+        );
         let pongs_before_release = written
             .lock()
             .expect("the frame log")
@@ -19467,8 +19511,266 @@ mod tests {
         let _ = release_tx.send(());
         await_entered(&mut entered_rx).await;
         assert_eq!(push_encode_built(), 0, "the abandoned encode built no frame");
+        assert_eq!(
+            push_encode_serialised(),
+            0,
+            "the abandoned encode stopped serialising before it finished",
+        );
         drop(to_server);
         let _ = driven.await;
+    }
+
+    /// **A timed-out push encode is cancelled without building a frame.** Once
+    /// the join is abandoned at the deadline, the cancel flag stops the
+    /// parked blocking closure before it serialises or builds a frame.
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_parked_push_encode_is_cancelled_without_building_a_frame() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        // Walk the paused clock one second before parking the blocking encode
+        // so the deadline advance below lands past the push's bound while the
+        // ping keeps the wedge watchdog inside its own.
+        advance_and_settle(Duration::from_secs(1)).await;
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(false);
+        read_hold.release.add_permits(1);
+        await_entered(&mut entered_rx).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the progress ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the ping reset the connection's wedge clock",
+        )
+        .await;
+        advance_and_settle(READ_BOUND.saturating_sub(Duration::from_millis(500))).await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, why, seat: Some(seen), ask: None, .. }
+                            if what == "snapshot_push"
+                                && seen == &seat
+                                && why == "the pushed snapshot did not finish encoding inside its bound"
+                    )
+                })
+            },
+            "the timed-out push encode answered a snapshot_push error",
+        )
+        .await;
+        reset_push_encode_built();
+        let _ = release_tx.send(());
+        await_entered(&mut entered_rx).await;
+        assert_eq!(push_encode_built(), 0, "the timed-out encode built no frame");
+        assert_eq!(
+            push_encode_serialised(),
+            0,
+            "the timed-out encode stopped serialising before it finished",
+        );
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    data,
+                    ..
+                } if slot == &seat
+                    && data.pointer("/header/session_id").and_then(serde_json::Value::as_str)
+                        == Some(occupant)
+            )),
+            "the timed-out encode wrote no snapshot for the refused occupant",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **An unsubscribed push encode is cancelled without building a frame.**
+    /// Pruning the seat's owed push sets the cancel flag before aborting the
+    /// task, so releasing the parked blocking closure stops before serialising.
+    #[tokio::test(start_paused = true)]
+    async fn a_pruned_parked_push_encode_is_cancelled_without_building_a_frame() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(false);
+        read_hold.release.add_permits(1);
+        await_entered(&mut entered_rx).await;
+        reset_push_encode_built();
+        let pongs_before = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| matches!(frame, ServerMessage::Pong))
+            .count();
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe {
+                    what: Subject::Session(seat.clone()),
+                })
+                .expect("the unsubscribe encodes")
+                .into(),
+            ))
+            .expect("the unsubscribe goes");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| matches!(frame, ServerMessage::Pong))
+                    .count()
+                    > pongs_before
+            },
+            "the unsubscribe drained before the parked encode was released",
+        )
+        .await;
+        let _ = release_tx.send(());
+        await_entered(&mut entered_rx).await;
+        assert_eq!(push_encode_built(), 0, "the pruned encode built no frame");
+        assert_eq!(
+            push_encode_serialised(),
+            0,
+            "the pruned encode stopped serialising before it finished",
+        );
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    data,
+                    ..
+                } if slot == &seat
+                    && data.pointer("/header/session_id").and_then(serde_json::Value::as_str)
+                        == Some(occupant)
+            )),
+            "the pruned encode wrote no snapshot for the released seat",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **Connection teardown cancels a parked push encode without building a
+    /// frame.** Dropping the connection drops the pending push, whose cancel
+    /// flag stops the detached blocking closure before serialising.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_teardown_cancels_a_parked_push_encode_without_building_a_frame() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        let (release_tx, mut entered_rx) = arm_push_encode_hold(false);
+        read_hold.release.add_permits(1);
+        await_entered(&mut entered_rx).await;
+        reset_push_encode_built();
+        drop(to_server);
+        let _ = driven.await;
+        let _ = release_tx.send(());
+        await_entered(&mut entered_rx).await;
+        assert_eq!(push_encode_built(), 0, "the torn-down encode built no frame");
+        assert_eq!(
+            push_encode_serialised(),
+            0,
+            "the torn-down encode stopped serialising before it finished",
+        );
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    data,
+                    ..
+                } if slot == &seat
+                    && data.pointer("/header/session_id").and_then(serde_json::Value::as_str)
+                        == Some(occupant)
+            )),
+            "the torn-down encode wrote no snapshot for the occupant",
+        );
+    }
+
+    /// **A cancelled push's gzip stops before writing its first chunk.** The
+    /// cancel flag is checked between 64 KiB chunks, so a pre-set flag returns
+    /// the cancellation error for an input larger than one chunk.
+    #[test]
+    fn gzipped_cancellable_stops_when_the_push_is_already_cancelled() {
+        let cancel = AtomicBool::new(true);
+        let bytes = vec![b'a'; 64 * 1024 + 1];
+        assert!(matches!(
+            gzipped_cancellable(&bytes, &cancel),
+            Err(PushEncodeGzipError::Cancelled),
+        ));
     }
 
     /// **A push whose record read outlives the push deadline logs the read-stage
