@@ -157,12 +157,21 @@ describe('starting a take', () => {
   });
 
   it('refuses a second take by the name of the one holding the microphone', async () => {
-    const { dictate, shared, refusals } = dictation();
+    let seat = SEAT;
+    const { dictate, shared, refusals } = dictation({ seat: () => seat });
     await dictate.begin();
     await dictate.begin();
 
     expect(shared.sent, 'the second press starts nothing').toHaveLength(1);
     expect(refusals, 'a refusal belongs where the reader is now').toEqual([
+      { tone: 'bad', text: busyLine(SEAT) },
+    ]);
+
+    refusals.length = 0;
+    seat = ELSEWHERE;
+    dictate.toggle();
+    expect(shared.sent, 'nothing is stopped for the seat on screen').toHaveLength(1);
+    expect(refusals, 'a refusal names the take holding the microphone').toEqual([
       { tone: 'bad', text: busyLine(SEAT) },
     ]);
   });
@@ -219,17 +228,6 @@ describe('the press', () => {
     dictate.toggle();
 
     expect(shared.sent[0]?.command).toEqual({ dictate_stop: { key: SEAT, submit: true } });
-  });
-
-  it('refuses to end a take that belongs to another seat', async () => {
-    let seat = SEAT;
-    const { dictate, shared, refusals } = dictation({ seat: () => seat });
-    await dictate.begin();
-    seat = ELSEWHERE;
-
-    dictate.toggle();
-    expect(shared.sent, 'nothing is stopped for the seat on screen').toHaveLength(1);
-    expect(refusals).toEqual([{ tone: 'bad', text: busyLine(SEAT) }]);
   });
 
   /// **The key's release lands through `act`, so the refusal has to be there

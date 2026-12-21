@@ -152,23 +152,6 @@ describe('what the popover draws', () => {
     );
   });
 
-  it('states in the header exactly the rows the offer holds', () => {
-    // A tautology by construction - both sides read `offer.rows.length` - and
-    // that is the point: there is no second number the header could state.
-    // The no-cut pin is the 289-row case below, which builds a catalogue the
-    // offer could not hold under a cap.
-    const list = held();
-    drawn = mount(Autocomplete, {
-      target: document.body,
-      props: { offer: list, marked: 0, onpick: () => {} },
-    });
-
-    expect(
-      document.querySelector('.ac .h .n')?.textContent,
-      'the header reads the same row count the list holds',
-    ).toBe(String(list.rows.length));
-  });
-
   it('announces each row with its own place in the whole list, not the window', () => {
     const list = held();
     drawn = mount(Autocomplete, {
@@ -396,6 +379,10 @@ describe('every candidate is reachable', () => {
 
     const last = document.getElementById(rowId(list, 288));
     if (last === null) throw new Error('the last row is not drawn');
+    expect(
+      last.textContent,
+      'and a bare slash hands it to the list for the reader to reach',
+    ).toContain('/zzz');
     expect(document.querySelector('.it.sel')?.id, 'the mark can stand on the last row').toBe(
       rowId(list, 288),
     );
@@ -412,25 +399,5 @@ describe('every candidate is reachable', () => {
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
     );
     expect(picked, 'a key on the last row selects it').toBe(288);
-  });
-
-  it('offers /visualize from a bare slash, where the old cut dropped it at index 285', () => {
-    // The live repro's shape: 289 offered rows with /visualize at index 285
-    // (285 advertised + forge's 8 own - 4 shadowed). The fixture holds 285
-    // synthetic commands plus /visualize, so the row sits at the same index
-    // 285 in 286 rows.
-    const list = opened('/', catalogue(286, '/visualize'));
-    expect(list.rows.at(-1)?.insert, 'the last-ranked command is not cut off').toBe('/visualize');
-
-    drawn = mount(AutocompleteHarness, {
-      target: document.body,
-      props: { offer: list, onpick: () => {} },
-    });
-    flushSync();
-
-    expect(
-      document.getElementById(rowId(list, list.rows.length - 1))?.textContent,
-      'and a bare slash hands it to the list for the reader to reach',
-    ).toContain('/visualize');
   });
 });

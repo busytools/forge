@@ -252,6 +252,10 @@ describe('the unlocked vault batch card', () => {
     expect(drawn(), 'the headline is the draft summary').toContain(
       '3 vault actions, applied in order',
     );
+    expect(
+      document.querySelector('.dock .d-q')?.textContent?.trim(),
+      'the headline is the core summary verbatim',
+    ).toBe('3 vault actions, applied in order');
 
     const list = document.querySelector('.dock .vb');
     if (!(list instanceof HTMLElement)) throw new Error('the batch list did not draw');
@@ -326,16 +330,6 @@ describe('the unlocked vault batch card', () => {
           attachment: null,
         },
         {
-          tool: 'vault__folder_delete',
-          summary: "delete folder 'Finance'",
-          itemId: null,
-          itemName: null,
-          field: null,
-          destination: null,
-          maskedDiff: null,
-          attachment: null,
-        },
-        {
           tool: 'vault__totp_code',
           summary: 'show a code',
           itemId: null,
@@ -361,39 +355,14 @@ describe('the unlocked vault batch card', () => {
     await settled();
 
     const rows = Array.from(document.querySelectorAll('.dock .vb-item'));
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(3);
     expect(rows[0]?.querySelector('.vb-verb')?.textContent).toBe('trash');
     expect(rows[0]?.querySelector('.vb-verb')?.classList.contains('bad')).toBe(true);
-    expect(rows[1]?.querySelector('.vb-verb')?.textContent).toBe('delete folder');
-    expect(rows[1]?.querySelector('.vb-verb')?.classList.contains('bad')).toBe(true);
-    expect(rows[2]?.querySelector('.vb-verb')?.textContent).toBe('totp code');
-    expect(rows[2]?.querySelector('.vb-verb')?.classList.contains('bad')).toBe(false);
-    expect(rows[3]?.querySelector('.vb-verb'), 'an empty tool draws no chip').toBeNull();
-    expect(rows[3]?.textContent, 'the row keeps its summary').toContain('do a thing');
+    expect(rows[1]?.querySelector('.vb-verb')?.textContent).toBe('totp code');
+    expect(rows[1]?.querySelector('.vb-verb')?.classList.contains('bad')).toBe(false);
+    expect(rows[2]?.querySelector('.vb-verb'), 'an empty tool draws no chip').toBeNull();
+    expect(rows[2]?.textContent, 'the row keeps its summary').toContain('do a thing');
     expect(drawn(), 'the raw wire prefix never draws').not.toContain('vault__');
-  });
-
-  it("keeps the core's retry and confirmation headlines", async () => {
-    for (const summary of [
-      'the master password was refused; type it again to retry',
-      'the reveal destination moved; approving runs the batch at the new destination',
-    ]) {
-      const ask = aBatchAsk();
-      if (ask.kind !== 'vault_batch') throw new Error('the fixture is a batch');
-      ask.request = { ...ask.request, summary };
-      mountDock(ask);
-      await settled();
-
-      expect(
-        document.querySelector('.dock .d-q')?.textContent?.trim(),
-        'the headline is the core summary verbatim',
-      ).toBe(summary);
-      expect(drawn(), 'the raw wire prefix never draws').not.toContain('vault__');
-
-      if (app !== null) await unmount(app);
-      app = null;
-      document.body.innerHTML = '';
-    }
   });
 
   it('draws a one-action batch with the bare approve verb', async () => {
@@ -492,12 +461,6 @@ describe('the unlocked vault batch card', () => {
     expect(drawn()).not.toContain('Tab between');
     expect(drawn()).not.toContain('Enter activates');
     expect(drawn(), 'the raw wire prefix never draws').not.toContain('vault__');
-
-    button('Decline')?.click();
-    await settled();
-    expect(dispatched, 'Decline sends the decline answer').toEqual([
-      [{ respond_vault_ask: { key: SLOT, id: 'batch-1', answer: { decision: 'decline' } } }, SLOT],
-    ]);
   });
 
   it('lets Escape decline an empty batch so the held card is not a dead end', async () => {

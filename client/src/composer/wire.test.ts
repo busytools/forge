@@ -40,6 +40,23 @@ function permission(rawInput: unknown): unknown {
   };
 }
 
+/** A held Slack draft as the wire carries one, with whatever the test overrides in its request. */
+function slackDraft(request: Record<string, unknown> = {}): unknown {
+  return {
+    kind: 'slack_draft',
+    request: {
+      id: '0192e1c0-0000-7000-8000-000000000000',
+      workspace: 'Acme',
+      conversation: 'C0123',
+      conversation_label: 'granite-staging-alerts',
+      thread_ts: null,
+      text: 'Deploy finished on staging.',
+      operation: 'post',
+      ...request,
+    },
+  };
+}
+
 /**
  * What the composer narrows for itself, at the boundary.
  *
@@ -75,18 +92,7 @@ describe('the ask as the composer reads it', () => {
   });
 
   it('names a held post rather than narrowing it to nothing', () => {
-    const held = askFrom({
-      kind: 'slack_draft',
-      request: {
-        id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Acme',
-        conversation: 'C0123',
-        conversation_label: 'granite-staging-alerts',
-        thread_ts: null,
-        text: 'Deploy finished on staging.',
-        operation: 'delete',
-      },
-    });
+    const held = askFrom(slackDraft({ operation: 'delete' }));
     if (held?.kind !== 'slack_draft') throw new Error('the held post did not narrow');
 
     expect(held.request.id, 'a draft is answered by its own id, not by a tool call').toBe(
@@ -102,23 +108,17 @@ describe('the ask as the composer reads it', () => {
   });
 
   it('reads the thread and the tagged people a held draft was resolved with', () => {
-    const held = askFrom({
-      kind: 'slack_draft',
-      request: {
-        id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Acme',
-        conversation: 'C0123',
-        conversation_label: 'granite-staging-alerts',
+    const held = askFrom(
+      slackDraft({
         thread_ts: '1758901234.482910',
         text: 'Deploy finished <@U2>.',
-        operation: 'post',
         thread: { author: 'alice', excerpt: 'the staging deploy is green...' },
         tagged: [
           { id: 'U2', name: 'bob' },
           { id: 'U3', name: null },
         ],
-      },
-    });
+      }),
+    );
     if (held?.kind !== 'slack_draft') throw new Error('the held post did not narrow');
 
     expect(held.request.thread, 'the thread is named core-side, not by this page').toEqual({
@@ -134,18 +134,12 @@ describe('the ask as the composer reads it', () => {
   });
 
   it('reads a draft from a server that predates the thread and tag fields', () => {
-    const held = askFrom({
-      kind: 'slack_draft',
-      request: {
-        id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Acme',
-        conversation: 'C0123',
-        conversation_label: 'granite-staging-alerts',
+    const held = askFrom(
+      slackDraft({
         thread_ts: '1758901234.482910',
         text: 'Deploy finished on staging.',
-        operation: 'post',
-      },
-    });
+      }),
+    );
     if (held?.kind !== 'slack_draft') throw new Error('the held post did not narrow');
 
     expect(
@@ -156,22 +150,17 @@ describe('the ask as the composer reads it', () => {
   });
 
   it('reads a malformed thread or tag row as nothing it can draw', () => {
-    const held = askFrom({
-      kind: 'slack_draft',
-      request: {
-        id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Acme',
-        conversation: 'C0123',
+    const held = askFrom(
+      slackDraft({
         conversation_label: '#granite-staging-alerts',
         thread_ts: '1758901234.482910',
         text: 'Deploy finished <@U2>.',
-        operation: 'post',
         // A thread with no author cannot be drawn without inventing one.
         thread: { excerpt: 'no author here' },
         // A tag with no id is not a person; a row that names one survives.
         tagged: [{ name: 'no id' }, { id: 'U2', name: 'bob' }, 'junk'],
-      },
-    });
+      }),
+    );
     if (held?.kind !== 'slack_draft') throw new Error('the held post did not narrow');
 
     expect(held.request.thread, 'an authorless thread is no thread name').toBeNull();
@@ -181,23 +170,18 @@ describe('the ask as the composer reads it', () => {
   });
 
   it('reads whitespace-only names and ids as nothing to draw', () => {
-    const held = askFrom({
-      kind: 'slack_draft',
-      request: {
-        id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Acme',
-        conversation: 'C0123',
+    const held = askFrom(
+      slackDraft({
         conversation_label: '#granite-staging-alerts',
         thread_ts: '1758901234.482910',
         text: 'Deploy finished <@U2>.',
-        operation: 'post',
         thread: { author: '   ', excerpt: 'a line with no author' },
         tagged: [
           { id: '  ', name: 'nobody' },
           { id: 'U2', name: '   ' },
         ],
-      },
-    });
+      }),
+    );
     if (held?.kind !== 'slack_draft') throw new Error('the held post did not narrow');
 
     expect(held.request.thread, 'a blank author is not a name').toBeNull();
@@ -207,18 +191,7 @@ describe('the ask as the composer reads it', () => {
   });
 
   it('narrows an operation this client is older than to neutral, not a post', () => {
-    const held = askFrom({
-      kind: 'slack_draft',
-      request: {
-        id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Acme',
-        conversation: 'C0123',
-        conversation_label: 'granite-staging-alerts',
-        thread_ts: null,
-        text: 'Deploy finished on staging.',
-        operation: 'archive',
-      },
-    });
+    const held = askFrom(slackDraft({ operation: 'archive' }));
     if (held?.kind !== 'slack_draft') throw new Error('the held post did not narrow');
 
     expect(held.request.operation, 'an unknown value must not borrow a post verb').toBe('unknown');
@@ -444,22 +417,17 @@ describe('the terminal hand-off read', () => {
   });
 
   it('reads a missing id, reason or terminal as empty, not as something invented', () => {
-    const asked = askFrom({ kind: 'terminal_hand_off', request: {} });
-    expect(asked).toEqual({
-      kind: 'terminal_hand_off',
-      request: { id: '', reason: '', terminal: null },
-    });
-  });
-
-  it('reads a value of the wrong type as absent', () => {
-    const asked = askFrom({
-      kind: 'terminal_hand_off',
-      request: { id: 7, reason: true, terminal: 'one' },
-    });
-    expect(asked).toEqual({
-      kind: 'terminal_hand_off',
-      request: { id: '', reason: '', terminal: null },
-    });
+    const cases: { name: string; request: Record<string, unknown> }[] = [
+      { name: 'missing', request: {} },
+      { name: 'wrong-typed', request: { id: 7, reason: true, terminal: 'one' } },
+    ];
+    for (const { name, request } of cases) {
+      const asked = askFrom({ kind: 'terminal_hand_off', request });
+      expect(asked, `a ${name} value reads as empty`).toEqual({
+        kind: 'terminal_hand_off',
+        request: { id: '', reason: '', terminal: null },
+      });
+    }
   });
 
   it('keeps a numeric terminal of zero rather than reading it as none', () => {

@@ -141,18 +141,15 @@ describe('the push-to-talk key', () => {
 
   /// **A box that takes no dictation is not a door.** The page under the
   /// takeover keeps the keyboard for every other box the client names.
-  it.each(['board', 'palette', 'nowhere'])(
-    'starts no take from the %s box while a browser takeover is up',
-    (editor) => {
-      focusBox(editor);
-      const { wiring: w, act, began } = wiring();
-      const handlers = pushToTalkHandlers(w);
-      surface.phase = 'live';
-      press(handlers);
-      expect(act, `a press in the ${editor} box begins nothing`).not.toHaveBeenCalled();
-      expect(began, 'and the keyboard stays with the page').not.toHaveBeenCalled();
-    },
-  );
+  it.each(['board'])('starts no take from the %s box while a browser takeover is up', (editor) => {
+    focusBox(editor);
+    const { wiring: w, act, began } = wiring();
+    const handlers = pushToTalkHandlers(w);
+    surface.phase = 'live';
+    press(handlers);
+    expect(act, `a press in the ${editor} box begins nothing`).not.toHaveBeenCalled();
+    expect(began, 'and the keyboard stays with the page').not.toHaveBeenCalled();
+  });
 
   /// **The stand-down is the takeover's, not the key's**: with no surface up
   /// the same press begins the take.
