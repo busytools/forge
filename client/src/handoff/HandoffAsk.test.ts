@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Dictation } from '../composer/dictate.svelte';
 import type { Take } from '../composer/wire';
+import { terminalRecord } from '../terminal/record.svelte';
 import HandoffAsk from './HandoffAsk.svelte';
 
 let app: ReturnType<typeof mount> | null = null;
@@ -11,6 +12,7 @@ let app: ReturnType<typeof mount> | null = null;
 afterEach(() => {
   if (app !== null) void unmount(app);
   app = null;
+  terminalRecord.seat = null;
   document.body.innerHTML = '';
 });
 
@@ -215,6 +217,37 @@ describe('the shared hand-off ask deck', () => {
     expect(action(body, 'Approve')?.disabled, 'a disabled primary is drawn dead').toBe(true);
     expect(action(body, 'send back')?.disabled, 'and a disabled feedback too').toBe(true);
     expect(action(body, 'Not now')?.disabled, 'and a held Not now too').toBe(true);
+  });
+
+  it('moves focus off a pressed answer that goes disabled in place', () => {
+    app = mount(HandoffAsk, {
+      target: document.body,
+      props: {
+        reason: 'Sign in to the staging console.',
+        onprimary: () => {},
+        get primaryDisabled() {
+          return terminalRecord.seat !== null;
+        },
+      },
+    });
+    flushSync();
+    const body = document.body;
+    const done = action(body, 'Done');
+    if (done === null) throw new Error('the deck drew no Done');
+    done.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: Done holds focus').toBe(done);
+
+    terminalRecord.seat = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+    flushSync();
+
+    expect(done.disabled, 'precondition: the pressed control is disabled in place').toBe(true);
+    const active = document.activeElement;
+    expect(active, 'focus does not fall to the page body').not.toBe(document.body);
+    expect(
+      active === body.querySelector('.hf-ask') || active === body.querySelector('.hf-field'),
+      'focus moves to the deck root or its note field',
+    ).toBe(true);
   });
 
   it('presses the microphone through the shared dictation control', () => {

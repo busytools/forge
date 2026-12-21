@@ -97,17 +97,28 @@
   });
 
   /**
-   * **A closing action row does not drop the keyboard to the page.** The row
-   * unmounts when the answers go (an answer crossing, a take, a slow open);
-   * focus inside it returns to the note field, or to the deck root while a
-   * take owns the row.
+   * **A closing or disabling action row does not drop the keyboard to the
+   * page.** The row unmounts when the answers go (an answer crossing, a take,
+   * a slow open), and its buttons disable in place while one crosses; either
+   * way a focused control that is about to go moves focus to the note field,
+   * or to the deck root while a take owns the row, before the platform can
+   * blur it to the body.
    */
   $effect.pre(() => {
-    if (answers) return;
+    const rowAnswers = answers;
+    const rowPhase = phase;
+    const disabledActs = new Set<string>();
+    if (primaryDisabled) disabledActs.add('primary');
+    if (feedbackDisabled || onfeedback === null || (showFeedback !== 'always' && !words)) {
+      disabledActs.add('feedback');
+    }
+    if (notNowDisabled || onnotnow === null) disabledActs.add('notnow');
     const active = document.activeElement;
     if (!(active instanceof HTMLElement) || actsEl?.contains(active) !== true) return;
-    const target = phase === null ? (noteEl ?? askEl) : askEl;
-    target?.focus({ preventScroll: true });
+    if (!rowAnswers || disabledActs.has(active.dataset.act ?? '')) {
+      const target = rowPhase === null ? (noteEl ?? askEl) : askEl;
+      target?.focus({ preventScroll: true });
+    }
   });
 </script>
 
@@ -152,6 +163,7 @@
         <button
           class="hf-btn p"
           type="button"
+          data-act="primary"
           disabled={primaryDisabled}
           onclick={() => onprimary(notes.trim())}>{primaryLabel}</button
         >
@@ -159,6 +171,7 @@
           <button
             class="hf-btn"
             type="button"
+            data-act="feedback"
             disabled={feedbackDisabled}
             onclick={() => onfeedback(notes.trim())}>{feedbackLabel}</button
           >
@@ -167,6 +180,7 @@
           <button
             class="hf-btn d"
             type="button"
+            data-act="notnow"
             disabled={notNowDisabled}
             onclick={() => onnotnow(notes.trim())}>Not now</button
           >
