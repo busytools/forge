@@ -187,12 +187,15 @@ kept. In the HTML head, `charset`, `viewport` and `title` go silently;
 active `link`, `base`, `meta http-equiv="refresh"`, `template` and
 `noscript` go as active content. Attribute URL checks cover only the
 URL-bearing and SVG presentation attributes (`href`, `src`, `xlink:href`,
-`style`, `fill`, `stroke`, `filter`, `clip-path`, `mask`, `marker-start`,
+`fill`, `stroke`, `filter`, `clip-path`, `mask`, `marker-start`,
 `marker-mid`, `marker-end` and `cursor`), which drop any value that
 fetches: `data:image/` and local `#fragment` references are allowed, while
-a remote fetch or an active scheme is removed with its reason; benign text
-carrying `url(` in an attribute outside that set (a `title`, `alt`, `class`,
-`id` or `data-anchor`) and a string literal inside CSS are kept. Every
+a remote fetch or an active scheme is removed with its reason. No inline
+`style` attribute survives to be checked: the allow-list carries none, so
+every `style` attribute is removed as `active content removed` (below);
+benign text carrying `url(` in an attribute outside that set (a `title`,
+`alt`, `class`, `id` or `data-anchor`) and a string literal inside CSS are
+kept. Every
 removal except the extracted `<style>` block, namespace declarations, the
 silent head chrome, comments, CDATA sections, processing instructions and an
 inert link (a relative, fragment or `data:image/...;base64` `href` removed
