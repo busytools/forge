@@ -20585,25 +20585,82 @@ mod connected_hook_tests {
     }
 
     /// An orchestrator Connected for a project with no persisted threads is
-    /// a no-op - nothing dispatched.
-    ///
-    /// UNTESTED: this cannot tell the empty-set early return from
-    /// falling through and iterating an empty slice, and deleting the
-    /// store setup below passes too. What is hard is not the harness -
-    /// `workspace::thread_respawn_tests` already has one - but that
-    /// observing the skipped scan means asserting on private state or
-    /// racing the spawned task. Recorded so the gap stays findable.
+    /// a no-op because the empty thread set returns before the respawn guard
+    /// is claimed: nothing is dispatched and no respawn wave is started.
+    /// Deleting that early return in `respawn_threads_for_orchestrator`
+    /// claims the guard and queues the wave; a later Connected for the same
+    /// project then skips its respawn, which this test observes as zero
+    /// SpawnThread dispatches.
     #[test]
     fn orchestrator_connected_without_a_thread_row_does_nothing() {
         let (workspace, _update_rx) = Workspace::testing_stub();
         let dir = tempfile::tempdir().expect("tempdir");
         install_db(&workspace, dir.path());
         workspace.enable_test_dispatch_intercept();
-        workspace.seed_test_project("proj-y", "/tmp/proj-y");
+        let project_path = dir.path().join("proj-y");
+        std::fs::create_dir_all(&project_path).expect("create the project dir");
+        let project_path = project_path.to_string_lossy().into_owned();
+        workspace.seed_test_project("proj-y", &project_path);
+        // Another project's persisted row keeps the store setup load-bearing:
+        // the empty answer for proj-y has to come from the per-project scan.
+        let other_path = dir.path().join("proj-other");
+        std::fs::create_dir_all(&other_path).expect("create the other project dir");
+        let other_path = other_path.to_string_lossy().into_owned();
+        workspace.seed_test_project("proj-other", &other_path);
+        let other_key = ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(
+            Some(&other_path),
+        ));
+        workspace
+            .record_thread_row(
+                &other_key,
+                "leftover",
+                "leftover-id",
+                "charter",
+                None,
+                None,
+                false,
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
+                None,
+                None,
+            )
+            .expect("seed another project's thread row");
 
-        on_connected_for_test(&workspace, &orchestrator_slot("proj-y"), "orchestrator-uuid");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current-thread runtime");
+        {
+            // Enter the runtime without driving it, so any wave the hook
+            // spawns stays queued and its in-flight guard stays claimed.
+            let _entered = runtime.enter();
+            on_connected_for_test(&workspace, &orchestrator_slot("proj-y"), "orchestrator-uuid");
+            assert!(
+                workspace.drain_test_dispatch_buffer().is_empty(),
+                "an orchestrator Connected for a project with no persisted threads dispatches \
+                 nothing",
+            );
 
-        assert!(workspace.drain_test_dispatch_buffer().is_empty());
+            // A row for proj-y makes the next Connected a real wave. It
+            // dispatches only when the empty-set call left the guard free.
+            let project_key = workspace.project_key_for_name("proj-y").expect("seeded project");
+            workspace.seed_test_thread_row(&project_key, "late-row");
+            on_connected_for_test(&workspace, &orchestrator_slot("proj-y"), "orchestrator-uuid");
+        }
+        runtime.block_on(async {
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+        });
+
+        let dispatched = workspace.drain_test_dispatch_buffer();
+        let spawns: Vec<&Command> = dispatched
+            .iter()
+            .filter(|command| matches!(command, Command::SpawnThread { .. }))
+            .collect();
+        assert_eq!(
+            spawns.len(),
+            1,
+            "the empty-set Connected left the respawn guard free for the next wave: {dispatched:?}",
+        );
     }
 
     /// A thread's Connected does NOT trigger the respawn hook - the
