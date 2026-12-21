@@ -2597,6 +2597,115 @@ describe('the hand-off answers', () => {
     expect(nudged?.seat, 'and not the seat now on screen').not.toEqual(SLOT2);
   });
 
+  /** **An old submit landing does not clear the review a newer ask filed.**
+   *  Ask A's held filing resolves after ask B filed its own review and had
+   *  its answer refused; ask B's retry still names the review it filed. */
+  it("keeps a newer ask's filed review when an old submit lands", async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    // Hold ask A's review submit, so it resolves after ask B has filed and
+    // had its answer refused.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    let submits = 0;
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        submits += 1;
+        if (submits === 1) {
+          heldDone = held.then(() => send(command, seat));
+          return heldDone;
+        }
+      }
+      return send(command, seat);
+    };
+
+    blockTarget('line two').click();
+    flushSync();
+    const first = document.querySelector('textarea');
+    if (!(first instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    first.value = 'a note to file';
+    first.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    buttonByText('Approve').click();
+    flushSync();
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const second = document.querySelector('textarea');
+    if (!(second instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    second.value = 'the second note';
+    second.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r2', number: 2, summary: null, created_at: 'x' } };
+    page.answerRefusal = 'the call is gone';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the call is gone');
+    });
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r1', number: 1, summary: null, created_at: 'x' } };
+    release();
+    await heldDone;
+    flushSync();
+
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).filter(
+          (command) => 'answer_document_hand_off' in command,
+        ),
+      ).toHaveLength(2);
+    });
+    const answers = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map(
+        (command) =>
+          command['answer_document_hand_off'] as {
+            id?: unknown;
+            answer?: { approve?: { review_id?: unknown } };
+          },
+      );
+    expect(
+      answers.map((answer) => answer.id),
+      'the newer ask is the only one answered',
+    ).toEqual(['h-2', 'h-2']);
+    expect(
+      answers[1]?.answer?.approve?.review_id,
+      'the retry names the review the newer ask filed',
+    ).toBe('r2');
+  });
+
   /** **A Done press that crosses a park keeps its leave from the new ask.**
    *  With nothing to file the Done press still yields once before joining
    *  its beat; an ask parking in that gap keeps its deck and draws no old
