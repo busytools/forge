@@ -1758,7 +1758,8 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
 /* The browser takeover's outer wrapper owns the focus, the keys and the inert
    walk for both fixed bands; it draws no box of its own and sits out of the
    composer's flow. */
-.takeover-region { position: fixed; }
+/* 61 lifts the fixed bar and deck above the composer's .surf stacking context (z-index 7). */
+.takeover-region { position: fixed; z-index: 61; }
 /* **The bar is a stop of its own**: the pane chord lands on the region and a
    Tab from here enters its controls. `:focus-visible` rather than `:focus`:
    the region is click-focusable (tabindex="-1"), and the mount focus on a

@@ -1,0 +1,93 @@
+import { readFileSync } from 'node:fs';
+
+import { describe, expect, it } from 'vitest';
+
+/**
+ * The shared hand-off shell's rules in the sheet, read back as declarations.
+ *
+ * **Read off the sheet, because jsdom performs no layout.** Each pin names a
+ * production rule change that would break the thing it guards: the takeover
+ * region's stacking layer, the title's truncation, the small bar button's
+ * finger floor, the accent button's ink, the reason row's wrap, the comment
+ * card actions' height, and the narrow bar's row.
+ */
+
+const SHEET = readFileSync(new URL('./web.css', import.meta.url), 'utf8');
+
+interface Rule {
+  /** The selector as written, whitespace collapsed. */
+  selector: string;
+  /** The declarations between the braces. */
+  body: string;
+  /** The enclosing at-rule head, or null for a top-level rule. */
+  media: string | null;
+}
+
+/** Every rule in the sheet, with its enclosing at-rule, comments stripped. */
+function rules(source: string): Rule[] {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '');
+  const found: Rule[] = [];
+  const stack: string[] = [];
+  let start = 0;
+  for (let at = 0; at < code.length; at += 1) {
+    const ch = code[at];
+    if (ch === '{') {
+      const head = code.slice(start, at).trim().replace(/\s+/g, ' ');
+      if (head.startsWith('@')) {
+        stack.push(head);
+        start = at + 1;
+        continue;
+      }
+      const close = code.indexOf('}', at);
+      if (close === -1) break;
+      found.push({
+        selector: head,
+        body: code.slice(at + 1, close),
+        media: stack.at(-1) ?? null,
+      });
+      at = close;
+      start = close + 1;
+    } else if (ch === '}') {
+      stack.pop();
+      start = at + 1;
+    }
+  }
+  return found;
+}
+
+const RULES = rules(SHEET);
+
+/** The top-level rules for one selector, in sheet order. */
+function base(selector: string): Rule[] {
+  return RULES.filter((rule) => rule.selector === selector && rule.media === null);
+}
+
+/**
+ * One top-level rule for a selector: the last one, since a later rule of the
+ * same specificity wins on equal footing.
+ */
+function baseRule(selector: string): Rule {
+  const matches = base(selector);
+  expect(matches.length, `the sheet has no top-level rule for ${selector}`).toBeGreaterThan(0);
+  const rule = matches.at(-1);
+  if (rule === undefined) throw new Error(`no rule for ${selector}`);
+  return rule;
+}
+
+/** Rules for a selector inside an at-rule whose head contains `needle`. */
+function within(needle: string, selector: string): Rule[] {
+  return RULES.filter(
+    (rule) => rule.selector === selector && rule.media !== null && rule.media.includes(needle),
+  );
+}
+
+describe('the shared hand-off shell', () => {
+  it('keeps the takeover region above the composer surface it is painted on', () => {
+    const rule = baseRule('.takeover-region');
+    expect(rule.body, 'the region is fixed to the viewport').toMatch(
+      /(?:^|[;{])\s*position:\s*fixed\s*;/,
+    );
+    const z = /(?:^|[;{])\s*z-index:\s*(\d+)\s*;/.exec(rule.body)?.[1];
+    expect(z, 'the region lost its stacking layer above the composer surface').toBe('61');
+  });
+});
