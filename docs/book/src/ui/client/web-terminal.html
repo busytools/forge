@@ -94,6 +94,9 @@
     flex-wrap: wrap; }
   .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
   .hf-line.bad { color: var(--bad); }
+  .hf-ring { width: 14px; height: 14px; border-radius: 999px; border: 2px solid var(--line);
+    border-top-color: var(--accent); display: inline-block; margin-right: 8px;
+    vertical-align: -2px; }
   .tc { display: flex; max-width: 100%; align-items: center; gap: 10px; padding: 5px 10px;
     border: 1px solid rgba(244,118,0,.45); border-radius: 8px;
     background: linear-gradient(180deg, #1b1622, #12161f);
@@ -331,7 +334,7 @@
   </div>
 
   <div class="tile">
-    <div class="tcap"><b>the deck's states</b> · words, take, and a refused answer</div>
+    <div class="tcap"><b>the deck's states</b> · the opening and sending lines, words, take, and a refused answer</div>
     <div class="tn">
       <div class="hf-ask" style="border-top:0">
         <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
@@ -343,6 +346,26 @@
             <span class="hf-btn">send feedback</span>
             <span class="hf-btn d">Not now</span>
           </span>
+        </div>
+      </div>
+    </div>
+    <div class="tn" style="margin-top:8px">
+      <div class="hf-ask" style="border-top:0">
+        <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
+        <div class="hf-line muted"><span class="hf-ring" aria-hidden="true"></span>opening the microphone...</div>
+        <div class="hf-row">
+          <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+          <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+        </div>
+      </div>
+    </div>
+    <div class="tn" style="margin-top:8px">
+      <div class="hf-ask" style="border-top:0">
+        <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
+        <div class="hf-line muted">sending...</div>
+        <div class="hf-row">
+          <input class="hf-field typed" value="the sudo prompt is waiting" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+          <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
         </div>
       </div>
     </div>
@@ -381,7 +404,9 @@
       for <b>send feedback</b>, which needs words and ends the park as the feedback ending (source
       <span class="mono">feedback</span>). <b>send feedback</b> appears once the note has words. A running take
       replaces the field with the shared take card and hides the answer row while the card stands; the words land
-      at the end of the field. A send that never crosses draws <b>Not sent - the connection is down.</b> in the
+      at the end of the field. A slow microphone open draws <b>opening the microphone...</b> in the deck's line, with
+      the answers waiting while it opens; while an answer is sending the line draws <b>sending...</b> muted and the
+      answer row stays hidden. A send that never crosses draws <b>Not sent - the connection is down.</b> in the
       deck's line, keeps the words in the field and leaves the ask and surface up for the retry. Every answer
       lowers the surface; the shell, its scrollback and its state keep running.</div>
   </div>
