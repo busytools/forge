@@ -2261,10 +2261,13 @@ fn seats_resolving_forge_from(
     seats
 }
 
-// How many times [`Workspace::off_runtime_worker`] took the `block_in_place`
-// branch on this thread, so the worker and blocking-pool tests can prove the
-// offload happened on the thread that ran the work. Per-thread so both
-// closures read their own thread's count. Test-only.
+// How many times [`Workspace::off_runtime_worker`] took the MultiThread
+// `block_in_place` branch on this thread, so the worker and blocking-pool
+// tests can prove the branch was taken on the running thread. On a runtime
+// worker, `block_in_place` yields queued tasks to another thread and runs the
+// work here; on a blocking-pool thread the same branch runs inline, so
+// nothing moves threads in that case. Per-thread so both closures read their
+// own thread's count. Test-only.
 #[cfg(test)]
 thread_local! {
     static OFF_RUNTIME_WORKER_BLOCK_IN_PLACE: std::cell::Cell<usize> =
@@ -2275,6 +2278,23 @@ thread_local! {
 #[cfg(test)]
 fn off_runtime_worker_block_in_place_count() -> usize {
     OFF_RUNTIME_WORKER_BLOCK_IN_PLACE.with(std::cell::Cell::get)
+}
+
+// How many times [`Workspace::stamp_respawn_overrides`] passed the owner
+// fence and made its remembered-documents-root write on this thread, so the
+// rollback tests can prove the failing dispatch stamped before rolling back.
+// Per-thread so a synchronous dispatch reads its own thread's count.
+// Test-only.
+#[cfg(test)]
+thread_local! {
+    static STAMP_RESPAWN_OVERRIDES_WRITES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Read this thread's [`STAMP_RESPAWN_OVERRIDES_WRITES`] count. Test-only.
+#[cfg(test)]
+pub(crate) fn stamp_respawn_overrides_write_count() -> usize {
+    STAMP_RESPAWN_OVERRIDES_WRITES.with(std::cell::Cell::get)
 }
 
 impl Workspace {
@@ -5597,8 +5617,9 @@ impl Workspace {
     /// segment, and the one it replaces is dropped. The pool entry
     /// records the same id, so `bound_account_for` reads the binding the
     /// child actually answers to. The gateway half is a no-op when the
-    /// slot is not pooled or carries no registration: the launch then
-    /// keeps the account env the original spawn laid down.
+    /// slot is not pooled, carries no registration, or its pool entry is
+    /// owned by a successor: the launch then keeps the account env the
+    /// original spawn laid down.
     ///
     /// The tools forge has replaced are denied unconditionally, because a
     /// respawn's settings are built by a view and carry no spawn-time
@@ -5609,18 +5630,21 @@ impl Workspace {
     ///
     /// `owner` fences the remembered-documents-root write, the pool
     /// registration update and the seat's configured-engine record: only
-    /// the task holding the pool entry's handle may make them. A superseded
-    /// task whose seat now belongs to a successor still stamps the launch
-    /// settings, but returns `None` without remembering a root, updating
-    /// the pool entry or moving the seat's record, and a slot with no pool
-    /// entry also returns `None`.
+    /// the task holding the pool entry's handle may make them. The fence
+    /// returns `None` before the gateway half runs, so a superseded task
+    /// whose seat now belongs to a successor still stamps
+    /// engine/charter/blocks/documents_root in its own launch settings, but
+    /// returns `None` without remembering a root, updating the pool entry or
+    /// moving the seat record, and without stamping gateway env overrides; a
+    /// slot with no pool entry also returns `None`.
     ///
     /// Returns the receipt for the remembered documents root write when
     /// this owner made it. A caller whose dispatch fails hands the receipt
     /// to [`Self::rollback_documents_root`] so the old occupant's
     /// remembered root is restored; a caller that drops it keeps the
     /// stamped root. `None` means the seat was released or a successor owns
-    /// the pool entry, so nothing was remembered or updated.
+    /// the pool entry, so the remembered documents root and the pool and
+    /// seat state were not updated.
     pub(crate) fn stamp_respawn_overrides(
         &self,
         slot: &SessionSlot,
@@ -5709,6 +5733,8 @@ impl Workspace {
                 domain.lock().configured_engine = configured_engine;
             }
             let write = self.remember_documents_root(slot, documents_root.as_deref());
+            #[cfg(test)]
+            STAMP_RESPAWN_OVERRIDES_WRITES.with(|count| count.set(count.get() + 1));
             let Some(registration) = entry.registration.as_mut() else {
                 return Some(write);
             };
@@ -32550,12 +32576,14 @@ provider = "anthropic"
     }
 
     /// The live catalog key's canonicalization walk is a filesystem call:
-    /// on a multi-threaded runtime worker it runs through `block_in_place`,
-    /// and from the blocking pool (whose thread also reports `MultiThread`)
-    /// it takes the same branch safely. Both paths resolve the same key
-    /// `project_key_for_project_path` derives, and the unmatched-cwd fallback
-    /// resolves `project_key_for_directory` the same way, with no panic, and
-    /// `list_projects` exercises that resolution over the loaded config.
+    /// on a multi-threaded runtime worker it takes the MultiThread
+    /// `block_in_place` branch, and from the blocking pool (whose thread
+    /// also reports `MultiThread`) it takes the same branch inline. Both
+    /// paths resolve the same key `project_key_for_project_path` derives,
+    /// and the unmatched-cwd fallback resolves `project_key_for_directory`
+    /// the same way, with no panic, and `list_projects` exercises that
+    /// resolution over the loaded config. Each assertion checks the branch
+    /// was taken on the thread that ran the work.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn live_project_key_resolves_on_a_worker_and_the_blocking_pool_without_panicking() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -32591,7 +32619,7 @@ provider = "anthropic"
             assert_eq!(
                 off_runtime_worker_block_in_place_count(),
                 before + 1,
-                "live_project_key_for_path took block_in_place on the worker thread",
+                "live_project_key_for_path took the block_in_place branch on the worker thread",
             );
 
             let before = off_runtime_worker_block_in_place_count();
@@ -32602,7 +32630,7 @@ provider = "anthropic"
             assert_eq!(
                 off_runtime_worker_block_in_place_count(),
                 before + 1,
-                "the absent-tail key took block_in_place on the worker thread",
+                "the absent-tail key took the block_in_place branch on the worker thread",
             );
 
             let before = off_runtime_worker_block_in_place_count();
@@ -32610,7 +32638,7 @@ provider = "anthropic"
             assert_eq!(
                 off_runtime_worker_block_in_place_count(),
                 before + 1,
-                "catalog_key_for_cwd took block_in_place on the worker thread",
+                "catalog_key_for_cwd took the block_in_place branch on the worker thread",
             );
 
             let before = off_runtime_worker_block_in_place_count();
@@ -32622,7 +32650,8 @@ provider = "anthropic"
             assert_eq!(
                 off_runtime_worker_block_in_place_count(),
                 before + 1,
-                "catalog_key_for_cwd's unmatched fallback took block_in_place on the worker thread",
+                "catalog_key_for_cwd's unmatched fallback took the block_in_place branch on the \
+                 worker thread",
             );
 
             let before = off_runtime_worker_block_in_place_count();
@@ -32632,7 +32661,8 @@ provider = "anthropic"
             );
             assert!(
                 off_runtime_worker_block_in_place_count() > before,
-                "list_projects resolves its live keys through block_in_place on the worker thread",
+                "list_projects resolves its live keys through the block_in_place branch on the \
+                 worker thread",
             );
         })
         .await
@@ -32649,7 +32679,8 @@ provider = "anthropic"
             assert_eq!(
                 off_runtime_worker_block_in_place_count(),
                 before + 1,
-                "live_project_key_for_path took block_in_place from the blocking pool",
+                "live_project_key_for_path took the block_in_place branch on the blocking-pool \
+                 thread",
             );
 
             let before = off_runtime_worker_block_in_place_count();
@@ -32657,7 +32688,7 @@ provider = "anthropic"
             assert_eq!(
                 off_runtime_worker_block_in_place_count(),
                 before + 1,
-                "the absent-tail key took block_in_place from the blocking pool",
+                "the absent-tail key took the block_in_place branch on the blocking-pool thread",
             );
 
             let before = off_runtime_worker_block_in_place_count();
@@ -32665,7 +32696,7 @@ provider = "anthropic"
             assert_eq!(
                 off_runtime_worker_block_in_place_count(),
                 before + 1,
-                "catalog_key_for_cwd took block_in_place from the blocking pool",
+                "catalog_key_for_cwd took the block_in_place branch on the blocking-pool thread",
             );
 
             let before = off_runtime_worker_block_in_place_count();
@@ -32677,7 +32708,8 @@ provider = "anthropic"
             assert_eq!(
                 off_runtime_worker_block_in_place_count(),
                 before + 1,
-                "catalog_key_for_cwd's unmatched fallback took block_in_place from the blocking pool",
+                "catalog_key_for_cwd's unmatched fallback took the block_in_place branch on the \
+                 blocking-pool thread",
             );
 
             let before = off_runtime_worker_block_in_place_count();
@@ -32687,7 +32719,8 @@ provider = "anthropic"
             );
             assert!(
                 off_runtime_worker_block_in_place_count() > before,
-                "list_projects resolves its live keys through block_in_place from the blocking pool",
+                "list_projects resolves its live keys through the block_in_place branch on the \
+                 blocking-pool thread",
             );
         })
         .await
@@ -32724,7 +32757,7 @@ provider = "anthropic"
         assert_eq!(
             off_runtime_worker_block_in_place_count(),
             before,
-            "a current-thread runtime resolves the live key inline with no block_in_place offload",
+            "a current-thread runtime resolves the live key inline with no block_in_place branch",
         );
     }
 
@@ -33161,6 +33194,7 @@ provider = "anthropic"
         ws.remember_documents_root(&slot, Some("/old-occupant/documents"));
         assert_eq!(ws.remembered_documents_root(&slot), Some(previous.clone()), "the control");
 
+        let writes_before = stamp_respawn_overrides_write_count();
         let refused = ws.dispatch(crate::protocol::Command::ResumeSession {
             key: slot.clone(),
             session_id: "new-id".to_owned(),
@@ -33176,6 +33210,11 @@ provider = "anthropic"
             "the fallback reports the closed command channel: {error:?}",
         );
         assert_eq!(
+            stamp_respawn_overrides_write_count(),
+            writes_before + 1,
+            "the failing dispatch stamped the new root before rolling it back",
+        );
+        assert_eq!(
             ws.remembered_documents_root(&slot),
             Some(previous),
             "a failed dispatch restores the old occupant's remembered root",
@@ -33184,9 +33223,10 @@ provider = "anthropic"
 
     /// A superseded task's respawn stamp cannot touch a successor's seat:
     /// the owner-handle fence returns `None` before the remembered root,
-    /// the pool entry's id and registration or the seat's configured engine
-    /// are written, while the launch settings still carry the stamp. A slot
-    /// with no pool entry writes no remembered root either.
+    /// the pool entry's id and registration, the gateway env overrides or
+    /// the seat's configured engine are written, while the launch settings
+    /// still carry the engine and documents-root stamp. A slot with no pool
+    /// entry writes no remembered root either.
     #[test]
     fn a_stale_respawn_stamp_cannot_overwrite_a_successors_root_or_registration() {
         use forge_agent::client::Engine;
@@ -33219,6 +33259,12 @@ provider = "anthropic"
                 }),
                 session_id: "successor-id".to_owned(),
             },
+        );
+        ws.gateway.bindings.bind(
+            "TestOrg",
+            "fenced",
+            "successor-id",
+            AccountKey("Acct".to_owned()),
         );
         ws.remember_documents_root(&slot, Some("/successor/documents"));
         let successor_root = Some(PathBuf::from("/successor/documents"));
@@ -33271,6 +33317,21 @@ provider = "anthropic"
             settings.documents_root.as_deref(),
             stamped.to_str(),
             "the launch settings still carry the stamp even when the seat was superseded",
+        );
+        assert!(
+            settings.env_overrides.is_empty(),
+            "a stale owner returns before gateway env overrides are stamped: {:?}",
+            settings.env_overrides,
+        );
+        assert_eq!(
+            ws.gateway.bindings.binding_for("TestOrg", "fenced", "successor-id"),
+            Some(AccountKey("Acct".to_owned())),
+            "the successor's bound gateway session survives the stale stamp",
+        );
+        assert_eq!(
+            ws.gateway.bindings.binding_for("TestOrg", "fenced", "stale-id"),
+            None,
+            "the stale stamp binds no session id",
         );
 
         let unpooled = SessionSlot::orchestrator("TestOrg", "unpooled");
@@ -33364,6 +33425,12 @@ provider = "anthropic"
         }
 
         ws.rollback_documents_root(write);
+        let listener_base = format!("http://127.0.0.1:{}", ws.gateway_port());
+        assert_eq!(
+            settings.env_overrides.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some(format!("{listener_base}/TestOrg/owner/new-id").as_str()),
+            "the matching owner's stamp layers the gateway env overrides for the new id",
+        );
         assert_eq!(
             ws.remembered_documents_root(&slot),
             Some(PathBuf::from("/old/documents")),

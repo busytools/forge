@@ -11611,6 +11611,7 @@ mod tests {
             "the control: the seat carries a remembered root",
         );
 
+        let writes_before = crate::workspace::stamp_respawn_overrides_write_count();
         task.execute_command(Command::ResumeSession {
             key: key.clone(),
             session_id: "new-id".to_owned(),
@@ -11618,6 +11619,11 @@ mod tests {
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
         });
 
+        assert_eq!(
+            crate::workspace::stamp_respawn_overrides_write_count(),
+            writes_before + 1,
+            "the failing command dispatch stamped the new root before rolling it back",
+        );
         assert_eq!(
             workspace.remembered_documents_root(&key),
             Some(previous),
