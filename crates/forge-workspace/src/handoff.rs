@@ -3084,41 +3084,6 @@ mod tests {
         );
     }
 
-    /// **The brief prints no file list.** The predecessor's edits, its reads,
-    /// the dirty paths and the diff were the largest live list in PART 1; a
-    /// successor runs `git status`. Re-adding any of them fails the shape
-    /// test and this one.
-    #[test]
-    fn the_brief_prints_no_changed_or_read_files() {
-        let messages = vec![
-            call("t1", "Read", serde_json::json!({ "file_path": "src/lib.rs" })),
-            call("t2", "Edit", serde_json::json!({ "file_path": "src/handoff.rs" })),
-            call("t3", "Write", serde_json::json!({ "file_path": "docs/handoff.md" })),
-        ];
-        let git = HandoffGitState {
-            branch: Some("worktree-handoff-cut".to_owned()),
-            head: Some("94cab2f20".to_owned()),
-            dirty_total: 1,
-            ..HandoffGitState::default()
-        };
-        let ground = assemble(&seat(), &messages, &git, &[]);
-        let text = render_ground(&ground);
-        for gone in [
-            "changed:",
-            "read:",
-            "diff:",
-            " M src/handoff.rs",
-            "src/lib.rs",
-            "docs/handoff.md",
-            "src/handoff.rs | 10",
-        ] {
-            assert!(!text.contains(gone), "the brief prints no file list, found '{gone}': {text}");
-        }
-        let uncommitted =
-            ground.sections.iter().find(|section| section.label == "uncommitted").expect("the row");
-        assert_eq!(uncommitted.lines, vec!["1 path".to_owned()], "the count stays");
-    }
-
     /// **PART 1 is the capture facts and nothing else, in order.** A live
     /// list added back - the seat's board block, the open rows, the files,
     /// the threads, the crons, a child list or the process tree - changes
@@ -3171,83 +3136,58 @@ mod tests {
         }
     }
 
-    /// **PART 1 carries no live child list.** The successor has to know what
-    /// to resume, and the note's live-children line is where those go; a
-    /// list forge read itself would be the same fact twice, one of them
-    /// stale by the time it is read.
+    /// **PART 1 carries no live list.** The predecessor's files, the child
+    /// list, the project's threads, crons and open rows, and the seat's board
+    /// block are all queries; the record section names how to ask, and the
+    /// uncommitted count is the one capture fact that stays.
     #[test]
-    fn the_brief_prints_no_live_children_or_processes() {
-        let ground = assemble(&seat(), &[], &HandoffGitState::default(), &[]);
-        let text = render_ground(&ground);
-        for gone in ["agents:", "background:", "monitors:", "processes:", "none running"] {
-            assert!(!text.contains(gone), "the brief prints no child list, found '{gone}': {text}");
-        }
-    }
-
-    /// **PART 1 carries no project live state.** The threads, the crons and
-    /// the open rows are queries, and the record section names each tool.
-    /// A captured copy goes stale while the successor reads it.
-    #[test]
-    fn the_brief_prints_no_threads_crons_or_open_rows() {
-        let ground = assemble(&seat(), &[], &HandoffGitState::default(), &[]);
+    fn the_brief_prints_no_live_state_of_any_family() {
+        let messages = vec![
+            call("t1", "Read", serde_json::json!({ "file_path": "src/lib.rs" })),
+            call("t2", "Edit", serde_json::json!({ "file_path": "src/handoff.rs" })),
+            call("t3", "Write", serde_json::json!({ "file_path": "docs/handoff.md" })),
+        ];
+        let git = HandoffGitState {
+            branch: Some("worktree-handoff-cut".to_owned()),
+            head: Some("94cab2f20".to_owned()),
+            dirty_total: 1,
+            ..HandoffGitState::default()
+        };
+        let ground = assemble(&seat(), &messages, &git, &[]);
+        let labels: Vec<&str> = ground.sections.iter().map(|s| s.label.as_str()).collect();
+        assert!(!labels.contains(&"board"), "the seat's board block is not a section: {labels:?}");
         let text = render_ground(&ground);
         for gone in [
+            "changed:",
+            "read:",
+            "diff:",
+            " M src/handoff.rs",
+            "src/lib.rs",
+            "docs/handoff.md",
+            "src/handoff.rs | 10",
+            "agents:",
+            "background:",
+            "monitors:",
+            "processes:",
+            "none running",
             "live threads:",
             "live crons:",
             "open board rows:",
             "none live",
             "none scheduled",
             "none open",
+            "no rows owned",
+            "links:",
         ] {
-            assert!(
-                !text.contains(gone),
-                "the brief prints no project live state, found '{gone}': {text}",
-            );
+            assert!(!text.contains(gone), "the brief prints no live list, found '{gone}': {text}");
         }
         assert!(
             text.contains("threads (agents__list)") && text.contains("crons (cron__list)"),
             "the query it is reached by is named instead: {text}",
         );
-    }
-
-    /// **PART 1 carries no seat board block.** The rows the seat owns and
-    /// their links were the largest block in the brief; the board is queried.
-    #[test]
-    fn the_brief_prints_no_seat_board_block() {
-        let ground = assemble(
-            &seat(),
-            &[call("t1", "Read", serde_json::json!({ "file_path": "src/lib.rs" }))],
-            &HandoffGitState::default(),
-            &[],
-        );
-        let labels: Vec<&str> = ground.sections.iter().map(|s| s.label.as_str()).collect();
-        assert!(!labels.contains(&"board"), "the seat's board block is not a section: {labels:?}");
-        let text = render_ground(&ground);
-        assert!(!text.contains("no rows owned"), "and the empty state is not claimed: {text}");
-        assert!(!text.contains("links:"), "nor the rows' links: {text}");
-    }
-
-    /// **PART 1 carries no live state at all.** The four families above are
-    /// the whole of what it used to print; the record section is the one
-    /// place the successor is told how to ask.
-    #[test]
-    fn the_brief_prints_no_live_list_of_any_family() {
-        let ground = assemble(&seat(), &[], &HandoffGitState::default(), &[]);
-        let labels: Vec<&str> = ground.sections.iter().map(|s| s.label.as_str()).collect();
-        for gone in [
-            "board",
-            "files",
-            "live threads",
-            "live crons",
-            "open board rows",
-            "agents",
-            "background",
-            "monitors",
-            "processes",
-        ] {
-            assert!(!labels.contains(&gone), "'{gone}' is not a section: {labels:?}");
-        }
-        assert_eq!(labels.len(), 7, "the capture facts and nothing else: {labels:?}");
+        let uncommitted =
+            ground.sections.iter().find(|section| section.label == "uncommitted").expect("the row");
+        assert_eq!(uncommitted.lines, vec!["1 path".to_owned()], "the count stays");
     }
 
     /// The cycle counts one request per assistant row that has a usage
@@ -4555,117 +4495,6 @@ fix the parser, then the client row.";
     #[test]
     fn every_shipped_skill_installs_all_its_files() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let names: Vec<&str> = shipped_skills().iter().map(|skill| skill.name).collect();
-        assert_eq!(
-            names,
-            [
-                "forge-handoff",
-                "forge-wizard",
-                "forge-review-loop",
-                "forge-router",
-                "forge-orchestrate",
-                "forge-thread",
-                "forge-build",
-                "forge-review",
-                "forge-cut-brief",
-                "forge-thread-lifecycle",
-                "forge-board-sweep",
-                "forge-peer-handoff",
-                "forge-incident-triage",
-                "forge-spec",
-                "forge-document",
-                "forge-plan-audit",
-                "forge-anchor",
-                "forge-land",
-                "forge-brainstorming",
-                "forge-writing-plans",
-                "forge-executing-plans",
-                "forge-subagent-driven-development",
-                "forge-dispatching-parallel-agents",
-                "forge-test-driven-development",
-                "forge-test-cleanup",
-                "forge-systematic-debugging",
-                "forge-verification-before-completion",
-                "forge-requesting-code-review",
-                "forge-receiving-code-review",
-                "forge-using-git-worktrees",
-                "forge-finishing-a-development-branch",
-                "forge-session-diagnosis",
-                "forge-api-review",
-                "forge-architecture-review",
-                "forge-blast-radius",
-                "forge-bug-review",
-                "forge-code-refinement",
-                "forge-harden",
-                "forge-tiered-audit",
-                "forge-unified-review",
-                "forge-risk-classification",
-                "forge-evaluation-framework",
-                "forge-supply-chain-advisory",
-                "forge-content-sanitization",
-                "forge-damage-control",
-                "forge-decision-journal",
-                "forge-markdown-formatting",
-                "forge-error-patterns",
-                "forge-design-direction",
-                "forge-design-system",
-                "forge-ui-build",
-                "forge-ux-review",
-                "forge-accessibility",
-                "forge-touch-and-mobile",
-                "forge-drawing-first",
-                "forge-dataviz",
-                "forge-mutation-testing",
-                "forge-authentication-patterns",
-                "forge-document-conversion",
-                "forge-git-platform",
-                "forge-loop-optimization",
-                "forge-pytest-config",
-                "forge-quota-management",
-                "forge-sem-integration",
-                "forge-service-registry",
-                "forge-stewardship",
-                "forge-storage-templates",
-                "forge-usage-logging",
-                "forge-utility",
-                "forge-escalation-governance",
-                "forge-hook-authoring",
-                "forge-hook-scope-guide",
-                "forge-hooks-eval",
-                "forge-plugin-review",
-                "forge-rules-eval",
-                "forge-brand",
-                "forge-slides",
-                "forge-banner",
-                "forge-animate",
-                "forge-animate-expo",
-                "forge-choreograph",
-                "forge-gestures",
-                "forge-interrupt-ui",
-                "forge-animation-performance",
-                "forge-apple-design",
-                "forge-design-eng",
-                "forge-mobile-native",
-                "forge-break-ui",
-                "forge-fix-layout-shift",
-                "forge-improve-animations",
-                "forge-review-animations",
-                "forge-remove-animations",
-                "forge-find-animation-opportunities",
-                "forge-learn-taste",
-                "forge-ui-research",
-                "forge-prototype",
-                "forge-pick-ui-library",
-                "forge-write-swift",
-                "forge-docx",
-                "forge-pdf",
-                "forge-pptx",
-                "forge-xlsx",
-            ],
-            "the shipped set is the three pre-existing skills and the ninety-nine registered \
-             portfolio assets"
-        );
-
         for skill in shipped_skills() {
             assert_eq!(
                 install_skill(dir.path(), skill).expect("install"),

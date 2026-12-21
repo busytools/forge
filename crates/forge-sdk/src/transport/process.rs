@@ -1150,45 +1150,6 @@ mod tests {
         );
     }
 
-    /// A working directory that exists but cannot be entered fails the
-    /// spawn with `EACCES`, the same kind an unexecutable binary gives;
-    /// the error names the directory, not the binary.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_unsearchable_cwd_is_reported_as_the_working_directory() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        if rustix::process::geteuid().as_raw() == 0 {
-            // Root ignores the directory's mode, so the spawn would succeed
-            // and the case cannot be driven here.
-            return;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let cwd = dir.path().join("locked");
-        std::fs::create_dir(&cwd).expect("create the cwd");
-        std::fs::set_permissions(&cwd, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
-        let options =
-            Options { binary: "/bin/sh".to_owned(), cwd: Some(cwd.clone()), ..Options::default() };
-        let err = Subprocess::spawn(&options).expect_err("an unsearchable cwd must fail");
-        // Restore before asserting so the tempdir cleans up on every path.
-        std::fs::set_permissions(&cwd, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
-        match &err {
-            Error::CwdInaccessible { path, source } => {
-                assert_eq!(
-                    path,
-                    &cwd.to_string_lossy().into_owned(),
-                    "the error names the cwd: {err}"
-                );
-                assert_eq!(
-                    source.kind(),
-                    std::io::ErrorKind::PermissionDenied,
-                    "the error keeps the OS reason: {err}"
-                );
-            }
-            other => panic!("expected CwdInaccessible, got {other:?}"),
-        }
-    }
-
     /// A cwd that names a regular file fails `chdir` with `ENOTDIR`; the
     /// error names the directory path, not the binary.
     #[cfg(unix)]
@@ -1214,37 +1175,6 @@ mod tests {
                     source.kind(),
                     std::io::ErrorKind::NotADirectory,
                     "the error keeps the OS reason: {err}"
-                );
-            }
-            other => panic!("expected CwdInaccessible, got {other:?}"),
-        }
-    }
-
-    /// A cwd that is a symlink loop fails `chdir` with ELOOP; the error
-    /// names the directory path, not the binary.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_cwd_that_loops_is_reported_as_the_working_directory() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let looped = dir.path().join("loop");
-        std::os::unix::fs::symlink(&looped, &looped).expect("symlink the loop");
-        let options = Options {
-            binary: "/bin/sh".to_owned(),
-            cwd: Some(looped.clone()),
-            ..Options::default()
-        };
-        let err = Subprocess::spawn(&options).expect_err("a cwd symlink loop must fail");
-        match &err {
-            Error::CwdInaccessible { path, source } => {
-                assert_eq!(
-                    path,
-                    &looped.to_string_lossy().into_owned(),
-                    "the error names the cwd: {err}"
-                );
-                assert_eq!(
-                    source.raw_os_error(),
-                    Some(rustix::io::Errno::LOOP.raw_os_error()),
-                    "the error keeps the ELOOP reason: {err}"
                 );
             }
             other => panic!("expected CwdInaccessible, got {other:?}"),

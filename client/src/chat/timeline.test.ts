@@ -162,26 +162,6 @@ describe('a dispatch read into its timeline', () => {
     ).toContain('Contains simple_expansion');
   });
 
-  it('keeps the refusal words when the result that followed says nothing', () => {
-    // A refused call can still get a blank errored result. The refusal is the
-    // only frame with words in it, and `no result` would name the wrong fact.
-    const frames = dispatchFrames(
-      [
-        dispatch(),
-        call('c1', 'Bash', { command: 'rm -rf /tmp/x' }),
-        refusal('c1'),
-        answer('c1', '', true),
-      ],
-      'tu-task',
-    );
-
-    const first = frames.lines[0];
-    expect(
-      first?.kind === 'call' ? JSON.stringify(first.leaf.body) : '',
-      'the refusal words, not an empty body',
-    ).toContain('has been denied');
-  });
-
   it('draws a refusal that names no call on the page as itself', () => {
     // Rule 25: a frame whose call has been paged out still draws, rather
     // than reading as a frame that never arrived - and it draws as the

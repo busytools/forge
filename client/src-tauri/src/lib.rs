@@ -953,13 +953,23 @@ mod tests {
     use super::MIC_AWAKE;
     use super::{ANDROID_FILE_NAME_PLUGIN, ANDROID_SHARE_PLUGIN, ANDROID_UPDATE_PLUGIN, attention};
 
-    /// **The wake route is one string on two sides**, and only the page test
-    /// can see the other one: this pins the shell's own value, and
-    /// `mic-shell.test.ts` pins the page listening on the same literal.
+    /// **The wake route is one string on two sides**: this pins the page's
+    /// copy to the shell's own constant, so a reword here without the literal
+    /// in `client/src/platform/mic-tauri.ts` would leave the page listening on
+    /// a route the shell never emits.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_wake_route_is_the_pages_own_literal() {
-        assert_eq!(MIC_AWAKE, "client://mic-awake");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../client/src/platform/mic-tauri.ts");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} is readable: {error}", path.display()));
+        let assignment = format!("export const MIC_AWAKE = '{MIC_AWAKE}';");
+        assert!(
+            source.contains(&assignment),
+            "client/src/platform/mic-tauri.ts no longer carries `{assignment}`, so the two copies \
+             drifted",
+        );
     }
 
     /// The command names a page's `invoke('...')` calls name, read straight
@@ -1099,29 +1109,6 @@ mod tests {
         assert_eq!(lists, 2, "expected the desktop and Android handler lists");
     }
 
-    /// **The page-name extractor reads the platform's call shapes**, and a
-    /// one-sided rename makes the page set and the handler set differ - the
-    /// equality the handler pin rests on.
-    #[test]
-    fn the_invoke_extractor_reads_command_names_and_catches_a_rename() {
-        use std::collections::BTreeSet;
-
-        let source = "\
-            let invoke_label = 'not a call';\n\
-            await invoke('client_notify', { seat });\n\
-            const body = await invoke<Promise<Array<string>>>('client_pick_files', { id });\n\
-            tauri.invoke('client_object_call');\n\
-        ";
-        let names = invoked_names(source);
-        assert_eq!(
-            names,
-            BTreeSet::from(["client_notify", "client_pick_files"]),
-            "only the page's own invoke calls are command names",
-        );
-        let renamed: BTreeSet<&str> = ["client_notify", "client_pick_file"].into_iter().collect();
-        assert_ne!(names, renamed, "a one-sided rename does not compare equal");
-    }
-
     /// **An exiting app and a destroyed window release the page keyboard**,
     /// and no other run event does: a WKWebView content-process crash arrives
     /// through the builder's termination hook rather than a run event.
@@ -1139,7 +1126,9 @@ mod tests {
 
     /// **A terminated webview content process reloads the webview and says
     /// so**: supplying the builder's hook replaces Tauri's default reload, so
-    /// a successful reload leaves an `info` line naming the webview.
+    /// a successful reload leaves an `info` line naming the webview, and a
+    /// reload that fails leaves a `warn` line carrying the error so a blank
+    /// window is diagnosable from `forge.log` instead of silent.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_successful_webview_reload_is_logged() {
@@ -1164,6 +1153,18 @@ mod tests {
             line.message.contains("webview main"),
             "the line names the webview it reloaded: {line:?}"
         );
+
+        on_web_content_process_terminate_with("main", || Err("the view is gone".to_owned()));
+        let lines = crate::log_capture::records();
+        let line = lines
+            .iter()
+            .find(|line| line.message.contains("event_name client_webview_reload_failed"))
+            .expect("a failed reload leaves a line");
+        assert_eq!(line.level, Level::Warn, "a failed reload claims a problem");
+        assert!(
+            line.message.contains("the view is gone"),
+            "the line carries the reload error: {line:?}"
+        );
     }
 
     /// **A content-process termination clears notification listener
@@ -1187,29 +1188,6 @@ mod tests {
         crate::notify::client_notifications_ready(true, after);
         assert!(crate::notify::listening_for_test(), "a ready with the new epoch is accepted");
         crate::notify::client_notifications_ready(false, after);
-    }
-
-    /// **A reload that fails leaves a `warn` line carrying the error**, so a
-    /// blank window is diagnosable from `forge.log` instead of silent.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_failed_webview_reload_is_logged_with_the_error() {
-        use tauri_plugin_log::log::Level;
-
-        use super::on_web_content_process_terminate_with;
-
-        let _held = crate::log_capture::capture();
-        on_web_content_process_terminate_with("main", || Err("the view is gone".to_owned()));
-        let lines = crate::log_capture::records();
-        let line = lines
-            .iter()
-            .find(|line| line.message.contains("event_name client_webview_reload_failed"))
-            .expect("a failed reload leaves a line");
-        assert_eq!(line.level, Level::Warn, "a failed reload claims a problem");
-        assert!(
-            line.message.contains("the view is gone"),
-            "the line carries the reload error: {line:?}"
-        );
     }
 
     /// **The `client_browser_chords` command answers the monitor's installed
@@ -1248,43 +1226,6 @@ mod tests {
         assert_eq!(attention(&tauri::WindowEvent::Focused(false)), Some(false));
         assert_eq!(attention(&tauri::WindowEvent::Focused(true)), Some(true));
         assert_eq!(attention(&tauri::WindowEvent::Destroyed), None);
-    }
-
-    /// **The one policy the shipped logger and the tests' capture share.** A
-    /// named target keeps `debug` and a module under it does too, since a
-    /// file that moves into a subdirectory is the same module's own line; an
-    /// unnamed target stops at `Info`, which is what keeps `forge.log`
-    /// readable.
-    #[test]
-    fn the_default_directives_keep_debug_for_their_own_targets() {
-        use super::{DEBUG_TARGETS, biometric, keeps};
-        use tauri_plugin_log::log::Level;
-
-        for target in DEBUG_TARGETS {
-            assert!(keeps(Level::Debug, target), "a named target keeps `debug`: {target}");
-            assert!(
-                keeps(Level::Debug, &format!("{target}::submodule")),
-                "a module under a named target keeps `debug` too: {target}",
-            );
-            assert!(keeps(Level::Info, target), "and `Info` is kept as well: {target}");
-        }
-        // **Pinned by name**: the loop above reads whatever the const holds,
-        // so dropping an entry would leave it green while `forge.log` lost
-        // that subsystem's lines.
-        assert!(
-            DEBUG_TARGETS.contains(&biometric::LOG_TARGET),
-            "the gate's answers are kept: dropping its entry blinds forge.log to a refused unlock",
-        );
-        assert!(
-            keeps(Level::Debug, "forge_client::biometric::macos"),
-            "the keychain's own module keeps `debug` through the named target",
-        );
-        assert!(
-            !keeps(Level::Debug, "forge_client::native"),
-            "an unnamed target stops at `Info`: debug is dropped",
-        );
-        assert!(keeps(Level::Warn, "forge_client::native"), "a warning always crosses");
-        assert!(keeps(Level::Info, "forge_client::native"), "so does `Info`");
     }
 
     /// Two Android classes under one plugin name replace each other's commands:

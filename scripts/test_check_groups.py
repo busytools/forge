@@ -116,14 +116,11 @@ class CheckGroups(unittest.TestCase):
         self.assertTrue(Path(two).is_dir(), two)
 
     def test_job_count_must_be_positive(self):
-        done = self.gate("a", "g|a", jobs="0")
-        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
-        self.assertIn("FORGE_CHECK_JOBS must be a positive integer", done.stderr)
-
-    def test_job_count_must_be_a_number(self):
-        done = self.gate("a", "g|a", jobs="abc")
-        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
-        self.assertIn("FORGE_CHECK_JOBS must be a positive integer", done.stderr)
+        for jobs in ("0", "abc"):
+            with self.subTest(jobs=jobs):
+                done = self.gate("a", "g|a", jobs=jobs)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn("FORGE_CHECK_JOBS must be a positive integer", done.stderr)
 
 
 if __name__ == "__main__":

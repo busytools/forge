@@ -111,50 +111,65 @@ mod tests {
 
     /// A seat whose CLI has advertised nothing reads as empty: a view
     /// opening on a session that has not connected renders an empty
-    /// list, not an error and not another seat's.
+    /// list, not an error and not another seat's. What it did advertise
+    /// reads on that seat alone, for the slash commands and the agents
+    /// alike.
     #[test]
-    fn slash_commands_reads_the_seat_it_was_asked_about() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let surface = ViewSurface::new(std::sync::Arc::clone(&workspace));
+    fn catalogues_read_the_seat_they_were_asked_about() {
+        type Read = fn(&ViewSurface, &SessionSlot) -> Vec<(String, String)>;
+        let cases: [(&str, Read, (&str, &str), &str); 2] = [
+            (
+                "slash commands",
+                |surface, seat| {
+                    surface
+                        .slash_commands(seat)
+                        .into_iter()
+                        .map(|command| (command.name, command.description))
+                        .collect()
+                },
+                ("/help", "Open help"),
+                "the seat's own list reaches the view, named as it is typed and carrying its \
+                 description",
+            ),
+            (
+                "subagents",
+                |surface, seat| {
+                    surface
+                        .subagents(seat)
+                        .into_iter()
+                        .map(|agent| (agent.name, agent.description))
+                        .collect()
+                },
+                ("reviewer", "Review code"),
+                "the seat's own catalogue reaches the view",
+            ),
+        ];
 
-        assert!(surface.slash_commands(&slot()).is_empty(), "nothing advertised reads as empty");
+        for (name, read, expected, message) in cases {
+            let (workspace, _dir) = crate::surface::testing::workspace();
+            let surface = ViewSurface::new(std::sync::Arc::clone(&workspace));
 
-        workspace.seed_test_advertised_catalogues(
-            &slot(),
-            vec![forge_primitives::AvailableCommand::new("help", "Open help")],
-            Vec::new(),
-        );
+            assert!(
+                read(&surface, &slot()).is_empty(),
+                "{name}: nothing advertised reads as empty",
+            );
+            workspace.seed_test_advertised_catalogues(
+                &slot(),
+                vec![forge_primitives::AvailableCommand::new("help", "Open help")],
+                vec![forge_primitives::AvailableAgent::new("reviewer", "Review code")],
+            );
 
-        let commands = surface.slash_commands(&slot());
-        assert_eq!(commands.len(), 1, "the seat's own list reaches the view");
-        assert_eq!(
-            commands[0].name, "/help",
-            "and named as it is typed, which is not how the wire carries it",
-        );
-        assert_eq!(commands[0].description, "Open help", "the rest of the entry comes through");
-        assert!(
-            surface.slash_commands(&SessionSlot::orchestrator("TestOrg", "nothing")).is_empty(),
-            "and a seat with no declaration reads as empty rather than sharing one",
-        );
-    }
-
-    /// The agent catalogue, the same way.
-    #[test]
-    fn subagents_reads_the_seat_it_was_asked_about() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let surface = ViewSurface::new(std::sync::Arc::clone(&workspace));
-
-        assert!(surface.subagents(&slot()).is_empty(), "nothing advertised reads as empty");
-
-        workspace.seed_test_advertised_catalogues(
-            &slot(),
-            Vec::new(),
-            vec![forge_primitives::AvailableAgent::new("reviewer", "Review code")],
-        );
-
-        let agents = surface.subagents(&slot());
-        assert_eq!(agents.len(), 1, "the seat's own catalogue reaches the view");
-        assert_eq!(agents[0].name, "reviewer");
+            let seeded = read(&surface, &slot());
+            assert_eq!(
+                seeded,
+                vec![(expected.0.to_owned(), expected.1.to_owned())],
+                "{name}: {message}",
+            );
+            assert!(
+                read(&surface, &SessionSlot::orchestrator("TestOrg", "nothing")).is_empty(),
+                "{name}: a seat with no declaration reads as empty rather than sharing one",
+            );
+        }
     }
 
     /// The index is the seat's own: a slot nothing has walked reads as

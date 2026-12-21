@@ -149,20 +149,15 @@ mod tests {
     use forge_primitives::browser::ProfileKey;
 
     /// **The one path derived outside the server's own app-support** is the
-    /// client's bundle directory plus its `browser` tree.
+    /// client's bundle directory plus its `browser` tree, and it hangs off
+    /// app-support's parent: a sibling bundle-id directory, which is where the
+    /// client's in-process caches really lived.
     #[test]
-    fn the_client_root_is_the_clients_bundle_browser_tree() {
+    fn the_client_root_is_derived_from_app_supports_parent() {
         assert_eq!(
             super::client_root_at(std::path::Path::new("/support")),
             std::path::Path::new("/support/dev.vedhavyas.forge/browser"),
         );
-    }
-
-    /// **The client root hangs off app-support's parent**, not the server's
-    /// own directory: a sibling bundle-id directory, which is where the
-    /// client's in-process caches really lived.
-    #[test]
-    fn the_client_root_is_derived_from_app_supports_parent() {
         let support = forge_paths::app_support_dir().expect("this machine has an app-support dir");
         assert_eq!(
             Store::client_root(),

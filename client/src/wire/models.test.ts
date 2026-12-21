@@ -93,22 +93,31 @@ describe("the models page's snapshot, narrowed once where it enters", () => {
     expect(wire.speaking.voices).toEqual([]);
   });
 
-  /** The speaking source is narrowed like every other union. */
-  it('narrows an unknown speaking source to unknown', () => {
+  /**
+   * The speaking source is narrowed like every other union, and the wire emits
+   * a bare name: an unknown tag and a tagged `{"from":"installed"}` object both
+   * read as unknown rather than as a source, which is the bug that hid the
+   * whole speaking UI.
+   */
+  it('narrows every speaking source that is not a known tag to unknown', () => {
     const base = payload({}).speaking;
-    const wire = modelsFrom(payload({ speaking: { ...base, from: 'again' } }));
+    const cases: { name: string; from: unknown; message: string }[] = [
+      {
+        name: 'narrows an unknown speaking source to unknown',
+        from: 'again',
+        message: 'the unknown source string was read as a source',
+      },
+      {
+        name: 'does not read a tagged from object as a source',
+        from: { from: 'installed' },
+        message: 'a tagged from object was read as a source',
+      },
+    ];
+    for (const c of cases) {
+      const wire = modelsFrom(payload({ speaking: { ...base, from: c.from } }));
 
-    expect(wire.speaking.from).toBe('unknown');
-  });
-
-  /** The wire emits a bare name. A tagged `{"from":"installed"}` object is a
-   * shape this client cannot read and must not be mistaken for a source,
-   * which is the bug that hid the whole speaking UI. */
-  it('does not read a tagged from object as a source', () => {
-    const base = payload({}).speaking;
-    const wire = modelsFrom(payload({ speaking: { ...base, from: { from: 'installed' } } }));
-
-    expect(wire.speaking.from).toBe('unknown');
+      expect(wire.speaking.from, `${c.name}: ${c.message}`).toBe('unknown');
+    }
   });
 
   /** The speaking bench's state is narrowed at the same boundary: a page

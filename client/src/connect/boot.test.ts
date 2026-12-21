@@ -39,6 +39,21 @@ async function stubServer() {
   };
 }
 
+/** A socket that opens and then says nothing, so the handshake deadline is
+ *  what settles a connection to it. */
+async function silentServer(): Promise<{ address: string; close: () => Promise<void> }> {
+  const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => silent.once('listening', resolve));
+  const { port } = silent.address() as AddressInfo;
+  return {
+    address: `127.0.0.1:${port}`,
+    async close() {
+      for (const client of silent.clients) client.terminate();
+      await new Promise((resolve) => silent.close(resolve));
+    },
+  };
+}
+
 const servers: Awaited<ReturnType<typeof stubServer>>[] = [];
 
 /**
@@ -107,16 +122,14 @@ describe('what the app opens on', () => {
   /**
    * The case that matters most: a remembered address that silently does
    * nothing is worse than no memory at all, so the door comes back carrying
-   * both the address it tried and the reason it did not answer.
+   * both the address it tried and the reason it did not answer. And a launch
+   * that did not answer leaves the memory alone: what is kept is the address
+   * the app can come back to.
    */
   it('opens the door carrying the reason when the remembered address does not answer', async () => {
-    const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-    await new Promise((resolve) => silent.once('listening', resolve));
-    const { port } = silent.address() as AddressInfo;
-    const address = `127.0.0.1:${port}`;
-
+    const silent = await silentServer();
     try {
-      rememberAddress(address);
+      rememberAddress(silent.address);
       // A socket that opens and then says nothing, so the deadline is what
       // settles it: the failure is the same one a refused port gives, without
       // the test waiting out the real one.
@@ -130,10 +143,20 @@ describe('what the app opens on', () => {
       ).toEqual({ name: 'connect' });
       expect(launched.connected).toBeNull();
       expect(launched.failure?.kind).toBe('unreachable');
-      expect(launched.failure?.why).toContain(address);
+      expect(launched.failure?.why).toContain(silent.address);
+
+      const good = await stubServer();
+      servers.push(good);
+      rememberAddress(good.address);
+      const retried = await boot({ name: 'home' }, silent.address, (input) => connectTo(input, 20));
+
+      expect(retried.connected, 'the silent address connected, so nothing failed').toBeNull();
+      expect(
+        rememberedAddress(),
+        'a launch that answered nothing clobbered the address the app had',
+      ).toBe(good.address);
     } finally {
-      for (const client of silent.clients) client.terminate();
-      await new Promise((resolve) => silent.close(resolve));
+      await silent.close();
     }
   });
 
@@ -156,35 +179,5 @@ describe('what the app opens on', () => {
       'a deep link was left without the socket its page reads',
     ).not.toBeNull();
     launched.connected?.connection.close();
-  });
-
-  /**
-   * **A launch that did not answer leaves the memory alone.** What is kept
-   * is the address the app can come back to, so a launch at a mistyped or
-   * dead address must not discard the working one - the door is already
-   * about to hand the reader the address to correct.
-   */
-  it('leaves the remembered address alone when the launch does not answer', async () => {
-    const good = await stubServer();
-    servers.push(good);
-    rememberAddress(good.address);
-
-    const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-    await new Promise((resolve) => silent.once('listening', resolve));
-    const { port } = silent.address() as AddressInfo;
-    try {
-      const launched = await boot({ name: 'home' }, `127.0.0.1:${port}`, (input) =>
-        connectTo(input, 20),
-      );
-
-      expect(launched.connected, 'the silent address connected, so nothing failed').toBeNull();
-      expect(
-        rememberedAddress(),
-        'a launch that answered nothing clobbered the address the app had',
-      ).toBe(good.address);
-    } finally {
-      for (const client of silent.clients) client.terminate();
-      await new Promise((resolve) => silent.close(resolve));
-    }
   });
 });

@@ -16,12 +16,12 @@
 
 mod support;
 
-use std::io::{Read as _, Write as _};
 use std::time::{Duration, Instant};
 
 use forge_browser::control::{HostEvent, parse};
-use forge_browser::window::{Backlog, Cdp};
+use forge_browser::window::Cdp;
 use serde_json::json;
+use support::Live;
 
 /// How long CEF is given to create, paint and answer.
 const BOUND: Duration = Duration::from_secs(30);
@@ -220,146 +220,4 @@ fn wait_for_focus(host: &support::Host, from: usize, editable: bool) -> usize {
         );
         std::thread::sleep(POLL);
     }
-}
-
-/// One host, one served page and one DevTools connection, ended together.
-struct Live {
-    host: support::Host,
-    /// The scratch dir holding the profile and the host log; **alive for the
-    /// test**, so the running host never loses its cache under it.
-    _scratch: tempfile::TempDir,
-    runtime: tokio::runtime::Runtime,
-    cdp: Cdp,
-    ring: String,
-    /// The host's DevTools port and log, for reconnecting a page target.
-    port: u16,
-    log: std::path::PathBuf,
-    page_port: u16,
-    _server: std::thread::JoinHandle<()>,
-}
-
-impl Live {
-    fn start(body: &str) -> Self {
-        Self::start_with_inner(body, body)
-    }
-
-    /// One host whose page embeds `inner` at `/inner`, for the frame-keying
-    /// case.
-    fn start_with_inner(main: &str, inner: &str) -> Self {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let scratch = tempfile::tempdir().expect("a temp dir");
-        let exe = support::host_executable(scratch.path());
-        let profile = scratch.path().join("profile");
-        std::fs::create_dir_all(&profile).expect("the profile dir");
-        let port = support::free_port();
-        let ring = format!("/forge-focus-test-{}-{n}", std::process::id());
-        let log = scratch.path().join("host.log");
-        let (page_port, server) = serve(main, inner);
-        let host =
-            support::Host::start_with_events(&exe, &profile, port, &ring, "800x600", &[], &log);
-        // **A host with no viewer is paused.** The service unpauses the ring
-        // when a viewer attaches, and a page that never paints never settles
-        // its focus, so the test does the same.
-        let mapped = wait_for_ring(&ring, &host);
-        mapped.pause(false);
-        mapped.key();
-        let page = support::wait_for_page(port, &log, BOUND);
-        let runtime =
-            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let (cdp, _events) = runtime.block_on(connect(port, &format!("/devtools/page/{page}")));
-        let mut live = Self {
-            host,
-            _scratch: scratch,
-            runtime,
-            cdp,
-            ring,
-            port,
-            log,
-            page_port,
-            _server: server,
-        };
-        live.open_page();
-        live
-    }
-
-    /// Bring the served page in, reconnecting a target that closed between
-    /// the attach and the navigation.
-    fn open_page(&mut self) {
-        let url = format!("http://127.0.0.1:{}/", self.page_port);
-        for attempt in 0..3 {
-            let result =
-                self.runtime.block_on(self.cdp.call("Page.navigate", json!({ "url": url }), None));
-            if result.is_ok() {
-                return;
-            }
-            let page = support::wait_for_page(self.port, &self.log, BOUND);
-            let (cdp, _events) =
-                self.runtime.block_on(connect(self.port, &format!("/devtools/page/{page}")));
-            self.cdp = cdp;
-            assert!(attempt < 2, "the page never navigated: {result:?}");
-        }
-    }
-}
-
-impl Drop for Live {
-    fn drop(&mut self) {
-        let _ = self.host.terminate(Duration::from_secs(10));
-        forge_browser::osr::Ring::unlink(&self.ring);
-    }
-}
-
-/// The host's ring, once the host has mapped it.
-fn wait_for_ring(name: &str, host: &support::Host) -> forge_browser::osr::Ring {
-    let deadline = Instant::now() + BOUND;
-    loop {
-        match forge_browser::osr::Ring::open(name) {
-            Ok(ring) => return ring,
-            Err(why) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "the host's ring never appeared: {why} (log: {})",
-                    host.log(),
-                );
-                std::thread::sleep(POLL);
-            }
-        }
-    }
-}
-
-/// A DevTools connection bounded like every other wait here.
-async fn connect(port: u16, path: &str) -> (Cdp, forge_browser::window::Events) {
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        Cdp::connect_watch(port, path, Backlog::EveryEvent, None, ""),
-    )
-    .await
-    .expect("the page's devtools endpoint answers")
-    .expect("the page's devtools endpoint accepts")
-}
-
-/// Two pages, served over loopback: `/inner` answers the frame's document
-/// and every other path answers the main one. **`data:` and `srcdoc` wedge
-/// CEF**, so a live page is always an http one.
-fn serve(main: &str, inner: &str) -> (u16, std::thread::JoinHandle<()>) {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a page port");
-    let port = listener.local_addr().expect("the address").port();
-    let main = main.to_owned();
-    let inner = inner.to_owned();
-    let handle = std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut read = [0_u8; 2048];
-            let taken = stream.read(&mut read).unwrap_or_default();
-            let request = String::from_utf8_lossy(&read[..taken]);
-            let body = if request.contains(" /inner") { &inner } else { &main };
-            let answer = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\n\
-                 connection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(answer.as_bytes());
-        }
-    });
-    (port, handle)
 }

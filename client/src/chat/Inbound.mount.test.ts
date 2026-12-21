@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
 
 import Inbound from './Inbound.svelte';
+import { opensOnToggle } from './testing/disclosure';
 import type { InboundLeaf } from './units';
 
 /**
@@ -23,24 +23,19 @@ const row: InboundLeaf = {
 
 describe('the inbound delivery row, mounted', () => {
   it("draws its body onto the reader's open, and holds nothing while closed", () => {
-    const app = mount(Inbound, { target: document.body, props: { row } });
-    try {
-      flushSync();
-      // The summary's own tail carries the body's line, so the absence to
-      // read is the body's markup, not its words.
-      expect(document.querySelector('.body'), 'closed, no body under the summary').toBeNull();
-
-      const drawn = document.querySelector('details');
-      if (!(drawn instanceof HTMLDetailsElement)) throw new Error('the row drew no details');
-      drawn.open = true;
-      drawn.dispatchEvent(new Event('toggle'));
-      flushSync();
-      expect(document.querySelector('.body')?.textContent ?? '', 'the body draws').toContain(
-        'the payload the body alone carries',
-      );
-    } finally {
-      void unmount(app);
-      document.body.innerHTML = '';
-    }
+    opensOnToggle(
+      Inbound,
+      { row },
+      () => {
+        // The summary's own tail carries the body's line, so the absence to
+        // read is the body's markup, not its words.
+        expect(document.querySelector('.body'), 'closed, no body under the summary').toBeNull();
+      },
+      () => {
+        expect(document.querySelector('.body')?.textContent ?? '', 'the body draws').toContain(
+          'the payload the body alone carries',
+        );
+      },
+    );
   });
 });

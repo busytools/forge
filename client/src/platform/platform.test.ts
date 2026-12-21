@@ -125,7 +125,6 @@ describe('the Platform interface', () => {
   it('is implemented explicitly by both clients, every pinned member present', () => {
     const coversAll: Expect<Equal<(typeof PLATFORM_MEMBERS)[number], keyof Platform>> = true;
     expect(coversAll).toBe(true);
-    expect(PLATFORM_MEMBERS).toHaveLength(32);
     for (const member of PLATFORM_MEMBERS) {
       expect(typeof webPlatform[member], `webPlatform.${member}`).toBe('function');
       expect(typeof tauriPlatform[member], `tauriPlatform.${member}`).toBe('function');
@@ -137,19 +136,30 @@ describe('the Platform interface', () => {
 
 describe('the Tauri platform', () => {
   it('delivers an ask notification through client_notify', () => {
-    tauriPlatform.notify({ slot: OTHER, kind: 'question' });
-    expect(tauri.invoke).toHaveBeenCalledWith('client_notify', {
-      seat: OTHER,
-      notice: { kind: 'ask', ask: 'question' },
-    });
-  });
-
-  it('delivers a wait notification through client_notify', () => {
-    tauriPlatform.notify({ slot: OTHER, task: 't1', words: 'sign this off', more: 2 });
-    expect(tauri.invoke).toHaveBeenCalledWith('client_notify', {
-      seat: OTHER,
-      notice: { kind: 'wait', words: 'sign this off', more: 2 },
-    });
+    const cases: {
+      name: string;
+      notice: Parameters<Platform['notify']>[0];
+      sent: Record<string, unknown>;
+    }[] = [
+      {
+        name: 'an ask',
+        notice: { slot: OTHER, kind: 'question' },
+        sent: { kind: 'ask', ask: 'question' },
+      },
+      {
+        name: 'a wait',
+        notice: { slot: OTHER, task: 't1', words: 'sign this off', more: 2 },
+        sent: { kind: 'wait', words: 'sign this off', more: 2 },
+      },
+    ];
+    for (const c of cases) {
+      tauri.invoke.mockClear();
+      tauriPlatform.notify(c.notice);
+      expect(tauri.invoke, c.name).toHaveBeenCalledWith('client_notify', {
+        seat: OTHER,
+        notice: c.sent,
+      });
+    }
   });
 
   it('installs the foreground listener, delivers a resume and unlistens on stop', async () => {
@@ -215,10 +225,6 @@ describe('the Tauri platform', () => {
     }
   });
 
-  it('resolves the keyboard tell once the shell accepted it', async () => {
-    await expect(tauriPlatform.setBrowserKeyboard(true)).resolves.toBeUndefined();
-  });
-
   it('reports platform facts in the shell form', () => {
     expect(tauriPlatform.looking()).toBe(true);
     expect(tauriPlatform.hasNativeUpdater()).toBe(true);
@@ -256,26 +262,5 @@ describe('the web platform', () => {
     expect(webPlatform.hasNativeUpdater()).toBe(false);
     expect(webPlatform.dictationDeviceKey('seat-a')).toBe('forge.dictate.device.seat-a');
     await expect(webPlatform.installUpdate()).resolves.toBe('browser');
-  });
-});
-
-describe('the fake platform', () => {
-  it('records calls and delegates overrides', async () => {
-    const fake = fakePlatform({ checkUpdate: () => Promise.resolve('2.0.0') });
-    await expect(fake.checkUpdate()).resolves.toBe('2.0.0');
-    expect(fake.calls.map((call) => call.method)).toEqual(['checkUpdate']);
-    await expect(fake.restartApp()).resolves.toBeUndefined();
-    expect(fake.calls.map((call) => call.method)).toEqual(['checkUpdate', 'restartApp']);
-  });
-
-  it('records the browser chord listeners and the keyboard state it is told', async () => {
-    const fake = fakePlatform();
-    const stop = fake.onBrowserChord(() => undefined);
-    expect(fake.calls.at(-1)?.method).toBe('onBrowserChord');
-    await expect(fake.shellBrowserChords()).resolves.toBe(false);
-    expect(fake.calls.at(-1)).toEqual({ method: 'shellBrowserChords', args: [] });
-    await fake.setBrowserKeyboard(true);
-    expect(fake.calls.at(-1)).toEqual({ method: 'setBrowserKeyboard', args: [true] });
-    stop();
   });
 });

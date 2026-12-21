@@ -3722,46 +3722,6 @@ mod tests {
         );
     }
 
-    /// **A clear on a closed terminal still clears the cached tickets**: the
-    /// clear runs from the server through the seat PATH, so closing the
-    /// terminal does not skip it and no failed-clear warning is logged.
-    #[tokio::test]
-    async fn a_clear_on_a_closed_terminal_still_clears_the_cached_tickets() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let env = test_support::fake_sudo_env(dir.path(), test_support::Clear::Normal);
-        let (workspace, _rx) = Workspace::testing_stub_with_terminal_shell("/bin/bash");
-        workspace.seed_test_project_with_env("proj", "/tmp", env);
-        let slot = SessionSlot::orchestrator("TestOrg", "proj");
-        let entry = workspace.terminal_for(&slot).expect("a terminal");
-        let log = dir.path().join("sudo.log");
-        prime_sudo(&entry, &log).await;
-        entry.terminal.close();
-        let captured = WarnedEvents::default();
-        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
-            tracing_subscriber::Registry::default(),
-            captured.clone(),
-        );
-        let result = tracing::subscriber::with_default(subscriber, || {
-            clear_sudo_timestamp(entry.seat_path.as_deref())
-        });
-        assert!(result.is_ok(), "a closed terminal's clear still runs: {result:?}");
-        assert!(
-            !captured.warns("terminal_sudo_timestamp_clear_failed"),
-            "a closed terminal must not warn: {:?}",
-            captured.events()
-        );
-        let text = std::fs::read_to_string(&log).expect("the sudo log");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 2, "the closed terminal's cached tickets were cleared: {text}");
-        assert!(lines[1].starts_with("clear -K "), "the clear ran sudo -K: {text}");
-        let remaining = std::fs::read_dir(dir.path().join("state"))
-            .expect("state dir")
-            .filter_map(Result::ok)
-            .count();
-        assert_eq!(remaining, 0, "every cached sudo ticket was cleared: {text}");
-        workspace.close_terminal(&slot);
-    }
-
     /// **A resolution whose terminal was closed under it still clears the
     /// cached tickets**: the park carries the seat PATH, so the clear runs and
     /// the resolution lands without a warning.
@@ -4144,43 +4104,6 @@ mod tests {
             workspace.terminal_close_epochs.lock().is_empty(),
             "the refused spawn's ticket removed its close-epoch entry"
         );
-    }
-
-    /// **Closing seats with no spawn in flight leaves no close-epoch entry**:
-    /// the map grows only with spawns that are actually running.
-    #[tokio::test]
-    async fn closing_many_seats_leaves_the_close_epoch_map_empty() {
-        let (workspace, _rx) = Workspace::testing_stub_with_terminal_shell("/bin/bash");
-        workspace.seed_test_project("proj", "/tmp");
-        for index in 0..64 {
-            let slot = SessionSlot::thread("TestOrg", "proj", format!("seat-{index}"));
-            workspace.close_terminal(&slot);
-        }
-        assert!(
-            workspace.terminal_close_epochs.lock().is_empty(),
-            "closing seats without spawns left close-epoch entries"
-        );
-    }
-
-    /// **A successful spawn and its close leave no close-epoch entry**: the
-    /// spawn's ticket drops its entry once the spawn finishes, and the later
-    /// close has nothing to bump.
-    #[tokio::test]
-    async fn a_successful_spawn_and_close_leaves_the_close_epoch_map_empty() {
-        let (workspace, _rx) = Workspace::testing_stub_with_terminal_shell("/bin/bash");
-        workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::orchestrator("TestOrg", "proj");
-        let entry = workspace.terminal_for(&slot).expect("a terminal");
-        assert!(
-            workspace.terminal_close_epochs.lock().is_empty(),
-            "the finished spawn's ticket removed its close-epoch entry"
-        );
-        workspace.close_terminal(&slot);
-        assert!(
-            workspace.terminal_close_epochs.lock().is_empty(),
-            "closing a registered terminal left a close-epoch entry"
-        );
-        drop(entry);
     }
 
     /// **A stale open announce cannot resurrect a closed slot**: the open

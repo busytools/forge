@@ -77,14 +77,6 @@ describe('a landing', () => {
     expect(landing.holds(words), 'and the cut row still finds the words it took').toBe(true);
   });
 
-  it('places words for a take the record never showed a take for', () => {
-    // The record is written once per painted frame, so a take's start and its
-    // end can fold into one write: the arm is the press's own.
-    const landing = new Landing('composer');
-    landing.arm(SEAT, null);
-    expect(landing.place(SEAT, words)).toBe('this read is the whole input');
-  });
-
   /**
    * **The same words a second time are a landing of their own.** The record
    * hands a notice over on every write, so what tells a re-read from a fresh
@@ -108,15 +100,39 @@ describe('a landing', () => {
    * **The previous take's notice, still on the record at the press.** Any
    * write between the press and the take's start runs the landing with that
    * notice: it is skipped, not consumed, so the arm survives to the landing it
-   * belongs to.
+   * belongs to - and a read re-handing the same words mid-take is skipped too.
    */
   it('skips the notice the arm was set under without spending the arm', () => {
     const landing = new Landing('composer');
     landing.arm(SEAT, words);
+    expect(landing.place(SEAT, null), 'the take start clears the record').toBeNull();
     expect(landing.place(SEAT, words), 'the notice it was set under places nothing').toBeNull();
     expect(landing.place(SEAT, words), 'however many times it is handed over').toBeNull();
     expect(landing.place(SEAT, other), "and the take's own landing still places").toBe(
       'looks good',
+    );
+
+    // A read can re-hand the seat's unsent words mid-take as carried: they are
+    // still the notice the arm was set under, and place nothing.
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'old unsent',
+      truncated: false,
+      generation: 1,
+      carried: true,
+    };
+    const spoken: Notice = {
+      kind: 'landed',
+      text: 'new spoken',
+      truncated: false,
+      generation: 2,
+    };
+    const midTake = new Landing('composer');
+    midTake.arm(SEAT, carried);
+    expect(midTake.place(SEAT, null), 'the take start clears the record').toBeNull();
+    expect(midTake.place(SEAT, carried), 'a read re-handing them places nothing').toBeNull();
+    expect(midTake.place(SEAT, spoken), "and the take's own landing still places").toBe(
+      'new spoken',
     );
   });
 
@@ -200,44 +216,42 @@ describe('a landing', () => {
    * re-hands the seat's landed words to every reader, so without this check a
    * web dictation lands in the desktop's composer as well. The generation this
    * client last dictated on the seat is what tells its own re-hand from
-   * another client's.
+   * another client's - including a second client that has never dictated on
+   * the seat at all.
    */
   it('places nothing for a carried notice another client dictated', () => {
-    // This client's last take was generation 1; the re-handed notice is 2.
-    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, ':1');
-    const foreign: Notice = {
-      kind: 'landed',
-      text: 'spoken on the web',
-      truncated: false,
-      generation: 2,
-      carried: true,
-    };
-    const landing = new Landing('composer');
-    expect(
-      landing.place(SEAT, foreign),
-      "another client's carried words are not this page's to place",
-    ).toBeNull();
-    expect(landing.holds(foreign), 'and the box holds none of them').toBe(false);
-  });
-
-  /**
-   * **The same rejection when this client has never dictated on the seat.**
-   * A second client attaches to a seat with no storage of its own, and the
-   * record hands it the first client's carried words: it must place nothing.
-   */
-  it('places nothing for a carried notice on a seat this client never dictated', () => {
-    const foreign: Notice = {
-      kind: 'landed',
-      text: 'spoken on the desktop',
-      truncated: false,
-      generation: 4,
-      carried: true,
-    };
-    const landing = new Landing('composer');
-    expect(
-      landing.place(SEAT, foreign),
-      'a seat this client never dictated on has no generation to match',
-    ).toBeNull();
+    const cases: { name: string; stored: string | null; notice: Notice }[] = [
+      {
+        // This client's last take was generation 1; the re-handed notice is 2.
+        name: "another client's carried words are not this page's to place",
+        stored: ':1',
+        notice: {
+          kind: 'landed',
+          text: 'spoken on the web',
+          truncated: false,
+          generation: 2,
+          carried: true,
+        },
+      },
+      {
+        name: 'a seat this client never dictated on has no generation to match',
+        stored: null,
+        notice: {
+          kind: 'landed',
+          text: 'spoken on the desktop',
+          truncated: false,
+          generation: 4,
+          carried: true,
+        },
+      },
+    ];
+    for (const { name, stored, notice } of cases) {
+      if (stored === null) globalThis.localStorage?.removeItem(`forge.dictate.take.${SEAT}`);
+      else globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, stored);
+      const landing = new Landing('composer');
+      expect(landing.place(SEAT, notice), name).toBeNull();
+      expect(landing.holds(notice), 'and the box holds none of them').toBe(false);
+    }
   });
 
   /**
@@ -381,7 +395,10 @@ describe('a landing', () => {
     page.noteTake(SEAT, 6);
 
     const rebuilt = new Landing('composer');
-    expect(rebuilt.place(SEAT, { ...five, carried: true })).toBe('five');
+    expect(
+      rebuilt.place(SEAT, { ...five, carried: true }),
+      'the later take that never landed displaced the earlier landing',
+    ).toBe('five');
     const six: Notice = {
       kind: 'landed',
       text: 'six',
@@ -561,41 +578,6 @@ describe('a landing', () => {
     ).toBe(':5');
   });
 
-  /**
-   * **An earlier landing survives a later take that never lands.** Take 5's
-   * words are placed and not sent; the reader dictates take 6 over them and
-   * it never lands - Escape, or the phone sleeping before its release - and
-   * the page is rebuilt. The record still re-hands take 5's words, so the
-   * start-frame proof for take 6 must not displace take 5's: otherwise the
-   * box comes back empty and the seat's unsent words are lost when the next
-   * prompt discards them.
-   */
-  it('places an earlier landing after a later take never lands', () => {
-    const page = new Landing('composer');
-    page.arm(SEAT, null);
-    page.noteTake(SEAT, 5);
-    const five: Notice = {
-      kind: 'landed',
-      text: 'the words of take five',
-      truncated: false,
-      generation: 5,
-    };
-    expect(page.place(SEAT, five), 'precondition: take 5 landed').toBe('the words of take five');
-    page.placed(five);
-
-    // The reader dictates again, over those words, and that take never lands.
-    page.arm(SEAT, five);
-    page.noteTake(SEAT, 6);
-
-    // The WebView is rebuilt while the seat still holds take 5's words.
-    const rebuilt = new Landing('composer');
-    const carried: Notice = { ...five, carried: true };
-    expect(
-      rebuilt.place(SEAT, carried),
-      'the later take that never landed displaced the earlier landing',
-    ).toBe('the words of take five');
-  });
-
   /// **Another surface's carried record is not this arm's**: the arm stands
   /// for a take this page began, and these words are some other page's.
   it("places nothing for another surface's carried record under this arm", () => {
@@ -700,35 +682,6 @@ describe('a landing', () => {
     const landing = new Landing('share');
     landing.arm(SEAT, null);
     expect(landing.place(SEAT, old, null)).toBe('old server words');
-  });
-
-  /**
-   * **A re-handed notice the arm was set under is still skipped** (#1360). A
-   * whole-record read can bring the seat's unsent words back after the take's
-   * start cleared them; the arm belongs to the take, so the old words must
-   * not be placed over the landing that is coming.
-   */
-  it('skips the under notice when a read re-hands it mid-take', () => {
-    const carried: Notice = {
-      kind: 'landed',
-      text: 'old unsent',
-      truncated: false,
-      generation: 1,
-      carried: true,
-    };
-    const spoken: Notice = {
-      kind: 'landed',
-      text: 'new spoken',
-      truncated: false,
-      generation: 2,
-    };
-    const landing = new Landing('composer');
-    landing.arm(SEAT, carried);
-    expect(landing.place(SEAT, null), 'the take start clears the record').toBeNull();
-    expect(landing.place(SEAT, carried), 'a read re-handing them places nothing').toBeNull();
-    expect(landing.place(SEAT, spoken), "and the take's own landing still places").toBe(
-      'new spoken',
-    );
   });
 
   /**

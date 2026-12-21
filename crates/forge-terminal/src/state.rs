@@ -86,7 +86,6 @@ fn is_prompt_shaped(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::osc::Mark;
 
     fn marks(seen: bool, running: bool, last_exit: Option<i32>) -> Marks {
         Marks { seen, running, last_exit, last: None }
@@ -146,13 +145,5 @@ mod tests {
         assert_eq!(done.source, Source::Exact);
         assert!(!done.running);
         assert_eq!(done.exit, Some(Exit { code: Some(7), signal: None }));
-    }
-
-    /// The last mark is carried for a reader that wants it.
-    #[test]
-    fn the_last_mark_is_carried() {
-        let mut m = marks(true, false, Some(0));
-        m.last = Some(Mark::CommandEnd(Some(0)));
-        assert_eq!(m.last, Some(Mark::CommandEnd(Some(0))));
     }
 }

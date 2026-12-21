@@ -1509,37 +1509,55 @@ describe('the chat column as it draws', () => {
     expect(drawn(), 'and the reader own words drew above it').toContain('go');
   });
 
-  it('leaves the wake to the band rather than drawing an orchestrator as one nothing runs', () => {
+  it('leaves the wake to the band rather than drawing an orchestrator as one nothing runs', async () => {
     // An orchestrator's page dispatches the spawn on open, so this state is a
-    // wait with a keeper. **The composer's band carries the waking line**, so
-    // the column draws neither it nor the thread's refusal.
-    const server = stub();
-    draw({ waking: true, reason: 'no model declared' }, server);
-
-    expect(drawn(), 'the column kept the wake').not.toContain('Waking up agent...');
-    expect(drawn(), 'the wake line read as a refusal').not.toContain('not running');
-  });
-
-  it('draws no refusal while the spawn is in flight', () => {
-    // The wake reads as one state on both sides of the roster noticing:
-    // before the row lands (waking) and while the core brings it up
-    // (spawning), so the column never flashes a not-running line in between.
-    const server = stub();
-    draw({ spawning: true }, server);
-
-    expect(drawn(), 'the spawn in flight drew the thread refusal').not.toContain('not running');
-    expect(drawn(), 'the column kept the waking line').not.toContain('Waking up agent...');
-  });
-
-  it('draws no refusal for a thread seat the core is spawning', () => {
-    // The roster can name a THREAD Spawning (its orchestrator's spawn), and
-    // the not-running refusal there would read as a dead seat at the moment it
-    // is coming up - the inner arm has to answer for any spawning seat, not
-    // only an orchestrator.
-    const server = stub();
-    draw({ spawning: true, slot: { ...ORCHESTRATOR, label: 'w1' } }, server);
-
-    expect(drawn(), 'a spawning thread drew the refusal').not.toContain('not running');
+    // wait with a keeper. **The composer's band carries the waking line and
+    // the spawning refusal**, so the column draws neither, for an orchestrator
+    // or a thread seat.
+    const cases: Array<{
+      name: string;
+      props: Record<string, unknown>;
+      absences: Array<[string, string]>;
+    }> = [
+      {
+        name: 'leaves the wake to the band rather than drawing an orchestrator as one nothing runs',
+        props: { waking: true, reason: 'no model declared' },
+        absences: [
+          ['the column kept the wake', 'Waking up agent...'],
+          ['the wake line read as a refusal', 'not running'],
+        ],
+      },
+      {
+        name: 'draws no refusal while the spawn is in flight',
+        props: { spawning: true },
+        absences: [
+          ['the spawn in flight drew the thread refusal', 'not running'],
+          ['the column kept the waking line', 'Waking up agent...'],
+        ],
+      },
+      {
+        name: 'draws no refusal for a thread seat the core is spawning',
+        props: { spawning: true, slot: { ...ORCHESTRATOR, label: 'w1' } },
+        absences: [['a spawning thread drew the refusal', 'not running']],
+      },
+      {
+        name: 'leaves a seat with no session behind it to the band, like the wake',
+        props: { waking: true, slot: { ...ORCHESTRATOR, label: 'w1' } },
+        absences: [['the column kept a stop the band carries', 'not running']],
+      },
+    ];
+    for (const { name, props, absences } of cases) {
+      const server = stub();
+      draw(props, server);
+      for (const [message, text] of absences) {
+        expect(drawn(), `${name}: ${message}`).not.toContain(text);
+      }
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+      clear();
+      setMeasured(0, 0);
+    }
   });
 
   it('draws the history a coming-up seat already holds', () => {
@@ -1574,15 +1592,6 @@ describe('the chat column as it draws', () => {
     expect(drawn(), 'the history the page answered with did not draw').toContain(
       'the seat said this before it slept',
     );
-  });
-
-  it('leaves a seat with no session behind it to the band, like the wake', () => {
-    // **One place for every narrative state.** The thread's stop used to be
-    // the column's; it is the band's now, so the column draws no copy of it.
-    const server = stub();
-    draw({ waking: true, slot: { ...ORCHESTRATOR, label: 'w1' } }, server);
-
-    expect(drawn(), 'the column kept a stop the band carries').not.toContain('not running');
   });
 
   it('draws a turn of interleaved peer messages as rows of one turn, both asks included', () => {
@@ -3061,14 +3070,31 @@ describe('the arrival mark', () => {
       ),
     );
 
+  /** Run a case under fake timers, restoring the real clock whatever it does. */
+  async function withFakeTimers(run: () => Promise<void>): Promise<void> {
+    vi.useFakeTimers();
+    try {
+      await run();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  /** A column on a page with one turn, opened into a live turn by a prompt frame. */
+  async function openLiveTurn(server: ReturnType<typeof stub>): Promise<void> {
+    draw({}, server);
+    server.answer([turn('t0')]);
+    server.send(appended(prompting('go')));
+    await painted();
+  }
+
   it('enters the row that arrives, and only that row', async () => {
     // **A row's key is the whole of what says it is new.** A settled page is
     // history rather than arrival, so nothing it draws enters; from the frame
     // that opens a live turn on, every row drawn for the first time enters,
     // and no row already on the page is marked. (A page that lands on a turn
     // still being written is the case tested further down.)
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
       draw({}, server);
       server.answer([turn('t1'), turn('t2')]);
@@ -3095,22 +3121,16 @@ describe('the arrival mark', () => {
         document.querySelector('.conv [data-k].arrive'),
         'the mark outlived its window',
       ).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('enters the closing row of a live turn after the core says it is over', async () => {
     // **The closing rows are the ones the reader is waiting for.** The turn
     // stays live after the core's running answer clears, so the frames that
     // join it last enter like any other - and only the new keys are marked.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
-      draw({}, server);
-      server.answer([turn('t0')]);
-      server.send(appended(prompting('go')));
-      await painted();
+      await openLiveTurn(server);
       server.send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
@@ -3142,9 +3162,7 @@ describe('the arrival mark', () => {
       for (const row of fresh) {
         expect(row.classList.contains('arrive'), 'a closing row did not enter').toBe(true);
       }
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('does not enter the rows a settled page draws', async () => {
@@ -3176,13 +3194,9 @@ describe('the arrival mark', () => {
     // row's node as it leaves and re-enters its window, and a fold rebuild
     // re-creates it in place. A fresh node with a key already shown comes up
     // still, whatever put it there.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
-      draw({}, server);
-      server.answer([turn('t0')]);
-      server.send(appended(prompting('go')));
-      await painted();
+      await openLiveTurn(server);
 
       const marked = [...document.querySelectorAll<HTMLElement>('.conv [data-k].arrive')];
       expect(marked.length, 'the live row did not enter').toBeGreaterThan(0);
@@ -3202,22 +3216,16 @@ describe('the arrival mark', () => {
         again.classList.contains('arrive'),
         'a row re-created with a key already shown replayed the entrance',
       ).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('enters the rows a page merges onto a turn being written', async () => {
     // **A page is not history when it lands on a live turn.** A reconnect or
     // a refresh reads the transcript while the turn is still written, and the
     // rows the frames never drew are ones the reader has not seen: they enter.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
-      draw({}, server);
-      server.answer([turn('t0')]);
-      server.send(appended(prompting('go')));
-      await painted();
+      await openLiveTurn(server);
       const live = [...document.querySelectorAll('.conv [data-t]')].at(-1)?.getAttribute('data-t');
       expect(live, 'the frame opened no live turn').not.toBeNull();
 
@@ -3235,9 +3243,7 @@ describe('the arrival mark', () => {
           true,
         );
       }
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('enters the rows that join a page turn the seat opened mid-flight', async () => {
@@ -3245,8 +3251,7 @@ describe('the arrival mark', () => {
     // opened while a turn runs gets its newest row from a page (`live: false`,
     // `running: true`) and the frames join that row - so the gate is
     // `beingWritten`, which is what decides that frames still join it.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
       draw({}, server);
       server.answer([turn('t0')]);
@@ -3272,17 +3277,14 @@ describe('the arrival mark', () => {
           'a row joining a mid-flight page turn did not enter',
         ).toBe(true);
       }
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('does not enter the rows of a live turn drawn whole on a return', async () => {
     // **A return draws what the frames kept current, whole.** Its newest turn
     // is still `live`, so only a record seeded from the model before the draw
     // can tell that its rows have already arrived.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
       const column = mount(SeatSwitch, {
         target: document.body,
@@ -3325,9 +3327,7 @@ describe('the arrival mark', () => {
       expect(again.classList.contains('arrive'), 'the return did not record the rows it drew').toBe(
         false,
       );
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('does not enter a page drawn while the core says a turn is in flight', async () => {
@@ -3335,8 +3335,7 @@ describe('the arrival mark', () => {
     // column attaches, so the model's keys are the only record that its rows
     // have already been drawn - and the core's running answer is what makes
     // the gate let them through otherwise.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
       draw({}, server);
       server.send({
@@ -3367,22 +3366,16 @@ describe('the arrival mark', () => {
       expect(again.classList.contains('arrive'), 'the load did not record the rows it drew').toBe(
         false,
       );
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('records a nested call key but enters only the unit that brought it', async () => {
     // **A call bundled in a new unit enters with the unit, and its own key
     // still has to be known** - otherwise a later re-create of that leaf
     // replays. And entering both would run the entrance inside itself.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
-      draw({}, server);
-      server.answer([turn('t0')]);
-      server.send(appended(prompting('go')));
-      await painted();
+      await openLiveTurn(server);
       const turnNode = [...document.querySelectorAll('.conv [data-t]')].at(-1);
       expect(turnNode, 'the live turn is not drawn').not.toBeNull();
       const turnKey = turnNode?.getAttribute('data-t') ?? '';
@@ -3415,22 +3408,16 @@ describe('the arrival mark', () => {
         again.classList.contains('arrive'),
         'a nested call re-created on its own replayed',
       ).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('does not enter a rebuilt run whose every row already arrived', async () => {
     // **A run is keyed by its head, which a fold rebuild can move.** A rebuilt
     // run carrying a call the reader has seen is a move, not an arrival; one
     // carrying a key they have not seen is a real arrival.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
-      draw({}, server);
-      server.answer([turn('t0')]);
-      server.send(appended(prompting('go')));
-      await painted();
+      await openLiveTurn(server);
       const turnNode = [...document.querySelectorAll('.conv [data-t]')].at(-1);
       expect(turnNode, 'the live turn is not drawn').not.toBeNull();
       const turnKey = turnNode?.getAttribute('data-t') ?? '';
@@ -3463,21 +3450,15 @@ describe('the arrival mark', () => {
       const fresh = bring('u-three', 'c-new');
       await painted();
       expect(fresh.classList.contains('arrive'), 'a run with a new row did not enter').toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('keeps the mark until the last animation ends', async () => {
     // **A fade longer than the rise must not be cut short.** The mark goes
     // when both animations have ended, not when the shorter one does.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
-      draw({}, server);
-      server.answer([turn('t0')]);
-      server.send(appended(prompting('go')));
-      await painted();
+      await openLiveTurn(server);
 
       const row = document.querySelector('.conv [data-k].arrive');
       if (!(row instanceof HTMLElement)) throw new Error('no row is marked');
@@ -3495,22 +3476,16 @@ describe('the arrival mark', () => {
       expect(row.classList.contains('arrive'), 'the last animation did not end the mark').toBe(
         false,
       );
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('does not enter a row the queue pulls back before it paints', async () => {
     // **The queue's own transient is not an arrival.** A prompt sent during a
     // turn draws its row and the queue retracts it a frame or two later; the
     // rise in between reads as a gap over a row that is already leaving.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
-      draw({}, server);
-      server.answer([turn('t0')]);
-      server.send(appended(prompting('go')));
-      await painted();
+      await openLiveTurn(server);
       const turnNode = [...document.querySelectorAll('.conv [data-t]')].at(-1);
       expect(turnNode, 'the live turn is not drawn').not.toBeNull();
 
@@ -3527,21 +3502,15 @@ describe('the arrival mark', () => {
       expect(row.classList.contains('arrive'), 'a row pulled back before its paint entered').toBe(
         false,
       );
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 
   it('enters nothing into a turn that is not the one being written', async () => {
     // **The turn's own `data-t` decides whose rows these are.** A row added to
     // an older turn is history, however it got there.
-    vi.useFakeTimers();
-    try {
+    await withFakeTimers(async () => {
       const server = stub();
-      draw({}, server);
-      server.answer([turn('t0')]);
-      server.send(appended(prompting('go')));
-      await painted();
+      await openLiveTurn(server);
       const turns = [...document.querySelectorAll('.conv [data-t]')];
       const older = turns[0];
       const live = turns.at(-1);
@@ -3553,9 +3522,7 @@ describe('the arrival mark', () => {
       await painted();
 
       expect(row.classList.contains('arrive'), 'a row added to an older turn entered').toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
+    });
   });
 });
 
@@ -4335,31 +4302,62 @@ describe('the held conversation working set', () => {
   const heldKey = (i: number): string =>
     subjectKey({ session: { ...ORCHESTRATOR, label: `held-${i}` } });
 
-  it('holds the eight most recently shown conversations, keeps a seat record, and catches up an evicted return', async () => {
-    const server = stub();
-    const seats = nineSeats();
-    const key0 = heldKey(0);
-    const key1 = heldKey(1);
+  /**
+   * Seed the nine held seats' records: the first seat's own page when given,
+   * and one seeded turn on each of the rest.
+   */
+  const seedSeats = (
+    server: ReturnType<typeof stub>,
+    seats: [SessionSlot, ...SessionSlot[]],
+    options: {
+      first?: { turns: unknown[]; cursor: string | null };
+      from?: number;
+    } = {},
+  ): unknown[] => {
     const records: unknown[] = [];
     for (const [i, slot] of seats.entries()) {
+      if (i < (options.from ?? 0)) continue;
       const record = {
         slot,
         header: { session_id: `s-${i}` },
-        conversation: {
-          turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-          cursor: null,
-        },
+        conversation:
+          i === 0 && options.first !== undefined
+            ? options.first
+            : {
+                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                cursor: null,
+              },
       };
       records.push(record);
       server.seed(slot, record);
     }
+    return records;
+  };
 
+  /** Mount the seat-rotation walker over the nine seats, at a measured column. */
+  const mountWalk = (
+    server: ReturnType<typeof stub>,
+    seats: [SessionSlot, ...SessionSlot[]],
+  ): { show: (i: number) => void } => {
+    clear();
+    setMeasured(600, 300);
     const walk = mount(SeatRotation, {
       target: document.body,
       props: { connection: server.connection, seats },
     }) as unknown as { show: (i: number) => void };
     app = walk;
     flushSync();
+    return walk;
+  };
+
+  it('holds the eight most recently shown conversations, keeps a seat record, and catches up an evicted return', async () => {
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    const key1 = heldKey(1);
+    const records = seedSeats(server, seats);
+
+    const walk = mountWalk(server, seats);
 
     for (let i = 1; i < seats.length; i += 1) {
       walk.show(i);
@@ -4427,39 +4425,17 @@ describe('the held conversation working set', () => {
     const server = stub();
     const seats = nineSeats();
     const key0 = heldKey(0);
-    for (const [i, slot] of seats.entries()) {
-      const record =
-        i === 0
-          ? {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [
-                  { key: 't-0a', messages: [saidWord('seed-0a')] },
-                  { key: 't-0b', messages: [saidWord('seed-0b')] },
-                ],
-                cursor: 'c0',
-              },
-            }
-          : {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                cursor: null,
-              },
-            };
-      server.seed(slot, record);
-    }
+    seedSeats(server, seats, {
+      first: {
+        turns: [
+          { key: 't-0a', messages: [saidWord('seed-0a')] },
+          { key: 't-0b', messages: [saidWord('seed-0b')] },
+        ],
+        cursor: 'c0',
+      },
+    });
 
-    clear();
-    setMeasured(600, 300);
-    const walk = mount(SeatRotation, {
-      target: document.body,
-      props: { connection: server.connection, seats },
-    }) as unknown as { show: (i: number) => void };
-    app = walk;
-    flushSync();
+    const walk = mountWalk(server, seats);
     expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0a');
     places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
     for (let i = 1; i < seats.length; i += 1) {
@@ -4534,25 +4510,9 @@ describe('the held conversation working set', () => {
     const seats = nineSeats();
     const key0 = heldKey(0);
     for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-    for (const [i, slot] of seats.entries()) {
-      server.seed(slot, {
-        slot,
-        header: { session_id: `s-${i}` },
-        conversation: {
-          turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-          cursor: null,
-        },
-      });
-    }
+    seedSeats(server, seats);
 
-    clear();
-    setMeasured(600, 300);
-    const walk = mount(SeatRotation, {
-      target: document.body,
-      props: { connection: server.connection, seats },
-    }) as unknown as { show: (i: number) => void };
-    app = walk;
-    flushSync();
+    const walk = mountWalk(server, seats);
     expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0');
     places.keep(key0, null, { key: 't-new:u-new-row#0', into: 10 });
     for (let i = 1; i < seats.length; i += 1) {
@@ -4626,25 +4586,9 @@ describe('the held conversation working set', () => {
     const seats = nineSeats();
     const key0 = heldKey(0);
     for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-    for (const [i, slot] of seats.entries()) {
-      server.seed(slot, {
-        slot,
-        header: { session_id: `s-${i}` },
-        conversation: {
-          turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-          cursor: null,
-        },
-      });
-    }
+    seedSeats(server, seats);
 
-    clear();
-    setMeasured(600, 300);
-    const walk = mount(SeatRotation, {
-      target: document.body,
-      props: { connection: server.connection, seats },
-    }) as unknown as { show: (i: number) => void };
-    app = walk;
-    flushSync();
+    const walk = mountWalk(server, seats);
     expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0');
     places.keep(key0, null, { key: 't-new:u-new-row#0', into: 10 });
     for (let i = 1; i < seats.length; i += 1) {
@@ -4699,41 +4643,17 @@ describe('the held conversation working set', () => {
       const seats = nineSeats();
       const key0 = heldKey(0);
       for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-      const records: unknown[] = [];
-      for (const [i, slot] of seats.entries()) {
-        const record =
-          i === 0
-            ? {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [
-                    { key: 't-0a', messages: [saidWord('seed-0a')] },
-                    { key: 't-0b', messages: [saidWord('seed-0b')] },
-                  ],
-                  cursor: 'c0',
-                },
-              }
-            : {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                  cursor: null,
-                },
-              };
-        records.push(record);
-        server.seed(slot, record);
-      }
+      seedSeats(server, seats, {
+        first: {
+          turns: [
+            { key: 't-0a', messages: [saidWord('seed-0a')] },
+            { key: 't-0b', messages: [saidWord('seed-0b')] },
+          ],
+          cursor: 'c0',
+        },
+      });
 
-      clear();
-      setMeasured(600, 300);
-      const walk = mount(SeatRotation, {
-        target: document.body,
-        props: { connection: server.connection, seats },
-      }) as unknown as { show: (i: number) => void };
-      app = walk;
-      flushSync();
+      const walk = mountWalk(server, seats);
       for (let i = 1; i < seats.length; i += 1) {
         walk.show(i);
         flushSync();
@@ -4816,36 +4736,14 @@ describe('the held conversation working set', () => {
       const seats = nineSeats();
       const key0 = heldKey(0);
       for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-      for (const [i, slot] of seats.entries()) {
-        const record =
-          i === 0
-            ? {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
-                  cursor: 'c0',
-                },
-              }
-            : {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                  cursor: null,
-                },
-              };
-        server.seed(slot, record);
-      }
+      seedSeats(server, seats, {
+        first: {
+          turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
+          cursor: 'c0',
+        },
+      });
 
-      clear();
-      setMeasured(600, 300);
-      const walk = mount(SeatRotation, {
-        target: document.body,
-        props: { connection: server.connection, seats },
-      }) as unknown as { show: (i: number) => void };
-      app = walk;
-      flushSync();
+      const walk = mountWalk(server, seats);
       await painted();
       expect(server.asks.filter((ask) => ask.kind === 'more').at(-1)).toMatchObject({
         kind: 'more',
@@ -4948,36 +4846,14 @@ describe('the held conversation working set', () => {
     const seats = nineSeats();
     const key0 = heldKey(0);
     for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-    for (const [i, slot] of seats.entries()) {
-      const record =
-        i === 0
-          ? {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
-                cursor: 'c0',
-              },
-            }
-          : {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                cursor: null,
-              },
-            };
-      server.seed(slot, record);
-    }
+    seedSeats(server, seats, {
+      first: {
+        turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
+        cursor: 'c0',
+      },
+    });
 
-    clear();
-    setMeasured(600, 300);
-    const walk = mount(SeatRotation, {
-      target: document.body,
-      props: { connection: server.connection, seats },
-    }) as unknown as { show: (i: number) => void };
-    app = walk;
-    flushSync();
+    const walk = mountWalk(server, seats);
     await painted();
 
     expect(
@@ -5049,36 +4925,14 @@ describe('the held conversation working set', () => {
     const seats = nineSeats();
     const key0 = heldKey(0);
     for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-    for (const [i, slot] of seats.entries()) {
-      const record =
-        i === 0
-          ? {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
-                cursor: 'c0',
-              },
-            }
-          : {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                cursor: null,
-              },
-            };
-      server.seed(slot, record);
-    }
+    seedSeats(server, seats, {
+      first: {
+        turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
+        cursor: 'c0',
+      },
+    });
 
-    clear();
-    setMeasured(600, 300);
-    const walk = mount(SeatRotation, {
-      target: document.body,
-      props: { connection: server.connection, seats },
-    }) as unknown as { show: (i: number) => void };
-    app = walk;
-    flushSync();
+    const walk = mountWalk(server, seats);
     await painted();
     for (let i = 1; i < seats.length; i += 1) {
       walk.show(i);
@@ -5148,39 +5002,17 @@ describe('the held conversation working set', () => {
     const seats = nineSeats();
     const key0 = heldKey(0);
     for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-    for (const [i, slot] of seats.entries()) {
-      const record =
-        i === 0
-          ? {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [
-                  { key: 't-0a', messages: [saidWord('seed-0a')] },
-                  { key: 't-0b', messages: [saidWord('seed-0b')] },
-                ],
-                cursor: 'c0',
-              },
-            }
-          : {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                cursor: null,
-              },
-            };
-      server.seed(slot, record);
-    }
+    seedSeats(server, seats, {
+      first: {
+        turns: [
+          { key: 't-0a', messages: [saidWord('seed-0a')] },
+          { key: 't-0b', messages: [saidWord('seed-0b')] },
+        ],
+        cursor: 'c0',
+      },
+    });
 
-    clear();
-    setMeasured(600, 300);
-    const walk = mount(SeatRotation, {
-      target: document.body,
-      props: { connection: server.connection, seats },
-    }) as unknown as { show: (i: number) => void };
-    app = walk;
-    flushSync();
+    const walk = mountWalk(server, seats);
     for (let i = 1; i < seats.length; i += 1) {
       walk.show(i);
       flushSync();
@@ -5260,39 +5092,17 @@ describe('the held conversation working set', () => {
     try {
       const server = stub();
       for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-      for (const [i, slot] of seats.entries()) {
-        const record =
-          i === 0
-            ? {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [
-                    { key: 't-0a', messages: [saidWord('seed-0a')] },
-                    { key: 't-0b', messages: [saidWord('seed-0b')] },
-                  ],
-                  cursor: 'c0',
-                },
-              }
-            : {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                  cursor: null,
-                },
-              };
-        server.seed(slot, record);
-      }
+      seedSeats(server, seats, {
+        first: {
+          turns: [
+            { key: 't-0a', messages: [saidWord('seed-0a')] },
+            { key: 't-0b', messages: [saidWord('seed-0b')] },
+          ],
+          cursor: 'c0',
+        },
+      });
 
-      clear();
-      setMeasured(600, 300);
-      const walk = mount(SeatRotation, {
-        target: document.body,
-        props: { connection: server.connection, seats },
-      }) as unknown as { show: (i: number) => void };
-      app = walk;
-      flushSync();
+      const walk = mountWalk(server, seats);
       expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0a');
       // A row key only a live-only notice line carries; no page returns it.
       places.keep(key0, null, { key: 'live:0:f0#notice', into: 10 });
@@ -5392,39 +5202,17 @@ describe('the held conversation working set', () => {
     const seats = nineSeats();
     const key0 = heldKey(0);
     for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-    for (const [i, slot] of seats.entries()) {
-      const record =
-        i === 0
-          ? {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [
-                  { key: 't-0a', messages: [saidWord('seed-0a')] },
-                  { key: 't-0b', messages: [saidWord('seed-0b')] },
-                ],
-                cursor: 'c0',
-              },
-            }
-          : {
-              slot,
-              header: { session_id: `s-${i}` },
-              conversation: {
-                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                cursor: null,
-              },
-            };
-      server.seed(slot, record);
-    }
+    seedSeats(server, seats, {
+      first: {
+        turns: [
+          { key: 't-0a', messages: [saidWord('seed-0a')] },
+          { key: 't-0b', messages: [saidWord('seed-0b')] },
+        ],
+        cursor: 'c0',
+      },
+    });
 
-    clear();
-    setMeasured(600, 300);
-    const walk = mount(SeatRotation, {
-      target: document.body,
-      props: { connection: server.connection, seats },
-    }) as unknown as { show: (i: number) => void };
-    app = walk;
-    flushSync();
+    const walk = mountWalk(server, seats);
     places.keep(key0, null, { key: 'live:0:f0#notice', into: 10 });
     for (let i = 1; i < seats.length; i += 1) {
       walk.show(i);
@@ -5477,39 +5265,17 @@ describe('the held conversation working set', () => {
     try {
       const server = stub();
       for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-      for (const [i, slot] of seats.entries()) {
-        const record =
-          i === 0
-            ? {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [
-                    { key: 't-0a', messages: [saidWord('seed-0a')] },
-                    { key: 't-0b', messages: [saidWord('seed-0b')] },
-                  ],
-                  cursor: 'c0',
-                },
-              }
-            : {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                  cursor: null,
-                },
-              };
-        server.seed(slot, record);
-      }
+      seedSeats(server, seats, {
+        first: {
+          turns: [
+            { key: 't-0a', messages: [saidWord('seed-0a')] },
+            { key: 't-0b', messages: [saidWord('seed-0b')] },
+          ],
+          cursor: 'c0',
+        },
+      });
 
-      clear();
-      setMeasured(600, 300);
-      const walk = mount(SeatRotation, {
-        target: document.body,
-        props: { connection: server.connection, seats },
-      }) as unknown as { show: (i: number) => void };
-      app = walk;
-      flushSync();
+      const walk = mountWalk(server, seats);
       places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
       for (let i = 1; i < seats.length; i += 1) {
         walk.show(i);
@@ -5624,25 +5390,9 @@ describe('the held conversation working set', () => {
     const seats = nineSeats();
     const key0 = heldKey(0);
     for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-    for (const [i, slot] of seats.entries()) {
-      server.seed(slot, {
-        slot,
-        header: { session_id: `s-${i}` },
-        conversation: {
-          turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-          cursor: null,
-        },
-      });
-    }
+    seedSeats(server, seats);
 
-    clear();
-    setMeasured(600, 300);
-    const walk = mount(SeatRotation, {
-      target: document.body,
-      props: { connection: server.connection, seats },
-    }) as unknown as { show: (i: number) => void };
-    app = walk;
-    flushSync();
+    const walk = mountWalk(server, seats);
     expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0');
     places.keep(key0, null, { key: 't-new:u-new-row#0', into: 10 });
     for (let i = 1; i < seats.length; i += 1) {
@@ -5708,25 +5458,9 @@ describe('the held conversation working set', () => {
     try {
       const server = stub();
       for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-      for (const [i, slot] of seats.entries()) {
-        server.seed(slot, {
-          slot,
-          header: { session_id: `s-${i}` },
-          conversation: {
-            turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-            cursor: null,
-          },
-        });
-      }
+      seedSeats(server, seats);
 
-      clear();
-      setMeasured(600, 300);
-      const walk = mount(SeatRotation, {
-        target: document.body,
-        props: { connection: server.connection, seats },
-      }) as unknown as { show: (i: number) => void };
-      app = walk;
-      flushSync();
+      const walk = mountWalk(server, seats);
       places.keep(key0, null, { key: 't-new:u-new-row#0', into: 10 });
       for (let i = 1; i < seats.length; i += 1) {
         walk.show(i);
@@ -6033,26 +5767,9 @@ describe('the held conversation working set', () => {
     // The first seat's store is still loading, so the return has no snapshot
     // to seed from and its newest-page read stays owed and unasked.
     server.openStore(seats[0]);
-    for (const [i, slot] of seats.entries()) {
-      if (i === 0) continue;
-      server.seed(slot, {
-        slot,
-        header: { session_id: `s-${i}` },
-        conversation: {
-          turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-          cursor: null,
-        },
-      });
-    }
+    seedSeats(server, seats, { from: 1 });
 
-    clear();
-    setMeasured(600, 300);
-    const walk = mount(SeatRotation, {
-      target: document.body,
-      props: { connection: server.connection, seats },
-    }) as unknown as { show: (i: number) => void };
-    app = walk;
-    flushSync();
+    const walk = mountWalk(server, seats);
     for (let i = 1; i < seats.length; i += 1) {
       walk.show(i);
       flushSync();
@@ -6087,39 +5804,17 @@ describe('the held conversation working set', () => {
     try {
       const server = stub();
       for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-      for (const [i, slot] of seats.entries()) {
-        const record =
-          i === 0
-            ? {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [
-                    { key: 't-0a', messages: [saidWord('seed-0a')] },
-                    { key: 't-0b', messages: [saidWord('seed-0b')] },
-                  ],
-                  cursor: 'c0',
-                },
-              }
-            : {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                  cursor: null,
-                },
-              };
-        server.seed(slot, record);
-      }
+      seedSeats(server, seats, {
+        first: {
+          turns: [
+            { key: 't-0a', messages: [saidWord('seed-0a')] },
+            { key: 't-0b', messages: [saidWord('seed-0b')] },
+          ],
+          cursor: 'c0',
+        },
+      });
 
-      clear();
-      setMeasured(600, 300);
-      const walk = mount(SeatRotation, {
-        target: document.body,
-        props: { connection: server.connection, seats },
-      }) as unknown as { show: (i: number) => void };
-      app = walk;
-      flushSync();
+      const walk = mountWalk(server, seats);
       places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
       for (let i = 1; i < seats.length; i += 1) {
         walk.show(i);
@@ -6315,39 +6010,17 @@ describe('the held conversation working set', () => {
     try {
       const server = stub();
       for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
-      for (const [i, slot] of seats.entries()) {
-        const record =
-          i === 0
-            ? {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [
-                    { key: 't-0a', messages: [saidWord('seed-0a')] },
-                    { key: 't-0b', messages: [saidWord('seed-0b')] },
-                  ],
-                  cursor: 'c0',
-                },
-              }
-            : {
-                slot,
-                header: { session_id: `s-${i}` },
-                conversation: {
-                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
-                  cursor: null,
-                },
-              };
-        server.seed(slot, record);
-      }
+      seedSeats(server, seats, {
+        first: {
+          turns: [
+            { key: 't-0a', messages: [saidWord('seed-0a')] },
+            { key: 't-0b', messages: [saidWord('seed-0b')] },
+          ],
+          cursor: 'c0',
+        },
+      });
 
-      clear();
-      setMeasured(600, 300);
-      const walk = mount(SeatRotation, {
-        target: document.body,
-        props: { connection: server.connection, seats },
-      }) as unknown as { show: (i: number) => void };
-      app = walk;
-      flushSync();
+      const walk = mountWalk(server, seats);
       places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
       for (let i = 1; i < seats.length; i += 1) {
         walk.show(i);

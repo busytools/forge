@@ -2213,36 +2213,24 @@ async fn a_sent_back_post_hands_the_note_back_and_sends_nothing() {
 /// arm: one arm left as a plain decline would send the agent guessing.
 #[tokio::test]
 async fn a_sent_back_edit_hands_the_note_back_and_leaves_the_message() {
-    let (facade, ws, api, _rx) = facade_with_recording_slack();
-    let task = tokio::spawn({
-        let facade = facade.clone();
-        async move { facade.edit(&caller(), edit_request("C1", "100.0", Some("new"))).await }
-    });
-    let id = wait_for_draft(&ws).await;
-    ws.slack.resolve_slack_draft(id, &caller(), sent_back("keep the original wording"));
+    for (replacement, note) in
+        [(Some("new"), "keep the original wording"), (None, "that one needs to stay")]
+    {
+        let (facade, ws, api, _rx) = facade_with_recording_slack();
+        let task = tokio::spawn({
+            let facade = facade.clone();
+            async move { facade.edit(&caller(), edit_request("C1", "100.0", replacement)).await }
+        });
+        let id = wait_for_draft(&ws).await;
+        ws.slack.resolve_slack_draft(id, &caller(), sent_back(note));
 
-    assert_eq!(
-        task.await.expect("no panic"),
-        Err(SlackEditError::SentBack { note: "keep the original wording".to_owned() }),
-    );
-    assert!(api.updates.lock().is_empty(), "a sent-back replacement is never sent");
-}
-
-#[tokio::test]
-async fn a_sent_back_delete_hands_the_note_back_and_keeps_the_message() {
-    let (facade, ws, api, _rx) = facade_with_recording_slack();
-    let task = tokio::spawn({
-        let facade = facade.clone();
-        async move { facade.edit(&caller(), edit_request("C1", "100.0", None)).await }
-    });
-    let id = wait_for_draft(&ws).await;
-    ws.slack.resolve_slack_draft(id, &caller(), sent_back("that one needs to stay"));
-
-    assert_eq!(
-        task.await.expect("no panic"),
-        Err(SlackEditError::SentBack { note: "that one needs to stay".to_owned() }),
-    );
-    assert!(api.deletes.lock().is_empty(), "a sent-back deletion never removes anything");
+        assert_eq!(
+            task.await.expect("no panic"),
+            Err(SlackEditError::SentBack { note: note.to_owned() }),
+        );
+        assert!(api.updates.lock().is_empty(), "a sent-back replacement is never sent");
+        assert!(api.deletes.lock().is_empty(), "a sent-back deletion never removes anything");
+    }
 }
 
 #[tokio::test]
@@ -2458,17 +2446,20 @@ async fn editing_own_message_updates_it_once_approved() {
 
 #[tokio::test]
 async fn a_rejected_edit_leaves_the_message_untouched() {
-    let (facade, ws, api, _rx) = facade_with_recording_slack();
+    for replacement in [Some("new text"), None] {
+        let (facade, ws, api, _rx) = facade_with_recording_slack();
 
-    let task = tokio::spawn({
-        let facade = facade.clone();
-        async move { facade.edit(&caller(), edit_request("C1", "100.0", Some("new text"))).await }
-    });
-    let id = wait_for_draft(&ws).await;
-    ws.slack.resolve_slack_draft(id, &caller(), answered(false));
+        let task = tokio::spawn({
+            let facade = facade.clone();
+            async move { facade.edit(&caller(), edit_request("C1", "100.0", replacement)).await }
+        });
+        let id = wait_for_draft(&ws).await;
+        ws.slack.resolve_slack_draft(id, &caller(), answered(false));
 
-    assert_eq!(task.await.expect("no panic"), Err(SlackEditError::Rejected));
-    assert!(api.updates.lock().is_empty(), "a rejected replacement is never sent");
+        assert_eq!(task.await.expect("no panic"), Err(SlackEditError::Rejected));
+        assert!(api.updates.lock().is_empty(), "a rejected replacement is never sent");
+        assert!(api.deletes.lock().is_empty(), "a rejected deletion is never sent");
+    }
 }
 
 #[tokio::test]
@@ -2484,21 +2475,6 @@ async fn deleting_own_message_removes_it_once_approved() {
     task.await.expect("no panic").expect("an approved deletion is sent");
 
     assert_eq!(api.deletes.lock().len(), 1);
-}
-
-#[tokio::test]
-async fn a_rejected_delete_leaves_the_message_alone() {
-    let (facade, ws, api, _rx) = facade_with_recording_slack();
-
-    let task = tokio::spawn({
-        let facade = facade.clone();
-        async move { facade.edit(&caller(), edit_request("C1", "100.0", None)).await }
-    });
-    let id = wait_for_draft(&ws).await;
-    ws.slack.resolve_slack_draft(id, &caller(), answered(false));
-
-    assert_eq!(task.await.expect("no panic"), Err(SlackEditError::Rejected));
-    assert!(api.deletes.lock().is_empty(), "a rejected deletion is never sent");
 }
 
 /// A reaction is authored content in the user's name, so both calls go
@@ -2626,6 +2602,8 @@ fn workspace_with_one_slack_workspace_and_store(
 /// which needs a runtime.
 /// Deduplication is deliberately not done: two sessions may each want
 /// their own mention feed, and merging them would silently starve one.
+/// Different target kinds (DMs and a channel) likewise yield one record
+/// each.
 #[tokio::test]
 async fn subscribing_twice_to_mentions_yields_two_records() {
     let (facade, ws, _api, _rx) = facade_with_recording_slack();
@@ -2634,6 +2612,21 @@ async fn subscribing_twice_to_mentions_yields_two_records() {
     facade.subscribe(&caller(), SlackSubscribeRequest::Mentions).expect("second");
 
     assert_eq!(ws.slack.slack_subscriptions_for_project("forge").len(), 2);
+
+    let (other_ws, other_facade) = workspace_with_one_slack_workspace("acme");
+    let first =
+        other_facade.subscribe(&caller(), SlackSubscribeRequest::DirectMessages).expect("dms");
+    let second = other_facade
+        .subscribe(
+            &caller(),
+            SlackSubscribeRequest::Conversations(vec![SlackChannelWatch {
+                id: "C1".to_owned(),
+                mode: SlackWatchMode::All,
+            }]),
+        )
+        .expect("channels");
+    assert_eq!(first.len() + second.len(), 2, "one record per target");
+    assert_eq!(other_ws.slack.slack_subscriptions_for_project("forge").len(), 2);
 }
 
 /// A conversation is deduped where a mention feed is not: a repeat hands
@@ -2729,24 +2722,20 @@ async fn unsubscribe_refuses_another_owners_row() {
 }
 
 /// The other half of the refusal: an id the project never had is a
-/// different answer from one that exists under another session.
+/// different answer from one that exists under another session. Both
+/// clauses of that message are about the caller's own project: an id
+/// living in another project is not "in this project but not subscribed
+/// by you", it is not in this project at all.
 #[test]
 fn unsubscribe_refuses_an_id_the_project_never_had() {
-    let (facade, _ws, _api, _rx) = facade_with_recording_slack();
+    let (facade, ws, _api, _rx) = facade_with_recording_slack();
 
     assert_eq!(
         facade.unsubscribe(&caller(), Uuid::from_u128(0xdead)),
         Err(SlackUnsubscribeError::NoSuchSubscription),
         "an id with no entry in the project is reported as absent",
     );
-}
 
-/// Both clauses of that message are about the caller's own project:
-/// an id living in another project is not "in this project but not
-/// subscribed by you", it is not in this project at all.
-#[test]
-fn unsubscribe_refuses_an_id_from_another_project_as_absent() {
-    let (facade, ws, _api, _rx) = facade_with_recording_slack();
     let other = SlackSubscription {
         id: Uuid::new_v4(),
         workspace: "acme".to_owned(),
@@ -2895,23 +2884,6 @@ async fn a_binding_to_a_workspace_added_since_boot_names_the_restart() {
         format_workspace_error(error).contains("needs a forge restart"),
         "and tells the caller what makes it load",
     );
-}
-
-#[tokio::test]
-async fn subscribing_to_dms_then_a_channel_yields_two_records() {
-    let (ws, facade) = workspace_with_one_slack_workspace("acme");
-    let first = facade.subscribe(&caller(), SlackSubscribeRequest::DirectMessages).expect("dms");
-    let second = facade
-        .subscribe(
-            &caller(),
-            SlackSubscribeRequest::Conversations(vec![SlackChannelWatch {
-                id: "C1".to_owned(),
-                mode: SlackWatchMode::All,
-            }]),
-        )
-        .expect("channels");
-    assert_eq!(first.len() + second.len(), 2);
-    assert_eq!(ws.slack.slack_subscriptions_for_project("forge").len(), 2);
 }
 
 /// A re-subscribe after the cursor cleared seeds fresh: the sweep

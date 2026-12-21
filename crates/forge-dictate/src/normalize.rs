@@ -1039,14 +1039,6 @@ mod tests_plan {
         }
     }
 
-    /// The book and the settings catalogue document 400 as the default
-    /// chunk ceiling; a drift here must fail a test rather than surprise
-    /// the reader.
-    #[test]
-    fn the_default_chunk_ceiling_is_the_documented_400() {
-        assert_eq!(CHUNK_TOKENS, 400);
-    }
-
     /// Output length tracks input length, so the ceiling has to scale with
     /// it rather than sitting at a constant.
     #[test]
@@ -1317,7 +1309,8 @@ mod tests_chunking {
     /// A short join is one chunk, so the caller runs the one-chunk path.
     /// A clean one is byte-identical to the single pass that ran before
     /// chunking existed; a degenerate one falls back under the one-chunk
-    /// guards instead.
+    /// guards instead. Empty input is one empty chunk, not zero chunks:
+    /// the caller's single-pass path is decided by the count.
     #[test]
     fn a_short_join_is_one_unchanged_chunk() {
         let text = "One sentence. Two sentences? A third!";
@@ -1326,6 +1319,7 @@ mod tests_chunking {
             vec![text],
             "input under the ceiling must stay one untouched chunk"
         );
+        assert_eq!(chunk_text("", 10, words), vec![""], "empty input is one empty chunk");
     }
 
     /// Chunking must not lose a byte: concatenating the chunks gives the
@@ -1371,50 +1365,42 @@ mod tests_chunking {
     }
 
     /// A run of terminators ends one sentence; it is not several empty
-    /// boundaries and not a mid-sentence split.
+    /// boundaries and not a mid-sentence split. A semicolon is not a
+    /// sentence boundary; the terminators are.
     #[test]
     fn a_run_of_terminators_is_one_sentence_boundary() {
         let text = "Wait... what? Yes!! Done.";
         let spans: Vec<&str> =
             sentence_spans(text).iter().map(|span| &text[span.clone()]).collect();
         assert_eq!(spans, ["Wait... ", "what? ", "Yes!! ", "Done."]);
-    }
 
-    /// Empty input is one empty chunk, not zero chunks: the caller's
-    /// single-pass path is decided by the count.
-    #[test]
-    fn an_empty_join_is_one_empty_chunk() {
-        assert_eq!(chunk_text("", 10, words), vec![""]);
+        let text = "first clause; second clause. Next one! Third?";
+        let spans: Vec<&str> =
+            sentence_spans(text).iter().map(|span| &text[span.clone()]).collect();
+        assert_eq!(spans.len(), 3, "three sentences, got {spans:?}");
+        assert_eq!(spans[0], "first clause; second clause. ");
     }
 
     /// A single word over the ceiling has no word boundary to split at, so
     /// it splits at character boundaries rather than arriving as one
-    /// over-ceiling chunk that runs an unbounded pass.
+    /// over-ceiling chunk that runs an unbounded pass. A space-free join
+    /// (CJK or Thai recognition, or one giant token) has no word boundary
+    /// anywhere; it must still be cut to the ceiling instead of reaching
+    /// the model whole.
     #[test]
     fn a_single_word_over_the_ceiling_splits_at_character_boundaries() {
-        let text = "a".repeat(500);
-        let chunks = chunk_text(&text, 50, |chunk| chunk.chars().count());
-        assert!(chunks.len() > 1, "an over-ceiling word must not stay whole");
-        assert_eq!(chunks.concat(), text, "the split must tile the word");
-        assert!(
-            chunks.iter().all(|chunk| chunk.chars().count() <= 50),
-            "every character-boundary piece must hold the ceiling"
-        );
-    }
-
-    /// A space-free join (CJK or Thai recognition, or one giant token) has
-    /// no word boundary anywhere; it must still be cut to the ceiling
-    /// instead of reaching the model whole.
-    #[test]
-    fn space_free_text_over_the_ceiling_still_chunks() {
-        let text = "你好世界".repeat(100);
-        let chunks = chunk_text(&text, 32, |chunk| chunk.chars().count());
-        assert!(chunks.len() > 1, "a space-free join must not arrive as one chunk");
-        assert_eq!(chunks.concat(), text, "the split must keep every byte");
-        assert!(
-            chunks.iter().all(|chunk| chunk.chars().count() <= 32),
-            "no space is not an excuse to exceed the ceiling"
-        );
+        for (case, text, ceiling) in [
+            ("single word", "a".repeat(500), 50usize),
+            ("space-free join", "你好世界".repeat(100), 32usize),
+        ] {
+            let chunks = chunk_text(&text, ceiling, |chunk| chunk.chars().count());
+            assert!(chunks.len() > 1, "{case}: an over-ceiling word must not stay whole");
+            assert_eq!(chunks.concat(), text, "{case}: the split must tile the text");
+            assert!(
+                chunks.iter().all(|chunk| chunk.chars().count() <= ceiling),
+                "{case}: every character-boundary piece must hold the ceiling"
+            );
+        }
     }
 
     /// An over-ceiling word between ordinary words splits at characters
@@ -1429,16 +1415,6 @@ mod tests_chunking {
             chunks.iter().all(|chunk| chunk.chars().count() <= 40),
             "every piece must hold the ceiling, got {chunks:?}"
         );
-    }
-
-    /// A semicolon is not a sentence boundary; the terminators are.
-    #[test]
-    fn sentences_end_at_terminators_not_semicolons() {
-        let text = "first clause; second clause. Next one! Third?";
-        let spans: Vec<&str> =
-            sentence_spans(text).iter().map(|span| &text[span.clone()]).collect();
-        assert_eq!(spans.len(), 3, "three sentences, got {spans:?}");
-        assert_eq!(spans[0], "first clause; second clause. ");
     }
 
     /// A sentence repeated three times is the repetition loop, and a

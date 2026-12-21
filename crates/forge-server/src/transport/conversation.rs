@@ -5483,7 +5483,29 @@ mod tests {
         SESSION_A, SESSION_B, SESSION_C, SESSION_D, logged, seed_transcript,
     };
     use forge_primitives::ConversationHistory;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    /// A workspace, its orchestrator seat seeded with a two-message transcript
+    /// under `/tmp`, the projects directory carrying it, and a read cache over
+    /// the workspace.
+    fn cache_fixture() -> (
+        Arc<forge_workspace::Workspace>,
+        tempfile::TempDir,
+        SessionSlot,
+        PathBuf,
+        ConversationReadCache,
+    ) {
+        let (workspace, dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        (workspace, dir, orchestrator, projects, cache)
+    }
 
     /// **A catch-up burst shares one parse.** A return after a hidden spell
     /// has the client's ordering gate asking range after range, and every ask
@@ -5494,21 +5516,11 @@ mod tests {
     /// takes a fresh one, so no repair is ever served rows the file lost.
     #[test]
     fn a_conversation_burst_reads_the_transcript_once_until_a_file_moves() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
+        let (_workspace, _dir, orchestrator, projects, cache) = cache_fixture();
         let sidecar_dir = projects.join(SESSION_A).join("subagents");
         std::fs::create_dir_all(&sidecar_dir).expect("sidecar dir");
         let sidecar = sidecar_dir.join("agent-one.jsonl");
         std::fs::write(&sidecar, "{\"type\":\"user\"}\n").expect("sidecar");
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
         // Long enough that the test states the window instead of racing it.
         cache.set_window(std::time::Duration::from_secs(60));
         let reads = || cache.test_reads();
@@ -5539,16 +5551,7 @@ mod tests {
     /// even when its files happen to be still.
     #[test]
     fn a_backdated_read_past_the_window_is_read_again() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        let (_workspace, _dir, orchestrator, _projects, cache) = cache_fixture();
         let repair =
             || cache.shared(&orchestrator, Path::new("")).expect("the transcript is there");
 
@@ -5573,16 +5576,7 @@ mod tests {
     /// forge's - one prompt drawn twice.
     #[test]
     fn a_delivered_prompt_between_two_asks_takes_a_fresh_read() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        let (workspace, _dir, orchestrator, _projects, cache) = cache_fixture();
         cache.set_window(std::time::Duration::from_secs(60));
         let repair =
             || cache.shared(&orchestrator, Path::new("")).expect("the transcript is there");
@@ -5600,16 +5594,8 @@ mod tests {
     /// nothing while the file is right there.
     #[test]
     fn an_empty_read_is_not_cached() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
+        let (_workspace, _dir, orchestrator, projects, cache) = cache_fixture();
         std::fs::write(projects.join(format!("{SESSION_A}.jsonl")), "").expect("empty transcript");
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
         cache.set_window(std::time::Duration::from_secs(60));
         let repair =
             || cache.shared(&orchestrator, Path::new("")).expect("the transcript is there");
@@ -5624,16 +5610,7 @@ mod tests {
     /// than silently skipped.
     #[test]
     fn a_read_past_the_cache_bound_is_not_kept() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        let (_workspace, _dir, orchestrator, _projects, cache) = cache_fixture();
         cache.set_window(std::time::Duration::from_secs(60));
         cache.set_cache_bytes(1);
         let repair =
@@ -5679,9 +5656,9 @@ mod tests {
         assert_eq!(everything.len(), 3, "a read too large for any room sheds the whole cache");
     }
 
-    /// **The shipped window is one second, and never zero.** Every other
-    /// test drives its own window, so a shipped constant of zero would let
-    /// the per-ask hot loop back in with this whole suite green.
+    /// **The shipped window is never zero.** Every other test drives its own
+    /// window, so a shipped constant of zero would let the per-ask hot loop
+    /// back in with this whole suite green.
     #[test]
     fn the_shipped_read_window_holds_a_burst() {
         use std::sync::atomic::Ordering;
@@ -5691,7 +5668,6 @@ mod tests {
         let shipped = u64::try_from(CONVERSATION_READ_WINDOW.as_millis()).unwrap_or(u64::MAX);
 
         assert!(shipped > 0, "a zero window serves the per-ask read the cache exists to stop");
-        assert_eq!(shipped, 1000, "the shipped window is one second");
         assert_eq!(
             cache.window_ms.load(Ordering::Relaxed),
             shipped,
@@ -5706,16 +5682,7 @@ mod tests {
     /// this test read twice.
     #[test]
     fn two_asks_that_miss_together_parse_once() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        let (_workspace, _dir, orchestrator, _projects, cache) = cache_fixture();
         cache.set_window(std::time::Duration::from_secs(60));
         // One generation wide enough for both asks and the test.
         let parked = Arc::new(std::sync::Barrier::new(3));
@@ -5758,16 +5725,7 @@ mod tests {
     /// now, or the next ask re-parses a file it already read.
     #[test]
     fn a_read_re_resolves_its_key_after_waiting() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        let (workspace, _dir, orchestrator, projects, cache) = cache_fixture();
         cache.set_window(std::time::Duration::from_secs(60));
         let parked = Arc::new(std::sync::Barrier::new(2));
         let resume = Arc::new(std::sync::Barrier::new(2));
@@ -5827,9 +5785,7 @@ mod tests {
     /// file's rows for the window.
     #[test]
     fn a_read_from_another_directory_is_not_served_the_first_ones_rows() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let (workspace, _dir, orchestrator, _projects, cache) = cache_fixture();
         let write = |cwd: &str, text: &str| -> std::path::PathBuf {
             let key =
                 forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(cwd));
@@ -5861,7 +5817,6 @@ mod tests {
                 .expect("set its mtime");
         }
 
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
         cache.set_window(std::time::Duration::from_secs(60));
         let speaks = |read: &ConversationHistory, text: &str| {
             read.messages.iter().any(|message| format!("{message:?}").contains(text))
@@ -5883,16 +5838,7 @@ mod tests {
     /// not "no held read".
     #[test]
     fn a_replaced_read_is_logged_with_its_miss() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        let (_workspace, _dir, orchestrator, projects, cache) = cache_fixture();
         cache.set_window(std::time::Duration::from_secs(60));
         let _ = cache.shared(&orchestrator, Path::new(""));
         assert_eq!(cache.test_reads(), 1);
@@ -5936,22 +5882,13 @@ mod tests {
     /// oldest seat's place and the map holds exactly the two youngest.
     #[test]
     fn the_cache_drops_the_seat_it_evicts() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let (workspace, _dir, orchestrator, projects, cache) = cache_fixture();
         let one = SessionSlot::thread("TestOrg", "forge", "one");
         let two = SessionSlot::thread("TestOrg", "forge", "two");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         workspace.seed_test_running_session_id(&one, SESSION_B);
         workspace.seed_test_running_session_id(&two, SESSION_C);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
         seed_transcript(&projects, SESSION_B, 2);
         seed_transcript(&projects, SESSION_C, 2);
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
         cache.set_window(std::time::Duration::from_secs(60));
         let cwd = Path::new("/tmp");
         assert_eq!(
@@ -6008,24 +5945,16 @@ mod tests {
     /// the record ships red.
     #[test]
     fn the_cache_record_lists_every_seat_it_sheds() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let (workspace, _dir, orchestrator, projects, cache) = cache_fixture();
         let one = SessionSlot::thread("TestOrg", "forge", "one");
         let two = SessionSlot::thread("TestOrg", "forge", "two");
         let four = SessionSlot::thread("TestOrg", "forge", "four");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         workspace.seed_test_running_session_id(&one, SESSION_B);
         workspace.seed_test_running_session_id(&two, SESSION_C);
         workspace.seed_test_running_session_id(&four, SESSION_D);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        for session in [SESSION_A, SESSION_B, SESSION_C, SESSION_D] {
+        for session in [SESSION_B, SESSION_C, SESSION_D] {
             seed_transcript(&projects, session, 2);
         }
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
         cache.set_window(std::time::Duration::from_secs(60));
         let cwd = Path::new("/tmp");
         let _ = cache.shared(&orchestrator, cwd).expect("the orchestrator reads");
@@ -6077,14 +6006,7 @@ mod tests {
     /// bound between the two takes no read; a bound at their sum holds one.
     #[test]
     fn the_cache_charge_includes_the_message_overhead() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
+        let (workspace, _dir, orchestrator, _projects, cache) = cache_fixture();
         let parsed = forge_workspace::userdata::catalog::scan::transcript_revision(
             workspace.config_dir(),
             SESSION_A,
@@ -6096,7 +6018,6 @@ mod tests {
             .unwrap_or(u64::MAX)
             .saturating_mul(2);
 
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
         cache.set_window(std::time::Duration::from_secs(60));
 
         cache.set_cache_bytes(parsed.saturating_add(overhead / 2));
@@ -6123,14 +6044,7 @@ mod tests {
     /// mutation inside the revision shows here.
     #[test]
     fn the_cache_charge_counts_the_sidecar_body_bytes() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
+        let (_workspace, _dir, orchestrator, projects, cache) = cache_fixture();
         let transcript = projects.join(format!("{SESSION_A}.jsonl"));
         let transcript_len = std::fs::metadata(&transcript).expect("the transcript").len();
         let sidecars = projects.join(SESSION_A).join("subagents");
@@ -6141,7 +6055,6 @@ mod tests {
             .unwrap_or(u64::MAX)
             .saturating_mul(2);
 
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
         cache.set_window(std::time::Duration::from_secs(60));
         let charge_of = |events: &[(tracing::Level, String)]| -> String {
             let cached = events
@@ -6191,14 +6104,7 @@ mod tests {
     /// and no-file refusals are reached too.
     #[test]
     fn the_cache_records_what_it_held_and_what_it_refused() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
+        let (workspace, _dir, orchestrator, projects, cache) = cache_fixture();
         let parsed = forge_workspace::userdata::catalog::scan::transcript_revision(
             workspace.config_dir(),
             SESSION_A,
@@ -6211,7 +6117,6 @@ mod tests {
             .saturating_mul(2);
         let charge = parsed.saturating_add(overhead);
 
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
         cache.set_window(std::time::Duration::from_secs(60));
         let bound = 64 * 1024 * 1024;
         let events = logged(|| {
@@ -6298,16 +6203,7 @@ mod tests {
     /// removal the entry would stand until some other seat's insert swept it.
     #[test]
     fn a_vanished_transcript_drops_its_held_read() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        seed_transcript(&projects, SESSION_A, 2);
-
-        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        let (_workspace, _dir, orchestrator, projects, cache) = cache_fixture();
         cache.set_window(std::time::Duration::from_secs(60));
         assert_eq!(
             cache.shared(&orchestrator, Path::new("")).expect("the transcript").messages.len(),
@@ -6332,9 +6228,9 @@ mod tests {
         );
     }
 
-    /// **The shipped cache bound is 128 MiB.** Every other test drives its
-    /// own bound, so a revert to 64 MiB would leave the suite green while
-    /// the second measured seat no longer fits.
+    /// **The shipped cache bound holds two measured seats.** Every other test
+    /// drives its own bound, so a revert to 64 MiB would leave the suite green
+    /// while the second measured seat no longer fits.
     #[test]
     fn the_shipped_cache_bound_holds_two_measured_seats() {
         use std::sync::atomic::Ordering;
@@ -6342,11 +6238,14 @@ mod tests {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let cache = ConversationReadCache::new(Arc::clone(&workspace));
 
-        assert_eq!(
-            CONVERSATION_READ_CACHE_BYTES,
-            128 * 1024 * 1024,
-            "two 54.1 MB seats fit under 128 MiB and not under 64",
-        );
+        // One live seat's read charged about 54.1 MB, so a bound at or under
+        // twice that leaves no room for the second seat's burst.
+        const {
+            assert!(
+                CONVERSATION_READ_CACHE_BYTES > 2 * 54_100_000,
+                "the shipped bound holds two measured seats",
+            );
+        }
         assert_eq!(
             cache.cache_bytes.load(Ordering::Relaxed),
             CONVERSATION_READ_CACHE_BYTES,

@@ -1189,79 +1189,55 @@ mod tests {
     }
 
     /// The level the spawn asked the CLI to run at, so a session whose
-    /// hook has not fired yet still names an effort rather than none.
+    /// hook has not fired yet still names an effort rather than none. A
+    /// launch that pins nothing leaves the CLI on its own settings file,
+    /// an unset level reads as forge's default `Max`, and a level forge
+    /// cannot name falls back to that default rather than guessing.
     #[test]
     fn a_launch_that_pins_an_effort_names_that_level() {
-        let settings = crate::SessionLaunchSettings {
-            settings: Some(serde_json::json!({ "effortLevel": "high" })),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            configured_effort_from_settings(&settings),
-            EffortLevel::High,
-            "the level the launch stamped is the level the session runs at",
-        );
-    }
-
-    /// A launch that pins nothing leaves the CLI on its own settings
-    /// file, and forge's default for an unset level is `Max`.
-    #[test]
-    fn a_launch_that_pins_no_effort_reads_forges_default() {
-        let settings = crate::SessionLaunchSettings::default();
-
-        assert_eq!(
-            configured_effort_from_settings(&settings),
-            EffortLevel::Max,
-            "an unset effort is forge's default rather than nothing",
-        );
-    }
-
-    /// A level forge cannot name is a level it cannot report, and the
-    /// default is a better answer than a guess.
-    #[test]
-    fn an_unreadable_launch_effort_reads_forges_default() {
-        let settings = crate::SessionLaunchSettings {
-            settings: Some(serde_json::json!({ "effortLevel": "turbo" })),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            configured_effort_from_settings(&settings),
-            EffortLevel::Max,
-            "a level forge cannot read falls back rather than failing",
-        );
+        for (document, expected, why) in [
+            (
+                Some(serde_json::json!({ "effortLevel": "high" })),
+                EffortLevel::High,
+                "the level the launch stamped is the level the session runs at",
+            ),
+            (None, EffortLevel::Max, "an unset effort is forge's default rather than nothing"),
+            (
+                Some(serde_json::json!({ "effortLevel": "turbo" })),
+                EffortLevel::Max,
+                "a level forge cannot read falls back rather than failing",
+            ),
+        ] {
+            let settings =
+                crate::SessionLaunchSettings { settings: document, ..Default::default() };
+            assert_eq!(configured_effort_from_settings(&settings), expected, "{why}");
+        }
     }
 
     /// The mode a spawn asked for, read back from the same launch
     /// settings. Forge stamps its effective default here, so a session
     /// whose hook has not fired yet still names the mode it was launched
-    /// in rather than nothing.
+    /// in rather than nothing; a launch that pinned nothing, and a mode
+    /// forge cannot name, both read as no answer rather than a guess.
     #[test]
     fn a_launch_that_pins_a_mode_names_that_mode() {
-        let settings = crate::SessionLaunchSettings {
-            settings: Some(serde_json::json!({ "permissions": { "defaultMode": "plan" } })),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            configured_permission_mode_from_settings(&settings),
-            Some(PermissionMode::Plan),
-            "the mode the launch stamped is the mode the session runs in",
-        );
-    }
-
-    /// A launch that pinned nothing says so rather than naming a mode
-    /// forge did not choose.
-    #[test]
-    fn a_launch_that_pins_no_mode_names_none() {
-        let settings = crate::SessionLaunchSettings::default();
-
-        assert_eq!(
-            configured_permission_mode_from_settings(&settings),
-            None,
-            "no pin is no answer, rather than a mode forged from nothing",
-        );
+        for (document, expected, why) in [
+            (
+                Some(serde_json::json!({ "permissions": { "defaultMode": "plan" } })),
+                Some(PermissionMode::Plan),
+                "the mode the launch stamped is the mode the session runs in",
+            ),
+            (None, None, "no pin is no answer, rather than a mode forged from nothing"),
+            (
+                Some(serde_json::json!({ "permissions": { "defaultMode": "yolo" } })),
+                None,
+                "a mode forge cannot read is not guessed at",
+            ),
+        ] {
+            let settings =
+                crate::SessionLaunchSettings { settings: document, ..Default::default() };
+            assert_eq!(configured_permission_mode_from_settings(&settings), expected, "{why}");
+        }
     }
 
     /// **A prompt the CLI queues inside a running turn shares that turn's
@@ -1278,20 +1254,5 @@ mod tests {
         domain.serve_turn();
         assert!(!domain.turns_outstanding(), "the one Result serves both prompts");
         assert!(!domain.turn_pending, "and the seat reads idle at the boundary");
-    }
-
-    /// A mode forge cannot name is a mode it cannot report.
-    #[test]
-    fn an_unreadable_launch_mode_names_none() {
-        let settings = crate::SessionLaunchSettings {
-            settings: Some(serde_json::json!({ "permissions": { "defaultMode": "yolo" } })),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            configured_permission_mode_from_settings(&settings),
-            None,
-            "a mode forge cannot read is not guessed at",
-        );
     }
 }

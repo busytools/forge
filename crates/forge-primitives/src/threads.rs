@@ -114,24 +114,15 @@ mod tests {
 
     #[test]
     fn thread_tag_concatenates_prefix_and_label() {
-        assert_eq!(thread_tag("reviewer"), "forge:thread:reviewer");
-    }
-
-    #[test]
-    fn thread_tag_allows_unicode_labels() {
-        assert_eq!(thread_tag("résumé"), "forge:thread:résumé");
-    }
-
-    #[test]
-    fn thread_tag_empty_label_yields_bare_prefix() {
         // Empty-label validation happens at the spawn tool gate, not
         // at the format helper. The helper produces what it produces.
-        assert_eq!(thread_tag(""), "forge:thread:");
-    }
-
-    #[test]
-    fn thread_prefix_constant_value() {
-        assert_eq!(FORGE_THREAD_TAG_PREFIX, "forge:thread:");
+        for (label, tag) in [
+            ("reviewer", "forge:thread:reviewer"),
+            ("résumé", "forge:thread:résumé"),
+            ("", "forge:thread:"),
+        ] {
+            assert_eq!(thread_tag(label), tag, "label {label:?}");
+        }
     }
 
     #[test]
@@ -174,27 +165,5 @@ mod tests {
             serde_json::json!(1_790_000_000_u64),
             "when the next attempt fires",
         );
-    }
-
-    #[test]
-    fn thread_status_diagnostic_round_trips_through_serde() {
-        let status = ThreadStatus {
-            label: "reviewer".into(),
-            charter: "be sharp".into(),
-            status: ThreadLiveness::Failed,
-            session_id: "uuid-1".into(),
-            slot: crate::SessionSlot::new("me", "forge", "reviewer"),
-            spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: crate::SessionSlot::orchestrator("me", "forge"),
-            diagnostic: Some("No conversation found".into()),
-            activity: Some(SessionLifecycleState::Attention),
-            heal_attempt: None,
-            heal_next_at: None,
-        };
-        let json = serde_json::to_string(&status).expect("serialize");
-        let back: ThreadStatus = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.diagnostic.as_deref(), Some("No conversation found"));
-        assert_eq!(back.status, ThreadLiveness::Failed);
-        assert_eq!(back.activity, Some(SessionLifecycleState::Attention));
     }
 }

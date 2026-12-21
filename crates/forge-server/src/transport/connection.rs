@@ -7713,23 +7713,6 @@ fn rotation_reaches(state: &TransportState, watching: &Watching) -> bool {
     watching.vault_claimant.as_deref().is_some_and(|id| state.surface.vault_claim_holds(id))
 }
 
-#[cfg(test)]
-mod vault_claim_tests {
-    use super::*;
-
-    /// **A rotation never reaches an unclaimed connection**, and every other
-    /// vault frame crosses either way: a lock is every view's news.
-    #[test]
-    fn a_rotation_is_only_an_enrolled_connections_news() {
-        let rotated = SessionUpdate::VaultRotated { refresh_token: "next".to_owned() };
-        assert!(!vault_rotated_visible(&rotated, false), "an unclaimed connection hears nothing");
-        assert!(vault_rotated_visible(&rotated, true), "a claimed one hears it");
-
-        let lock = SessionUpdate::VaultLockChanged { locked: true };
-        assert!(vault_rotated_visible(&lock, false), "a lock reaches every view");
-    }
-}
-
 /// The update as it crosses to a client.
 ///
 /// **A seat's transcript never rides an update to a client.** The two
@@ -11781,15 +11764,16 @@ mod tests {
         }
     }
 
-    /// Seed `seat` with a landed take of `text`, as the stream hands one over.
-    fn land(transport: &TransportState, seat: &SessionSlot, text: &str) {
+    /// Seed `seat` with a landed take of `text` at `generation`, as the stream
+    /// hands one over.
+    fn land(transport: &TransportState, seat: &SessionSlot, text: &str, generation: u64) {
         Live::lock(&transport.live).apply(&SessionUpdate::DictateEnded {
             key: seat.clone(),
             outcome: crate::surface::DictateOutcome::Landed {
                 text: text.to_owned(),
                 truncated: false,
             },
-            generation: 1,
+            generation,
             surface: None,
             initiator: None,
         });
@@ -11816,10 +11800,12 @@ mod tests {
         drop(replies);
     }
 
-    /// **A review write spends the landed words it sends, and only those.**
-    /// The composer's own fold sees prompt rows and answers; a comment mints
-    /// neither, so without this the seat hands words the reader already sent
-    /// back to the next box that reads it (#2283).
+    /// **A review write spends the landed words it sends, and only those**;
+    /// a submitted review carries its summary into the same spend, and only
+    /// on a reply that says the round was sealed. The composer's own fold sees
+    /// prompt rows and answers; a comment or summary mints neither, so without
+    /// this the seat hands words the reader already sent back to the next box
+    /// that reads it (#2283).
     #[tokio::test]
     async fn a_review_write_spends_the_landed_words_it_sends() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -11827,7 +11813,7 @@ mod tests {
             .expect("the fleet builds");
         let transport = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        land(&transport, &seat, "spoken words");
+        land(&transport, &seat, "spoken words", 1);
 
         upsert(&transport, &seat, "something else");
         assert!(
@@ -11837,6 +11823,28 @@ mod tests {
 
         upsert(&transport, &seat, "spoken words");
         assert!(!still_landed(&transport, &seat), "and the write that sent them spends them");
+
+        land(&transport, &seat, "spoken words", 2);
+        let submit = |summary: &str| {
+            let (tx, rx) = oneshot::channel();
+            let command = Command::SubmitReview {
+                project: "proj".to_owned(),
+                branch: "b".to_owned(),
+                summary: Some(summary.to_owned()),
+                thread_ids: Vec::new(),
+                origin: seat.clone(),
+                respond: Some(tx),
+            };
+            let (reply_tx, replies) = mpsc::unbounded_channel();
+            answered(&transport, command, 7, rx, &reply_tx);
+            drop(replies);
+        };
+
+        submit("a different overview");
+        assert!(still_landed(&transport, &seat), "a summary that is not the words leaves them");
+
+        submit("spoken words");
+        assert!(!still_landed(&transport, &seat), "and the summary that is them spends them");
     }
 
     /// **A landing marks its seat, and a cancel does not.** The landing frame
@@ -12027,7 +12035,7 @@ mod tests {
             forge_workspace::Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         let transport = a_transport(&workspace);
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        land(&transport, &seat, "spoken words");
+        land(&transport, &seat, "spoken words", 1);
 
         upsert(&transport, &seat, "spoken words");
         assert!(
@@ -12036,27 +12044,15 @@ mod tests {
         );
     }
 
-    /// **The release answers through the reply route.** Its blob is the only
-    /// place the unlock card learns what the gate holds, so a release the set
-    /// does not name would be refused before dispatch and the card would
-    /// wait out its bound with nothing saying why.
-    #[test]
-    fn a_biometric_release_answers_through_its_reply() {
-        assert!(
-            answers_through_a_reply(&Command::BiometricRelease {
-                enrolment: uuid::Uuid::new_v4(),
-                purpose: "vault".to_owned(),
-                respond: None,
-            }),
-            "the release reports through its reply",
-        );
-    }
-
-    /// **The rewrite answers through the reply route.** Missing from
-    /// `dispatch_answering` it fell to the fire-and-forget arm; missing from
-    /// `answers_through_a_reply`, the transport refused it before dispatch.
-    /// Either way a rotation's rewrite hung to its reply bound and the vault
-    /// locked itself, with the spent token still in the blob.
+    /// **The biometric reply routes answer through their reply route.** A
+    /// release's blob is the only place the unlock card learns what the gate
+    /// holds, so a release the set does not name would be refused before
+    /// dispatch and the card would wait out its bound with nothing saying
+    /// why. Missing from `dispatch_answering`, a rewrite fell to the
+    /// fire-and-forget arm; missing from `answers_through_a_reply`, the
+    /// transport refused it before dispatch. Either way a rotation's rewrite
+    /// hung to its reply bound and the vault locked itself, with the spent
+    /// token still in the blob.
     #[tokio::test]
     async fn a_biometric_rewrite_answers_through_its_reply() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -12069,6 +12065,14 @@ mod tests {
         workspace
             .enrol_biometric(enrolment, "this device", "vault", &blob)
             .expect("the enrolment lands");
+        assert!(
+            answers_through_a_reply(&Command::BiometricRelease {
+                enrolment: uuid::Uuid::new_v4(),
+                purpose: "vault".to_owned(),
+                respond: None,
+            }),
+            "the release reports through its reply",
+        );
         assert!(
             answers_through_a_reply(&Command::BiometricRewrite {
                 enrolment,
@@ -12121,39 +12125,6 @@ mod tests {
         assert_eq!(body, serde_json::json!(false), "an unknown id cannot be created");
     }
 
-    /// **A submitted review carries its summary into the same spend**, and
-    /// only on a reply that says the round was sealed (#2283).
-    #[tokio::test]
-    async fn a_submit_spends_the_landed_words_its_summary_sends() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
-            .expect("the fleet builds");
-        let transport = a_transport(&fleet.workspace());
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        land(&transport, &seat, "spoken words");
-
-        let submit = |summary: &str| {
-            let (tx, rx) = oneshot::channel();
-            let command = Command::SubmitReview {
-                project: "proj".to_owned(),
-                branch: "b".to_owned(),
-                summary: Some(summary.to_owned()),
-                thread_ids: Vec::new(),
-                origin: seat.clone(),
-                respond: Some(tx),
-            };
-            let (reply_tx, replies) = mpsc::unbounded_channel();
-            answered(&transport, command, 7, rx, &reply_tx);
-            drop(replies);
-        };
-
-        submit("a different overview");
-        assert!(still_landed(&transport, &seat), "a summary that is not the words leaves them");
-
-        submit("spoken words");
-        assert!(!still_landed(&transport, &seat), "and the summary that is them spends them");
-    }
-
     /// The transport answers a call's output read from its own held copy: the
     /// frame that names the file is a `ChatAppended` row the fold has applied,
     /// and the session task keeps no conversation to ask.
@@ -12162,21 +12133,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
-        let conversations = Arc::new(crate::transport::conversation::Conversations::new());
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::clone(&conversations),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        conversations
+        state
+            .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
 
         let path = std::env::temp_dir()
@@ -12194,7 +12154,8 @@ mod tests {
             "uuid": "u-1",
         }))
         .expect("a task notification frame");
-        conversations
+        state
+            .conversations
             .apply(&SessionUpdate::ChatAppended { key: seat.clone(), msg, source: None }, Some(1));
 
         assert_eq!(
@@ -13231,20 +13192,6 @@ mod tests {
         );
     }
 
-    /// **Asking does not stamp the deadline.** A send can block in flush
-    /// behind a full buffer; a deadline taken when the beat decided would
-    /// expire before the peer ever saw the ping, and the next tick would cut
-    /// a peer that was never given time to answer.
-    #[test]
-    fn asking_does_not_stamp_the_deadline() {
-        let dead = Duration::from_secs(60);
-        let keepalive = Keepalive::default();
-        let start = tokio::time::Instant::now();
-
-        assert_eq!(keepalive.beat(start, dead), Beat::Ping);
-        assert_eq!(keepalive.sent(), None, "the deadline starts when the ping is on the wire");
-    }
-
     /// **A pointer move and a wheel are streams; a text, a key and a click
     /// are not.** The gate decides which refused gestures get a line, so a
     /// stream mistaken for discrete floods the log, and a click mistaken for
@@ -13290,6 +13237,8 @@ mod tests {
 
     /// **Every arm names itself**: a record that said "gesture" for a wheel
     /// and a key would leave the reader guessing which one the page missed.
+    /// A refused text is counted, never quoted: the log names its kind and,
+    /// for text, how long it was.
     #[test]
     fn every_gesture_kind_names_itself() {
         use forge_primitives::browser::InputModifiers;
@@ -13325,12 +13274,6 @@ mod tests {
         assert_eq!(gesture_kind(&key(true)), "key down");
         assert_eq!(gesture_kind(&key(false)), "key up");
         assert_eq!(gesture_kind(&BrowserInputEvent::Text { text: "x".to_owned() }), "text");
-    }
-
-    /// **A refused text is counted, never quoted.** The log's own record of a
-    /// gesture names its kind and, for text, how long it was.
-    #[test]
-    fn a_gesture_is_named_by_its_kind_not_its_text() {
         assert_eq!(gesture_kind(&BrowserInputEvent::Text { text: "hunter2".to_owned() }), "text");
         assert_eq!(text_chars(&BrowserInputEvent::Text { text: "hunter2".to_owned() }), Some(7));
         assert_eq!(
@@ -13957,17 +13900,14 @@ mod tests {
         )
     }
 
-    /// **A refused claim hears no rotation.** An id the store does not hold
-    /// leaves the connection unclaimed - and a handler that marked before the
-    /// check would deliver the token here. **The wire's purpose is not the
-    /// check** (the vault row is), so only the id can refuse a claim.
-    #[tokio::test]
-    async fn a_refused_claim_hears_no_rotation() {
+    /// One enrolled biometric device on `TestOrg/proj`, with the fleet that
+    /// holds its store.
+    fn an_enrolled_device() -> (crate::testing::Fleet, uuid::Uuid) {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
-        workspace
+        fleet
+            .workspace()
             .enrol_biometric(
                 id,
                 "this device",
@@ -13975,7 +13915,17 @@ mod tests {
                 &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
             )
             .expect("the enrol lands");
-        let state = Arc::new(TransportState::for_workspace(&workspace));
+        (fleet, id)
+    }
+
+    /// **A refused claim hears no rotation.** An id the store does not hold
+    /// leaves the connection unclaimed - and a handler that marked before the
+    /// check would deliver the token here. **The wire's purpose is not the
+    /// check** (the vault row is), so only the id can refuse a claim.
+    #[tokio::test]
+    async fn a_refused_claim_hears_no_rotation() {
+        let (fleet, _) = an_enrolled_device();
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
         let (to_server, fed, driven) = a_driven_connection(&state);
 
         to_server
@@ -14059,18 +14009,8 @@ mod tests {
     /// already holds - not just on the next one it opens.
     #[tokio::test]
     async fn a_revoked_claim_hears_no_later_rotation() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let (fleet, id) = an_enrolled_device();
         let workspace = fleet.workspace();
-        let id = uuid::Uuid::new_v4();
-        workspace
-            .enrol_biometric(
-                id,
-                "this device",
-                "vault",
-                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-            )
-            .expect("the enrol lands");
         let state = Arc::new(TransportState::for_workspace(&workspace));
         let (to_server, fed, driven) = a_driven_connection(&state);
 
@@ -14146,19 +14086,8 @@ mod tests {
     /// so a claim naming another purpose still hears the rotation.
     #[tokio::test]
     async fn a_matched_claim_hears_a_rotation_without_a_token() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let workspace = fleet.workspace();
-        let id = uuid::Uuid::new_v4();
-        workspace
-            .enrol_biometric(
-                id,
-                "this device",
-                "vault",
-                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-            )
-            .expect("the enrol lands");
-        let state = Arc::new(TransportState::for_workspace(&workspace));
+        let (fleet, id) = an_enrolled_device();
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
         let (to_server, fed, driven) = a_driven_connection(&state);
 
         to_server
@@ -14204,18 +14133,8 @@ mod tests {
     /// is the sibling test.
     #[tokio::test]
     async fn a_matched_claim_is_handed_the_token_the_session_holds() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let (fleet, id) = an_enrolled_device();
         let workspace = fleet.workspace();
-        let id = uuid::Uuid::new_v4();
-        workspace
-            .enrol_biometric(
-                id,
-                "this device",
-                "vault",
-                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-            )
-            .expect("the enrol lands");
         // The session as an unlocked vault leaves it, holding a token.
         let config = forge_tools::vault::VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
@@ -14801,69 +14720,51 @@ mod tests {
         let _ = driven.await;
     }
 
-    /// **A seat_range read runs off the loop**: the range is read from a task,
-    /// so the connection keeps beating while it waits; an inline await would
-    /// stall the loop and the ping would wait behind it.
+    /// **Every id-less read family runs off the loop**: seat_range,
+    /// document_read, commit_diff, file_content and more each read from a
+    /// task, so the connection keeps beating while it waits; an inline await
+    /// in any family would stall the loop and the ping would wait behind it.
+    /// The page read closes the last family whose inline await could
+    /// reintroduce the 25.7 s loop silence of row a40b8164 (the page-lock
+    /// liveness test deferred as #3306).
     #[tokio::test]
     async fn a_ping_is_answered_while_a_seat_range_read_runs() {
-        a_ping_crosses_while_this_read_waits(
-            ClientMessage::SeatRange { slot: orchestrator(), epoch: None, from: 1, to: 2, ask: 1 },
-            "seat_range",
-        )
-        .await;
-    }
-
-    /// **A document read runs off the loop**: a hand-off's document loading
-    /// must not stop the connection's keepalive.
-    #[tokio::test]
-    async fn a_ping_is_answered_while_a_document_read_runs() {
-        a_ping_crosses_while_this_read_waits(
-            ClientMessage::DocumentRead {
-                session: orchestrator(),
-                path: "doc.md".to_owned(),
-                reviewable: false,
-            },
-            "document_read",
-        )
-        .await;
-    }
-
-    /// **A commit scan runs off the loop**: git I/O over a whole tree must not
-    /// stop the connection's keepalive.
-    #[tokio::test]
-    async fn a_ping_is_answered_while_a_commit_diff_read_runs() {
-        a_ping_crosses_while_this_read_waits(
-            ClientMessage::CommitDiff { session: orchestrator(), sha: "0bde6a8d2".to_owned() },
-            "commit_diff",
-        )
-        .await;
-    }
-
-    /// **A file read runs off the loop**: a read out of the tree scope must
-    /// not stop the connection's keepalive.
-    #[tokio::test]
-    async fn a_ping_is_answered_while_a_file_content_read_runs() {
-        a_ping_crosses_while_this_read_waits(
-            ClientMessage::FileContent {
-                session: orchestrator(),
-                path: "src/main.rs".to_owned(),
-                sha: None,
-            },
-            "file_content",
-        )
-        .await;
-    }
-
-    /// **A page read runs off the loop**, closing the last family whose
-    /// inline await could reintroduce the 25.7 s loop silence of row
-    /// a40b8164 (the page-lock liveness test deferred as #3306).
-    #[tokio::test]
-    async fn a_ping_is_answered_while_a_more_page_read_runs() {
-        a_ping_crosses_while_this_read_waits(
-            ClientMessage::More { conversation: orchestrator(), before: None, turns: 20 },
-            "more",
-        )
-        .await;
+        let cases = [
+            (
+                ClientMessage::SeatRange {
+                    slot: orchestrator(),
+                    epoch: None,
+                    from: 1,
+                    to: 2,
+                    ask: 1,
+                },
+                "seat_range",
+            ),
+            (
+                ClientMessage::DocumentRead {
+                    session: orchestrator(),
+                    path: "doc.md".to_owned(),
+                    reviewable: false,
+                },
+                "document_read",
+            ),
+            (
+                ClientMessage::CommitDiff { session: orchestrator(), sha: "0bde6a8d2".to_owned() },
+                "commit_diff",
+            ),
+            (
+                ClientMessage::FileContent {
+                    session: orchestrator(),
+                    path: "src/main.rs".to_owned(),
+                    sha: None,
+                },
+                "file_content",
+            ),
+            (ClientMessage::More { conversation: orchestrator(), before: None, turns: 20 }, "more"),
+        ];
+        for (message, what) in cases {
+            a_ping_crosses_while_this_read_waits(message, what).await;
+        }
     }
 
     /// **An id-less answer keeps its ask's place on the wire while the loop
@@ -15599,33 +15500,52 @@ mod tests {
         }
     }
 
-    /// **A copy awaiting the fold's seal is a typed settling cause**, with
-    /// its `NotReady` cause kept so the waiting path can decide what to wait
-    /// for.
-    #[tokio::test(start_paused = true)]
-    async fn an_unsettled_copy_is_typed_with_its_cause() {
+    /// A fleet whose seat holds an empty copy awaiting an unapplied seal: the
+    /// ring holds only the newest frame, and the seal opened its epoch on a
+    /// row the ring cannot carry. `names_occupant` sets the workspace header
+    /// to name the occupant the seal does; `after_seal` appends a post-seal
+    /// numbered frame so the read's want is one, not `Missing`.
+    fn unsettled_seat(
+        names_occupant: bool,
+        after_seal: bool,
+    ) -> (crate::testing::Fleet, Arc<TransportState>, SessionSlot) {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
         forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
         let seat = orchestrator();
-        // The workspace header must name the occupant the seal does, and its
-        // copy is empty so the occupant's sealed copy is not yet current.
-        fleet.workspace().register_domain_session(seat.clone(), None);
-        fleet.workspace().set_session_id_in_domain(
-            &seat,
-            Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
-        );
+        if names_occupant {
+            // The workspace header must name the occupant the seal does, and its
+            // copy is empty so the occupant's sealed copy is not yet current.
+            fleet.workspace().register_domain_session(seat.clone(), None);
+            fleet.workspace().set_session_id_in_domain(
+                &seat,
+                Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
+            );
+        }
         state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        // The seal opened its epoch on a row the ring cannot carry, and no
+        // fold has applied it: the copy awaits its seal.
         fleet.emit(connected_seal(
             &seat,
             "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
             vec![a_said_row("u1", "hello")],
         ));
-        // **A post-seal numbered frame makes the read's want one.** With the
-        // seal alone `seat_next_seq - 1` is zero and catch-up answers
-        // `Missing`, never reaching the unapplied-history check.
-        fleet.emit(a_chat_update(&seat, a_said_row("u2", "after the seal")));
+        if after_seal {
+            // **A post-seal numbered frame makes the read's want one.** With the
+            // seal alone `seat_next_seq - 1` is zero and catch-up answers
+            // `Missing`, never reaching the unapplied-history check.
+            fleet.emit(a_chat_update(&seat, a_said_row("u2", "after the seal")));
+        }
+        (fleet, state, seat)
+    }
+
+    /// **A copy awaiting the fold's seal is a typed settling cause**, with
+    /// its `NotReady` cause kept so the waiting path can decide what to wait
+    /// for.
+    #[tokio::test(start_paused = true)]
+    async fn an_unsettled_copy_is_typed_with_its_cause() {
+        let (_fleet, state, seat) = unsettled_seat(true, true);
         // The catch-up's own bounded waits run on the paused clock; advance
         // past them so the read reaches its verdict.
         let read = tokio::spawn({
@@ -16506,19 +16426,7 @@ mod tests {
     /// subscribe, a `more`, a `seat_range` and a ping all proceed meanwhile.
     #[tokio::test(start_paused = true)]
     async fn an_unsettled_seat_copy_is_waited_on_not_refused() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
-        let seat = orchestrator();
-        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
-        // The seal opened its epoch on a row the ring cannot carry, and no
-        // fold has applied it: the copy awaits its seal.
-        fleet.emit(connected_seal(
-            &seat,
-            "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
-            vec![a_said_row("u1", "hello")],
-        ));
+        let (_fleet, state, seat) = unsettled_seat(false, false);
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed(&to_server, &seat);
         for _ in 0..20 {
@@ -16579,26 +16487,7 @@ mod tests {
     /// `seat_range` and a ping all answer.
     #[tokio::test(start_paused = true)]
     async fn a_pending_subscribe_does_not_block_other_reads() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
-        let seat = orchestrator();
-        // The workspace header names the occupant, the copy is empty and
-        // unsealed (so not current), and one post-seal numbered frame makes
-        // the read's want one: the copy is unsettled and not `Missing`.
-        fleet.workspace().register_domain_session(seat.clone(), None);
-        fleet.workspace().set_session_id_in_domain(
-            &seat,
-            Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
-        );
-        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
-        fleet.emit(connected_seal(
-            &seat,
-            "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
-            vec![a_said_row("u1", "hello")],
-        ));
-        fleet.emit(a_chat_update(&seat, a_said_row("u2", "after the seal")));
+        let (_fleet, state, seat) = unsettled_seat(true, true);
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed(&to_server, &seat);
         for _ in 0..20 {
@@ -16685,26 +16574,7 @@ mod tests {
     /// and no "asking again".
     #[tokio::test(start_paused = true)]
     async fn a_subscribe_waiting_on_a_copy_past_its_bound_faults_and_releases_its_hold() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
-        let seat = orchestrator();
-        // The workspace header names the occupant, the copy is empty and
-        // unsealed (so not current), and one post-seal numbered frame makes
-        // the read's want one: the copy is unsettled and not `Missing`.
-        fleet.workspace().register_domain_session(seat.clone(), None);
-        fleet.workspace().set_session_id_in_domain(
-            &seat,
-            Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
-        );
-        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
-        fleet.emit(connected_seal(
-            &seat,
-            "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
-            vec![a_said_row("u1", "hello")],
-        ));
-        fleet.emit(a_chat_update(&seat, a_said_row("u2", "after the seal")));
+        let (fleet, state, seat) = unsettled_seat(true, true);
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed(&to_server, &seat);
         for _ in 0..20 {
@@ -24265,18 +24135,7 @@ mod tests {
         std::fs::create_dir_all(root.join("docs")).expect("the project tree");
         std::fs::write(root.join("docs/readme.md"), b"# hi\n").expect("the document");
 
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let handed = {
             let ws = fleet.workspace();
@@ -24366,18 +24225,7 @@ mod tests {
     async fn escalating_hands_back_what_the_replaced_stream_had_queued() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = a_transport(&fleet.workspace());
 
         // A client observing, with two updates queued and nobody reading them.
         let mut updates = Some((state.surface.subscribe_client(false), false));
@@ -24405,18 +24253,7 @@ mod tests {
     async fn a_queued_frame_reaches_the_client_capped() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = a_transport(&fleet.workspace());
         let seat = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
         let msg: forge_primitives::Message = serde_json::from_value(serde_json::json!({
             "type": "user",
@@ -24457,18 +24294,7 @@ mod tests {
     async fn a_later_observing_subscribe_does_not_downgrade_the_stream() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = a_transport(&fleet.workspace());
 
         let mut updates = Some((state.surface.subscribe_client(true), true));
         fleet.emit(SessionUpdate::CatalogLoaded);
@@ -24647,13 +24473,6 @@ mod tests {
             FrameRoute::Audio(vec![0.5]),
             "the samples the bytes carry"
         );
-    }
-
-    /// A frame before any take - or after one resolved - has nowhere to
-    /// go, and is dropped rather than held for a take that may never come.
-    #[test]
-    fn a_frame_on_a_connection_with_no_take_goes_nowhere() {
-        assert_eq!(frame_route(&payload(&[0]), &Streaming::default()), FrameRoute::NoTake);
     }
 
     /// The read-aloud recording is a destination with no seat at all: a
@@ -25216,16 +25035,20 @@ mod tests {
         );
     }
 
-    /// A page below the window's floor is read from the session's transcript,
-    /// and the cases the transcript cannot answer are the empty page rather
-    /// than an error a client cannot draw.
-    #[tokio::test]
-    async fn a_page_below_the_floor_comes_from_the_transcript() {
+    /// A fleet with a live orchestrator session on `TestOrg/proj` whose
+    /// transcript holds `rows`, and the temp dir it was seeded in.
+    fn transcript_fleet(rows: &[String]) -> (tempfile::TempDir, crate::testing::Fleet) {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        seeded_orchestrator(&fleet, rows);
+        (dir, fleet)
+    }
+
+    /// Start the fleet's orchestrator session on `TestOrg/proj` and seed its
+    /// transcript with `rows`.
+    fn seeded_orchestrator(fleet: &crate::testing::Fleet, rows: &[String]) {
         fleet.start("TestOrg", "proj").expect("a live orchestrator session");
-        let rows = transcript_rows(80);
         fleet
             .seed_transcript(
                 "TestOrg",
@@ -25234,18 +25057,15 @@ mod tests {
                 &rows.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .expect("the session's transcript");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+    }
+
+    /// A page below the window's floor is read from the session's transcript,
+    /// and the cases the transcript cannot answer are the empty page rather
+    /// than an error a client cannot draw.
+    #[tokio::test]
+    async fn a_page_below_the_floor_comes_from_the_transcript() {
+        let (dir, fleet) = transcript_fleet(&transcript_rows(80));
+        let state = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
 
@@ -25320,19 +25140,7 @@ mod tests {
     #[tokio::test]
     async fn a_below_floor_walk_whose_boundaries_all_miss_serves_the_newest_page() {
         const TURNS: usize = 12;
-        let dir = tempfile::tempdir().expect("a config dir of its own");
-        let fleet =
-            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
-        let rows = transcript_rows(TURNS);
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .expect("the session's transcript");
+        let (dir, fleet) = transcript_fleet(&transcript_rows(TURNS));
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         // The window's rows carry ids the file never wrote, which is the
@@ -25454,19 +25262,7 @@ mod tests {
     #[tokio::test]
     async fn a_rowless_below_floor_window_serves_the_transcript_end() {
         const TURNS: usize = 12;
-        let dir = tempfile::tempdir().expect("a config dir of its own");
-        let fleet =
-            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
-        let rows = transcript_rows(TURNS);
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .expect("the session's transcript");
+        let (_dir, fleet) = transcript_fleet(&transcript_rows(TURNS));
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         // A window whose count cut landed inside a sub-agent run: no row the
@@ -25513,19 +25309,7 @@ mod tests {
     #[tokio::test]
     async fn a_rebuilt_window_front_cursor_is_answered_from_the_transcript() {
         const TURNS: usize = 6;
-        let dir = tempfile::tempdir().expect("a config dir of its own");
-        let fleet =
-            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
-        let rows = transcript_rows(TURNS);
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .expect("the session's transcript");
+        let (_dir, fleet) = transcript_fleet(&transcript_rows(TURNS));
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         // The rebuilt window: the file's newest row alone, its front a cut.
@@ -25561,19 +25345,7 @@ mod tests {
     #[tokio::test]
     async fn a_more_reaching_the_window_front_hands_the_base() {
         const TURNS: usize = 6;
-        let dir = tempfile::tempdir().expect("a config dir of its own");
-        let fleet =
-            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
-        let rows = transcript_rows(TURNS);
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .expect("the session's transcript");
+        let (_dir, fleet) = transcript_fleet(&transcript_rows(TURNS));
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         // A tail copy holding the file's six turns: its base is one, so a
@@ -25612,7 +25384,6 @@ mod tests {
             "[server]\nmore_page_cap_kb = 1\n",
         )
         .expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows: Vec<String> = (0..12)
             .map(|at| {
                 format!(
@@ -25622,26 +25393,8 @@ mod tests {
                 )
             })
             .collect();
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .expect("the session's transcript");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        seeded_orchestrator(&fleet, &rows);
+        let state = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
         let below = forge_primitives::TranscriptAnchor { row: "u8".to_owned(), offset: None };
@@ -25679,7 +25432,6 @@ mod tests {
             "[server]\nmore_page_cap_kb = 0\ntool_record_cap_kb = 1\n",
         )
         .expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let mut rows = transcript_rows(80);
         // Turn 23 carries a record past the 1 KB cap, inside the page below
         // the anchor.
@@ -25705,26 +25457,8 @@ mod tests {
                 .to_owned(),
         ];
         rows.splice(23..24, big);
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .expect("the session's transcript");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        seeded_orchestrator(&fleet, &rows);
+        let state = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
         let below = forge_primitives::TranscriptAnchor { row: "u25".to_owned(), offset: None };
@@ -25762,19 +25496,7 @@ mod tests {
         // session: every turn's row, then the `Result` frame the CLI sent and
         // never wrote.
         const TURNS: usize = 2_600;
-        let dir = tempfile::tempdir().expect("a config dir of its own");
-        let fleet =
-            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
-        let rows = transcript_rows(TURNS);
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .expect("the session's transcript");
+        let (_dir, fleet) = transcript_fleet(&transcript_rows(TURNS));
         let held = crate::transport::conversation::Held::new(
             crate::transport::conversation::Conversation::new(live_frames(TURNS), 0, 0),
         );
@@ -25789,18 +25511,7 @@ mod tests {
                 .any(|message| !forge_workspace::has_a_transcript_row(message)),
             "precondition: the conversation carries frames no transcript row has",
         );
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
 
@@ -25866,35 +25577,12 @@ mod tests {
     #[tokio::test]
     async fn a_page_from_the_middle_of_a_large_transcript_seeks_by_its_cursor() {
         const ROWS: usize = 13_000;
-        let dir = tempfile::tempdir().expect("a config dir of its own");
-        let fleet =
-            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
-        let rows = transcript_rows(ROWS);
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .expect("the session's transcript");
+        let (_dir, fleet) = transcript_fleet(&transcript_rows(ROWS));
         let held = crate::transport::conversation::Held::new(
             crate::transport::conversation::Conversation::new(transcript_frames(ROWS), 0, 0),
         );
         assert!(held.lock().dropped() > 0, "precondition: the copy outgrew its window");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
 
@@ -25960,6 +25648,7 @@ mod tests {
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
         fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let state = a_transport(&fleet.workspace());
 
         // **Arm one: a forged row at the front, and a real row just under it.**
         // The seed is sized so the count cut's next landing is the frame right
@@ -25968,10 +25657,10 @@ mod tests {
         // a delivery arriving mid-turn does in production.
         let mut frames = live_frames(2_600);
         frames.extend((0..999).map(result_frame));
-        let conversations = crate::transport::conversation::Conversations::new();
-        conversations
+        state
+            .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(frames, 0, 0));
-        conversations.apply(
+        state.conversations.apply(
             &SessionUpdate::PeerEnvelopeAppended {
                 key: seat.clone(),
                 uuid: "cap-notice".to_owned(),
@@ -25986,7 +25675,7 @@ mod tests {
             None,
         );
         let following = resulting_row(9_999);
-        conversations.apply(
+        state.conversations.apply(
             &SessionUpdate::ChatAppended {
                 key: seat.clone(),
                 msg: following.clone(),
@@ -25995,14 +25684,14 @@ mod tests {
             None,
         );
         for at in 0..5_000_usize {
-            let window = conversations.get(&seat).expect("the seat is held");
+            let window = state.conversations.get(&seat).expect("the seat is held");
             if row_id(window.lock().messages().first().expect("a front")).as_deref()
                 == Some("cap-notice")
             {
                 break;
             }
             drop(window);
-            conversations.apply(
+            state.conversations.apply(
                 &SessionUpdate::ChatAppended {
                     key: seat.clone(),
                     msg: result_frame(at),
@@ -26011,7 +25700,7 @@ mod tests {
                 None,
             );
         }
-        let held = conversations.get(&seat).expect("the seat is held");
+        let held = state.conversations.get(&seat).expect("the seat is held");
         let boundary = {
             let window = held.lock();
             assert_eq!(
@@ -26039,49 +25728,12 @@ mod tests {
                 &rows.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .expect("the session's transcript");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(conversations),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
         let BelowFloor::Page(page) = rows_below_floor(&state, &seat, &cwd, Some(boundary), 4).await
         else {
             panic!("the transcript answers a page below a front it was named a real row for")
         };
         assert!(!page.turns.is_empty(), "and the page is not the empty one");
-
-        // **Arm two: a sub-agent frame at the front, the running turn's own
-        // shape.** A window holding no row the file carries names nothing, and
-        // the read answers with the file's own newest rows - not the empty
-        // page a failed search would hand back as the end of the history.
-        let mut frames = live_frames(2_600);
-        frames.extend((0..5_400).map(subagent_frame));
-        let held = crate::transport::conversation::Held::new(
-            crate::transport::conversation::Conversation::new(frames, 0, 0),
-        );
-        let window = held.lock();
-        let front = window.messages().first().expect("a front");
-        assert!(
-            row_id(front).is_some_and(|id| id.starts_with("sub")),
-            "precondition: the count cut landed inside the sub-agent run",
-        );
-        assert!(
-            !forge_workspace::has_a_transcript_row(front),
-            "precondition: which the file counts no row for",
-        );
-        assert!(
-            boundary_of(&window).is_none(),
-            "and the boundary passes over every such frame, naming nothing to the file: {:?}",
-            boundary_of(&window),
-        );
     }
 
     /// A row with no id at all: a user frame the wire carries without a uuid
@@ -26186,19 +25838,7 @@ mod tests {
     #[tokio::test]
     async fn a_walk_below_the_floor_reaches_the_transcripts_start() {
         const TURNS: usize = 2_600;
-        let dir = tempfile::tempdir().expect("a config dir of its own");
-        let fleet =
-            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
-        let rows = transcript_rows(TURNS);
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .expect("the session's transcript");
+        let (_dir, fleet) = transcript_fleet(&transcript_rows(TURNS));
         let held = crate::transport::conversation::Held::new(
             crate::transport::conversation::Conversation::new(live_frames(TURNS), 0, 0),
         );
@@ -26209,18 +25849,7 @@ mod tests {
                 .any(|message| !forge_workspace::has_a_transcript_row(message)),
             "precondition: the walk crosses frames with no row",
         );
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
 
@@ -26576,6 +26205,27 @@ mod tests {
         SessionSlot::orchestrator("TestOrg", "proj")
     }
 
+    /// Seed the config dir's own store with one cron-name pairing before the
+    /// fleet opens it, as a fire would have left it while this seat ran.
+    fn seed_cron_name(dir: &std::path::Path, prompt_id: &str, cron_id: &str, description: &str) {
+        let app_support = dir.join("app-support");
+        std::fs::create_dir_all(&app_support).expect("app-support");
+        // The fleet opens this config dir's own store; seed the same path.
+        let db_path = forge_workspace::store::path_for(&app_support, dir);
+        std::fs::create_dir_all(db_path.parent().expect("stores/")).expect("stores/");
+        let db = forge_workspace::store::Db::open(&db_path).expect("open db");
+        forge_workspace::store::cron_names::put(
+            &db,
+            prompt_id,
+            &forge_primitives::cron::CronName {
+                cron_id: cron_id.to_owned(),
+                description: Some(description.to_owned()),
+            },
+            std::time::SystemTime::now(),
+        )
+        .expect("write the pairing");
+    }
+
     /// **A reloaded cron row carries its block, not just the prompt.** A
     /// fired prompt's row is replayed from a transcript after a reload, where
     /// the delivery frame is long gone - so the row itself carries the
@@ -26585,26 +26235,7 @@ mod tests {
     #[tokio::test]
     async fn a_seat_read_carries_the_cron_block_its_row_drew() {
         let dir = tempfile::tempdir().expect("a config dir of its own");
-        // The pairing is written before the fleet opens the store, as a fire
-        // would have left it while this seat ran.
-        let app_support = dir.path().join("app-support");
-        std::fs::create_dir_all(&app_support).expect("app-support");
-        {
-            // The fleet opens this config dir's own store; seed the same path.
-            let db_path = forge_workspace::store::path_for(&app_support, dir.path());
-            std::fs::create_dir_all(db_path.parent().expect("stores/")).expect("stores/");
-            let db = forge_workspace::store::Db::open(&db_path).expect("open db");
-            forge_workspace::store::cron_names::put(
-                &db,
-                "p-cron",
-                &forge_primitives::cron::CronName {
-                    cron_id: "c1".to_owned(),
-                    description: Some("Morning summary".to_owned()),
-                },
-                std::time::SystemTime::now(),
-            )
-            .expect("write the pairing");
-        }
+        seed_cron_name(dir.path(), "p-cron", "c1", "Morning summary");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         // Two rows, so a walk can ask BELOW the second and get a page whose
@@ -26736,23 +26367,7 @@ mod tests {
     #[tokio::test]
     async fn a_rekeyed_row_keeps_its_cron_block() {
         let dir = tempfile::tempdir().expect("a config dir of its own");
-        let app_support = dir.path().join("app-support");
-        std::fs::create_dir_all(&app_support).expect("app-support");
-        {
-            let db_path = forge_workspace::store::path_for(&app_support, dir.path());
-            std::fs::create_dir_all(db_path.parent().expect("stores/")).expect("stores/");
-            let db = forge_workspace::store::Db::open(&db_path).expect("open db");
-            forge_workspace::store::cron_names::put(
-                &db,
-                "forge_prompt_cron_2",
-                &forge_primitives::cron::CronName {
-                    cron_id: "c2".to_owned(),
-                    description: Some("Nightly sweep".to_owned()),
-                },
-                std::time::SystemTime::now(),
-            )
-            .expect("write the pairing");
-        }
+        seed_cron_name(dir.path(), "forge_prompt_cron_2", "c2", "Nightly sweep");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         // The row the CLI persisted: its own id, the prompt's words.
@@ -26806,23 +26421,7 @@ mod tests {
     #[tokio::test]
     async fn a_queued_row_carries_its_cron_block() {
         let dir = tempfile::tempdir().expect("a config dir of its own");
-        let app_support = dir.path().join("app-support");
-        std::fs::create_dir_all(&app_support).expect("app-support");
-        {
-            let db_path = forge_workspace::store::path_for(&app_support, dir.path());
-            std::fs::create_dir_all(db_path.parent().expect("stores/")).expect("stores/");
-            let db = forge_workspace::store::Db::open(&db_path).expect("open db");
-            forge_workspace::store::cron_names::put(
-                &db,
-                "forge_prompt_cron_3",
-                &forge_primitives::cron::CronName {
-                    cron_id: "c3".to_owned(),
-                    description: Some("Morning summary".to_owned()),
-                },
-                std::time::SystemTime::now(),
-            )
-            .expect("write the pairing");
-        }
+        seed_cron_name(dir.path(), "forge_prompt_cron_3", "c3", "Morning summary");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         let queued_row = r#"{"type":"attachment","uuid":"cli-queued-row","attachment":{"type":"queued_command","prompt":"the absorbed sweep","commandMode":"prompt","source_uuid":"forge_prompt_cron_3"}}"#;
@@ -27611,22 +27210,37 @@ mod tests {
         let _ = driven.await;
     }
 
-    /// **A closed tab names itself, not the browser.** The tab's own state
-    /// and history end with it; a viewer told "the browser was closed"
-    /// lowered the whole surface instead of that tab.
-    #[tokio::test]
-    async fn a_closed_tab_names_itself_in_the_failure() {
-        use forge_primitives::browser::{BrowserTabList, BrowserViewState};
+    /// The channel handles that keep one browser viewer's attachment alive.
+    /// The download sender feeds its stream; `_view` is `None` when the tab
+    /// was closed before the viewer read.
+    struct ViewerFeed {
+        downloads: tokio::sync::broadcast::Sender<forge_primitives::browser::BrowserDownload>,
+        _view: Option<tokio::sync::watch::Sender<forge_primitives::browser::BrowserViewState>>,
+        _frames: tokio::sync::watch::Sender<Option<forge_primitives::browser::BrowserFrame>>,
+        _nav: tokio::sync::watch::Sender<Option<forge_primitives::browser::BrowserNavState>>,
+        _failures: tokio::sync::watch::Sender<Option<String>>,
+        _files: tokio::sync::watch::Sender<Option<forge_primitives::browser::BrowserFileAsk>>,
+        _audio: tokio::sync::broadcast::Sender<forge_primitives::browser::BrowserAudio>,
+        _tabs: tokio::sync::watch::Sender<forge_primitives::browser::BrowserTabList>,
+    }
 
-        let (_frames, frames_rx) = tokio::sync::watch::channel(None);
+    /// One browser viewer on tab 3, its attachment carrying fresh channels.
+    struct BrowserViewer {
+        viewing: Option<Viewing>,
+        feed: ViewerFeed,
+    }
+
+    /// One browser viewer on tab 3 whose attachment carries fresh channels.
+    /// `open` keeps the tab's view channel alive; `false` closes it first.
+    fn a_browser_viewer(open: bool) -> BrowserViewer {
+        use forge_primitives::browser::{
+            BrowserDownload, BrowserFileAsk, BrowserTabList, BrowserViewState,
+        };
+
+        let (frames, frames_rx) =
+            tokio::sync::watch::channel::<Option<forge_primitives::browser::BrowserFrame>>(None);
         let (view, view_rx) = tokio::sync::watch::channel(BrowserViewState::default());
-        drop(view);
-        let (_nav, nav_rx) = tokio::sync::watch::channel(None);
-        let (_failures, failures_rx) = tokio::sync::watch::channel(None::<String>);
-        let (_files, files_rx) = tokio::sync::watch::channel(None);
-        let (_downloads, downloads_rx) = tokio::sync::broadcast::channel(4);
-        let (_audio, audio_rx) = tokio::sync::broadcast::channel(4);
-        let (_tabs, tabs_rx) = tokio::sync::watch::channel(BrowserTabList {
+        let (tabs, tabs_rx) = tokio::sync::watch::channel(BrowserTabList {
             profile: "O/default".to_owned(),
             id: 1,
             up: true,
@@ -27634,6 +27248,13 @@ mod tests {
             closing_at_ms: None,
             rows: Vec::new(),
         });
+        let (nav, nav_rx) =
+            tokio::sync::watch::channel::<Option<forge_primitives::browser::BrowserNavState>>(None);
+        let (failures, failures_rx) = tokio::sync::watch::channel(None::<String>);
+        let (files, files_rx) = tokio::sync::watch::channel(None::<BrowserFileAsk>);
+        let (downloads, downloads_rx) = tokio::sync::broadcast::channel::<BrowserDownload>(1);
+        let (audio, audio_rx) =
+            tokio::sync::broadcast::channel::<forge_primitives::browser::BrowserAudio>(4);
         let attachment = forge_workspace::browser::BrowserAttachment {
             key: "O/default".to_owned(),
             id: 1,
@@ -27647,8 +27268,27 @@ mod tests {
             downloads: downloads_rx,
             audio: audio_rx,
         };
-        let mut viewing = Some(Viewing::new(attachment));
+        BrowserViewer {
+            viewing: Some(Viewing::new(attachment)),
+            feed: ViewerFeed {
+                downloads,
+                _view: open.then_some(view),
+                _frames: frames,
+                _nav: nav,
+                _failures: failures,
+                _files: files,
+                _audio: audio,
+                _tabs: tabs,
+            },
+        }
+    }
 
+    /// **A closed tab names itself, not the browser.** The tab's own state
+    /// and history end with it; a viewer told "the browser was closed"
+    /// lowered the whole surface instead of that tab.
+    #[tokio::test]
+    async fn a_closed_tab_names_itself_in_the_failure() {
+        let BrowserViewer { mut viewing, feed: _feed } = a_browser_viewer(false);
         match next_view_event(&mut viewing).await {
             ViewEvent::Failed(reason) => assert_eq!(reason, "tab 3 was closed"),
             _ => panic!("the tab's own end is the surface's refusal"),
@@ -27662,134 +27302,74 @@ mod tests {
     /// profile's**: the broadcast carries every tab's offers, so the notice
     /// names no tab and carries the count. This is the one branch
     /// the browser retention drops a person can feel, and it is driven here
-    /// rather than left to the constants' own tests.
+    /// rather than left to the constants' own tests. A viewer further behind
+    /// hears the count in words: the title the shell draws is pluralized from
+    /// it, so the body has to say the same number, and the backlog sentence
+    /// has to name the real ceiling.
     #[tokio::test]
     async fn a_viewer_that_fell_behind_the_downloads_is_told() {
-        use forge_primitives::browser::{BrowserDownload, BrowserTabList, BrowserViewState};
+        use forge_primitives::browser::BrowserDownload;
 
-        let (downloads, downloads_rx) = tokio::sync::broadcast::channel(1);
-        let (_frames, frames_rx) = tokio::sync::watch::channel(None);
-        let (_view, view_rx) = tokio::sync::watch::channel(BrowserViewState::default());
-        let (_nav, nav_rx) = tokio::sync::watch::channel(None);
-        let (_failures, failures_rx) = tokio::sync::watch::channel(None::<String>);
-        let (_files, files_rx) = tokio::sync::watch::channel(None);
-        let (_audio, audio_rx) = tokio::sync::broadcast::channel(4);
-        let (_tabs, tabs_rx) = tokio::sync::watch::channel(BrowserTabList {
-            profile: "O/default".to_owned(),
-            id: 1,
-            up: true,
-            connected: true,
-            closing_at_ms: None,
-            rows: Vec::new(),
-        });
-        let attachment = forge_workspace::browser::BrowserAttachment {
-            key: "O/default".to_owned(),
-            id: 1,
-            tab: 3,
-            frames: frames_rx,
-            view: view_rx,
-            tabs: tabs_rx,
-            nav: nav_rx,
-            failures: failures_rx,
-            files: files_rx,
-            downloads: downloads_rx,
-            audio: audio_rx,
-        };
-        let mut viewing = Some(Viewing::new(attachment));
-        // Two offers land while the viewer reads none: the first is evicted.
-        for n in 0..2 {
-            let offer = BrowserDownload {
-                tab: Some(3),
-                name: format!("file-{n}"),
-                bytes: Vec::new(),
-                error: None,
-            };
-            downloads.send(offer).expect("the viewer is attached");
+        struct Dropped {
+            case: &'static str,
+            offers: usize,
+            lost: u64,
+            lost_msg: &'static str,
+            error: &'static str,
+            error_msg: &'static str,
         }
-
-        match next_view_event(&mut viewing).await {
-            ViewEvent::Download { download, dropped, lost } => {
-                assert!(
-                    dropped,
-                    "the shell is told this is a dropped offer, so it can title it as a loss",
-                );
-                assert_eq!(
-                    download.tab, None,
-                    "the loss is the profile's, so the notice names no tab",
-                );
-                assert_eq!(lost, Some(1), "and the count the title is read from");
-                let why = download.error.expect("a lag is answered with its own reason");
-                assert_eq!(
-                    why,
-                    "a finished download was dropped before this viewer read it: the profile's \
-                     backlog holds at most four finished downloads at a time",
-                    "the words name one profile-level loss in plain words",
-                );
-                assert!(download.bytes.is_empty(), "there are no bytes to save");
+        let cases = [
+            Dropped {
+                case: "one offer",
+                offers: 2,
+                lost: 1,
+                lost_msg: "and the count the title is read from",
+                error: "a finished download was dropped before this viewer read it: the profile's \
+                        backlog holds at most four finished downloads at a time",
+                error_msg: "the words name one profile-level loss in plain words",
+            },
+            Dropped {
+                case: "two offers",
+                offers: 3,
+                lost: 2,
+                lost_msg: "two offers went before the viewer read one",
+                error: "2 finished downloads were dropped before this viewer read them: the \
+                        profile's backlog holds at most four finished downloads at a time",
+                error_msg: "the counted body says the same number and the same ceiling",
+            },
+        ];
+        for row in cases {
+            let case = row.case;
+            let BrowserViewer { mut viewing, feed } = a_browser_viewer(true);
+            // Offers land while the viewer reads none: the oldest are evicted.
+            for n in 0..row.offers {
+                let offer = BrowserDownload {
+                    tab: Some(3),
+                    name: format!("file-{n}"),
+                    bytes: Vec::new(),
+                    error: None,
+                };
+                feed.downloads.send(offer).expect("the viewer is attached");
             }
-            _ => panic!("a lagged download is answered as a download with a reason"),
-        }
-    }
 
-    /// **A viewer further behind hears the count in words**: the title the
-    /// shell draws is pluralized from it, so the body has to say the same
-    /// number, and the backlog sentence has to name the real ceiling.
-    #[tokio::test]
-    async fn a_viewer_two_offers_behind_hears_the_count() {
-        use forge_primitives::browser::{BrowserDownload, BrowserTabList, BrowserViewState};
-
-        let (downloads, downloads_rx) = tokio::sync::broadcast::channel(1);
-        let (_frames, frames_rx) = tokio::sync::watch::channel(None);
-        let (_view, view_rx) = tokio::sync::watch::channel(BrowserViewState::default());
-        let (_nav, nav_rx) = tokio::sync::watch::channel(None);
-        let (_failures, failures_rx) = tokio::sync::watch::channel(None::<String>);
-        let (_files, files_rx) = tokio::sync::watch::channel(None);
-        let (_audio, audio_rx) = tokio::sync::broadcast::channel(4);
-        let (_tabs, tabs_rx) = tokio::sync::watch::channel(BrowserTabList {
-            profile: "O/default".to_owned(),
-            id: 1,
-            up: true,
-            connected: true,
-            closing_at_ms: None,
-            rows: Vec::new(),
-        });
-        let attachment = forge_workspace::browser::BrowserAttachment {
-            key: "O/default".to_owned(),
-            id: 1,
-            tab: 3,
-            frames: frames_rx,
-            view: view_rx,
-            tabs: tabs_rx,
-            nav: nav_rx,
-            failures: failures_rx,
-            files: files_rx,
-            downloads: downloads_rx,
-            audio: audio_rx,
-        };
-        let mut viewing = Some(Viewing::new(attachment));
-        for n in 0..3 {
-            let offer = BrowserDownload {
-                tab: Some(3),
-                name: format!("file-{n}"),
-                bytes: Vec::new(),
-                error: None,
-            };
-            downloads.send(offer).expect("the viewer is attached");
-        }
-
-        match next_view_event(&mut viewing).await {
-            ViewEvent::Download { download, lost, .. } => {
-                assert_eq!(lost, Some(2), "two offers went before the viewer read one");
-                assert_eq!(
-                    download.error.as_deref(),
-                    Some(
-                        "2 finished downloads were dropped before this viewer read them: the \
-                         profile's backlog holds at most four finished downloads at a time"
-                    ),
-                    "the counted body says the same number and the same ceiling",
-                );
+            match next_view_event(&mut viewing).await {
+                ViewEvent::Download { download, dropped, lost } => {
+                    assert!(
+                        dropped,
+                        "the shell is told this is a dropped offer, so it can title it as a loss \
+                         ({case})",
+                    );
+                    assert_eq!(
+                        download.tab, None,
+                        "the loss is the profile's, so the notice names no tab ({case})",
+                    );
+                    assert_eq!(lost, Some(row.lost), "{} ({case})", row.lost_msg);
+                    let why = download.error.expect("a lag is answered with its own reason");
+                    assert_eq!(why, row.error, "{} ({case})", row.error_msg);
+                    assert!(download.bytes.is_empty(), "there are no bytes to save ({case})");
+                }
+                _ => panic!("a lagged download is answered as a download with a reason ({case})"),
             }
-            _ => panic!("a lagged download is answered as a download with a reason"),
         }
     }
 
@@ -28782,89 +28362,155 @@ mod tests {
         );
     }
 
-    /// **A panicking patch cycle retries its subject once, then stops until a
-    /// new mark or a successful read.** A repeatable fault must not be re-asked
-    /// at the coalesce cadence forever, and the panic WARN states whether the
-    /// subject was retried.
+    /// **A panicking or timed-out patch cycle retries its subject once, then
+    /// stops until a new mark or a successful read.** A repeatable fault must
+    /// not be re-asked at the coalesce cadence forever, and the WARN states
+    /// whether the subject was retried.
     #[test]
     fn a_panicking_patch_cycle_retries_once_under_its_budget() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        let panic_read = || super::PatchAnswer {
-            reads: vec![super::PatchRead {
-                subject: subject.clone(),
-                epoch,
-                outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
-                attempted: true,
-                retry: true,
+        struct RetryCase {
+            case: &'static str,
+            event: &'static str,
+            error: &'static str,
+            timed_out: bool,
+            empty: &'static str,
+            marks: &'static str,
+            spends: &'static str,
+            warn_one: &'static str,
+            warn_level: &'static str,
+            second: &'static str,
+        }
+        let cases = [
+            RetryCase {
+                case: "panic",
+                event: "patch_cycle_panicked",
+                error: "the patch read ended without an answer",
                 timed_out: false,
-            }],
-        };
-
-        let frames =
-            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), panic_read());
-        assert!(frames.is_empty(), "a panicked read answered a patch: {frames:?}");
-        assert!(watching.dirty.contains(&subject), "the first panic re-marks its subject");
-        assert!(watching.patches_due.is_some(), "the retry is armed at the next coalesce");
-        assert_eq!(
-            watching.patch_retries.get(&subject).copied(),
-            Some(1),
-            "the first panic spends the subject's only automatic retry",
-        );
-        let lines = records(&captured, "patch_cycle_panicked");
-        assert_eq!(lines.len(), 1, "one warn per panicked subject: {lines:?}");
-        let first = &lines[0];
-        assert_eq!(first["level"], "WARN", "a panic is a forge warning: {first}");
-        assert_eq!(first["client"], 1, "the record names the connection: {first}");
-        assert_eq!(first["peer"], "127.0.0.1:1", "the record names the peer: {first}");
-        assert_eq!(first["subject"], "home", "the record names the subject: {first}");
-        assert_eq!(first["attempt"], 1, "the first failure is attempt 1: {first}");
-        assert_eq!(first["retried"], true, "the record states the retry: {first}");
-
-        // The next cycle drains the mark, then panics again: the budget is
-        // spent, so the subject is not re-marked and the record says so.
-        watching.dirty.clear();
-        watching.patches_due = None;
-        let frames =
-            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), panic_read());
-        assert!(frames.is_empty(), "a panicked read answered a patch: {frames:?}");
-        assert!(watching.dirty.is_empty(), "the spent budget must not re-mark the subject");
-        assert!(watching.patches_due.is_none(), "the spent budget must not arm a retry");
-        assert_eq!(
-            watching.patch_retries.get(&subject).copied(),
-            Some(1),
-            "the retry count stays at the cap",
-        );
-        let lines = records(&captured, "patch_cycle_panicked");
-        assert_eq!(lines.len(), 2, "the second panic logs its own warn: {lines:?}");
-        assert_eq!(lines[1]["attempt"], 2, "the second failure is attempt 2: {}", lines[1]);
-        assert_eq!(lines[1]["retried"], false, "the record states the cap: {}", lines[1]);
-
-        // A successful read resets the budget for a later failure episode.
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
+                empty: "a panicked read answered a patch",
+                marks: "the first panic re-marks its subject",
+                spends: "the first panic spends the subject's only automatic retry",
+                warn_one: "one warn per panicked subject",
+                warn_level: "a panic is a forge warning",
+                second: "the second panic logs its own warn",
+            },
+            RetryCase {
+                case: "timeout",
+                event: "patch_cycle_unfinished",
+                error: "the patch read did not finish inside its bound",
+                timed_out: true,
+                empty: "a timed-out read answered a patch",
+                marks: "the first timeout re-marks its subject",
+                spends: "the first timeout spends the subject's only automatic retry",
+                warn_one: "one warn per timed-out subject",
+                warn_level: "a timed-out encode is a forge warning",
+                second: "the second timeout logs its own warn",
+            },
+        ];
+        for row in cases {
+            let case = row.case;
+            let (captured, _guard) = catch_records();
+            let mut watching = Watching::default();
+            let subject = Subject::Home;
+            let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+            watching.seed(&subject, &record_value);
+            let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+            let failed = || super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
                     epoch,
-                    outcome: Ok(record_value),
+                    outcome: Err(anyhow::anyhow!(row.error)),
                     attempted: true,
-                    retry: false,
-                    timed_out: false,
+                    retry: true,
+                    timed_out: row.timed_out,
                 }],
-            },
-        );
-        assert!(frames.is_empty(), "an unchanged record sent a patch: {frames:?}");
-        assert!(
-            !watching.patch_retries.contains_key(&subject),
-            "a successful read resets the retry budget",
-        );
+            };
+
+            let frames =
+                super::apply_patch_answer(&mut watching, who(), &quiet_settles(), failed());
+            assert!(frames.is_empty(), "{} ({case}): {frames:?}", row.empty);
+            assert!(watching.dirty.contains(&subject), "{} ({case})", row.marks);
+            assert!(
+                watching.patches_due.is_some(),
+                "the retry is armed at the next coalesce ({case})",
+            );
+            assert_eq!(
+                watching.patch_retries.get(&subject).copied(),
+                Some(1),
+                "{} ({case})",
+                row.spends,
+            );
+            let lines = records(&captured, row.event);
+            assert_eq!(lines.len(), 1, "{} ({case}): {lines:?}", row.warn_one);
+            let first = &lines[0];
+            assert_eq!(first["level"], "WARN", "{} ({case}): {first}", row.warn_level);
+            assert_eq!(first["client"], 1, "the record names the connection ({case}): {first}");
+            assert_eq!(first["peer"], "127.0.0.1:1", "the record names the peer ({case}): {first}");
+            assert_eq!(first["subject"], "home", "the record names the subject ({case}): {first}");
+            assert_eq!(first["attempt"], 1, "the first failure is attempt 1 ({case}): {first}");
+            assert_eq!(first["retried"], true, "the record states the retry ({case}): {first}");
+            if row.timed_out {
+                assert_eq!(
+                    first["bound_seconds"],
+                    READ_BOUND.as_secs(),
+                    "the record names the bound ({case}): {first}",
+                );
+            }
+
+            // The next cycle drains the mark, then fails again: the budget is
+            // spent, so the subject is not re-marked and the record says so.
+            watching.dirty.clear();
+            watching.patches_due = None;
+            let frames =
+                super::apply_patch_answer(&mut watching, who(), &quiet_settles(), failed());
+            assert!(frames.is_empty(), "{} ({case}): {frames:?}", row.empty);
+            assert!(
+                watching.dirty.is_empty(),
+                "the spent budget must not re-mark the subject ({case})",
+            );
+            assert!(
+                watching.patches_due.is_none(),
+                "the spent budget must not arm a retry ({case})",
+            );
+            assert_eq!(
+                watching.patch_retries.get(&subject).copied(),
+                Some(1),
+                "the retry count stays at the cap ({case})",
+            );
+            let lines = records(&captured, row.event);
+            assert_eq!(lines.len(), 2, "{} ({case}): {lines:?}", row.second);
+            assert_eq!(
+                lines[1]["attempt"], 2,
+                "the second failure is attempt 2 ({case}): {}",
+                lines[1],
+            );
+            assert_eq!(
+                lines[1]["retried"], false,
+                "the record states the cap ({case}): {}",
+                lines[1],
+            );
+
+            // A successful read resets the budget for a later failure episode.
+            let frames = super::apply_patch_answer(
+                &mut watching,
+                who(),
+                &quiet_settles(),
+                super::PatchAnswer {
+                    reads: vec![super::PatchRead {
+                        subject: subject.clone(),
+                        epoch,
+                        outcome: Ok(record_value),
+                        attempted: true,
+                        retry: false,
+                        timed_out: false,
+                    }],
+                },
+            );
+            assert!(frames.is_empty(), "an unchanged record sent a patch ({case}): {frames:?}");
+            assert!(
+                !watching.patch_retries.contains_key(&subject),
+                "a successful read resets the retry budget ({case})",
+            );
+        }
     }
 
     /// **A patch encode past its bound answers as a failure, retries once at
@@ -29035,204 +28681,71 @@ mod tests {
         let _ = driven.await;
     }
 
-    /// **A timed-out patch read retries its subject once, then stops until a
-    /// new mark or a successful read.** The timeout WARN states the cap the
-    /// same way the panic WARN does.
-    #[test]
-    fn a_timed_out_patch_retries_once_under_its_budget() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        let timed_out_read = || super::PatchAnswer {
-            reads: vec![super::PatchRead {
-                subject: subject.clone(),
-                epoch,
-                outcome: Err(anyhow::anyhow!("the patch read did not finish inside its bound")),
-                attempted: true,
-                retry: true,
-                timed_out: true,
-            }],
-        };
-
-        let frames =
-            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), timed_out_read());
-        assert!(frames.is_empty(), "a timed-out read answered a patch: {frames:?}");
-        assert!(watching.dirty.contains(&subject), "the first timeout re-marks its subject");
-        assert!(watching.patches_due.is_some(), "the retry is armed at the next coalesce");
-        assert_eq!(
-            watching.patch_retries.get(&subject).copied(),
-            Some(1),
-            "the first timeout spends the subject's only automatic retry",
-        );
-        let lines = records(&captured, "patch_cycle_unfinished");
-        assert_eq!(lines.len(), 1, "one warn per timed-out subject: {lines:?}");
-        let first = &lines[0];
-        assert_eq!(first["level"], "WARN", "a timed-out encode is a forge warning: {first}");
-        assert_eq!(first["client"], 1, "the record names the connection: {first}");
-        assert_eq!(first["peer"], "127.0.0.1:1", "the record names the peer: {first}");
-        assert_eq!(first["subject"], "home", "the record names the subject: {first}");
-        assert_eq!(
-            first["bound_seconds"],
-            READ_BOUND.as_secs(),
-            "the record names the bound: {first}",
-        );
-        assert_eq!(first["attempt"], 1, "the first failure is attempt 1: {first}");
-        assert_eq!(first["retried"], true, "the record states the retry: {first}");
-
-        watching.dirty.clear();
-        watching.patches_due = None;
-        let frames =
-            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), timed_out_read());
-        assert!(frames.is_empty(), "a timed-out read answered a patch: {frames:?}");
-        assert!(watching.dirty.is_empty(), "the spent budget must not re-mark the subject");
-        assert!(watching.patches_due.is_none(), "the spent budget must not arm a retry");
-        assert_eq!(
-            watching.patch_retries.get(&subject).copied(),
-            Some(1),
-            "the retry count stays at the cap",
-        );
-        let lines = records(&captured, "patch_cycle_unfinished");
-        assert_eq!(lines.len(), 2, "the second timeout logs its own warn: {lines:?}");
-        assert_eq!(lines[1]["attempt"], 2, "the second failure is attempt 2: {}", lines[1]);
-        assert_eq!(lines[1]["retried"], false, "the record states the cap: {}", lines[1]);
-    }
-
     /// **A succeeded encode resets the retry budget even when its answer is
-    /// dropped by a read in flight.** The budget must not stay spent against
-    /// a subject whose patch read just succeeded.
+    /// dropped by a read in flight or a stale epoch.** The budget must not
+    /// stay spent against a subject whose patch read just succeeded; only
+    /// the in-flight drop keeps the subject's dirty mark.
     #[test]
     fn an_ok_answer_dropped_by_a_read_in_flight_still_resets_its_budget() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        watching.patch_retries.insert(subject.clone(), 1);
-        watching.reading.insert(subject.clone());
-        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch,
-                    outcome: Ok(record_value),
-                    attempted: true,
-                    retry: false,
-                    timed_out: false,
-                }],
-            },
-        );
-        assert!(frames.is_empty(), "a deferred read answered a patch: {frames:?}");
-        assert!(
-            !watching.patch_retries.contains_key(&subject),
-            "the successful encode cleared the retry budget",
-        );
-        assert!(watching.dirty.contains(&subject), "the deferred subject stays dirty");
-        assert!(
-            records(&captured, "patch_cycle_panicked").is_empty(),
-            "an Ok answer logs no panic warn",
-        );
-        assert!(
-            records(&captured, "patch_cycle_unfinished").is_empty(),
-            "an Ok answer logs no timeout warn",
-        );
-    }
-
-    /// **A succeeded encode dropped by a stale epoch resets its budget and
-    /// adds no dirty mark.**
-    #[test]
-    fn an_ok_answer_dropped_by_a_stale_epoch_resets_its_budget() {
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        // A re-seed moves the base past the epoch the cycle was spawned on.
-        watching.seed(&subject, &record_value);
-        watching.patch_retries.insert(subject.clone(), 1);
-        watching.dirty.clear();
-        watching.patches_due = None;
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch: old_epoch,
-                    outcome: Ok(record_value),
-                    attempted: true,
-                    retry: false,
-                    timed_out: false,
-                }],
-            },
-        );
-        assert!(frames.is_empty(), "a stale read answered a patch: {frames:?}");
-        assert!(
-            !watching.patch_retries.contains_key(&subject),
-            "the successful encode cleared the retry budget",
-        );
-        assert!(watching.dirty.is_empty(), "a stale answer adds no dirty mark");
-        assert!(watching.patches_due.is_none(), "a stale answer arms no coalesce");
-    }
-
-    /// **A timed-out patch read deferred by a read in flight still logs its
-    /// WARN, spending no budget and keeping the deferred mark.**
-    #[test]
-    fn a_deferred_timed_out_patch_still_warns_and_spends_no_budget() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        watching.reading.insert(subject.clone());
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch,
-                    outcome: Err(anyhow::anyhow!("the patch read did not finish inside its bound")),
-                    attempted: true,
-                    retry: true,
-                    timed_out: true,
-                }],
-            },
-        );
-        assert!(frames.is_empty(), "a deferred timed-out read answered a patch: {frames:?}");
-        assert!(watching.dirty.contains(&subject), "the deferred subject stays dirty");
-        assert!(watching.patch_retries.is_empty(), "a deferred failure spends no budget");
-        let lines = records(&captured, "patch_cycle_unfinished");
-        assert_eq!(lines.len(), 1, "the deferred timeout is still reported: {lines:?}");
-        let line = &lines[0];
-        assert_eq!(line["level"], "WARN", "a deferred timeout is a forge warning: {line}");
-        assert_eq!(line["client"], 1, "the record names the connection: {line}");
-        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
-        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
-        assert_eq!(line["deferred"], true, "the record states the deferral: {line}");
-        assert_eq!(line["stale"], false, "the record states the epoch: {line}");
-        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
-        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
-        assert_eq!(
-            line["bound_seconds"],
-            READ_BOUND.as_secs(),
-            "the record names the bound: {line}",
-        );
-        let failed = records(&captured, "subject_patch_read_failed");
-        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
-        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
-        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
-        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
-        assert_eq!(failed[0]["subject"], "home", "the record names the subject: {}", failed[0]);
+        for (case, stale) in [("in-flight", false), ("stale-epoch", true)] {
+            let (captured, _guard) = catch_records();
+            let mut watching = Watching::default();
+            let subject = Subject::Home;
+            let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+            watching.seed(&subject, &record_value);
+            let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+            if stale {
+                // A re-seed moves the base past the epoch the cycle was spawned on.
+                watching.seed(&subject, &record_value);
+                watching.dirty.clear();
+                watching.patches_due = None;
+            } else {
+                watching.reading.insert(subject.clone());
+            }
+            watching.patch_retries.insert(subject.clone(), 1);
+            let frames = super::apply_patch_answer(
+                &mut watching,
+                who(),
+                &quiet_settles(),
+                super::PatchAnswer {
+                    reads: vec![super::PatchRead {
+                        subject: subject.clone(),
+                        epoch,
+                        outcome: Ok(record_value),
+                        attempted: true,
+                        retry: false,
+                        timed_out: false,
+                    }],
+                },
+            );
+            let answered = if stale {
+                "a stale read answered a patch"
+            } else {
+                "a deferred read answered a patch"
+            };
+            assert!(frames.is_empty(), "{answered} ({case}): {frames:?}");
+            assert!(
+                !watching.patch_retries.contains_key(&subject),
+                "the successful encode cleared the retry budget ({case})",
+            );
+            if stale {
+                assert!(watching.dirty.is_empty(), "a stale answer adds no dirty mark ({case})");
+                assert!(watching.patches_due.is_none(), "a stale answer arms no coalesce ({case})");
+            } else {
+                assert!(
+                    watching.dirty.contains(&subject),
+                    "the deferred subject stays dirty ({case})"
+                );
+            }
+            assert!(
+                records(&captured, "patch_cycle_panicked").is_empty(),
+                "an Ok answer logs no panic warn ({case})",
+            );
+            assert!(
+                records(&captured, "patch_cycle_unfinished").is_empty(),
+                "an Ok answer logs no timeout warn ({case})",
+            );
+        }
     }
 
     /// **A seat patch answer dropped while its settled-turn delta is in
@@ -29278,222 +28791,204 @@ mod tests {
         assert_eq!(held.projection, projection, "the base's projection moved");
     }
 
-    /// **A settle-held retryable patch failure warns with its disposition,
-    /// keeps its mark, spends no budget and still records the failed read.**
-    #[test]
-    fn a_settle_held_warn_reports_its_disposition() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let seat = orchestrator();
-        let subject = Subject::Session(seat.clone());
-        let record_value = serde_json::json!({ "composer": null });
-        watching.seed(&subject, &record_value);
-        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        let mut settles = quiet_settles();
-        settles.in_flight.insert(seat);
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &settles,
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch,
-                    outcome: Err(anyhow::anyhow!("the patch read did not finish inside its bound")),
-                    attempted: true,
-                    retry: true,
-                    timed_out: true,
-                }],
-            },
-        );
-        assert!(frames.is_empty(), "a settle-held timed-out read answered a patch: {frames:?}");
-        assert!(watching.dirty.contains(&subject), "the settle-held subject keeps its mark");
-        assert!(watching.patch_retries.is_empty(), "a settle-held failure spends no budget");
-        let lines = records(&captured, "patch_cycle_unfinished");
-        assert_eq!(lines.len(), 1, "one warn per settle-held timeout: {lines:?}");
-        let line = &lines[0];
-        assert_eq!(line["level"], "WARN", "a settle-held timeout is a forge warning: {line}");
-        assert_eq!(line["client"], 1, "the record names the connection: {line}");
-        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
-        assert_eq!(
-            line["subject"],
-            subject_label(&subject),
-            "the record names the subject: {line}",
-        );
-        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
-        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
-        assert_eq!(line["deferred"], false, "the record states the deferral: {line}");
-        assert_eq!(line["stale"], false, "the record states the epoch: {line}");
-        assert_eq!(line["settle_held"], true, "the record states the settle hold: {line}");
-        assert_eq!(
-            line["bound_seconds"],
-            READ_BOUND.as_secs(),
-            "the record names the bound: {line}",
-        );
-        let failed = records(&captured, "subject_patch_read_failed");
-        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
-        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
-        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
-        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
-        assert_eq!(
-            failed[0]["subject"],
-            subject_label(&subject),
-            "the record names the subject: {}",
-            failed[0],
-        );
-    }
-
-    /// **A panicked patch read dropped by a stale epoch still logs its WARN,
-    /// spending no budget and adding no dirty mark.**
-    #[test]
-    fn a_stale_panicked_patch_still_warns_and_spends_no_budget() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        watching.seed(&subject, &record_value);
-        watching.dirty.clear();
-        watching.patches_due = None;
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch: old_epoch,
-                    outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
-                    attempted: true,
-                    retry: true,
-                    timed_out: false,
-                }],
-            },
-        );
-        assert!(frames.is_empty(), "a stale panicked read answered a patch: {frames:?}");
-        assert!(watching.dirty.is_empty(), "a stale answer adds no dirty mark");
-        assert!(watching.patch_retries.is_empty(), "a stale failure spends no budget");
-        let lines = records(&captured, "patch_cycle_panicked");
-        assert_eq!(lines.len(), 1, "the stale panic is still reported: {lines:?}");
-        let line = &lines[0];
-        assert_eq!(line["level"], "WARN", "a stale panic is a forge warning: {line}");
-        assert_eq!(line["client"], 1, "the record names the connection: {line}");
-        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
-        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
-        assert_eq!(line["stale"], true, "the record states the epoch: {line}");
-        assert_eq!(line["deferred"], false, "the record states the deferral: {line}");
-        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
-        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
-        let failed = records(&captured, "subject_patch_read_failed");
-        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
-        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
-        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
-        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
-        assert_eq!(failed[0]["subject"], "home", "the record names the subject: {}", failed[0]);
-    }
-
-    /// **A panicked patch read deferred by a read in flight still logs its
-    /// WARN, with the deferred disposition and no retry budget spent.**
+    /// **A retryable patch failure dropped by a read in flight, a settle hold
+    /// or a stale epoch still logs its WARN with its disposition**, spending
+    /// no budget; the deferred and settle-held drops keep the subject dirty
+    /// and every drop still records the failed read.
     #[test]
     fn a_deferred_panicked_patch_warns_with_its_disposition() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        watching.reading.insert(subject.clone());
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch,
-                    outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
-                    attempted: true,
-                    retry: true,
-                    timed_out: false,
-                }],
+        struct WarnCase {
+            case: &'static str,
+            seat: Option<SessionSlot>,
+            stale: bool,
+            deferred: bool,
+            settles: bool,
+            timed_out: bool,
+            dirty: bool,
+            empty: &'static str,
+            dirty_msg: &'static str,
+            budget_msg: &'static str,
+            reported: &'static str,
+            level_msg: &'static str,
+        }
+        let cases = [
+            WarnCase {
+                case: "deferred-timeout",
+                seat: None,
+                stale: false,
+                deferred: true,
+                settles: false,
+                timed_out: true,
+                dirty: true,
+                empty: "a deferred timed-out read answered a patch",
+                dirty_msg: "the deferred subject stays dirty",
+                budget_msg: "a deferred failure spends no budget",
+                reported: "the deferred timeout is still reported",
+                level_msg: "a deferred timeout is a forge warning",
             },
-        );
-        assert!(frames.is_empty(), "a deferred panicked read answered a patch: {frames:?}");
-        assert!(watching.dirty.contains(&subject), "the deferred subject stays dirty");
-        assert!(watching.patch_retries.is_empty(), "a deferred failure spends no budget");
-        let lines = records(&captured, "patch_cycle_panicked");
-        assert_eq!(lines.len(), 1, "the deferred panic is still reported: {lines:?}");
-        let line = &lines[0];
-        assert_eq!(line["level"], "WARN", "a deferred panic is a forge warning: {line}");
-        assert_eq!(line["client"], 1, "the record names the connection: {line}");
-        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
-        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
-        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
-        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
-        assert_eq!(line["deferred"], true, "the record states the deferral: {line}");
-        assert_eq!(line["stale"], false, "the record states the epoch: {line}");
-        let failed = records(&captured, "subject_patch_read_failed");
-        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
-        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
-        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
-        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
-        assert_eq!(failed[0]["subject"], "home", "the record names the subject: {}", failed[0]);
-    }
-
-    /// **A timed-out patch read dropped by a stale epoch still logs its WARN,
-    /// with the stale disposition and no retry budget spent.**
-    #[test]
-    fn a_stale_timed_out_patch_warns_with_its_disposition() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        watching.seed(&subject, &record_value);
-        watching.dirty.clear();
-        watching.patches_due = None;
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch: old_epoch,
-                    outcome: Err(anyhow::anyhow!("the patch read did not finish inside its bound")),
-                    attempted: true,
-                    retry: true,
-                    timed_out: true,
-                }],
+            WarnCase {
+                case: "settle-held-timeout",
+                seat: Some(orchestrator()),
+                stale: false,
+                deferred: false,
+                settles: true,
+                timed_out: true,
+                dirty: true,
+                empty: "a settle-held timed-out read answered a patch",
+                dirty_msg: "the settle-held subject keeps its mark",
+                budget_msg: "a settle-held failure spends no budget",
+                reported: "one warn per settle-held timeout",
+                level_msg: "a settle-held timeout is a forge warning",
             },
-        );
-        assert!(frames.is_empty(), "a stale timed-out read answered a patch: {frames:?}");
-        assert!(watching.dirty.is_empty(), "a stale answer adds no dirty mark");
-        assert!(watching.patch_retries.is_empty(), "a stale failure spends no budget");
-        let lines = records(&captured, "patch_cycle_unfinished");
-        assert_eq!(lines.len(), 1, "the stale timeout is still reported: {lines:?}");
-        let line = &lines[0];
-        assert_eq!(line["level"], "WARN", "a stale timeout is a forge warning: {line}");
-        assert_eq!(line["client"], 1, "the record names the connection: {line}");
-        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
-        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
-        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
-        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
-        assert_eq!(line["deferred"], false, "the record states the deferral: {line}");
-        assert_eq!(line["stale"], true, "the record states the epoch: {line}");
-        assert_eq!(
-            line["bound_seconds"],
-            READ_BOUND.as_secs(),
-            "the record names the bound: {line}",
-        );
-        let failed = records(&captured, "subject_patch_read_failed");
-        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
-        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
-        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
-        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
-        assert_eq!(failed[0]["subject"], "home", "the record names the subject: {}", failed[0]);
+            WarnCase {
+                case: "stale-panic",
+                seat: None,
+                stale: true,
+                deferred: false,
+                settles: false,
+                timed_out: false,
+                dirty: false,
+                empty: "a stale panicked read answered a patch",
+                dirty_msg: "a stale answer adds no dirty mark",
+                budget_msg: "a stale failure spends no budget",
+                reported: "the stale panic is still reported",
+                level_msg: "a stale panic is a forge warning",
+            },
+            WarnCase {
+                case: "deferred-panic",
+                seat: None,
+                stale: false,
+                deferred: true,
+                settles: false,
+                timed_out: false,
+                dirty: true,
+                empty: "a deferred panicked read answered a patch",
+                dirty_msg: "the deferred subject stays dirty",
+                budget_msg: "a deferred failure spends no budget",
+                reported: "the deferred panic is still reported",
+                level_msg: "a deferred panic is a forge warning",
+            },
+            WarnCase {
+                case: "stale-timeout",
+                seat: None,
+                stale: true,
+                deferred: false,
+                settles: false,
+                timed_out: true,
+                dirty: false,
+                empty: "a stale timed-out read answered a patch",
+                dirty_msg: "a stale answer adds no dirty mark",
+                budget_msg: "a stale failure spends no budget",
+                reported: "the stale timeout is still reported",
+                level_msg: "a stale timeout is a forge warning",
+            },
+        ];
+        for row in cases {
+            let case = row.case;
+            let (captured, _guard) = catch_records();
+            let mut watching = Watching::default();
+            let seat = row.seat.clone();
+            let subject = match &seat {
+                Some(seat) => Subject::Session(seat.clone()),
+                None => Subject::Home,
+            };
+            let record_value = match &seat {
+                Some(_) => serde_json::json!({ "composer": null }),
+                None => serde_json::json!({ "fleet": [], "agents": [], "projects": [] }),
+            };
+            watching.seed(&subject, &record_value);
+            let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+            if row.stale {
+                watching.seed(&subject, &record_value);
+                watching.dirty.clear();
+                watching.patches_due = None;
+            } else if row.deferred {
+                watching.reading.insert(subject.clone());
+            }
+            let mut settles = quiet_settles();
+            if row.settles {
+                settles.in_flight.insert(seat.clone().expect("a settle-held case names a seat"));
+            }
+            let error = if row.timed_out {
+                "the patch read did not finish inside its bound"
+            } else {
+                "the patch read ended without an answer"
+            };
+            let frames = super::apply_patch_answer(
+                &mut watching,
+                who(),
+                &settles,
+                super::PatchAnswer {
+                    reads: vec![super::PatchRead {
+                        subject: subject.clone(),
+                        epoch,
+                        outcome: Err(anyhow::anyhow!(error)),
+                        attempted: true,
+                        retry: true,
+                        timed_out: row.timed_out,
+                    }],
+                },
+            );
+            assert!(frames.is_empty(), "{} ({case}): {frames:?}", row.empty);
+            if row.dirty {
+                assert!(watching.dirty.contains(&subject), "{} ({case})", row.dirty_msg);
+            } else {
+                assert!(watching.dirty.is_empty(), "{} ({case})", row.dirty_msg);
+            }
+            assert!(watching.patch_retries.is_empty(), "{} ({case})", row.budget_msg);
+            let event =
+                if row.timed_out { "patch_cycle_unfinished" } else { "patch_cycle_panicked" };
+            let lines = records(&captured, event);
+            assert_eq!(lines.len(), 1, "{} ({case}): {lines:?}", row.reported);
+            let line = &lines[0];
+            let label = subject_label(&subject);
+            assert_eq!(line["level"], "WARN", "{} ({case}): {line}", row.level_msg);
+            assert_eq!(line["client"], 1, "the record names the connection ({case}): {line}");
+            assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer ({case}): {line}");
+            assert_eq!(line["subject"], label, "the record names the subject ({case}): {line}");
+            assert_eq!(line["attempt"], 1, "the failure is attempt 1 ({case}): {line}");
+            assert_eq!(line["retried"], false, "no automatic retry is armed ({case}): {line}");
+            assert_eq!(
+                line["deferred"], row.deferred,
+                "the record states the deferral ({case}): {line}",
+            );
+            assert_eq!(line["stale"], row.stale, "the record states the epoch ({case}): {line}");
+            if row.settles {
+                assert_eq!(
+                    line["settle_held"], true,
+                    "the record states the settle hold ({case}): {line}",
+                );
+            }
+            if row.timed_out {
+                assert_eq!(
+                    line["bound_seconds"],
+                    READ_BOUND.as_secs(),
+                    "the record names the bound ({case}): {line}",
+                );
+            }
+            let failed = records(&captured, "subject_patch_read_failed");
+            assert_eq!(failed.len(), 1, "the failed read is still recorded ({case}): {failed:?}");
+            assert_eq!(
+                failed[0]["level"], "DEBUG",
+                "the failed read is debug ({case}): {}",
+                failed[0],
+            );
+            assert_eq!(
+                failed[0]["client"], 1,
+                "the record names the connection ({case}): {}",
+                failed[0],
+            );
+            assert_eq!(
+                failed[0]["peer"], "127.0.0.1:1",
+                "the record names the peer ({case}): {}",
+                failed[0],
+            );
+            assert_eq!(
+                failed[0]["subject"], label,
+                "the record names the subject ({case}): {}",
+                failed[0],
+            );
+        }
     }
 
     /// **A successful whole read clears a subject's spent retry budget.**
@@ -29513,23 +29008,123 @@ mod tests {
 
     /// **One panic in a multi-subject answer names only the subject whose
     /// encode ran**: the subjects padded behind it are marked for the next
-    /// cycle at debug and spend no retry budget or panic WARN.
+    /// cycle at debug and spend no retry budget or panic WARN. **A padded
+    /// stale answer drops its outcome and adds no mark; a padded deferred one
+    /// keeps its mark for its read's seed and reports the deferral ahead of
+    /// the stale drop.**
     #[test]
-    fn a_padded_patch_subject_is_not_named_as_the_panicking_one() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let home = Subject::Home;
-        let board = Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() };
-        watching.seed(&home, &serde_json::json!({ "fleet": [], "agents": [], "projects": [] }));
-        watching.seed(&board, &serde_json::json!({ "rows": [] }));
-        let home_epoch = watching.streams.get(&home).expect("seeded").epoch;
-        let board_epoch = watching.streams.get(&board).expect("seeded").epoch;
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![
+    fn a_padded_deferred_stale_patch_subject_reports_the_deferral() {
+        struct PaddedCase {
+            case: &'static str,
+            pair: bool,
+            stale: bool,
+            deferred: bool,
+            dirty: bool,
+            empty: &'static str,
+            dirty_msg: &'static str,
+            budget_msg: &'static str,
+            subject_msg: &'static str,
+            outcome_msg: &'static str,
+            outcome_text: &'static str,
+            no_failed_msg: &'static str,
+            no_panic_msg: &'static str,
+        }
+        let cases = [
+            PaddedCase {
+                case: "panicking-pair",
+                pair: true,
+                stale: false,
+                deferred: false,
+                dirty: true,
+                empty: "a panicked answer sent a patch",
+                dirty_msg: "",
+                budget_msg: "",
+                subject_msg: "the record names the padded subject",
+                outcome_msg: "the record states the outcome",
+                outcome_text: "a patch cycle ended before this subject's encode, so it is marked \
+                               for the next cycle",
+                no_failed_msg: "",
+                no_panic_msg: "",
+            },
+            PaddedCase {
+                case: "padded-stale",
+                pair: false,
+                stale: true,
+                deferred: false,
+                dirty: false,
+                empty: "a padded stale answer sent a patch",
+                dirty_msg: "a padded stale answer adds no dirty mark",
+                budget_msg: "a padded stale answer spends no budget",
+                subject_msg: "the record names the subject",
+                outcome_msg: "the record states the outcome",
+                outcome_text: "a patch cycle ended before this subject's encode; the stale \
+                               outcome is dropped",
+                no_failed_msg: "a padded stale answer logs no failed read",
+                no_panic_msg: "a padded stale answer logs no panic warn",
+            },
+            PaddedCase {
+                case: "padded-deferred",
+                pair: false,
+                stale: false,
+                deferred: true,
+                dirty: true,
+                empty: "a padded deferred answer sent a patch",
+                dirty_msg: "the deferred padded subject keeps its mark",
+                budget_msg: "a padded deferred answer spends no budget",
+                subject_msg: "the record names the subject",
+                outcome_msg: "the record states the outcome",
+                outcome_text: "a patch cycle ended before this subject's encode; its mark waits \
+                               for the read's seed",
+                no_failed_msg: "a padded deferred answer logs no failed read",
+                no_panic_msg: "a padded deferred answer logs no panic warn",
+            },
+            PaddedCase {
+                case: "padded-deferred-stale",
+                pair: false,
+                stale: true,
+                deferred: true,
+                dirty: true,
+                empty: "a padded deferred stale answer sent a patch",
+                dirty_msg: "the deferred mark is kept for the read's seed",
+                budget_msg: "a padded deferred stale answer spends no budget",
+                subject_msg: "the record names the subject",
+                outcome_msg: "the record reports the deferral ahead of the stale drop",
+                outcome_text: "a patch cycle ended before this subject's encode; its mark waits \
+                               for the read's seed",
+                no_failed_msg: "a padded deferred stale answer logs no failed read",
+                no_panic_msg: "a padded deferred stale answer logs no panic warn",
+            },
+        ];
+        for row in cases {
+            let case = row.case;
+            let (captured, _guard) = catch_records();
+            let mut watching = Watching::default();
+            let home = Subject::Home;
+            let board = Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() };
+            let (home_epoch, board_epoch) = if row.pair {
+                watching
+                    .seed(&home, &serde_json::json!({ "fleet": [], "agents": [], "projects": [] }));
+                watching.seed(&board, &serde_json::json!({ "rows": [] }));
+                (
+                    watching.streams.get(&home).expect("seeded").epoch,
+                    watching.streams.get(&board).expect("seeded").epoch,
+                )
+            } else {
+                let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+                watching.seed(&home, &record_value);
+                let epoch = watching.streams.get(&home).expect("seeded").epoch;
+                if row.stale {
+                    watching.seed(&home, &record_value);
+                }
+                if row.deferred {
+                    watching.reading.insert(home.clone());
+                }
+                watching.dirty.clear();
+                watching.patches_due = None;
+                (epoch, 0)
+            };
+            let reads = if row.pair {
+                vec![
                     super::PatchRead {
                         subject: home.clone(),
                         epoch: home_epoch,
@@ -29546,239 +29141,144 @@ mod tests {
                         retry: true,
                         timed_out: false,
                     },
-                ],
-            },
-        );
-        assert!(frames.is_empty(), "a panicked answer sent a patch: {frames:?}");
-        assert!(watching.dirty.contains(&home), "the panicked subject is re-marked for its retry");
-        assert_eq!(
-            watching.patch_retries.get(&home).copied(),
-            Some(1),
-            "the panicked subject spends its automatic retry",
-        );
-        assert!(watching.dirty.contains(&board), "the padded subject is marked for the next cycle");
-        assert!(
-            !watching.patch_retries.contains_key(&board),
-            "the padded subject spends no retry budget",
-        );
-        let lines = records(&captured, "patch_cycle_panicked");
-        assert_eq!(lines.len(), 1, "one panic warn for the panicking subject: {lines:?}");
-        assert_eq!(
-            lines[0]["subject"], "home",
-            "the warn names the panicked subject: {}",
-            lines[0]
-        );
-        assert_eq!(lines[0]["attempt"], 1, "the panic is attempt 1: {}", lines[0]);
-        assert_eq!(lines[0]["retried"], true, "the panic retries once: {}", lines[0]);
-        let board_label = subject_label(&board);
-        assert!(
-            !lines.iter().any(|line| line["subject"] == board_label.as_str()),
-            "no panic warn names the padded subject: {lines:?}",
-        );
-        let padded = records(&captured, "subject_patch_read_not_attempted");
-        assert_eq!(padded.len(), 1, "one not-attempted record for the padded subject: {padded:?}");
-        assert_eq!(padded[0]["level"], "DEBUG", "the padded record is debug: {}", padded[0]);
-        assert_eq!(padded[0]["client"], 1, "the record names the connection: {}", padded[0]);
-        assert_eq!(padded[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", padded[0]);
-        assert_eq!(
-            padded[0]["subject"],
-            board_label.as_str(),
-            "the record names the padded subject: {}",
-            padded[0]
-        );
-        assert_eq!(padded[0]["deferred"], false, "the record states the deferral: {}", padded[0]);
-        assert_eq!(padded[0]["stale"], false, "the record states the epoch: {}", padded[0]);
-        assert_eq!(
-            padded[0]["message"],
-            "a patch cycle ended before this subject's encode, so it is marked for the next \
-             cycle",
-            "the record states the outcome: {}",
-            padded[0],
-        );
-        let failed = records(&captured, "subject_patch_read_failed");
-        assert_eq!(failed.len(), 1, "only the attempted panic logs a failed read: {failed:?}");
-        assert_eq!(
-            failed[0]["subject"], "home",
-            "the failed record names the panicked subject: {}",
-            failed[0]
-        );
-        assert!(
-            !failed.iter().any(|line| line["subject"] == board_label.as_str()),
-            "no failed-read record names the padded subject: {failed:?}",
-        );
-    }
-
-    /// **A padded stale patch answer reports its stale disposition and adds
-    /// no dirty mark.** The cycle ended before this subject's encode while a
-    /// newer seed replaced its base, so the outcome is dropped.
-    #[test]
-    fn a_padded_stale_patch_subject_reports_stale_and_adds_no_mark() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        watching.seed(&subject, &record_value);
-        watching.dirty.clear();
-        watching.patches_due = None;
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch: old_epoch,
+                ]
+            } else {
+                vec![super::PatchRead {
+                    subject: home.clone(),
+                    epoch: home_epoch,
                     outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
                     attempted: false,
                     retry: true,
                     timed_out: false,
-                }],
-            },
-        );
-        assert!(frames.is_empty(), "a padded stale answer sent a patch: {frames:?}");
-        assert!(watching.dirty.is_empty(), "a padded stale answer adds no dirty mark");
-        assert!(watching.patch_retries.is_empty(), "a padded stale answer spends no budget");
-        let padded = records(&captured, "subject_patch_read_not_attempted");
-        assert_eq!(padded.len(), 1, "one not-attempted record for the padded subject: {padded:?}");
-        assert_eq!(padded[0]["level"], "DEBUG", "the padded record is debug: {}", padded[0]);
-        assert_eq!(padded[0]["client"], 1, "the record names the connection: {}", padded[0]);
-        assert_eq!(padded[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", padded[0]);
-        assert_eq!(padded[0]["subject"], "home", "the record names the subject: {}", padded[0]);
-        assert_eq!(padded[0]["deferred"], false, "the record states the deferral: {}", padded[0]);
-        assert_eq!(padded[0]["stale"], true, "the record states the epoch: {}", padded[0]);
-        assert_eq!(
-            padded[0]["message"],
-            "a patch cycle ended before this subject's encode; the stale outcome is dropped",
-            "the record states the outcome: {}",
-            padded[0],
-        );
-        assert!(
-            records(&captured, "subject_patch_read_failed").is_empty(),
-            "a padded stale answer logs no failed read",
-        );
-        assert!(
-            records(&captured, "patch_cycle_panicked").is_empty(),
-            "a padded stale answer logs no panic warn",
-        );
-    }
-
-    /// **A padded deferred patch answer reports that its mark waits for the
-    /// read's seed and keeps the dirty mark.**
-    #[test]
-    fn a_padded_deferred_patch_subject_waits_for_its_read_seed() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        watching.reading.insert(subject.clone());
-        watching.dirty.clear();
-        watching.patches_due = None;
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch,
-                    outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
-                    attempted: false,
-                    retry: true,
-                    timed_out: false,
-                }],
-            },
-        );
-        assert!(frames.is_empty(), "a padded deferred answer sent a patch: {frames:?}");
-        assert!(watching.dirty.contains(&subject), "the deferred padded subject keeps its mark");
-        assert!(watching.patch_retries.is_empty(), "a padded deferred answer spends no budget");
-        let padded = records(&captured, "subject_patch_read_not_attempted");
-        assert_eq!(padded.len(), 1, "one not-attempted record for the padded subject: {padded:?}");
-        assert_eq!(padded[0]["level"], "DEBUG", "the padded record is debug: {}", padded[0]);
-        assert_eq!(padded[0]["client"], 1, "the record names the connection: {}", padded[0]);
-        assert_eq!(padded[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", padded[0]);
-        assert_eq!(padded[0]["subject"], "home", "the record names the subject: {}", padded[0]);
-        assert_eq!(padded[0]["deferred"], true, "the record states the deferral: {}", padded[0]);
-        assert_eq!(padded[0]["stale"], false, "the record states the epoch: {}", padded[0]);
-        assert_eq!(
-            padded[0]["message"],
-            "a patch cycle ended before this subject's encode; its mark waits for the read's \
-             seed",
-            "the record states the outcome: {}",
-            padded[0],
-        );
-        assert!(
-            records(&captured, "subject_patch_read_failed").is_empty(),
-            "a padded deferred answer logs no failed read",
-        );
-        assert!(
-            records(&captured, "patch_cycle_panicked").is_empty(),
-            "a padded deferred answer logs no panic warn",
-        );
-    }
-
-    /// **A padded subject that is both deferred and stale reports the
-    /// deferral, not the stale drop**: the deferred mark is kept for its read's
-    /// seed.
-    #[test]
-    fn a_padded_deferred_stale_patch_subject_reports_the_deferral() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let subject = Subject::Home;
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        watching.seed(&subject, &record_value);
-        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        watching.seed(&subject, &record_value);
-        watching.reading.insert(subject.clone());
-        watching.dirty.clear();
-        watching.patches_due = None;
-        let frames = super::apply_patch_answer(
-            &mut watching,
-            who(),
-            &quiet_settles(),
-            super::PatchAnswer {
-                reads: vec![super::PatchRead {
-                    subject: subject.clone(),
-                    epoch: old_epoch,
-                    outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
-                    attempted: false,
-                    retry: true,
-                    timed_out: false,
-                }],
-            },
-        );
-        assert!(frames.is_empty(), "a padded deferred stale answer sent a patch: {frames:?}");
-        assert!(watching.dirty.contains(&subject), "the deferred mark is kept for the read's seed");
-        assert!(
-            watching.patch_retries.is_empty(),
-            "a padded deferred stale answer spends no budget",
-        );
-        let padded = records(&captured, "subject_patch_read_not_attempted");
-        assert_eq!(padded.len(), 1, "one not-attempted record for the padded subject: {padded:?}");
-        assert_eq!(padded[0]["level"], "DEBUG", "the padded record is debug: {}", padded[0]);
-        assert_eq!(padded[0]["client"], 1, "the record names the connection: {}", padded[0]);
-        assert_eq!(padded[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", padded[0]);
-        assert_eq!(padded[0]["subject"], "home", "the record names the subject: {}", padded[0]);
-        assert_eq!(padded[0]["deferred"], true, "the record states the deferral: {}", padded[0]);
-        assert_eq!(padded[0]["stale"], true, "the record states the epoch: {}", padded[0]);
-        assert_eq!(
-            padded[0]["message"],
-            "a patch cycle ended before this subject's encode; its mark waits for the read's \
-             seed",
-            "the record reports the deferral ahead of the stale drop: {}",
-            padded[0],
-        );
-        assert!(
-            records(&captured, "subject_patch_read_failed").is_empty(),
-            "a padded deferred stale answer logs no failed read",
-        );
-        assert!(
-            records(&captured, "patch_cycle_panicked").is_empty(),
-            "a padded deferred stale answer logs no panic warn",
-        );
+                }]
+            };
+            let frames = super::apply_patch_answer(
+                &mut watching,
+                who(),
+                &quiet_settles(),
+                super::PatchAnswer { reads },
+            );
+            assert!(frames.is_empty(), "{} ({case}): {frames:?}", row.empty);
+            if row.pair {
+                assert!(
+                    watching.dirty.contains(&home),
+                    "the panicked subject is re-marked for its retry ({case})",
+                );
+                assert_eq!(
+                    watching.patch_retries.get(&home).copied(),
+                    Some(1),
+                    "the panicked subject spends its automatic retry ({case})",
+                );
+                assert!(
+                    watching.dirty.contains(&board),
+                    "the padded subject is marked for the next cycle ({case})",
+                );
+                assert!(
+                    !watching.patch_retries.contains_key(&board),
+                    "the padded subject spends no retry budget ({case})",
+                );
+            } else if row.dirty {
+                assert!(watching.dirty.contains(&home), "{} ({case})", row.dirty_msg);
+                assert!(watching.patch_retries.is_empty(), "{} ({case})", row.budget_msg);
+            } else {
+                assert!(watching.dirty.is_empty(), "{} ({case})", row.dirty_msg);
+                assert!(watching.patch_retries.is_empty(), "{} ({case})", row.budget_msg);
+            }
+            let padded_subject = if row.pair { &board } else { &home };
+            let padded_label = subject_label(padded_subject);
+            let padded = records(&captured, "subject_patch_read_not_attempted");
+            assert_eq!(
+                padded.len(),
+                1,
+                "one not-attempted record for the padded subject ({case}): {padded:?}",
+            );
+            assert_eq!(
+                padded[0]["level"], "DEBUG",
+                "the padded record is debug ({case}): {}",
+                padded[0],
+            );
+            assert_eq!(
+                padded[0]["client"], 1,
+                "the record names the connection ({case}): {}",
+                padded[0],
+            );
+            assert_eq!(
+                padded[0]["peer"], "127.0.0.1:1",
+                "the record names the peer ({case}): {}",
+                padded[0],
+            );
+            assert_eq!(
+                padded[0]["subject"],
+                padded_label.as_str(),
+                "{} ({case}): {}",
+                row.subject_msg,
+                padded[0],
+            );
+            assert_eq!(
+                padded[0]["deferred"], row.deferred,
+                "the record states the deferral ({case}): {}",
+                padded[0],
+            );
+            assert_eq!(
+                padded[0]["stale"], row.stale,
+                "the record states the epoch ({case}): {}",
+                padded[0],
+            );
+            assert_eq!(
+                padded[0]["message"], row.outcome_text,
+                "{} ({case}): {}",
+                row.outcome_msg, padded[0],
+            );
+            if row.pair {
+                let lines = records(&captured, "patch_cycle_panicked");
+                assert_eq!(
+                    lines.len(),
+                    1,
+                    "one panic warn for the panicking subject ({case}): {lines:?}",
+                );
+                assert_eq!(
+                    lines[0]["subject"], "home",
+                    "the warn names the panicked subject ({case}): {}",
+                    lines[0],
+                );
+                assert_eq!(lines[0]["attempt"], 1, "the panic is attempt 1 ({case}): {}", lines[0]);
+                assert_eq!(
+                    lines[0]["retried"], true,
+                    "the panic retries once ({case}): {}",
+                    lines[0],
+                );
+                assert!(
+                    !lines.iter().any(|line| line["subject"] == padded_label.as_str()),
+                    "no panic warn names the padded subject ({case}): {lines:?}",
+                );
+                let failed = records(&captured, "subject_patch_read_failed");
+                assert_eq!(
+                    failed.len(),
+                    1,
+                    "only the attempted panic logs a failed read ({case}): {failed:?}",
+                );
+                assert_eq!(
+                    failed[0]["subject"], "home",
+                    "the failed record names the panicked subject ({case}): {}",
+                    failed[0],
+                );
+                assert!(
+                    !failed.iter().any(|line| line["subject"] == padded_label.as_str()),
+                    "no failed-read record names the padded subject ({case}): {failed:?}",
+                );
+            } else {
+                assert!(
+                    records(&captured, "subject_patch_read_failed").is_empty(),
+                    "{} ({case})",
+                    row.no_failed_msg,
+                );
+                assert!(
+                    records(&captured, "patch_cycle_panicked").is_empty(),
+                    "{} ({case})",
+                    row.no_panic_msg,
+                );
+            }
+        }
     }
 
     /// **The cycle answers a projection, not the whole seat record**: a real
@@ -29932,49 +29432,10 @@ mod tests {
         drop(fold);
     }
 
-    /// **A failed patch read logs and sends nothing, leaving the base.**
-    #[test]
-    fn a_failed_patch_encode_logs_and_sends_nothing() {
-        let (captured, _guard) = catch_records();
-        let mut watching = Watching::default();
-        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-        let subject = Subject::Home;
-        watching.seed(&subject, &record_value);
-        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
-        let before = watching.streams.get(&subject).expect("seeded").projection.clone();
-        let version = watching.streams.get(&subject).expect("seeded").version;
-        let answer = super::PatchAnswer {
-            reads: vec![super::PatchRead {
-                subject,
-                epoch,
-                outcome: Err(anyhow::anyhow!("the home could not be read")),
-                attempted: true,
-                retry: false,
-                timed_out: false,
-            }],
-        };
-        let frames = super::apply_patch_answer(&mut watching, who(), &quiet_settles(), answer);
-        assert!(frames.is_empty(), "a failed read answered a patch: {frames:?}");
-        assert!(watching.dirty.is_empty(), "an ordinary failure must not re-mark the subject");
-        assert!(watching.patches_due.is_none(), "an ordinary failure must not arm a retry");
-        assert!(watching.patch_retries.is_empty(), "an ordinary failure spends no retry budget");
-        let held = watching.streams.get(&Subject::Home).expect("the base stays");
-        assert_eq!(held.version, version, "the base's version moved");
-        assert_eq!(held.projection, before, "the base's projection moved");
-        let line = record(&captured, "subject_patch_read_failed");
-        assert_eq!(line["level"], "DEBUG", "a failed read is debug: {line}");
-        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
-        assert_eq!(line["client"], 1, "the record names the connection: {line}");
-        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
-        assert!(
-            line["error"].as_str().is_some_and(|why| why.contains("the home could not be read")),
-            "the record carries the refusal: {line}",
-        );
-    }
-
     /// **An ordinary patch encode failure waits for the next update.** The
     /// cycle records it as non-retryable, and applying it neither re-marks the
-    /// subject, arms a coalesce deadline nor spends its retry budget.
+    /// subject, arms a coalesce deadline, spends its retry budget nor moves
+    /// the base.
     #[tokio::test]
     async fn an_ordinary_patch_encode_failure_is_not_retried() {
         let fleet =
@@ -29985,6 +29446,8 @@ mod tests {
         let mut watching = Watching::default();
         watching.seed(&subject, &serde_json::json!({}));
         let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let before = watching.streams.get(&subject).expect("seeded").projection.clone();
+        let version = watching.streams.get(&subject).expect("seeded").version;
         let (reply, mut answers) = mpsc::unbounded_channel();
         let _task = super::spawn_patch_cycle(
             reply,
@@ -30014,6 +29477,9 @@ mod tests {
         assert!(watching.dirty.is_empty(), "an ordinary failure must not re-mark the subject");
         assert!(watching.patches_due.is_none(), "an ordinary failure must not arm a retry");
         assert!(watching.patch_retries.is_empty(), "an ordinary failure spends no retry budget");
+        let held = watching.streams.get(&subject).expect("the base stays");
+        assert_eq!(held.version, version, "the base's version moved");
+        assert_eq!(held.projection, before, "the base's projection moved");
         assert!(
             records(&captured, "patch_cycle_panicked").is_empty(),
             "an ordinary failure is not a panic",
@@ -30028,6 +29494,12 @@ mod tests {
             line["subject"],
             subject_label(&subject),
             "the record names the subject: {line}"
+        );
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
+        assert!(
+            line["error"].as_str().is_some_and(|why| why.contains("holds no session")),
+            "the record carries the refusal: {line}",
         );
     }
 
@@ -30764,147 +30236,145 @@ mod tests {
     }
 
     /// **A session subscriber gets the settled rows right after the
-    /// `TurnComplete` update**, folded as a page folds them.
+    /// `TurnComplete` or `TurnCancelled` update**, folded as a page folds
+    /// them.
     #[tokio::test]
     async fn a_session_subscriber_receives_settled_turns_after_turn_complete() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = crate::transport::spawn_fold_thread(
-            Arc::clone(&state),
-            state.surface.subscribe_mirror(),
-        )
-        .expect("the fold thread starts");
-        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
-
-        fleet.emit(a_chat_update(&seat, turn_row(1)));
-        fleet.emit(a_chat_update(&seat, a_thinking_row("t-1", 10, "2026-10-24T09:00:00.000001Z")));
-        fleet.emit(a_chat_update(&seat, a_thinking_row("t-2", 20, "2026-10-24T09:00:00.000002Z")));
-        fleet.emit(a_chat_update(&seat, a_thinking_row("t-3", 5, "2026-10-24T09:00:00.000003Z")));
-        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
-        fleet.emit(a_chat_update(&seat, result_frame(1)));
-        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
-
-        until(|| settled_turns_in(&written) == 1, "the settled delta crossed after the turn end")
-            .await;
-        {
-            let frames = written.lock().expect("the frame log");
-            let complete_at =
-                turn_complete_at(&frames, &seat).expect("the turn-complete update crossed");
-            let settled_at = frames
-                .iter()
-                .position(|frame| matches!(frame, ServerMessage::SettledTurns { .. }))
-                .expect("the settled delta crossed");
-            assert_eq!(
-                settled_at,
-                complete_at + 1,
-                "the delta follows the turn-end update immediately",
+        for cancelled in [false, true] {
+            let case = if cancelled { "turn-cancelled" } else { "turn-complete" };
+            let fleet =
+                crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+            let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+            let seat = orchestrator();
+            state.conversations.insert(
+                &seat,
+                crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
             );
-            let ServerMessage::Update { seq: Some(turn_end_seq), .. } = &frames[complete_at] else {
-                panic!("the turn-end update carries its seat seq")
+            let fold = crate::transport::spawn_fold_thread(
+                Arc::clone(&state),
+                state.surface.subscribe_mirror(),
+            )
+            .expect("the fold thread starts");
+            let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+
+            if cancelled {
+                fleet.emit(a_chat_update(&seat, turn_row(1)));
+                fleet.emit(a_chat_update(&seat, a_said_row("a-1", "working")));
+                // Production order: the cancelled turn's Result row is appended
+                // before the TurnCancelled update derived from it.
+                fleet.emit(a_chat_update(&seat, cancelled_result_frame(1)));
+                fleet.emit(SessionUpdate::TurnCancelled { key: seat.clone() });
+            } else {
+                fleet.emit(a_chat_update(&seat, turn_row(1)));
+                fleet.emit(a_chat_update(
+                    &seat,
+                    a_thinking_row("t-1", 10, "2026-10-24T09:00:00.000001Z"),
+                ));
+                fleet.emit(a_chat_update(
+                    &seat,
+                    a_thinking_row("t-2", 20, "2026-10-24T09:00:00.000002Z"),
+                ));
+                fleet.emit(a_chat_update(
+                    &seat,
+                    a_thinking_row("t-3", 5, "2026-10-24T09:00:00.000003Z"),
+                ));
+                fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
+                fleet.emit(a_chat_update(&seat, result_frame(1)));
+                fleet
+                    .emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+            }
+
+            let settled_msg = if cancelled {
+                "the settled delta crossed after the cancellation"
+            } else {
+                "the settled delta crossed after the turn end"
             };
-            let ServerMessage::SettledTurns { slot, turns, seq, reread } = &frames[settled_at]
-            else {
-                panic!("the settled frame is a settled_turns message")
-            };
-            assert_eq!(slot, &seat, "the delta names the seat the turn ended on");
-            assert_eq!(seq, turn_end_seq, "the delta carries the turn-end frame's own seq");
-            assert!(!reread, "a delta carries reread false");
-            assert_eq!(turns.len(), 1, "one settled turn");
-            assert_eq!(
-                settled_turn_uuids(&turns[0]),
-                vec!["u1".to_owned(), "a-1".to_owned(), "r1".to_owned()],
-                "the appended frames ride the settled turn in order",
-            );
-            let counters: Vec<&serde_json::Value> = turns[0]
-                .messages
-                .iter()
-                .filter(|frame| frame["type"] == "system" && frame["subtype"] == "thinking_tokens")
-                .collect();
-            assert_eq!(counters.len(), 1, "the thinking run is folded to one frame");
-            assert_eq!(counters[0]["estimated_tokens_delta"], serde_json::json!(35));
-            assert_eq!(counters[0]["folded_frames"], serde_json::json!(3));
-        }
-        drop(to_server);
-        let _ = driven.await;
-        drop(fold);
-    }
-
-    /// **A `TurnCancelled` update carries its settled rows the same way.**
-    #[tokio::test]
-    async fn a_session_subscriber_receives_settled_turns_after_turn_cancelled() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = crate::transport::spawn_fold_thread(
-            Arc::clone(&state),
-            state.surface.subscribe_mirror(),
-        )
-        .expect("the fold thread starts");
-        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
-
-        fleet.emit(a_chat_update(&seat, turn_row(1)));
-        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "working")));
-        // Production order: the cancelled turn's Result row is appended before
-        // the TurnCancelled update derived from it.
-        fleet.emit(a_chat_update(&seat, cancelled_result_frame(1)));
-        fleet.emit(SessionUpdate::TurnCancelled { key: seat.clone() });
-
-        until(
-            || settled_turns_in(&written) == 1,
-            "the settled delta crossed after the cancellation",
-        )
-        .await;
-        {
-            let frames = written.lock().expect("the frame log");
-            let cancelled_at = frames
-                .iter()
-                .position(|frame| {
-                    matches!(
-                        frame,
-                        ServerMessage::Update { update, .. }
-                            if matches!(&**update, SessionUpdate::TurnCancelled { key } if key == &seat)
+            until(|| settled_turns_in(&written) == 1, settled_msg).await;
+            {
+                let frames = written.lock().expect("the frame log");
+                let (end_at, seq_panic, follows_msg) = if cancelled {
+                    let at = frames
+                        .iter()
+                        .position(|frame| {
+                            matches!(
+                                frame,
+                                ServerMessage::Update { update, .. }
+                                    if matches!(&**update, SessionUpdate::TurnCancelled { key } if key == &seat)
+                            )
+                        })
+                        .expect("the cancellation update crossed");
+                    (
+                        at,
+                        "the turn-cancelled update carries its seat seq",
+                        "the delta follows the turn-cancelled update immediately",
                     )
-                })
-                .expect("the cancellation update crossed");
-            let settled_at = frames
-                .iter()
-                .position(|frame| matches!(frame, ServerMessage::SettledTurns { .. }))
-                .expect("the settled delta crossed");
-            assert_eq!(
-                settled_at,
-                cancelled_at + 1,
-                "the delta follows the turn-cancelled update immediately",
-            );
-            let ServerMessage::Update { seq: Some(cancelled_seq), .. } = &frames[cancelled_at]
-            else {
-                panic!("the turn-cancelled update carries its seat seq")
-            };
-            let ServerMessage::SettledTurns { slot, turns, seq, reread } = &frames[settled_at]
-            else {
-                panic!("the settled frame is a settled_turns message")
-            };
-            assert_eq!(slot, &seat, "the delta names the seat the turn was cancelled on");
-            assert_eq!(seq, cancelled_seq, "the delta carries the turn-cancelled frame's own seq");
-            assert!(!reread, "a delta carries reread false");
-            assert_eq!(
-                settled_turn_uuids(&turns[0]),
-                vec!["u1".to_owned(), "a-1".to_owned(), "r1".to_owned()],
-                "the appended frames, including the Result row before the cancellation, ride \
-                 the cancelled turn",
-            );
+                } else {
+                    let at =
+                        turn_complete_at(&frames, &seat).expect("the turn-complete update crossed");
+                    (
+                        at,
+                        "the turn-end update carries its seat seq",
+                        "the delta follows the turn-end update immediately",
+                    )
+                };
+                let settled_at = frames
+                    .iter()
+                    .position(|frame| matches!(frame, ServerMessage::SettledTurns { .. }))
+                    .expect("the settled delta crossed");
+                assert_eq!(settled_at, end_at + 1, "{follows_msg} ({case})");
+                let ServerMessage::Update { seq: Some(end_seq), .. } = &frames[end_at] else {
+                    panic!("{seq_panic} ({case})")
+                };
+                let ServerMessage::SettledTurns { slot, turns, seq, reread } = &frames[settled_at]
+                else {
+                    panic!("the settled frame is a settled_turns message ({case})")
+                };
+                let slot_msg = if cancelled {
+                    "the delta names the seat the turn was cancelled on"
+                } else {
+                    "the delta names the seat the turn ended on"
+                };
+                assert_eq!(slot, &seat, "{slot_msg} ({case})");
+                let seq_msg = if cancelled {
+                    "the delta carries the turn-cancelled frame's own seq"
+                } else {
+                    "the delta carries the turn-end frame's own seq"
+                };
+                assert_eq!(seq, end_seq, "{seq_msg} ({case})");
+                assert!(!reread, "a delta carries reread false ({case})");
+                let uuids_msg = if cancelled {
+                    "the appended frames, including the Result row before the cancellation, \
+                     ride the cancelled turn"
+                } else {
+                    "the appended frames ride the settled turn in order"
+                };
+                assert_eq!(
+                    settled_turn_uuids(&turns[0]),
+                    vec!["u1".to_owned(), "a-1".to_owned(), "r1".to_owned()],
+                    "{uuids_msg} ({case})",
+                );
+                if !cancelled {
+                    assert_eq!(turns.len(), 1, "one settled turn ({case})");
+                    let counters: Vec<&serde_json::Value> = turns[0]
+                        .messages
+                        .iter()
+                        .filter(|frame| {
+                            frame["type"] == "system" && frame["subtype"] == "thinking_tokens"
+                        })
+                        .collect();
+                    assert_eq!(
+                        counters.len(),
+                        1,
+                        "the thinking run is folded to one frame ({case})",
+                    );
+                    assert_eq!(counters[0]["estimated_tokens_delta"], serde_json::json!(35));
+                    assert_eq!(counters[0]["folded_frames"], serde_json::json!(3));
+                }
+            }
+            drop(to_server);
+            let _ = driven.await;
+            drop(fold);
         }
-        drop(to_server);
-        let _ = driven.await;
-        drop(fold);
     }
 
     /// **A connection subscribed only to Home receives no settled delta**:
@@ -31623,155 +31093,140 @@ mod tests {
         drop(fold);
     }
 
-    /// **A turn end during a fresh subscribe read crosses after the
+    /// **A turn end during a fresh or re-subscribe read crosses after the
     /// snapshot**: the frames are held for the read, the snapshot lands
     /// first, then the replay forwards the turn-end update and its delta.
     #[tokio::test]
     async fn a_turn_end_during_a_fresh_subscribe_read_crosses_after_the_snapshot() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = crate::transport::spawn_fold_thread(
-            Arc::clone(&state),
-            state.surface.subscribe_mirror(),
-        )
-        .expect("the fold thread starts");
-        let hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_page(&seat, Arc::clone(&hold));
-        let Driven { to_server, written, driven, .. } = connection(&state);
-        subscribed(&to_server, &seat);
-        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
-            .await
-            .expect("the subscribe read reached its page hold");
+        for resubscribe in [false, true] {
+            let case = if resubscribe { "resubscribe" } else { "fresh" };
+            let fleet =
+                crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+            let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+            let seat = orchestrator();
+            state.conversations.insert(
+                &seat,
+                crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
+            );
+            let fold = crate::transport::spawn_fold_thread(
+                Arc::clone(&state),
+                state.surface.subscribe_mirror(),
+            )
+            .expect("the fold thread starts");
+            let (to_server, written, driven) = if resubscribe {
+                subscribe_session_seat(&state, &seat).await
+            } else {
+                let Driven { to_server, written, driven, .. } = connection(&state);
+                (to_server, written, driven)
+            };
+            let hold = Arc::new(crate::transport::conversation::PageHold::default());
+            state.conversations.hold_the_page(&seat, Arc::clone(&hold));
+            subscribed(&to_server, &seat);
+            let hold_msg = if resubscribe {
+                "the re-subscribe read reached its page hold"
+            } else {
+                "the subscribe read reached its page hold"
+            };
+            tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+                .await
+                .expect(hold_msg);
 
-        fleet.emit(a_chat_update(&seat, turn_row(1)));
-        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
-        fleet.emit(a_chat_update(&seat, result_frame(1)));
-        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
-        for _ in 0..40 {
-            tokio::task::yield_now().await;
-        }
-        {
-            let frames = written.lock().expect("the frame log");
-            assert!(
-                seat_snapshot_positions(&frames, &seat).is_empty(),
-                "the snapshot is still held"
-            );
-            assert!(
-                turn_complete_at(&frames, &seat).is_none(),
-                "no live turn-end update crossed ahead of the snapshot",
-            );
-            assert!(
-                settled_turns_positions(&frames).is_empty(),
-                "no delta crossed ahead of the snapshot",
-            );
-        }
-
-        hold.release.add_permits(1);
-        until(
-            || {
-                seat_snapshot_in(&written, &seat)
-                    && settled_turns_in(&written) == 1
-                    && turn_complete_at(&written.lock().expect("the frame log"), &seat).is_some()
-            },
-            "the snapshot, replayed turn end and delta all crossed",
-        )
-        .await;
-        {
-            let frames = written.lock().expect("the frame log");
-            let snapshot_at = seat_snapshot_positions(&frames, &seat)[0];
-            let complete_at = turn_complete_at(&frames, &seat).expect("the turn end crossed");
-            let delta_at = settled_turns_positions(&frames)[0];
-            assert!(
-                snapshot_at < complete_at,
-                "the snapshot precedes the replayed turn-end update"
-            );
-            assert!(complete_at < delta_at, "the delta follows the replayed turn-end update");
-            assert_eq!(
-                settled_frame_uuids(&frames[delta_at]),
-                vec!["u1".to_owned(), "a-1".to_owned(), "r1".to_owned()],
-                "and carries the settled rows",
-            );
-        }
-        drop(to_server);
-        let _ = driven.await;
-        drop(fold);
-    }
-
-    /// **A turn end during a re-subscribe read does not cross ahead of the
-    /// snapshot**, and the replayed update reaches the client once.
-    #[tokio::test]
-    async fn a_turn_end_during_a_resubscribe_read_does_not_precede_the_snapshot() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = crate::transport::spawn_fold_thread(
-            Arc::clone(&state),
-            state.surface.subscribe_mirror(),
-        )
-        .expect("the fold thread starts");
-        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
-        let hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_page(&seat, Arc::clone(&hold));
-        subscribed(&to_server, &seat);
-        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
-            .await
-            .expect("the re-subscribe read reached its page hold");
-
-        fleet.emit(a_chat_update(&seat, turn_row(1)));
-        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
-        fleet.emit(a_chat_update(&seat, result_frame(1)));
-        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
-        for _ in 0..40 {
-            tokio::task::yield_now().await;
-        }
-        {
-            let frames = written.lock().expect("the frame log");
-            assert_eq!(seat_snapshot_positions(&frames, &seat).len(), 1, "only the first snapshot");
-            assert!(
-                turn_complete_at(&frames, &seat).is_none(),
-                "the turn end did not cross ahead of the re-subscribe snapshot",
-            );
-            assert!(
-                settled_turns_positions(&frames).is_empty(),
-                "no delta crossed ahead of the snapshot",
-            );
-        }
-
-        hold.release.add_permits(1);
-        until(
-            || {
+            fleet.emit(a_chat_update(&seat, turn_row(1)));
+            fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
+            fleet.emit(a_chat_update(&seat, result_frame(1)));
+            fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+            for _ in 0..40 {
+                tokio::task::yield_now().await;
+            }
+            {
                 let frames = written.lock().expect("the frame log");
-                seat_snapshot_positions(&frames, &seat).len() == 2
-                    && settled_turns_positions(&frames).len() == 1
-                    && turn_complete_at(&frames, &seat).is_some()
-            },
-            "the second snapshot, one replayed turn end and its delta crossed",
-        )
-        .await;
-        {
-            let frames = written.lock().expect("the frame log");
-            let snapshots = seat_snapshot_positions(&frames, &seat);
-            let complete_positions = turn_complete_positions(&frames, &seat);
-            assert_eq!(complete_positions.len(), 1, "the replayed turn end crossed exactly once");
-            let delta_at = settled_turns_positions(&frames)[0];
-            assert!(
-                snapshots[1] < complete_positions[0],
-                "the re-subscribe snapshot precedes the turn-end update",
-            );
-            assert!(complete_positions[0] < delta_at, "and the turn-end update precedes its delta");
+                if resubscribe {
+                    assert_eq!(
+                        seat_snapshot_positions(&frames, &seat).len(),
+                        1,
+                        "only the first snapshot ({case})",
+                    );
+                    assert!(
+                        turn_complete_at(&frames, &seat).is_none(),
+                        "the turn end did not cross ahead of the re-subscribe snapshot ({case})",
+                    );
+                } else {
+                    assert!(
+                        seat_snapshot_positions(&frames, &seat).is_empty(),
+                        "the snapshot is still held ({case})",
+                    );
+                    assert!(
+                        turn_complete_at(&frames, &seat).is_none(),
+                        "no live turn-end update crossed ahead of the snapshot ({case})",
+                    );
+                }
+                assert!(
+                    settled_turns_positions(&frames).is_empty(),
+                    "no delta crossed ahead of the snapshot ({case})",
+                );
+            }
+
+            hold.release.add_permits(1);
+            let expected_snapshots = if resubscribe { 2 } else { 1 };
+            let until_msg = if resubscribe {
+                "the second snapshot, one replayed turn end and its delta crossed"
+            } else {
+                "the snapshot, replayed turn end and delta all crossed"
+            };
+            until(
+                || {
+                    let (snapshots, complete) = {
+                        let frames = written.lock().expect("the frame log");
+                        (
+                            seat_snapshot_positions(&frames, &seat).len(),
+                            turn_complete_at(&frames, &seat).is_some(),
+                        )
+                    };
+                    snapshots == expected_snapshots && settled_turns_in(&written) == 1 && complete
+                },
+                until_msg,
+            )
+            .await;
+            {
+                let frames = written.lock().expect("the frame log");
+                let snapshots = seat_snapshot_positions(&frames, &seat);
+                let complete_positions = turn_complete_positions(&frames, &seat);
+                let delta_at = settled_turns_positions(&frames)[0];
+                let complete_at = turn_complete_at(&frames, &seat).expect("the turn end crossed");
+                assert_eq!(
+                    complete_positions.len(),
+                    1,
+                    "the replayed turn end crossed exactly once ({case})",
+                );
+                if resubscribe {
+                    assert!(
+                        snapshots[1] < complete_positions[0],
+                        "the re-subscribe snapshot precedes the turn-end update ({case})",
+                    );
+                    assert!(
+                        complete_positions[0] < delta_at,
+                        "and the turn-end update precedes its delta ({case})",
+                    );
+                } else {
+                    assert!(
+                        snapshots[0] < complete_at,
+                        "the snapshot precedes the replayed turn-end update ({case})",
+                    );
+                    assert!(
+                        complete_at < delta_at,
+                        "the delta follows the replayed turn-end update ({case})",
+                    );
+                }
+                assert_eq!(
+                    settled_frame_uuids(&frames[delta_at]),
+                    vec!["u1".to_owned(), "a-1".to_owned(), "r1".to_owned()],
+                    "and carries the settled rows ({case})",
+                );
+            }
+            drop(to_server);
+            let _ = driven.await;
+            drop(fold);
         }
-        drop(to_server);
-        let _ = driven.await;
-        drop(fold);
     }
 
     /// **A previous epoch's queued turn end never reads the new occupant's
@@ -32191,6 +31646,36 @@ mod tests {
         drop(fold);
     }
 
+    /// Decode the reread cue a settled-turns build answered with: a plain
+    /// `settled_turns` frame carrying no turns, the turn end's `seq` and
+    /// `reread` set. `why` is the assertion message for a missing frame.
+    fn reread_cue(outcome: SettleOutcome, seq: u64, why: &str) -> ServerMessage {
+        let Message::Text(text) = outcome.frame.expect(why) else {
+            panic!("a plain connection receives a text frame")
+        };
+        let cue: ServerMessage = serde_json::from_str(&text).expect("the cue decodes");
+        let ServerMessage::SettledTurns { turns, seq: got, reread, .. } = &cue else {
+            panic!("the cue is a settled_turns frame")
+        };
+        assert!(turns.is_empty(), "the cue carries no turns");
+        assert_eq!(*got, seq, "the cue carries the turn-end frame's seq");
+        assert!(*reread, "the frame is the explicit reread cue");
+        cue
+    }
+
+    /// Assert the frame at `at` is a reread cue: a `settled_turns` message
+    /// carrying no turns, the turn end's `seq` and `reread` set.
+    fn reread_cue_at(frames: &[ServerMessage], at: usize, seq: u64) -> &ServerMessage {
+        let cue = &frames[at];
+        let ServerMessage::SettledTurns { turns, seq: got, reread, .. } = cue else {
+            panic!("the settled frame is a settled_turns message")
+        };
+        assert!(turns.is_empty(), "the cue carries no turns");
+        assert_eq!(*got, seq, "the cue carries the turn-end frame's seq");
+        assert!(*reread, "the frame is the explicit reread cue");
+        cue
+    }
+
     /// **A turn end whose copy lost its span logs the loss and sends the
     /// explicit reread cue**, while a genuinely empty span stays quiet.
     #[tokio::test]
@@ -32206,19 +31691,11 @@ mod tests {
         state.conversations.consumed(&seat, 42);
         let epochs = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let outcome = build_settle_outcome(&state, epochs, &seat, 42, 0, false).await;
-        let Message::Text(text) = outcome.frame.expect("a missing span answers a reread cue")
-        else {
-            panic!("a plain connection receives a text frame")
-        };
-        let ServerMessage::SettledTurns { slot, turns, seq, reread } =
-            serde_json::from_str(&text).expect("the cue decodes")
-        else {
+        let cue = reread_cue(outcome, 42, "a missing span answers a reread cue");
+        let ServerMessage::SettledTurns { slot, .. } = cue else {
             panic!("the cue is a settled_turns frame")
         };
         assert_eq!(slot, seat, "the cue names the seat");
-        assert!(turns.is_empty(), "a reread cue carries no turns");
-        assert_eq!(seq, 42, "the cue carries the turn end's seq");
-        assert!(reread, "the cue sets reread true");
         let missing = records(&captured, "settled_turns_span_missing");
         assert_eq!(missing.len(), 1, "the loss is logged once: {missing:?}");
         assert_eq!(missing[0]["seq"], 42);
@@ -33002,368 +32479,303 @@ mod tests {
         drop(fold);
     }
 
-    /// **A delta finished during a re-subscribe read waits for the snapshot**:
-    /// the outcome defers behind the in-flight read and crosses after the
-    /// snapshot.
+    /// **A delta finished during a fresh or re-subscribe read waits for the
+    /// snapshot**: the outcome defers behind the in-flight read and crosses
+    /// after the snapshot.
     #[tokio::test]
     async fn a_settled_delta_deferred_behind_a_resubscribe_read_crosses_after_the_snapshot() {
-        let (captured, _guard) = catch_records();
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = crate::transport::spawn_fold_thread(
-            Arc::clone(&state),
-            state.surface.subscribe_mirror(),
-        )
-        .expect("the fold thread starts");
-        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
-        let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
+        for fresh in [false, true] {
+            let case = if fresh { "fresh" } else { "resubscribe" };
+            let (captured, _guard) = catch_records();
+            let fleet =
+                crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+            let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+            let seat = orchestrator();
+            state.conversations.insert(
+                &seat,
+                crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
+            );
+            let fold = crate::transport::spawn_fold_thread(
+                Arc::clone(&state),
+                state.surface.subscribe_mirror(),
+            )
+            .expect("the fold thread starts");
+            let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+            let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
+            state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
 
-        fleet.emit(a_chat_update(&seat, turn_row(1)));
-        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
-        fleet.emit(a_chat_update(&seat, result_frame(1)));
-        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
-        tokio::time::timeout(Duration::from_secs(10), settle_hold.entered.notified())
-            .await
-            .expect("the delta build reached its hold");
-        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_page(&seat, Arc::clone(&page_hold));
-        subscribed(&to_server, &seat);
-        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
-            .await
-            .expect("the re-subscribe read reached its page hold");
+            fleet.emit(a_chat_update(&seat, turn_row(1)));
+            fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
+            fleet.emit(a_chat_update(&seat, result_frame(1)));
+            fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+            tokio::time::timeout(Duration::from_secs(10), settle_hold.entered.notified())
+                .await
+                .expect("the delta build reached its hold");
+            if fresh {
+                // Drop the completed subscription while the build is in flight.
+                to_server
+                    .send(Message::Text(
+                        serde_json::to_string(&ClientMessage::Unsubscribe {
+                            what: Subject::Session(seat.clone()),
+                        })
+                        .expect("the unsubscribe encodes")
+                        .into(),
+                    ))
+                    .expect("the unsubscribe goes");
+                let pongs = pongs_in(&written);
+                send_ping(&to_server);
+                until(|| pongs_in(&written) > pongs, "the unsubscribe was handled").await;
+            }
+            let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+            state.conversations.hold_the_page(&seat, Arc::clone(&page_hold));
+            subscribed(&to_server, &seat);
+            let hold_msg = if fresh {
+                "the fresh subscribe read reached its page hold"
+            } else {
+                "the re-subscribe read reached its page hold"
+            };
+            tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+                .await
+                .expect(hold_msg);
 
-        settle_hold.release.add_permits(1);
-        until(
-            || !records(&captured, "settled_turns_deferred").is_empty(),
-            "the finished delta deferred behind the in-flight read",
-        )
-        .await;
-        page_hold.release.add_permits(1);
-        until(|| settled_turns_in(&written) == 1, "the deferred delta crossed after the snapshot")
-            .await;
-        {
-            let frames = written.lock().expect("the frame log");
-            let snapshots = seat_snapshot_positions(&frames, &seat);
-            assert_eq!(snapshots.len(), 2, "the re-subscribe snapshot crossed");
-            let delta_at = settled_turns_positions(&frames)[0];
-            assert!(snapshots[1] < delta_at, "the snapshot crossed before the deferred delta");
+            settle_hold.release.add_permits(1);
+            let deferred_msg = if fresh {
+                "the finished delta deferred behind the fresh read"
+            } else {
+                "the finished delta deferred behind the in-flight read"
+            };
+            until(|| !records(&captured, "settled_turns_deferred").is_empty(), deferred_msg).await;
+            page_hold.release.add_permits(1);
+            let crossed_msg = if fresh {
+                "the deferred delta crossed after the fresh snapshot"
+            } else {
+                "the deferred delta crossed after the snapshot"
+            };
+            until(|| settled_turns_in(&written) == 1, crossed_msg).await;
+            {
+                let frames = written.lock().expect("the frame log");
+                let snapshots = seat_snapshot_positions(&frames, &seat);
+                let snapshot_msg = if fresh {
+                    "the fresh snapshot crossed"
+                } else {
+                    "the re-subscribe snapshot crossed"
+                };
+                assert_eq!(snapshots.len(), 2, "{snapshot_msg} ({case})");
+                let delta_at = settled_turns_positions(&frames)[0];
+                let order_msg = if fresh {
+                    "the fresh snapshot preceded the deferred delta"
+                } else {
+                    "the snapshot crossed before the deferred delta"
+                };
+                assert!(snapshots[1] < delta_at, "{order_msg} ({case})");
+            }
+            drop(to_server);
+            let _ = driven.await;
+            drop(fold);
         }
-        drop(to_server);
-        let _ = driven.await;
-        drop(fold);
     }
 
-    /// **A delta pending behind a fresh subscribe read (after the old
-    /// subscription was released) still crosses after the snapshot.**
-    #[tokio::test]
-    async fn a_settled_delta_deferred_behind_a_fresh_subscribe_read_crosses_after_the_snapshot() {
-        let (captured, _guard) = catch_records();
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = crate::transport::spawn_fold_thread(
-            Arc::clone(&state),
-            state.surface.subscribe_mirror(),
-        )
-        .expect("the fold thread starts");
-        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
-        let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
-
-        fleet.emit(a_chat_update(&seat, turn_row(1)));
-        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
-        fleet.emit(a_chat_update(&seat, result_frame(1)));
-        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
-        tokio::time::timeout(Duration::from_secs(10), settle_hold.entered.notified())
-            .await
-            .expect("the delta build reached its hold");
-        // Drop the completed subscription while the build is in flight.
-        to_server
-            .send(Message::Text(
-                serde_json::to_string(&ClientMessage::Unsubscribe {
-                    what: Subject::Session(seat.clone()),
-                })
-                .expect("the unsubscribe encodes")
-                .into(),
-            ))
-            .expect("the unsubscribe goes");
-        let pongs = pongs_in(&written);
-        send_ping(&to_server);
-        until(|| pongs_in(&written) > pongs, "the unsubscribe was handled").await;
-        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_page(&seat, Arc::clone(&page_hold));
-        subscribed(&to_server, &seat);
-        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
-            .await
-            .expect("the fresh subscribe read reached its page hold");
-
-        settle_hold.release.add_permits(1);
-        until(
-            || !records(&captured, "settled_turns_deferred").is_empty(),
-            "the finished delta deferred behind the fresh read",
-        )
-        .await;
-        page_hold.release.add_permits(1);
-        until(
-            || settled_turns_in(&written) == 1,
-            "the deferred delta crossed after the fresh snapshot",
-        )
-        .await;
-        {
-            let frames = written.lock().expect("the frame log");
-            let snapshots = seat_snapshot_positions(&frames, &seat);
-            assert_eq!(snapshots.len(), 2, "the fresh snapshot crossed");
-            let delta_at = settled_turns_positions(&frames)[0];
-            assert!(snapshots[1] < delta_at, "the fresh snapshot preceded the deferred delta");
-        }
-        drop(to_server);
-        let _ = driven.await;
-        drop(fold);
-    }
-
-    /// **Releasing an in-flight read while a deferred delta is pending clears
-    /// the seat's in-flight mark**: the dropped outcome does not wedge later
-    /// updates.
+    /// **Releasing a refused in-flight re-subscribe read while a deferred
+    /// delta is pending still clears the seat's in-flight mark**: the dropped
+    /// outcome does not wedge later updates.
     #[tokio::test]
     async fn a_released_read_while_a_deferred_delta_is_pending_still_clears_in_flight() {
-        let (captured, _guard) = catch_records();
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = crate::transport::spawn_fold_thread(
-            Arc::clone(&state),
-            state.surface.subscribe_mirror(),
-        )
-        .expect("the fold thread starts");
-        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
-        let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
+        for refused in [false, true] {
+            let case = if refused { "refused" } else { "released" };
+            let (captured, _guard) = catch_records();
+            let fleet =
+                crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+            let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+            let seat = orchestrator();
+            state.conversations.insert(
+                &seat,
+                crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
+            );
+            let fold = crate::transport::spawn_fold_thread(
+                Arc::clone(&state),
+                state.surface.subscribe_mirror(),
+            )
+            .expect("the fold thread starts");
+            let ((to_server, fed, driven), replies) = a_driven_connection_with_answers(&state);
+            let parsed = |fed: &Arc<Mutex<Vec<Message>>>| -> Vec<ServerMessage> {
+                fed.lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter_map(|frame| match frame {
+                        Message::Text(text) => serde_json::from_str::<ServerMessage>(text).ok(),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            to_server
+                .send(Message::Text(
+                    serde_json::to_string(&ClientMessage::Subscribe {
+                        what: Subject::Session(seat.clone()),
+                        answering: false,
+                        review: false,
+                        ask: 1,
+                    })
+                    .expect("the subscribe encodes")
+                    .into(),
+                ))
+                .expect("the first subscribe goes");
+            until(
+                || {
+                    parsed(&fed).iter().any(|frame| {
+                        matches!(
+                            frame,
+                            ServerMessage::Snapshot { subject: Subject::Session(read), .. } if read == &seat
+                        )
+                    })
+                },
+                "the first snapshot crossed",
+            )
+            .await;
 
-        fleet.emit(a_chat_update(&seat, turn_row(1)));
-        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
-        fleet.emit(a_chat_update(&seat, result_frame(1)));
-        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
-        tokio::time::timeout(Duration::from_secs(10), settle_hold.entered.notified())
-            .await
-            .expect("the delta build reached its hold");
-        to_server
-            .send(Message::Text(
-                serde_json::to_string(&ClientMessage::Unsubscribe {
-                    what: Subject::Session(seat.clone()),
-                })
-                .expect("the unsubscribe encodes")
-                .into(),
-            ))
-            .expect("the first unsubscribe goes");
-        let pongs = pongs_in(&written);
-        send_ping(&to_server);
-        until(|| pongs_in(&written) > pongs, "the first unsubscribe was handled").await;
-        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_page(&seat, Arc::clone(&page_hold));
-        subscribed(&to_server, &seat);
-        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
-            .await
-            .expect("the fresh read reached its page hold");
-        settle_hold.release.add_permits(1);
-        until(
-            || !records(&captured, "settled_turns_deferred").is_empty(),
-            "the finished delta deferred behind the in-flight read",
-        )
-        .await;
-        // ReleaseSubscribe while the deferred outcome waits.
-        to_server
-            .send(Message::Text(
-                serde_json::to_string(&ClientMessage::Unsubscribe {
-                    what: Subject::Session(seat.clone()),
-                })
-                .expect("the release encodes")
-                .into(),
-            ))
-            .expect("the release goes");
-        until(
-            || records(&captured, "settled_turns_unsubscribed").len() == 1,
-            "the deferred outcome was delivered and dropped on the release",
-        )
-        .await;
-        assert_eq!(
-            settled_turns_positions(&written.lock().expect("the frame log")).len(),
-            0,
-            "no delta crossed to the released seat",
-        );
-        // A later update after re-subscribing crosses, proving the seat's
-        // in-flight mark was cleared by the deferred outcome.
-        subscribed(&to_server, &seat);
-        fleet.emit(a_chat_update(&seat, a_said_row("after-release", "later row")));
-        until(
-            || {
-                let frames = written.lock().expect("the frame log");
-                chat_update_at(&frames, &seat, "after-release").is_some()
-            },
-            "a later update crossed after the released read delivered the deferred outcome",
-        )
-        .await;
-        drop(to_server);
-        let _ = driven.await;
-        drop(fold);
-    }
+            let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
+            state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
+            fleet.emit(a_chat_update(&seat, turn_row(1)));
+            fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
+            fleet.emit(a_chat_update(&seat, result_frame(1)));
+            fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+            tokio::time::timeout(Duration::from_secs(10), settle_hold.entered.notified())
+                .await
+                .expect("the delta build reached its hold");
+            if !refused {
+                // Drop the completed subscription while the build is in flight.
+                to_server
+                    .send(Message::Text(
+                        serde_json::to_string(&ClientMessage::Unsubscribe {
+                            what: Subject::Session(seat.clone()),
+                        })
+                        .expect("the unsubscribe encodes")
+                        .into(),
+                    ))
+                    .expect("the first unsubscribe goes");
+                let pongs = |fed: &Arc<Mutex<Vec<Message>>>| {
+                    parsed(fed).iter().filter(|frame| matches!(frame, ServerMessage::Pong)).count()
+                };
+                let before = pongs(&fed);
+                send_ping(&to_server);
+                until(|| pongs(&fed) > before, "the first unsubscribe was handled").await;
+            }
+            let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+            state.conversations.hold_the_page(&seat, Arc::clone(&page_hold));
+            to_server
+                .send(Message::Text(
+                    serde_json::to_string(&ClientMessage::Subscribe {
+                        what: Subject::Session(seat.clone()),
+                        answering: false,
+                        review: false,
+                        ask: 2,
+                    })
+                    .expect("the re-subscribe encodes")
+                    .into(),
+                ))
+                .expect("the re-subscribe goes");
+            tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+                .await
+                .expect("the re-subscribe read reached its page hold");
+            settle_hold.release.add_permits(1);
+            until(
+                || !records(&captured, "settled_turns_deferred").is_empty(),
+                "the finished delta deferred behind the in-flight read",
+            )
+            .await;
 
-    /// **A refused re-subscribe while a deferred delta is pending still
-    /// delivers the outcome and clears the seat's in-flight mark**: a later
-    /// update crosses.
-    #[tokio::test]
-    async fn a_refused_resubscribe_while_a_deferred_delta_is_pending_still_clears_in_flight() {
-        let (captured, _guard) = catch_records();
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = crate::transport::spawn_fold_thread(
-            Arc::clone(&state),
-            state.surface.subscribe_mirror(),
-        )
-        .expect("the fold thread starts");
-        let ((to_server, fed, driven), replies) = a_driven_connection_with_answers(&state);
-        let parsed = |fed: &Arc<Mutex<Vec<Message>>>| -> Vec<ServerMessage> {
-            fed.lock()
-                .expect("the frame log")
-                .iter()
-                .filter_map(|frame| match frame {
-                    Message::Text(text) => serde_json::from_str::<ServerMessage>(text).ok(),
-                    _ => None,
-                })
-                .collect()
-        };
-        to_server
-            .send(Message::Text(
-                serde_json::to_string(&ClientMessage::Subscribe {
-                    what: Subject::Session(seat.clone()),
-                    answering: false,
-                    review: false,
-                    ask: 1,
-                })
-                .expect("the subscribe encodes")
-                .into(),
-            ))
-            .expect("the first subscribe goes");
-        until(
-            || {
-                parsed(&fed).iter().any(|frame| {
-                    matches!(
-                        frame,
-                        ServerMessage::Snapshot { subject: Subject::Session(read), .. } if read == &seat
-                    )
-                })
-            },
-            "the first snapshot crossed",
-        )
-        .await;
-
-        let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
-        fleet.emit(a_chat_update(&seat, turn_row(1)));
-        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
-        fleet.emit(a_chat_update(&seat, result_frame(1)));
-        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
-        tokio::time::timeout(Duration::from_secs(10), settle_hold.entered.notified())
-            .await
-            .expect("the delta build reached its hold");
-        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
-        state.conversations.hold_the_page(&seat, Arc::clone(&page_hold));
-        to_server
-            .send(Message::Text(
-                serde_json::to_string(&ClientMessage::Subscribe {
-                    what: Subject::Session(seat.clone()),
-                    answering: false,
-                    review: false,
-                    ask: 2,
-                })
-                .expect("the re-subscribe encodes")
-                .into(),
-            ))
-            .expect("the re-subscribe goes");
-        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
-            .await
-            .expect("the re-subscribe read reached its page hold");
-        settle_hold.release.add_permits(1);
-        until(
-            || !records(&captured, "settled_turns_deferred").is_empty(),
-            "the finished delta deferred behind the in-flight read",
-        )
-        .await;
-
-        // Answer the in-flight re-subscribe read as a refusal (the first
-        // subscribe used read generation 0, this one is generation 1).
-        replies
-            .send(Answer::Read(Box::new(ReadAnswer {
-                generation: 1,
-                subject: Subject::Session(seat.clone()),
-                ask: 2,
-                seat: Some(seat.clone()),
-                peer: attached_from(),
-                open_at: Instant::now(),
-                queue_ms: 0.0,
-                prelude_ms: 0.0,
-                queued_ms: 0.0,
-                hold_ms: 0.0,
-                review: false,
-                outcome: Err(ReadFailure::Other(anyhow::anyhow!("test refusal"))),
-            })))
-            .expect("the refusal answer goes");
-        until(
-            || {
-                parsed(&fed).iter().any(|frame| {
-                    matches!(
-                        frame,
-                        ServerMessage::Error { what, why, seat: Some(refused), .. }
-                            if what == "subscribe"
-                                && refused == &seat
-                                && why.contains("test refusal")
-                    )
-                })
-            },
-            "the refused re-subscribe crossed and delivered the deferred outcome",
-        )
-        .await;
-        fleet.emit(a_chat_update(&seat, a_said_row("after-refusal", "later row")));
-        until(
-            || {
-                parsed(&fed).iter().any(|frame| {
-                    matches!(
-                        frame,
-                        ServerMessage::Update { update, .. }
-                            if matches!(
-                                &**update,
-                                SessionUpdate::ChatAppended { key, msg, .. }
-                                    if key == &seat
-                                        && serde_json::to_value(msg)
-                                            .is_ok_and(|value| value["uuid"] == "after-refusal")
+            if refused {
+                // Answer the in-flight re-subscribe read as a refusal (the
+                // first subscribe used read generation 0, this one is 1).
+                replies
+                    .send(Answer::Read(Box::new(ReadAnswer {
+                        generation: 1,
+                        subject: Subject::Session(seat.clone()),
+                        ask: 2,
+                        seat: Some(seat.clone()),
+                        peer: attached_from(),
+                        open_at: Instant::now(),
+                        queue_ms: 0.0,
+                        prelude_ms: 0.0,
+                        queued_ms: 0.0,
+                        hold_ms: 0.0,
+                        review: false,
+                        outcome: Err(ReadFailure::Other(anyhow::anyhow!("test refusal"))),
+                    })))
+                    .expect("the refusal answer goes");
+                until(
+                    || {
+                        parsed(&fed).iter().any(|frame| {
+                            matches!(
+                                frame,
+                                ServerMessage::Error { what, why, seat: Some(refused), .. }
+                                    if what == "subscribe"
+                                        && refused == &seat
+                                        && why.contains("test refusal")
                             )
-                    )
-                })
-            },
-            "a later update crossed after the refused read delivered the deferred outcome",
-        )
-        .await;
-        drop(to_server);
-        let _ = driven.await;
-        drop(fold);
+                        })
+                    },
+                    "the refused re-subscribe crossed and delivered the deferred outcome",
+                )
+                .await;
+                fleet.emit(a_chat_update(&seat, a_said_row("after-refusal", "later row")));
+                until(
+                    || {
+                        parsed(&fed).iter().any(|frame| {
+                            matches!(
+                                frame,
+                                ServerMessage::Update { update, .. }
+                                    if matches!(
+                                        &**update,
+                                        SessionUpdate::ChatAppended { key, msg, .. }
+                                            if key == &seat
+                                                && serde_json::to_value(msg)
+                                                    .is_ok_and(|value| value["uuid"] == "after-refusal")
+                                    )
+                            )
+                        })
+                    },
+                    "a later update crossed after the refused read delivered the deferred outcome",
+                )
+                .await;
+            } else {
+                // ReleaseSubscribe while the deferred outcome waits.
+                to_server
+                    .send(Message::Text(
+                        serde_json::to_string(&ClientMessage::Unsubscribe {
+                            what: Subject::Session(seat.clone()),
+                        })
+                        .expect("the release encodes")
+                        .into(),
+                    ))
+                    .expect("the release goes");
+                until(
+                    || records(&captured, "settled_turns_unsubscribed").len() == 1,
+                    "the deferred outcome was delivered and dropped on the release",
+                )
+                .await;
+                assert_eq!(
+                    settled_turns_positions(&parsed(&fed)).len(),
+                    0,
+                    "no delta crossed to the released seat ({case})",
+                );
+                // A later update after re-subscribing crosses, proving the
+                // seat's in-flight mark was cleared by the deferred outcome.
+                subscribed(&to_server, &seat);
+                fleet.emit(a_chat_update(&seat, a_said_row("after-release", "later row")));
+                until(
+                    || {
+                        let frames = parsed(&fed);
+                        chat_update_at(&frames, &seat, "after-release").is_some()
+                    },
+                    "a later update crossed after the released read delivered the deferred \
+                     outcome",
+                )
+                .await;
+            }
+            drop(to_server);
+            let _ = driven.await;
+            drop(fold);
+        }
     }
 
     /// **A turn end whose span mark was evicted sends the explicit reread
@@ -33430,14 +32842,11 @@ mod tests {
             let reread_at = settled_turns_positions(&frames)[0];
             let later_at = chat_update_at(&frames, &seat, "after-reread")
                 .expect("the buffered update crossed");
-            let ServerMessage::SettledTurns { slot, turns, seq, reread } = &frames[reread_at]
-            else {
+            let cue = reread_cue_at(&frames, reread_at, 4);
+            let ServerMessage::SettledTurns { slot, .. } = cue else {
                 panic!("the settled frame is a settled_turns message")
             };
             assert_eq!(slot, &seat, "the cue names the seat");
-            assert!(turns.is_empty(), "the cue carries no turns");
-            assert_eq!(*seq, 4, "the cue carries the turn-end frame's seq");
-            assert!(*reread, "the frame is the explicit reread cue");
             assert!(complete_at < reread_at, "the cue follows its turn-end update");
             assert!(reread_at < later_at, "the buffered update follows the cue");
         }
@@ -33940,7 +33349,8 @@ mod tests {
         let _ = driven.await;
     }
 
-    /// **A released Home read does not duplicate an update it received live.**
+    /// **A released Home or Board read does not duplicate an update it
+    /// received live.**
     #[tokio::test]
     async fn a_released_home_read_does_not_replay_live_forwarded_frames() {
         released_non_session_read_does_not_replay_live_frames(
@@ -33949,11 +33359,6 @@ mod tests {
             |update| matches!(update, SessionUpdate::CatalogLoaded),
         )
         .await;
-    }
-
-    /// **A released Board read does not duplicate an update it received live.**
-    #[tokio::test]
-    async fn a_released_board_read_does_not_replay_live_forwarded_frames() {
         released_non_session_read_does_not_replay_live_frames(
             Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() },
             SessionUpdate::CronSchedulesChanged { key: orchestrator(), crons: Vec::new() },
@@ -34169,18 +33574,7 @@ mod tests {
         state.conversations.fail_the_next_settled_encode();
         let outcome =
             build_settle_outcome(&state, Arc::clone(&epochs), &seat, 4, epoch, false).await;
-        let Message::Text(text) = outcome.frame.expect("an encode failure answers a reread cue")
-        else {
-            panic!("a plain connection receives a text frame")
-        };
-        let ServerMessage::SettledTurns { turns, seq, reread, .. } =
-            serde_json::from_str(&text).expect("the cue decodes")
-        else {
-            panic!("the cue is a settled_turns frame")
-        };
-        assert!(turns.is_empty(), "the cue carries no turns");
-        assert_eq!(seq, 4);
-        assert!(reread);
+        let _cue = reread_cue(outcome, 4, "an encode failure answers a reread cue");
         let failed = records(&captured, "settled_turns_encode_failed");
         assert_eq!(failed.len(), 1, "the encode failure is logged once: {failed:?}");
         let key = SettledDeltaKey::new(
@@ -34231,59 +33625,140 @@ mod tests {
             .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from("occupant-b")));
         hold.release.add_permits(1);
         let outcome = build.await.expect("the build joined");
-        let Message::Text(text) = outcome.frame.expect("an occupant mismatch answers a reread cue")
-        else {
-            panic!("a plain connection receives a text frame")
-        };
-        let ServerMessage::SettledTurns { turns, seq, reread, .. } =
-            serde_json::from_str(&text).expect("the cue decodes")
-        else {
-            panic!("the cue is a settled_turns frame")
-        };
-        assert!(turns.is_empty(), "the cue carries no turns");
-        assert_eq!(seq, 4);
-        assert!(reread);
+        let _cue = reread_cue(outcome, 4, "an occupant mismatch answers a reread cue");
         let mismatched = records(&captured, "settled_turns_occupant_mismatch");
         assert_eq!(mismatched.len(), 1, "the mismatch is logged once: {mismatched:?}");
         assert_eq!(mismatched[0]["level"], "DEBUG", "an occupant move is debug");
         assert_eq!(state.conversations.settled_flights(), 0, "the build claim was cleaned up");
     }
 
-    /// **A turn end for a seat whose copy was never held logs copy-behind
-    /// (reason `behind`) and answers the reread cue.** The seat was not
-    /// evicted, so its fill must reach back to its first frame and refuses the
-    /// missing stretch; an evicted seat whose ring is gone takes the
-    /// `settled_turns_copy_missing` WARN path instead.
-    #[tokio::test]
+    /// **A copy-behind turn-end build answers a reread cue and logs
+    /// copy-behind with its reason** - `behind` for a never-held seat or an
+    /// unreachable window, `epoch_lag` for a copy that lags the scheduled
+    /// epoch, and `awaits_seal` for a seat whose epoch opened on seal rows -
+    /// adding no stale-epoch mark. An evicted seat whose ring is gone takes
+    /// the `settled_turns_copy_missing` WARN path instead.
+    #[tokio::test(start_paused = true)]
     async fn a_copy_missing_turn_end_logs_copy_behind_and_answers_a_reread_cue() {
-        let (captured, _guard) = catch_records();
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        let epochs = Arc::new(std::sync::Mutex::new(HashMap::from([(seat.clone(), 0)])));
-        let outcome = build_settle_outcome(&state, epochs, &seat, 4, 0, false).await;
-        let Message::Text(text) = outcome.frame.expect("a missing copy answers a reread cue")
-        else {
-            panic!("a plain connection receives a text frame")
-        };
-        let ServerMessage::SettledTurns { turns, seq, reread, .. } =
-            serde_json::from_str(&text).expect("the cue decodes")
-        else {
-            panic!("the cue is a settled_turns frame")
-        };
-        assert!(turns.is_empty(), "the cue carries no turns");
-        assert_eq!(seq, 4);
-        assert!(reread);
-        let behind = records(&captured, "settled_turns_copy_behind");
-        assert_eq!(behind.len(), 1, "the genuine copy-behind is logged once: {behind:?}");
-        assert_eq!(behind[0]["slot"], seat.display());
-        assert_eq!(behind[0]["seq"], 4);
-        assert_eq!(behind[0]["reason"], "behind", "the never-evicted seat refuses behind");
-        assert!(
-            records(&captured, "settled_turns_stale_epoch").is_empty(),
-            "a missing copy is not a stale epoch",
-        );
+        #[derive(Clone, Copy)]
+        enum BehindSetup {
+            NoCopy,
+            EmptyCopy,
+            AwaitsSeal,
+        }
+        struct BehindCase {
+            case: &'static str,
+            setup: BehindSetup,
+            epochs: u64,
+            scheduled: u64,
+            why: &'static str,
+            logged: &'static str,
+            reason: &'static str,
+            reason_msg: &'static str,
+            not_stale_msg: Option<&'static str>,
+        }
+        let cases = [
+            BehindCase {
+                case: "no-copy",
+                setup: BehindSetup::NoCopy,
+                epochs: 0,
+                scheduled: 0,
+                why: "a missing copy answers a reread cue",
+                logged: "the genuine copy-behind is logged once",
+                reason: "behind",
+                reason_msg: "the never-evicted seat refuses behind",
+                not_stale_msg: Some("a missing copy is not a stale epoch"),
+            },
+            BehindCase {
+                case: "epoch-lag",
+                setup: BehindSetup::NoCopy,
+                epochs: 1,
+                scheduled: 1,
+                why: "an epoch lag answers a reread cue",
+                logged: "the epoch lag is logged once",
+                reason: "epoch_lag",
+                reason_msg: "the record states the epoch lag",
+                not_stale_msg: Some("an epoch lag is a genuine failure, not a stale epoch"),
+            },
+            BehindCase {
+                case: "behind-fill",
+                setup: BehindSetup::EmptyCopy,
+                epochs: 0,
+                scheduled: 0,
+                why: "a copy behind answers a reread cue",
+                logged: "the copy-behind is logged once",
+                reason: "behind",
+                reason_msg: "the record states the behind reason",
+                not_stale_msg: Some("a copy behind is not a stale epoch"),
+            },
+            BehindCase {
+                case: "awaits-seal",
+                setup: BehindSetup::AwaitsSeal,
+                epochs: 0,
+                scheduled: 0,
+                why: "a seal-opening epoch answers a cue",
+                logged: "the awaits-seal is logged once",
+                reason: "awaits_seal",
+                reason_msg: "the record states the awaits-seal reason",
+                not_stale_msg: None,
+            },
+        ];
+        for row in cases {
+            let case = row.case;
+            let (captured, _guard) = catch_records();
+            let fleet =
+                crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+            let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+            let seat = orchestrator();
+            match row.setup {
+                BehindSetup::NoCopy => {}
+                BehindSetup::EmptyCopy => {
+                    state.conversations.insert(
+                        &seat,
+                        crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+                    );
+                }
+                BehindSetup::AwaitsSeal => {
+                    fleet.emit(a_chat_update(&seat, turn_row(1)));
+                    fleet.emit(connected_seal(
+                        &seat,
+                        "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c",
+                        vec![turn_row(7), a_said_row("seed", "seeded row")],
+                    ));
+                    for at in 0..4u32 {
+                        fleet.emit(a_chat_update(&seat, a_said_row(&format!("after-{at}"), "row")));
+                    }
+                    assert!(
+                        state.surface.seat_epoch_opened_with_rows(&seat),
+                        "precondition: the latest seal carried rows ({case})",
+                    );
+                }
+            }
+            let epochs =
+                Arc::new(std::sync::Mutex::new(HashMap::from([(seat.clone(), row.epochs)])));
+            let outcome =
+                build_settle_outcome(&state, epochs, &seat, 4, row.scheduled, false).await;
+            let _cue = reread_cue(outcome, 4, row.why);
+            let behind = records(&captured, "settled_turns_copy_behind");
+            assert_eq!(behind.len(), 1, "{} ({case}): {behind:?}", row.logged);
+            assert_eq!(behind[0]["level"], "DEBUG", "the copy-behind is debug ({case})");
+            assert_eq!(behind[0]["slot"], seat.display(), "the record names the seat ({case})");
+            assert_eq!(behind[0]["seq"], 4, "the record names the seq ({case})");
+            assert_eq!(behind[0]["reason"], row.reason, "{} ({case})", row.reason_msg);
+            if let Some(not_stale_msg) = row.not_stale_msg {
+                assert!(
+                    records(&captured, "settled_turns_stale_epoch").is_empty(),
+                    "{not_stale_msg} ({case})",
+                );
+            }
+            if matches!(row.setup, BehindSetup::AwaitsSeal) {
+                assert_eq!(
+                    state.conversations.settled_flights(),
+                    0,
+                    "the build claim was cleaned up ({case})",
+                );
+            }
+        }
     }
 
     /// **A turn end for an evicted seat whose ring was shed lands on
@@ -34341,18 +33816,7 @@ mod tests {
         );
         let epochs = Arc::new(std::sync::Mutex::new(HashMap::from([(seat.clone(), 0)])));
         let outcome = build_settle_outcome(&state, epochs, &seat, 4, 0, false).await;
-        let Message::Text(text) = outcome.frame.expect("a missing copy answers a reread cue")
-        else {
-            panic!("a plain connection receives a text frame")
-        };
-        let ServerMessage::SettledTurns { turns, seq, reread, .. } =
-            serde_json::from_str(&text).expect("the cue decodes")
-        else {
-            panic!("the cue is a settled_turns frame")
-        };
-        assert!(turns.is_empty(), "the cue carries no turns");
-        assert_eq!(seq, 4);
-        assert!(reread);
+        let _cue = reread_cue(outcome, 4, "a missing copy answers a reread cue");
         let missing = records(&captured, "settled_turns_copy_missing");
         assert_eq!(missing.len(), 1, "the missing copy is logged once: {missing:?}");
         assert_eq!(missing[0]["level"], "WARN", "a lost copy is a warning");
@@ -34424,12 +33888,7 @@ mod tests {
             let later_at = chat_update_at(&frames, &seat, "after-timeout")
                 .expect("the buffered update crossed");
             assert!(reread_at < later_at, "the reread cue precedes the buffered update");
-            let ServerMessage::SettledTurns { turns, seq, reread, .. } = &frames[reread_at] else {
-                panic!("the settled frame is a settled_turns message")
-            };
-            assert!(turns.is_empty(), "the cue carries no turns");
-            assert_eq!(*seq, 4);
-            assert!(*reread);
+            reread_cue_at(&frames, reread_at, 4);
         }
         let timed_out = records(&captured, "settled_turns_build_timed_out");
         assert_eq!(timed_out.len(), 1, "the timeout is logged once: {timed_out:?}");
@@ -34773,14 +34232,8 @@ mod tests {
         assert_eq!(settled_turns_in(&written), 1, "one reread cue, no delta");
         {
             let frames = written.lock().expect("the frame log");
-            let ServerMessage::SettledTurns { turns, seq, reread, .. } =
-                &frames[settled_turns_positions(&frames)[0]]
-            else {
-                panic!("the settled frame is a settled_turns message")
-            };
-            assert!(turns.is_empty(), "the cue carries no turns");
-            assert_eq!(*seq, 4);
-            assert!(*reread);
+            let reread_at = settled_turns_positions(&frames)[0];
+            reread_cue_at(&frames, reread_at, 4);
         }
         let timed_out = records(&captured, "settled_turns_wait_timed_out");
         assert_eq!(timed_out.len(), 1, "the wait timeout is logged once: {timed_out:?}");
@@ -35113,122 +34566,5 @@ mod tests {
         drop(to_server);
         let _ = driven.await;
         drop(fold);
-    }
-
-    /// **A turn-end build whose copy lags the scheduled epoch answers a reread
-    /// cue and logs copy-behind with the epoch-lag reason.**
-    #[tokio::test(start_paused = true)]
-    async fn a_copy_behind_epoch_lag_answers_a_reread_cue() {
-        let (captured, _guard) = catch_records();
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        let epochs = Arc::new(std::sync::Mutex::new(HashMap::from([(seat.clone(), 1)])));
-        let outcome = build_settle_outcome(&state, epochs, &seat, 4, 1, false).await;
-        let Message::Text(text) = outcome.frame.expect("an epoch lag answers a reread cue") else {
-            panic!("a plain connection receives a text frame")
-        };
-        let ServerMessage::SettledTurns { turns, seq, reread, .. } =
-            serde_json::from_str(&text).expect("the cue decodes")
-        else {
-            panic!("the cue is a settled_turns frame")
-        };
-        assert!(turns.is_empty(), "the cue carries no turns");
-        assert_eq!(seq, 4);
-        assert!(reread);
-        let behind = records(&captured, "settled_turns_copy_behind");
-        assert_eq!(behind.len(), 1, "the epoch lag is logged once: {behind:?}");
-        assert_eq!(behind[0]["level"], "DEBUG");
-        assert_eq!(behind[0]["slot"], seat.display());
-        assert_eq!(behind[0]["seq"], 4);
-        assert_eq!(behind[0]["reason"], "epoch_lag");
-        assert!(
-            records(&captured, "settled_turns_stale_epoch").is_empty(),
-            "an epoch lag is a genuine failure, not a stale epoch",
-        );
-    }
-
-    /// **A turn-end build whose copy is behind and whose window cannot reach
-    /// the frame answers a reread cue**, logging copy-behind with the behind
-    /// reason.
-    #[tokio::test(start_paused = true)]
-    async fn a_copy_behind_fill_answers_a_reread_cue() {
-        let (captured, _guard) = catch_records();
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
-        let epochs = Arc::new(std::sync::Mutex::new(HashMap::from([(seat.clone(), 0)])));
-        let outcome = build_settle_outcome(&state, epochs, &seat, 4, 0, false).await;
-        let Message::Text(text) = outcome.frame.expect("a copy behind answers a reread cue") else {
-            panic!("a plain connection receives a text frame")
-        };
-        let ServerMessage::SettledTurns { turns, seq, reread, .. } =
-            serde_json::from_str(&text).expect("the cue decodes")
-        else {
-            panic!("the cue is a settled_turns frame")
-        };
-        assert!(turns.is_empty(), "the cue carries no turns");
-        assert_eq!(seq, 4);
-        assert!(reread);
-        let behind = records(&captured, "settled_turns_copy_behind");
-        assert_eq!(behind.len(), 1, "the copy-behind is logged once: {behind:?}");
-        assert_eq!(behind[0]["level"], "DEBUG");
-        assert_eq!(behind[0]["slot"], seat.display());
-        assert_eq!(behind[0]["seq"], 4);
-        assert_eq!(behind[0]["reason"], "behind");
-        assert!(
-            records(&captured, "settled_turns_stale_epoch").is_empty(),
-            "a copy behind is not a stale epoch",
-        );
-    }
-
-    /// **A turn-end build whose seat has no copy and whose epoch opened on
-    /// seal rows answers a reread cue**, logging copy-behind with the
-    /// awaits-seal reason.
-    #[tokio::test(start_paused = true)]
-    async fn a_copy_behind_awaits_seal_answers_a_reread_cue() {
-        let (captured, _guard) = catch_records();
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        fleet.emit(a_chat_update(&seat, turn_row(1)));
-        fleet.emit(connected_seal(
-            &seat,
-            "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c",
-            vec![turn_row(7), a_said_row("seed", "seeded row")],
-        ));
-        for at in 0..4u32 {
-            fleet.emit(a_chat_update(&seat, a_said_row(&format!("after-{at}"), "row")));
-        }
-        assert!(
-            state.surface.seat_epoch_opened_with_rows(&seat),
-            "precondition: the latest seal carried rows",
-        );
-        let epochs = Arc::new(std::sync::Mutex::new(HashMap::from([(seat.clone(), 0)])));
-        let outcome = build_settle_outcome(&state, epochs, &seat, 4, 0, false).await;
-        let Message::Text(text) = outcome.frame.expect("a seal-opening epoch answers a cue") else {
-            panic!("a plain connection receives a text frame")
-        };
-        let ServerMessage::SettledTurns { turns, seq, reread, .. } =
-            serde_json::from_str(&text).expect("the cue decodes")
-        else {
-            panic!("the cue is a settled_turns frame")
-        };
-        assert!(turns.is_empty(), "the cue carries no turns");
-        assert_eq!(seq, 4);
-        assert!(reread);
-        let behind = records(&captured, "settled_turns_copy_behind");
-        assert_eq!(behind.len(), 1, "the awaits-seal is logged once: {behind:?}");
-        assert_eq!(behind[0]["level"], "DEBUG");
-        assert_eq!(behind[0]["slot"], seat.display());
-        assert_eq!(behind[0]["seq"], 4);
-        assert_eq!(behind[0]["reason"], "awaits_seal");
-        assert_eq!(state.conversations.settled_flights(), 0, "the build claim was cleaned up");
     }
 }

@@ -226,10 +226,10 @@ describe('the sessions a /resume argument offers', () => {
       offer('/resume 7F3', sources)?.rows[0]?.detail,
       'and an upper-case query matches the lower-case id it starts',
     ).toBe('resume picker');
-  });
-
-  it('opens nothing for a seat with no sessions to offer', () => {
-    expect(offer('/resume ', (): Sources => ({ ...sources(), sessions: [] }))).toBeNull();
+    expect(
+      offer('/resume ', (): Sources => ({ ...sources(), sessions: [] })),
+      'a seat with no sessions to offer opens nothing',
+    ).toBeNull();
   });
 });
 

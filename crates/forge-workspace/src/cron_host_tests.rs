@@ -652,9 +652,10 @@ fn boot_catch_up_fires_overdue_once_advances_persists_and_does_not_refire() {
 }
 
 /// A cron fired into a running orchestrator delivers the raw prompt as a plain
-/// user turn AND records the schedule pairing under the prompt's own id. The
-/// row itself draws at the CLI's `started`, where it reads that record for
-/// its `cron` block; a reload reads the same record off the transcript.
+/// user turn AND records the schedule pairing under the prompt's own id, idle
+/// or mid-turn. The row itself draws at the CLI's `started`, where it reads
+/// that record for its `cron` block; a reload reads the same record off the
+/// transcript.
 #[test]
 fn deliver_cron_prompt_to_running_orchestrator_records_the_block() {
     let dir = tempdir().expect("tempdir");
@@ -720,6 +721,34 @@ fn deliver_cron_prompt_to_running_orchestrator_records_the_block() {
             description: Some("Morning summary".to_owned()),
         }),
         "the fired prompt's schedule is readable after the delivery frame is gone"
+    );
+
+    // A fire landing mid-turn records its pairing the same way.
+    ws.domain_session_for(&orchestrator_key).expect("domain").lock().turn_pending = true;
+    let mut mid_turn = schedule("c2", "cronproj", "again", None);
+    mid_turn.description = Some("c2 summary".to_owned());
+    let outcome = crate::spawn::deliver_cron_prompt(&ws, &mid_turn, false);
+    assert!(matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered));
+    let mid_turn_id = ws
+        .drain_test_dispatch_buffer()
+        .iter()
+        .find_map(|command| match command {
+            Command::PromptUnder { text, uuid, .. } if text == "again" => Some(uuid.clone()),
+            _ => None,
+        })
+        .expect("the mid-turn fire reaches the CLI under its own id");
+    let mid_turn_stored = crate::store::cron_names::for_uuids(
+        ws.db.lock().as_ref().expect("db installed"),
+        &[mid_turn_id.as_str()],
+    )
+    .expect("read the stored pairing");
+    assert_eq!(
+        mid_turn_stored.get(mid_turn_id.as_str()),
+        Some(&forge_primitives::cron::CronName {
+            cron_id: "c2".to_owned(),
+            description: Some("c2 summary".to_owned()),
+        }),
+        "and so does one fired mid-turn",
     );
 }
 
@@ -985,26 +1014,31 @@ async fn a_cooling_episode_that_clears_warns_again_next_time() {
 
 #[test]
 fn deliver_asleep_thread_cron_buffers_and_wakes_the_project() {
-    let (ws, _rx) = Workspace::testing_stub();
-    let dir = tempdir().expect("tempdir");
-    ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
-    // The row is what gives the slot a session while it is asleep; without it
-    // the fire router collects the cron instead.
-    let key = seed_project_with_a_real_root(&ws, &dir);
-    seed_thread_row(&ws, &key, "reviewer");
+    for (label, prompt) in [("reviewer", "nightly"), ("scratch", "hourly")] {
+        let (ws, _rx) = Workspace::testing_stub();
+        let dir = tempdir().expect("tempdir");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        // The row is what gives the slot a session while it is asleep; without it
+        // the fire router collects the cron instead. `scratch` exists only via
+        // its persisted thread row.
+        let key = seed_project_with_a_real_root(&ws, &dir);
+        seed_thread_row(&ws, &key, label);
 
-    ws.enable_test_dispatch_intercept();
-    let outcome = deliver_cron(&ws, "proj", Some("reviewer"), "nightly", false);
-    assert!(matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered));
-    let dispatched = ws.drain_test_dispatch_buffer();
-    assert!(
-        dispatched.iter().any(|c| matches!(
-            c, Command::SpawnProject { project_name, .. } if project_name == "proj"
-        )),
-        "an asleep thread cron wakes the whole project via SpawnProject",
-    );
-    let buffered = parked_crons(&ws, "proj", Some("reviewer"));
-    assert_eq!(buffered, vec!["nightly".to_owned()], "buffered for the thread owner");
+        ws.enable_test_dispatch_intercept();
+        let outcome = deliver_cron(&ws, "proj", Some(label), prompt, false);
+        assert!(matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered));
+        let dispatched = ws.drain_test_dispatch_buffer();
+        assert!(
+            dispatched.iter().any(|c| matches!(
+                c, Command::SpawnProject { project_name, .. } if project_name == "proj"
+            )),
+            "an asleep thread cron wakes the whole project via SpawnProject ({label})",
+        );
+        let buffered = parked_crons(&ws, "proj", Some(label));
+        assert_eq!(buffered, vec![prompt.to_owned()], "buffered for the thread owner ({label})");
+    }
 }
 
 /// A cron for a thread that's a live entry but still Spawning
@@ -1116,32 +1150,6 @@ fn deliver_thread_cron_does_not_dispatch_to_a_connected_failed_entry() {
                 if key == &failed.slot
         )),
         "and no prompt was dispatched into the failed thread: {dispatched:?}",
-    );
-}
-
-#[tokio::test]
-async fn deliver_asleep_dynamic_thread_cron_buffers_and_wakes_the_project() {
-    let (ws, _rx) = Workspace::testing_stub();
-    let dir = tempdir().expect("tempdir");
-    ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
-    let key = seed_project_with_a_real_root(&ws, &dir);
-    // "scratch" exists only via its persisted thread row.
-    seed_thread_row(&ws, &key, "scratch");
-
-    ws.enable_test_dispatch_intercept();
-    let outcome = deliver_cron(&ws, "proj", Some("scratch"), "hourly", false);
-    assert!(matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered));
-    let dispatched = ws.drain_test_dispatch_buffer();
-    assert!(
-        dispatched.iter().any(|c| matches!(
-            c, Command::SpawnProject { project_name, .. } if project_name == "proj"
-        )),
-        "an asleep dynamic thread cron wakes the project too",
-    );
-    assert_eq!(
-        parked_crons(&ws, "proj", Some("scratch")).len(),
-        1,
-        "buffered for the dynamic thread owner"
     );
 }
 
@@ -2179,24 +2187,20 @@ provider = "anthropic"
     }
 
     /// The other half of the refusal: an id the project never had is a
-    /// different answer from one that exists under another session.
+    /// different answer from one that exists under another session. Both
+    /// clauses of that message are about the caller's own project: an id
+    /// living in another project is not "in this project but not registered
+    /// by you", it is not in this project at all.
     #[test]
     fn delete_refuses_an_id_the_project_never_had() {
-        let (_ws, facade, orchestrator, _thread) = fixture();
+        let (ws, facade, orchestrator, _thread) = fixture();
 
         assert_eq!(
             facade.delete_cron(&orchestrator, &CronId::from("ghost")),
             Err(CronDeleteError::NoSuchCron),
             "an id with no entry in the project is reported as absent",
         );
-    }
 
-    /// Both clauses of that message are about the caller's own project:
-    /// an id living in another project is not "in this project but not
-    /// registered by you", it is not in this project at all.
-    #[test]
-    fn delete_refuses_an_id_from_another_project_as_absent() {
-        let (ws, facade, orchestrator, _thread) = fixture();
         ws.seed_test_project("otherproj", "/tmp/b2-otherproj");
         let other = SessionSlot::orchestrator("TestOrg", "otherproj");
         let (kind, prompt) = daily("other-standup");

@@ -3310,43 +3310,46 @@ mod tests {
         assert!(stats.total_removed >= 1);
     }
 
+    /// `stats_of` orders by total churn with an alpha tie-break, keeps only
+    /// the top `TOP_FILE_COUNT` files, and still totals every file it saw.
     #[test]
-    fn top_files_sort_by_total_changes_then_alpha() {
-        let mut files = [
-            GitDiffFile {
-                path: "small.rs".into(),
-                added: 1,
-                removed: 0,
-                status: FileStatus::Modified,
-            },
-            GitDiffFile {
-                path: "big-b.rs".into(),
-                added: 50,
-                removed: 10,
-                status: FileStatus::Modified,
-            },
-            GitDiffFile {
-                path: "big-a.rs".into(),
-                added: 50,
-                removed: 10,
-                status: FileStatus::Modified,
-            },
-            GitDiffFile {
-                path: "medium.rs".into(),
-                added: 10,
-                removed: 5,
-                status: FileStatus::Modified,
-            },
+    fn stats_of_orders_by_churn_and_truncates_to_the_top_files() {
+        let file = |path: &str, added: u32, removed: u32| GitDiffFile {
+            path: path.to_owned(),
+            added,
+            removed,
+            status: FileStatus::Modified,
+        };
+        let mut files = vec![
+            file("small.rs", 1, 0),
+            file("big-b.rs", 50, 10),
+            file("big-a.rs", 50, 10),
+            file("medium.rs", 10, 5),
         ];
-        files.sort_by(|a, b| {
-            let a_total = a.added.saturating_add(a.removed);
-            let b_total = b.added.saturating_add(b.removed);
-            b_total.cmp(&a_total).then_with(|| a.path.cmp(&b.path))
-        });
-        assert_eq!(files[0].path, "big-a.rs");
-        assert_eq!(files[1].path, "big-b.rs");
-        assert_eq!(files[2].path, "medium.rs");
-        assert_eq!(files[3].path, "small.rs");
+        for i in 0..TOP_FILE_COUNT {
+            files.push(file(&format!("bulk-{i:02}.rs"), 20, 5));
+        }
+
+        let stats = stats_of(files);
+
+        let paths: Vec<&str> = stats.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "big-a.rs",
+                "big-b.rs",
+                "bulk-00.rs",
+                "bulk-01.rs",
+                "bulk-02.rs",
+                "bulk-03.rs",
+                "bulk-04.rs",
+            ],
+            "top files by churn, alpha tie-break, truncated to the top count",
+        );
+        assert_eq!(stats.total_files, 4 + TOP_FILE_COUNT);
+        let top = u32::try_from(TOP_FILE_COUNT).expect("TOP_FILE_COUNT fits in u32");
+        assert_eq!(stats.total_added, 1 + 50 + 50 + 10 + 20 * top);
+        assert_eq!(stats.total_removed, 10 + 10 + 5 + 5 * top);
     }
 
     /// Cache hit: same branch, same pushed sha, fetched inside the

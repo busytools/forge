@@ -40,6 +40,12 @@ function launched(): AskState {
   return state;
 }
 
+/** A page that believes it has a shell, and the mocked `invoke` answering it. */
+function stubShell(invoke: unknown): void {
+  Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+  vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -348,7 +354,7 @@ describe('which decision waits are news', () => {
       at: at(5),
       raised_at: at(6),
     };
-    waitsRising(state, [wait]);
+    expect(waitsRising(state, [wait]), 'the launch announces nothing').toEqual([]);
     expect(waitsRising(state, [wait]), 'a re-read is the same raise').toEqual([]);
     const restarted = askState();
     expect(waitsRising(restarted, [wait]), 'a launch seeds the open wait silently').toEqual([]);
@@ -373,21 +379,6 @@ describe('which decision waits are news', () => {
       waitsRising(state, [{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(9) }]),
       'a later wait start is news on an older server',
     ).toEqual([{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', more: 0 }]);
-  });
-
-  /// **The launch seeds a re-raised wait silently too**: first-read seeding
-  /// is unchanged by the field.
-  it('the first read still seeds silently with raised_at present', () => {
-    const state = askState();
-    const wait = {
-      slot: ORCHESTRATOR,
-      task: 't1',
-      words: 'sign this off',
-      at: at(5),
-      raised_at: at(6),
-    };
-    expect(waitsRising(state, [wait]), 'the launch announces nothing').toEqual([]);
-    expect(waitsRising(state, [wait]), 'and the next read agrees').toEqual([]);
   });
 
   /// **Two raises in one push are one notification**, naming the first ask
@@ -419,9 +410,8 @@ describe('which decision waits are news', () => {
 describe('a cold start from a notification', () => {
   /** A page that believes it has a shell, and the shell's own answer. */
   function shellAnswers(answer: unknown): ReturnType<typeof vi.fn> {
-    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
     const invoke = vi.fn(() => Promise.resolve(answer));
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    stubShell(invoke);
     return invoke;
   }
 
@@ -457,11 +447,10 @@ describe('a cold start from a notification', () => {
   /// project's board, an ask's opens the seat.
   it('routes a clicked notification by its target', async () => {
     vi.resetModules();
-    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
     const invoke = vi.fn((command: string, _args?: unknown) =>
       Promise.resolve(command === 'client_notifications_epoch' ? 7 : null),
     );
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    stubShell(invoke);
     const handlers: ((event: { payload: unknown }) => void)[] = [];
     const names: string[] = [];
     const releaseRef: { current: null | (() => void) } = { current: null };
@@ -529,7 +518,6 @@ describe('a cold start from a notification', () => {
   /// the new listener's ready is not left behind it.
   it('a new subscription reads its epoch after the old listener teardown is sent', async () => {
     vi.resetModules();
-    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
     const events: string[] = [];
     let epochCalls = 0;
     const invoke = vi.fn((command: string, args?: unknown) => {
@@ -545,7 +533,7 @@ describe('a cold start from a notification', () => {
       }
       return Promise.resolve(null);
     });
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    stubShell(invoke);
     vi.doMock('@tauri-apps/api/event', () => ({
       listen: () => Promise.resolve(() => undefined),
       emit: () => Promise.resolve(),
@@ -576,7 +564,6 @@ describe('a cold start from a notification', () => {
   /// resolved epoch instead of dropping the stop.
   it('sends the teardown once a deferred epoch resolves after an early stop', async () => {
     vi.resetModules();
-    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
     let settle: (epoch: number) => void = () => undefined;
     const deferred = new Promise<number>((resolve) => {
       settle = resolve;
@@ -585,7 +572,7 @@ describe('a cold start from a notification', () => {
     const invoke = vi.fn((command: string, _args?: unknown) =>
       command === 'client_notifications_epoch' ? deferred : Promise.resolve(null),
     );
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    stubShell(invoke);
     vi.doMock('@tauri-apps/api/event', () => ({
       listen: () =>
         Promise.resolve(() => {
@@ -619,7 +606,6 @@ describe('a cold start from a notification', () => {
   /// epoch cannot arm a disarmed page.
   it('does not announce a stopped listener as ready when its epoch resolves after the stop', async () => {
     vi.resetModules();
-    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
     let settle: (epoch: number) => void = () => undefined;
     const deferred = new Promise<number>((resolve) => {
       settle = resolve;
@@ -628,7 +614,7 @@ describe('a cold start from a notification', () => {
     const invoke = vi.fn((command: string, _args?: unknown) =>
       command === 'client_notifications_epoch' ? deferred : Promise.resolve(null),
     );
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    stubShell(invoke);
     vi.doMock('@tauri-apps/api/event', () => ({
       listen: () =>
         Promise.resolve(() => {
@@ -665,11 +651,10 @@ describe('a cold start from a notification', () => {
   /// with no listener.
   it('does not announce a listener that failed to attach', async () => {
     vi.resetModules();
-    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
     const invoke = vi.fn((command: string, _args?: unknown) =>
       Promise.resolve(command === 'client_notifications_epoch' ? 7 : null),
     );
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    stubShell(invoke);
     vi.doMock('@tauri-apps/api/event', () => ({
       listen: () => Promise.reject(new Error('the event plugin refused')),
       emit: () => Promise.resolve(),
@@ -698,11 +683,10 @@ describe('a cold start from a notification', () => {
       () => Promise.resolve('not a number'),
     ]) {
       vi.resetModules();
-      Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
       const invoke = vi.fn((command: string, _args?: unknown) =>
         command === 'client_notifications_epoch' ? answer() : Promise.resolve(null),
       );
-      vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+      stubShell(invoke);
       const handlers: ((event: { payload: unknown }) => void)[] = [];
       vi.doMock('@tauri-apps/api/event', () => ({
         listen: (_name: string, fn: (event: { payload: unknown }) => void) => {
@@ -752,9 +736,8 @@ describe('a cold start from a notification', () => {
   /// if no tap opened it, rather than holding the launch on the command.
   it('answers nothing when the shell refuses the ask', async () => {
     vi.resetModules();
-    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
     const invoke = vi.fn(() => Promise.reject(new Error('the command is not there')));
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    stubShell(invoke);
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const fresh = await import('./platform');
     expect(await fresh.platform().takeLaunchRoute(), 'a refused ask names no seat').toBeNull();
@@ -983,9 +966,8 @@ describe('delivering an ask', () => {
   /// **The page rule runs on every client; the active platform delivers it.**
   it('delivers an ask through the shell where there is one', async () => {
     vi.resetModules();
-    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
     const invoke = vi.fn(() => Promise.resolve(null));
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke }));
+    stubShell(invoke);
     try {
       const fresh = await import('./notify');
       fresh.deliverAsk({ slot: OTHER, kind: 'question' });

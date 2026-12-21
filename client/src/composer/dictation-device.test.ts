@@ -65,13 +65,14 @@ describe('the dictation hold visibility', () => {
       ['coreaudio:one', true],
       ['coreaudio:one', false],
     ]);
-  });
 
-  it('states hidden on the hold holdDeviceFor takes up for the system default', () => {
+    fake.calls.length = 0;
     setHidden(true);
     holdDeviceFor('seat-unknown');
 
-    expect(holds(), 'holdDeviceFor lost the page visibility').toEqual([[null, true]]);
+    expect(holds(), 'holdDeviceFor lost the page visibility for the system default').toEqual([
+      [null, true],
+    ]);
   });
 });
 
@@ -103,24 +104,6 @@ describe('the take seat', () => {
       fake.calls.filter((call) => call.method === 'openMic'),
       'openCapture dropped the seat on platform.openMic',
     ).toEqual([{ method: 'openMic', args: ['coreaudio:one', SEAT] }]);
-  });
-
-  it('records and forwards the seat through fakePlatform.openMic', async () => {
-    const seen: unknown[][] = [];
-    fake = fakePlatform({
-      openMic: (device, seat) => {
-        seen.push([device, seat]);
-        return Promise.resolve(fakeMic());
-      },
-    });
-    setPlatform(fake);
-    await fake.openMic('coreaudio:two', SEAT);
-    expect(fake.calls.filter((call) => call.method === 'openMic')).toEqual([
-      { method: 'openMic', args: ['coreaudio:two', SEAT] },
-    ]);
-    expect(seen, 'fakePlatform did not forward the seat to its openMic override').toEqual([
-      ['coreaudio:two', SEAT],
-    ]);
   });
 
   it('hands the take wiring the same device and seat in LocalTake.begin', async () => {

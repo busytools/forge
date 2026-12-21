@@ -110,14 +110,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn classifies_auth_required_errors() {
-        assert_eq!(
-            classify_turn_error("authentication failed: please log in"),
-            TurnErrorClass::AuthRequired
-        );
-    }
-
     /// Locks in the full needle list. A future dedup pass that
     /// drops any of these substrings would silently regress
     /// auth-required classification - assert the matrix end-to-end.

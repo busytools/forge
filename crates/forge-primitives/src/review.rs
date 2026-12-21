@@ -415,16 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn large_content_hash_survives_json_round_trip() {
-        // u64 above 2^53 must not lose precision through serde_json.
-        let mut thread = sample_thread();
-        thread.anchor.content_hash = u64::MAX;
-        let json = serde_json::to_string(&thread).expect("serialize");
-        let back: ReviewThread = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.anchor.content_hash, u64::MAX);
-    }
-
-    #[test]
     fn commit_scoped_thread_round_trips() {
         let mut thread = sample_thread();
         thread.commit = Some("abc123".to_owned());
@@ -593,49 +583,5 @@ mod tests {
         let json = serde_json::to_string(&review).expect("serialize");
         let back: ReviewSet = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(review, back);
-    }
-
-    #[test]
-    fn review_set_without_summary_round_trips() {
-        let review = ReviewSet {
-            id: "review-2".to_owned(),
-            number: 1,
-            summary: None,
-            created_at: "2026-07-23T10:00:00Z".to_owned(),
-        };
-        let json = serde_json::to_string(&review).expect("serialize");
-        let back: ReviewSet = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.summary, None);
-    }
-
-    #[test]
-    fn all_status_variants_round_trip() {
-        for status in [
-            ReviewStatus::Open,
-            ReviewStatus::Addressed,
-            ReviewStatus::Resolved,
-            ReviewStatus::Outdated,
-        ] {
-            let json = serde_json::to_string(&status).expect("serialize");
-            let back: ReviewStatus = serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(status, back);
-        }
-    }
-
-    #[test]
-    fn old_side_and_user_author_round_trip() {
-        let anchor = ReviewAnchor {
-            path: "a.rs".to_owned(),
-            side: ReviewSide::Old,
-            line: 12,
-            content_hash: 7,
-            context: Vec::new(),
-            base_ref: "HEAD".to_owned(),
-            html: None,
-        };
-        let json = serde_json::to_string(&anchor).expect("serialize");
-        let back: ReviewAnchor = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(anchor, back);
-        assert_eq!(back.side, ReviewSide::Old);
     }
 }

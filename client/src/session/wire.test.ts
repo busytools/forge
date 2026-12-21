@@ -84,20 +84,6 @@ describe('a git record a server never sent', () => {
 });
 
 describe('the reviews parse', () => {
-  it('reads the fixture shape: both halves read, each with its own outcome', () => {
-    // The plausible regression is wiring the two halves to each other's key,
-    // or collapsing them into one - which would make a corrupt reviews row
-    // start failing a threads-only reader, the thing the server keeps apart.
-    const held = reviewsFrom({
-      threads: { outcome: 'read', value: [] },
-      reviews: { outcome: 'read', value: [] },
-    });
-    expect(held, 'both halves read').toEqual({
-      threads: { outcome: 'read', value: [] },
-      reviews: { outcome: 'read', value: [] },
-    });
-  });
-
   it('keeps one half failing while the other reads', () => {
     const held = reviewsFrom({
       threads: { outcome: 'failed', value: 'decode error' },

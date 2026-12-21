@@ -1218,34 +1218,44 @@ provider = "anthropic"
         assert_eq!(read_config(&ws), CONFIG, "nothing was written");
     }
 
-    /// The hold is the whole batch's: a decline writes neither key.
+    /// The hold is the whole call's: a decline writes neither key, and a
+    /// declined creation writes no account block and no org attach.
     #[tokio::test]
     async fn a_declined_batch_writes_nothing() {
-        let (ws, _dir) = fixture();
-        let _answerer = ws.subscribe_answerer();
-        let facade = facade(&ws);
+        for creation in [false, true] {
+            let (ws, _dir) = fixture();
+            let _answerer = ws.subscribe_answerer();
+            let facade = facade(&ws);
 
-        let task = tokio::spawn({
-            let facade = Arc::clone(&facade);
-            async move {
-                facade
-                    .set(
-                        &caller(),
+            let task = tokio::spawn({
+                let facade = Arc::clone(&facade);
+                async move {
+                    let batch = if creation {
+                        creation_batch()
+                    } else {
                         vec![
                             item("vault.url", json!("https://vault.test")),
                             item("vault.email", json!("me@vault.test")),
-                        ],
-                    )
-                    .await
-            }
-        });
-        let id = wait_for_write(&ws).await;
-        assert!(ws.resolve_settings_write(id, &caller(), false));
+                        ]
+                    };
+                    facade.set(&caller(), batch).await
+                }
+            });
+            let id = wait_for_write(&ws).await;
+            assert!(ws.resolve_settings_write(id, &caller(), false));
 
-        let outcome = task.await.expect("no panic").expect("a decline is an outcome");
-        assert_eq!(outcome, SettingsWriteOutcome::Declined);
-        assert_eq!(read_config(&ws), CONFIG, "a decline writes nothing");
-        assert!(ws.config_arc().vault.is_none(), "the section stayed absent");
+            let outcome = task.await.expect("no panic").expect("a decline is an outcome");
+            assert_eq!(outcome, SettingsWriteOutcome::Declined);
+            assert_eq!(read_config(&ws), CONFIG, "a decline writes nothing");
+            if creation {
+                assert!(
+                    !ws.config_arc().accounts.iter().any(|account| account.display_name == "Qwen4"),
+                    "the account stayed absent",
+                );
+            } else {
+                assert!(ws.config_arc().vault.is_none(), "the section stayed absent");
+            }
+        }
     }
 
     /// The batch that creates an account: its required keys and the org
@@ -1545,29 +1555,6 @@ provider = "anthropic"
         );
         assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
         assert_eq!(read_config(&ws), CONFIG, "nothing was written");
-    }
-
-    /// A declined creation writes nothing: no account block, no org attach.
-    #[tokio::test]
-    async fn a_declined_creation_writes_nothing() {
-        let (ws, _dir) = fixture();
-        let _answerer = ws.subscribe_answerer();
-        let facade = facade(&ws);
-
-        let task = tokio::spawn({
-            let facade = Arc::clone(&facade);
-            async move { facade.set(&caller(), creation_batch()).await }
-        });
-        let id = wait_for_write(&ws).await;
-        assert!(ws.resolve_settings_write(id, &caller(), false));
-
-        let outcome = task.await.expect("no panic").expect("a decline is an outcome");
-        assert_eq!(outcome, SettingsWriteOutcome::Declined);
-        assert_eq!(read_config(&ws), CONFIG, "a decline writes nothing");
-        assert!(
-            !ws.config_arc().accounts.iter().any(|account| account.display_name == "Qwen4"),
-            "the account stayed absent",
-        );
     }
 
     /// **A new account's name may not extend a declared account's.** With

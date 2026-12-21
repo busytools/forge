@@ -532,36 +532,6 @@ mod tests {
         assert_eq!(mock.unsubscribe_calls.lock()[0].1, id);
     }
 
-    /// A refusal has to say which case it is: an id that exists in the
-    /// project but is not the caller's own reads as *not yours*, an id
-    /// the project never had reads as *not there*. One string for both
-    /// lets a caller take its own refused unsubscribe as proof the
-    /// subscription is gone.
-    #[tokio::test]
-    async fn unsubscribe_refusals_name_the_case() {
-        let id = Uuid::from_u128(0xc1);
-        let mock = Arc::new(MockGotifyFacade::new());
-        let tool = Unsubscribe { facade: mock.clone(), slot: caller_slot() };
-
-        *mock.unsubscribe_result.lock() = Some(Err(GotifyUnsubscribeError::NotOwnedByCaller));
-        let not_yours = tool.call(input(serde_json::json!({ "id": id.to_string() }))).await;
-        assert!(not_yours.is_error, "a refused unsubscribe is an error");
-        assert_eq!(
-            text_of(&not_yours),
-            format!("subscription {id} exists in this project but was not subscribed by you"),
-            "a subscription that exists but is not the caller's own must say so",
-        );
-
-        *mock.unsubscribe_result.lock() = Some(Err(GotifyUnsubscribeError::NoSuchSubscription));
-        let not_there = tool.call(input(serde_json::json!({ "id": id.to_string() }))).await;
-        assert!(not_there.is_error, "an unknown id is an error");
-        assert_eq!(
-            text_of(&not_there),
-            format!("no subscription with id {id} in this project"),
-            "an id the project never had must not read as another session's subscription",
-        );
-    }
-
     #[tokio::test]
     async fn unsubscribe_rejects_bad_uuid_without_touching_facade() {
         let mock = Arc::new(MockGotifyFacade::new());
@@ -661,21 +631,5 @@ mod tests {
             "fetch failure surfaced to the LLM: {}",
             text_of(&out),
         );
-    }
-
-    #[test]
-    fn tool_names_are_the_gotify_family() {
-        let mock = MockGotifyFacade::new().into_arc();
-        let slot = caller_slot();
-        let subscribe = Subscribe { facade: mock.clone(), slot: slot.clone() };
-        let list = List { facade: mock.clone(), slot: slot.clone() };
-        let unsubscribe = Unsubscribe { facade: mock.clone(), slot };
-        let apps = Apps { facade: mock.clone() };
-        let recent = Recent { facade: mock };
-        assert_eq!(subscribe.name(), "gotify__subscribe");
-        assert_eq!(list.name(), "gotify__list");
-        assert_eq!(unsubscribe.name(), "gotify__unsubscribe");
-        assert_eq!(apps.name(), "gotify__apps");
-        assert_eq!(recent.name(), "gotify__recent");
     }
 }

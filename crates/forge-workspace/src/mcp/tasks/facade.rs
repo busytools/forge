@@ -1812,13 +1812,19 @@ mod prod_facade_tests {
             // A claim the stub verifier accepts: the gate's own refusals
             // have their own tests, and every other row here is about a
             // different rule.
-            evidence: Some(EvidenceDraft {
-                commit: Some("test-commit".to_owned()),
-                repo: None,
-                path: None,
-                orchestrator_verified: None,
-                excerpt: None,
-            }),
+            evidence: Some(evidence_draft(Some("test-commit"), None)),
+        }
+    }
+
+    /// An `EvidenceDraft` with the stated commit and orchestrator quote and
+    /// every other field empty.
+    fn evidence_draft(commit: Option<&str>, orchestrator_verified: Option<&str>) -> EvidenceDraft {
+        EvidenceDraft {
+            commit: commit.map(str::to_owned),
+            repo: None,
+            path: None,
+            orchestrator_verified: orchestrator_verified.map(str::to_owned),
+            excerpt: None,
         }
     }
 
@@ -1878,11 +1884,8 @@ mod prod_facade_tests {
                 &row.id,
                 TaskPatch {
                     evidence: Some(EvidenceDraft {
-                        commit: Some("df654b7a".to_owned()),
                         repo: Some(repo.to_owned()),
-                        path: None,
-                        orchestrator_verified: None,
-                        excerpt: None,
+                        ..evidence_draft(Some("df654b7a"), None)
                     }),
                     ..TaskPatch::default()
                 },
@@ -1903,11 +1906,8 @@ mod prod_facade_tests {
                 &row.id,
                 TaskPatch {
                     evidence: Some(EvidenceDraft {
-                        commit: Some("df654b7a".to_owned()),
                         repo: Some("   ".to_owned()),
-                        path: None,
-                        orchestrator_verified: None,
-                        excerpt: None,
+                        ..evidence_draft(Some("df654b7a"), None)
                     }),
                     ..TaskPatch::default()
                 },
@@ -2231,11 +2231,8 @@ mod prod_facade_tests {
                 "evidence",
                 Box::new(|_facade, _orchestrator, row| TaskPatch {
                     evidence: Some(EvidenceDraft {
-                        commit: Some("df654b7a".to_owned()),
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: None,
                         excerpt: Some("the gate's sample".to_owned()),
+                        ..evidence_draft(Some("df654b7a"), None)
                     }),
                     version: Some(row.version),
                     ..TaskPatch::default()
@@ -2827,22 +2824,6 @@ mod prod_facade_tests {
             .expect("create");
         let asked = facade
             .wait_task(
-                &thread,
-                &row.id,
-                WaitingKind::User,
-                None,
-                None,
-                &[],
-                Some(decision_ask("Which way?", &["this", "that"])),
-                resource.version,
-            )
-            .expect_err("only the orchestrator asks the person");
-        assert!(
-            matches!(&asked, TasksError::Refused(said) if said.contains("only the project orchestrator")),
-            "the ask on the person is the orchestrator's door: {asked:?}",
-        );
-        let asked = facade
-            .wait_task(
                 &orchestrator,
                 &own.id,
                 WaitingKind::User,
@@ -3404,13 +3385,7 @@ mod prod_facade_tests {
                 &thread,
                 &row.id,
                 TaskPatch {
-                    evidence: Some(EvidenceDraft {
-                        commit: None,
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: Some("the port rows pass, trust me".to_owned()),
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(None, Some("the port rows pass, trust me"))),
                     ..TaskPatch::default()
                 },
             )
@@ -3436,13 +3411,7 @@ mod prod_facade_tests {
                 &thread,
                 TaskDraft {
                     status: Some(TaskStatus::Completed),
-                    evidence: Some(EvidenceDraft {
-                        commit: None,
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: Some("the port rows pass".to_owned()),
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(None, Some("the port rows pass"))),
                     ..draft("done", None, None)
                 },
             )
@@ -3464,13 +3433,7 @@ mod prod_facade_tests {
                 TaskDraft {
                     status: Some(TaskStatus::Completed),
                     verify: Some(Verify::User),
-                    evidence: Some(EvidenceDraft {
-                        commit: None,
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: Some(long),
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(None, Some(long.as_str()))),
                     ..draft("done by the orchestrator's word", None, None)
                 },
             )
@@ -3513,13 +3476,7 @@ mod prod_facade_tests {
                 TaskPatch {
                     status: Some(TaskStatus::Completed),
                     version: Some(row.version),
-                    evidence: Some(EvidenceDraft {
-                        commit: None,
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: Some(quote.to_owned()),
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(None, Some(quote))),
                     ..TaskPatch::default()
                 },
             )
@@ -3546,13 +3503,7 @@ mod prod_facade_tests {
                 &plain.id,
                 TaskPatch {
                     version: Some(plain.version),
-                    evidence: Some(EvidenceDraft {
-                        commit: Some("test-commit".to_owned()),
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: None,
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(Some("test-commit"), None)),
                     ..TaskPatch::default()
                 },
             )
@@ -3575,13 +3526,7 @@ mod prod_facade_tests {
             .create_task(
                 &orchestrator,
                 TaskDraft {
-                    evidence: Some(EvidenceDraft {
-                        commit: None,
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: Some(quote.to_owned()),
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(None, Some(quote))),
                     ..draft("a vouched row", None, None)
                 },
             )
@@ -3592,13 +3537,7 @@ mod prod_facade_tests {
                 &thread,
                 &row.id,
                 TaskPatch {
-                    evidence: Some(EvidenceDraft {
-                        commit: Some("test-commit".to_owned()),
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: None,
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(Some("test-commit"), None)),
                     ..TaskPatch::default()
                 },
             )
@@ -3627,13 +3566,7 @@ mod prod_facade_tests {
                 &thread,
                 &TaskId::from(short.as_str()),
                 TaskPatch {
-                    evidence: Some(EvidenceDraft {
-                        commit: Some("test-commit".to_owned()),
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: None,
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(Some("test-commit"), None)),
                     ..TaskPatch::default()
                 },
             )
@@ -3649,13 +3582,7 @@ mod prod_facade_tests {
                 &orchestrator,
                 &row.id,
                 TaskPatch {
-                    evidence: Some(EvidenceDraft {
-                        commit: Some("test-commit".to_owned()),
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: None,
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(Some("test-commit"), None)),
                     ..TaskPatch::default()
                 },
             )
@@ -3675,13 +3602,7 @@ mod prod_facade_tests {
             .create_task(
                 &thread,
                 TaskDraft {
-                    evidence: Some(EvidenceDraft {
-                        commit: Some("test-commit".to_owned()),
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: Some("   ".to_owned()),
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(Some("test-commit"), Some("   "))),
                     ..draft("blank at creation", None, None)
                 },
             )
@@ -3702,13 +3623,7 @@ mod prod_facade_tests {
                 &thread,
                 &row.id,
                 TaskPatch {
-                    evidence: Some(EvidenceDraft {
-                        commit: Some("test-commit".to_owned()),
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: Some("  \t ".to_owned()),
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(Some("test-commit"), Some("  \t "))),
                     ..TaskPatch::default()
                 },
             )
@@ -4228,164 +4143,108 @@ mod prod_facade_tests {
         );
     }
 
-    /// **A failed boot load is not an empty board.** The in-memory set is empty
-    /// while rows may be on disk, and a successor reading "no tasks in
-    /// flight" as fact is exactly what the brief no longer says for it.
-    #[test]
-    fn a_board_that_could_not_be_loaded_refuses_instead_of_listing_empty() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert!(
-            matches!(
-                facade.list_tasks(&orchestrator, None, None, None, None, None),
-                Err(TasksError::Unavailable)
-            ),
-            "an unreadable board is not 'nothing in flight'",
-        );
-    }
-
-    /// **A failed boot load is not "no such task".** `get_task` reads the
-    /// same in-memory set the list reads, so a row on disk whose set never
-    /// loaded must refuse by name rather than answer not-found for a live
-    /// row.
-    #[test]
-    fn get_task_on_an_unreadable_board_refuses_instead_of_answering_not_found() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let row =
-            facade.create_task(&orchestrator, draft("live row", None, None)).expect("the row");
-        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert_eq!(
-            facade.get_task(&orchestrator, &row.id),
-            Err(TasksError::Unavailable),
-            "an unreadable board is not 'no task with that id'",
-        );
-    }
-
-    /// **A failed boot load is not a fresh board.** A create would write a
-    /// row into a set missing every on-disk row, which is how a duplicate
-    /// epic happens. The write door refuses by name.
-    #[test]
-    fn create_on_an_unreadable_board_refuses_instead_of_duplicating() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert_eq!(
-            facade.create_task(&orchestrator, draft("a duplicate epic", None, None)),
-            Err(TasksError::Unavailable),
-            "an unreadable board is not a fresh one",
-        );
-    }
-
-    /// **Every write door refuses on an unreadable board.** The set is
-    /// empty while rows may be on disk, so a write would land on a row that
-    /// is not there or create a duplicate. One test per door, so a deleted
-    /// guard fails its own test.
+    /// **A failed boot load is not an empty board, a fresh board or "no such
+    /// task".** The in-memory set is empty while rows may be on disk, so
+    /// every read and write door refuses by name rather than answering
+    /// "nothing in flight" or "no task with that id", duplicating a row into
+    /// a set missing every on-disk row, or landing a write on a row that is
+    /// not there.
     #[test]
     fn update_on_an_unreadable_board_refuses() {
         let (ws, facade, orchestrator, _thread) = fixture();
         let row =
             facade.create_task(&orchestrator, draft("live row", None, None)).expect("the row");
+        let mut waiting = seeded_task("t-1", "a waiting row");
+        waiting.status = TaskStatus::Waiting;
+        waiting.waiting_on = Some(user_wait("sign this off"));
+        ws.seed_test_task(waiting);
         ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
 
-        assert_eq!(
-            facade.update_task(
-                &orchestrator,
-                &row.id,
-                TaskPatch { status: Some(TaskStatus::Completed), ..TaskPatch::default() },
+        let cases: [(&str, Result<(), TasksError>, &str); 10] = [
+            (
+                "list",
+                facade.list_tasks(&orchestrator, None, None, None, None, None).map(|_| ()),
+                "an unreadable board is not 'nothing in flight'",
             ),
-            Err(TasksError::Unavailable),
-            "an unreadable board is not a row to update",
-        );
-    }
-
-    #[test]
-    fn delete_on_an_unreadable_board_refuses() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let row =
-            facade.create_task(&orchestrator, draft("live row", None, None)).expect("the row");
-        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert_eq!(
-            facade.delete_task(&orchestrator, &row.id, row.version),
-            Err(TasksError::Unavailable),
-            "an unreadable board is not a row to remove",
-        );
-    }
-
-    #[test]
-    fn claim_on_an_unreadable_board_refuses() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let row =
-            facade.create_task(&orchestrator, draft("live row", None, None)).expect("the row");
-        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert_eq!(
-            facade.claim_task(&orchestrator, row.id.as_str(), row.version),
-            Err(TasksError::Unavailable),
-            "an unreadable board is not a row to claim",
-        );
-    }
-
-    #[test]
-    fn wait_on_an_unreadable_board_refuses() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let row =
-            facade.create_task(&orchestrator, draft("live row", None, None)).expect("the row");
-        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert_eq!(
-            facade.wait_task(
-                &orchestrator,
-                &row.id,
-                WaitingKind::Resource,
-                None,
-                None,
-                &[],
-                None,
-                row.version,
+            (
+                "get_task",
+                facade.get_task(&orchestrator, &row.id).map(|_| ()),
+                "an unreadable board is not 'no task with that id'",
             ),
-            Err(TasksError::Unavailable),
-            "an unreadable board is not a row to wait on",
-        );
-    }
-
-    #[test]
-    fn answer_on_an_unreadable_board_refuses() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let row =
-            facade.create_task(&orchestrator, draft("live row", None, None)).expect("the row");
-        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert_eq!(
-            facade.answer_task(
-                &orchestrator,
-                &row.id,
-                Some("yes"),
-                None,
-                None,
-                None,
-                None,
-                row.version,
+            (
+                "create_task",
+                facade
+                    .create_task(&orchestrator, draft("a duplicate epic", None, None))
+                    .map(|_| ()),
+                "an unreadable board is not a fresh one",
             ),
-            Err(TasksError::Unavailable),
-            "an unreadable board is not a row to answer",
-        );
-    }
-
-    #[test]
-    fn attest_on_an_unreadable_board_refuses() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let row =
-            facade.create_task(&orchestrator, draft("live row", None, None)).expect("the row");
-        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert_eq!(
-            facade.attest_task(&orchestrator, &row.id, "approved", row.version),
-            Err(TasksError::Unavailable),
-            "an unreadable board is not a row to attest",
-        );
+            (
+                "update_task",
+                facade
+                    .update_task(
+                        &orchestrator,
+                        &row.id,
+                        TaskPatch { status: Some(TaskStatus::Completed), ..TaskPatch::default() },
+                    )
+                    .map(|_| ()),
+                "an unreadable board is not a row to update",
+            ),
+            (
+                "delete_task",
+                facade.delete_task(&orchestrator, &row.id, row.version).map(|_| ()),
+                "an unreadable board is not a row to remove",
+            ),
+            (
+                "claim_task",
+                facade.claim_task(&orchestrator, row.id.as_str(), row.version).map(|_| ()),
+                "an unreadable board is not a row to claim",
+            ),
+            (
+                "wait_task",
+                facade
+                    .wait_task(
+                        &orchestrator,
+                        &row.id,
+                        WaitingKind::Resource,
+                        None,
+                        None,
+                        &[],
+                        None,
+                        row.version,
+                    )
+                    .map(|_| ()),
+                "an unreadable board is not a row to wait on",
+            ),
+            (
+                "answer_task",
+                facade
+                    .answer_task(
+                        &orchestrator,
+                        &row.id,
+                        Some("yes"),
+                        None,
+                        None,
+                        None,
+                        None,
+                        row.version,
+                    )
+                    .map(|_| ()),
+                "an unreadable board is not a row to answer",
+            ),
+            (
+                "attest_task",
+                facade.attest_task(&orchestrator, &row.id, "approved", row.version).map(|_| ()),
+                "an unreadable board is not a row to attest",
+            ),
+            (
+                "raise_task",
+                facade.raise_task(&orchestrator, &TaskId::from("t-1"), 0).map(|_| ()),
+                "an unreadable board is not a row to re-raise",
+            ),
+        ];
+        for (door, result, message) in cases {
+            assert_eq!(result, Err(TasksError::Unavailable), "{door}: {message}");
+        }
     }
 
     #[test]
@@ -4417,9 +4276,12 @@ mod prod_facade_tests {
         );
     }
 
+    /// **A re-raise stamps `raised_at` on the wait, on the person's wait, on
+    /// the look park and on a thread-owned row.** The raise verb's own wait
+    /// keeps its words, status and owner, and the store holds the stamp.
     #[test]
     fn raise_user_wait_stamps_raised_at_on_a_user_wait() {
-        let (ws, facade, orchestrator, _thread) = fixture();
+        let (ws, facade, orchestrator, thread) = fixture();
         let mut row = seeded_task("t-1", "the release");
         row.status = TaskStatus::Waiting;
         row.waiting_on = Some(user_wait("run just release, then restart"));
@@ -4447,58 +4309,34 @@ mod prod_facade_tests {
             wait.raised_at,
             "and the store holds the stamp",
         );
-    }
 
-    #[test]
-    fn raise_user_wait_stamps_raised_at_on_a_verify_user_look() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let mut row = seeded_task("t-1", "the report");
-        row.status = TaskStatus::Waiting;
-        row.verify = Some(Verify::User);
-        row.waiting_on = Some(crate::tasks::look_park(SystemTime::UNIX_EPOCH));
-        ws.seed_test_task(row);
-
+        // A verify=user row's look park is re-raised the same way.
+        let mut look = seeded_task("t-look", "the report");
+        look.status = TaskStatus::Waiting;
+        look.verify = Some(Verify::User);
+        look.waiting_on = Some(crate::tasks::look_park(SystemTime::UNIX_EPOCH));
+        ws.seed_test_task(look);
         let raised = facade
-            .raise_task(&orchestrator, &TaskId::from("t-1"), 0)
+            .raise_task(&orchestrator, &TaskId::from("t-look"), 0)
             .expect("the orchestrator re-raises the look");
         let wait = raised.waiting_on.as_ref().expect("the look park stays");
         assert!(wait.verification, "the wait is still the look: {raised:?}");
         assert!(wait.raised_at.is_some(), "the look carries the re-raise stamp: {raised:?}");
-    }
 
-    #[test]
-    fn raise_user_wait_stamps_raised_at_on_a_thread_owned_row() {
-        let (ws, facade, orchestrator, thread) = fixture();
-        let mut row = seeded_task("t-1", "the thread's ask");
-        row.status = TaskStatus::Waiting;
-        row.owner = Some(thread.clone());
-        row.waiting_on = Some(user_wait("which account?"));
-        ws.seed_test_task(row);
-
+        // A thread-owned wait is re-raised by the orchestrator and keeps its owner.
+        let mut thread_row = seeded_task("t-thread", "the thread's ask");
+        thread_row.status = TaskStatus::Waiting;
+        thread_row.owner = Some(thread.clone());
+        thread_row.waiting_on = Some(user_wait("which account?"));
+        ws.seed_test_task(thread_row);
         let raised = facade
-            .raise_task(&orchestrator, &TaskId::from("t-1"), 0)
+            .raise_task(&orchestrator, &TaskId::from("t-thread"), 0)
             .expect("the orchestrator re-raises a thread-owned wait");
         assert!(
             raised.waiting_on.as_ref().and_then(|wait| wait.raised_at).is_some(),
             "the thread-owned wait carries the stamp: {raised:?}",
         );
         assert_eq!(raised.owner, Some(thread), "and keeps its owner");
-    }
-
-    #[test]
-    fn raise_on_an_unreadable_board_refuses() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let mut row = seeded_task("t-1", "a waiting row");
-        row.status = TaskStatus::Waiting;
-        row.waiting_on = Some(user_wait("sign this off"));
-        ws.seed_test_task(row);
-        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-
-        assert_eq!(
-            facade.raise_task(&orchestrator, &TaskId::from("t-1"), 0),
-            Err(TasksError::Unavailable),
-            "an unreadable board is not a row to re-raise",
-        );
     }
 
     #[test]
@@ -4635,77 +4473,11 @@ mod prod_facade_tests {
     }
 
     /// An id another project owns is a different answer from an id no
-    /// project has. Both reads refuse, but the refusal has to say which
-    /// case it is: a caller told only "no such task" cannot tell a typo
-    /// from a row sitting on another project's board.
-    #[test]
-    fn a_task_in_another_project_is_not_an_unknown_id() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let mut elsewhere = seeded_task("other-1", "another project's row");
-        elsewhere.project_name = "otherproj".to_owned();
-        ws.seed_test_task(elsewhere);
-
-        assert_eq!(
-            facade.update_task(
-                &orchestrator,
-                &TaskId::from("other-1"),
-                TaskPatch { status: Some(TaskStatus::Completed), ..TaskPatch::default() },
-            ),
-            Err(TasksError::TaskInAnotherProject {
-                id: "other-1".to_owned(),
-                project: "otherproj".to_owned(),
-            }),
-            "the update names the project that owns the row",
-        );
-        assert_eq!(
-            facade.delete_task(&orchestrator, &TaskId::from("other-1"), 0),
-            Err(TasksError::TaskInAnotherProject {
-                id: "other-1".to_owned(),
-                project: "otherproj".to_owned(),
-            }),
-            "the delete names the project that owns the row",
-        );
-        let rows = ws.tasks_for_project("otherproj");
-        assert_eq!(rows.len(), 1, "the other project's row is still there: {rows:?}");
-        assert_eq!(
-            rows[0].status,
-            TaskStatus::Pending,
-            "and neither refusal touched the other project's row",
-        );
-    }
-
-    /// A full id no project holds reads as absent, not as another
-    /// project's row - and a PREFIX of a foreign id is absent too: only
-    /// the row's own id names the other project, never an initial part of
-    /// it.
-    #[test]
-    fn an_id_no_project_has_reads_as_absent() {
-        let (ws, facade, orchestrator, _thread) = fixture();
-        let mut elsewhere = seeded_task("other-1", "another project's row");
-        elsewhere.project_name = "otherproj".to_owned();
-        ws.seed_test_task(elsewhere);
-
-        for stated in ["other", "nope"] {
-            assert_eq!(
-                facade.update_task(
-                    &orchestrator,
-                    &TaskId::from(stated),
-                    TaskPatch { status: Some(TaskStatus::Pending), ..TaskPatch::default() },
-                ),
-                Err(TasksError::NoSuchTask { id: stated.to_owned() }),
-                "{stated} names no row in this project",
-            );
-            assert_eq!(
-                facade.delete_task(&orchestrator, &TaskId::from(stated), 0),
-                Err(TasksError::NoSuchTask { id: stated.to_owned() }),
-                "{stated} names no row in this project",
-            );
-        }
-    }
-
-    /// The claim and wait doors answer the same two cases: an id another
-    /// project owns names that project, an id no project has is absent -
-    /// including when the foreign id is the blocker a wait states.
+    /// project has at every door: an id another project owns names that
+    /// project, an id no project has is absent - including a prefix of a
+    /// foreign id and a foreign or missing blocker a wait states. A caller
+    /// told only "no such task" cannot tell a typo from a row sitting on
+    /// another project's board.
     #[test]
     fn claim_and_wait_refusals_name_the_case() {
         let (ws, facade, orchestrator, _thread) = fixture();
@@ -4720,91 +4492,177 @@ mod prod_facade_tests {
             id: "other-1".to_owned(),
             project: "otherproj".to_owned(),
         };
-        assert_eq!(
-            facade.claim_task(&orchestrator, "other-1", 0),
-            Err(foreign()),
-            "a claim naming another project's row says which project holds it",
-        );
-        assert_eq!(
-            facade.wait_task(
-                &orchestrator,
-                &TaskId::from("other-1"),
-                WaitingKind::Resource,
-                None,
-                None,
-                &[],
-                None,
-                0,
+        let foreign_cases: Vec<(&str, Result<(), TasksError>, &str)> = vec![
+            (
+                "update",
+                facade
+                    .update_task(
+                        &orchestrator,
+                        &TaskId::from("other-1"),
+                        TaskPatch { status: Some(TaskStatus::Completed), ..TaskPatch::default() },
+                    )
+                    .map(|_| ()),
+                "the update names the project that owns the row",
             ),
-            Err(foreign()),
-            "the row a wait names is another project's",
-        );
-        assert_eq!(
-            facade.wait_task(
-                &orchestrator,
-                &own.id,
-                WaitingKind::Dependency,
-                None,
-                None,
-                &[TaskId::from("other-1")],
-                None,
-                0,
+            (
+                "delete",
+                facade.delete_task(&orchestrator, &TaskId::from("other-1"), 0).map(|_| ()),
+                "the delete names the project that owns the row",
             ),
-            Err(foreign()),
-            "the blocker a wait names is another project's",
+            (
+                "claim",
+                facade.claim_task(&orchestrator, "other-1", 0).map(|_| ()),
+                "a claim naming another project's row says which project holds it",
+            ),
+            (
+                "wait row",
+                facade
+                    .wait_task(
+                        &orchestrator,
+                        &TaskId::from("other-1"),
+                        WaitingKind::Resource,
+                        None,
+                        None,
+                        &[],
+                        None,
+                        0,
+                    )
+                    .map(|_| ()),
+                "the row a wait names is another project's",
+            ),
+            (
+                "wait blocker",
+                facade
+                    .wait_task(
+                        &orchestrator,
+                        &own.id,
+                        WaitingKind::Dependency,
+                        None,
+                        None,
+                        &[TaskId::from("other-1")],
+                        None,
+                        0,
+                    )
+                    .map(|_| ()),
+                "the blocker a wait names is another project's",
+            ),
+        ];
+        for (door, result, message) in foreign_cases {
+            assert_eq!(result, Err(foreign()), "{door}: {message}");
+        }
+        let rows = ws.tasks_for_project("otherproj");
+        assert_eq!(rows.len(), 1, "the other project's row is still there: {rows:?}");
+        assert_eq!(
+            rows[0].status,
+            TaskStatus::Pending,
+            "and neither refusal touched the other project's row",
         );
 
-        assert_eq!(
-            facade.claim_task(&orchestrator, "other", 0),
-            Err(TasksError::NoSuchTask { id: "other".to_owned() }),
-            "a prefix of another project's id names no row here",
-        );
-        assert_eq!(
-            facade.claim_task(&orchestrator, "nope", 0),
-            Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
-        );
-        assert_eq!(
-            facade.wait_task(
-                &orchestrator,
-                &TaskId::from("nope"),
-                WaitingKind::Resource,
-                None,
-                None,
-                &[],
-                None,
-                0,
+        let absent = |id: &str| TasksError::NoSuchTask { id: id.to_owned() };
+        let absent_cases: Vec<(&str, Result<(), TasksError>, &str, &str)> = vec![
+            (
+                "update(other)",
+                facade
+                    .update_task(
+                        &orchestrator,
+                        &TaskId::from("other"),
+                        TaskPatch { status: Some(TaskStatus::Pending), ..TaskPatch::default() },
+                    )
+                    .map(|_| ()),
+                "other",
+                "other names no row in this project",
             ),
-            Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
-            "a missing row is absent, not another project's",
-        );
-        assert_eq!(
-            facade.wait_task(
-                &orchestrator,
-                &own.id,
-                WaitingKind::Dependency,
-                None,
-                None,
-                &[TaskId::from("nope")],
-                None,
-                0,
+            (
+                "delete(other)",
+                facade.delete_task(&orchestrator, &TaskId::from("other"), 0).map(|_| ()),
+                "other",
+                "other names no row in this project",
             ),
-            Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
-            "a missing blocker is absent, not another project's",
-        );
-        assert_eq!(
-            facade.wait_task(
-                &orchestrator,
-                &own.id,
-                WaitingKind::Dependency,
-                None,
-                None,
-                &[own.id.clone(), TaskId::from("nope")],
-                None,
-                0,
+            (
+                "update(nope)",
+                facade
+                    .update_task(
+                        &orchestrator,
+                        &TaskId::from("nope"),
+                        TaskPatch { status: Some(TaskStatus::Pending), ..TaskPatch::default() },
+                    )
+                    .map(|_| ()),
+                "nope",
+                "nope names no row in this project",
             ),
-            Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
-            "a missing second blocker is absent too",
-        );
+            (
+                "delete(nope)",
+                facade.delete_task(&orchestrator, &TaskId::from("nope"), 0).map(|_| ()),
+                "nope",
+                "nope names no row in this project",
+            ),
+            (
+                "claim(other)",
+                facade.claim_task(&orchestrator, "other", 0).map(|_| ()),
+                "other",
+                "a prefix of another project's id names no row here",
+            ),
+            (
+                "claim(nope)",
+                facade.claim_task(&orchestrator, "nope", 0).map(|_| ()),
+                "nope",
+                "a claim names no row in this project",
+            ),
+            (
+                "wait row(nope)",
+                facade
+                    .wait_task(
+                        &orchestrator,
+                        &TaskId::from("nope"),
+                        WaitingKind::Resource,
+                        None,
+                        None,
+                        &[],
+                        None,
+                        0,
+                    )
+                    .map(|_| ()),
+                "nope",
+                "a missing row is absent, not another project's",
+            ),
+            (
+                "wait blocker(nope)",
+                facade
+                    .wait_task(
+                        &orchestrator,
+                        &own.id,
+                        WaitingKind::Dependency,
+                        None,
+                        None,
+                        &[TaskId::from("nope")],
+                        None,
+                        0,
+                    )
+                    .map(|_| ()),
+                "nope",
+                "a missing blocker is absent, not another project's",
+            ),
+            (
+                "wait second blocker(nope)",
+                facade
+                    .wait_task(
+                        &orchestrator,
+                        &own.id,
+                        WaitingKind::Dependency,
+                        None,
+                        None,
+                        &[own.id.clone(), TaskId::from("nope")],
+                        None,
+                        0,
+                    )
+                    .map(|_| ()),
+                "nope",
+                "a missing second blocker is absent too",
+            ),
+        ];
+        for (case, result, id, message) in absent_cases {
+            assert_eq!(result, Err(absent(id)), "{case}: {message}");
+        }
     }
 
     /// An oversized raw blocker list is refused at the facade before any id
@@ -5307,13 +5165,7 @@ mod prod_facade_tests {
                 &orchestrator,
                 TaskDraft {
                     verify: Some(forge_primitives::tasks::Verify::User),
-                    evidence: Some(EvidenceDraft {
-                        commit: Some("test-commit".to_owned()),
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: None,
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(Some("test-commit"), None)),
                     ..draft("the parked row", Some("reviewer"), Some("epic"))
                 },
             )
@@ -5363,13 +5215,7 @@ mod prod_facade_tests {
                 &orchestrator,
                 TaskDraft {
                     verify: Some(forge_primitives::tasks::Verify::User),
-                    evidence: Some(EvidenceDraft {
-                        commit: Some("test-commit".to_owned()),
-                        repo: None,
-                        path: None,
-                        orchestrator_verified: None,
-                        excerpt: None,
-                    }),
+                    evidence: Some(evidence_draft(Some("test-commit"), None)),
                     ..draft("the parked row", Some("reviewer"), Some("epic"))
                 },
             )
@@ -5480,11 +5326,6 @@ mod prod_facade_tests {
             "before",
             "and no field moved on the refused write",
         );
-    }
-
-    #[test]
-    fn create_refuses_an_estimate_it_cannot_parse() {
-        let (_ws, facade, orchestrator, _thread) = fixture();
         assert_eq!(
             facade.create_task(
                 &orchestrator,

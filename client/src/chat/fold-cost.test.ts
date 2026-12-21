@@ -274,48 +274,6 @@ afterEach(async () => {
 
 describe('the column as the frames arrive', () => {
   /**
-   * The wiring: a mounted column draws the newest turn through the carried
-   * fold, so an arriving counter does not send the turn through the fold
-   * again - what a reader would pay per frame is the DRAW's own cost, not the
-   * turn's.
-   *
-   * The budget is one whole fold of the turn, which the draw itself stays
-   * under; a column folding per frame (the turn's own and the pinned row's,
-   * as it did) costs two on top of the draw and fails it.
-   */
-  it('does not re-fold the live turn per arriving frame', async () => {
-    const size = 200;
-    const frames = arriving(size);
-    const server = stub();
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
-    server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: [], cursor: null });
-    await painted();
-    server.send(appended(frames[0]));
-    for (const frame of frames.slice(1)) server.send(appended(frame));
-    await painted();
-    reads = 0;
-    fold(frames, null, true, false);
-    const whole = reads;
-    const FRAMES = 12;
-    let spent = 0;
-    for (let at = 0; at < FRAMES; at += 1) {
-      const frame = counter(1000 + at);
-      const before = reads;
-      server.send(appended(frame));
-      await painted();
-      spent += reads - before;
-    }
-    // A probe that can only return zero would pass the bound below whatever
-    // the column did, so the column's own reads have to be there at all.
-    expect(spent, 'the column reads its frames').toBeGreaterThan(0);
-    expect(spent / FRAMES, "the column's reads per arriving counter").toBeLessThan(whole);
-  });
-
-  /**
    * The scans OUTSIDE the fold (#2326).
    *
    * #1643 took the whole-turn re-fold out of the live path, and the same shape

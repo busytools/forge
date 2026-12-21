@@ -41,18 +41,19 @@ describe('the terminal wire', () => {
     expect(summary?.shell).toBe('/bin/zsh');
     expect(summary?.state.running).toBe(true);
     expect(terminalSummaryFrom(null)).toBeNull();
-  });
 
-  it('drops an input_expected field a v50 server sent', () => {
+    // A v50 server's input_expected field is dropped from the state.
     const state = terminalStateFrom({
       running: true,
       input_expected: { kind: 'password' },
     });
-    expect(state).toEqual({ running: true });
+    expect(state, 'an input_expected field a v50 server sent survived').toEqual({ running: true });
     const confirmed = terminalStateFrom({
       running: false,
       input_expected: { kind: 'confirm' },
     });
-    expect(confirmed).toEqual({ running: false });
+    expect(confirmed, 'an input_expected field a v50 server sent survived').toEqual({
+      running: false,
+    });
   });
 });

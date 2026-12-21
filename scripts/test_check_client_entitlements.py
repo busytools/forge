@@ -246,65 +246,94 @@ class CheckClientEntitlementsTest(unittest.TestCase):
             calls,
             "the entitlements read did not pass the exact argv",
         )
-
-    def test_a_bundle_with_no_entitlements_is_refused(self) -> None:
-        self.write_entitlements(None)
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a bundle with no entitlements passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn(ENTITLEMENT, result.stderr)
-        self.assertTrue(self.codesign_calls(), "the refusal did not come from a signature read")
-
-    def test_an_entitlement_declared_false_is_refused(self) -> None:
-        self.write_entitlements({ENTITLEMENT: False})
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "an entitlement declared false passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn(f"{ENTITLEMENT} is declared False", result.stderr)
+        self.assertTrue(self.openssl_calls(), "the gate passed without decoding the profile")
+        profile = self.bundle / "Contents" / "embedded.provisionprofile"
+        self.assertIn(
+            ["cms", "-verify", "-inform", "DER", "-in", str(profile), "-noverify"],
+            self.openssl_calls(),
+            "the profile decode did not pass the exact argv and profile path",
+        )
 
     def test_an_entitlement_set_without_the_audio_key_is_refused(self) -> None:
         # A plist that parses and carries other entitlements is the absent-key
         # path, which an empty read does not reach.
-        self.write_entitlements({"com.apple.security.cs.allow-jit": True})
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a set without the audio key passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn(f"{ENTITLEMENT} is absent, expected true", result.stderr)
-        self.assertTrue(self.codesign_calls(), "the refusal did not come from a signature read")
-
-    def test_a_build_missing_the_keychain_entitlements_is_refused(self) -> None:
-        # The audio entitlement is present and the keychain pair is not: the
-        # shape of a build that would leave the biometric gate dormant.
-        self.write_entitlements({ENTITLEMENT: True})
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a build without the keychain entitlements passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn(APPLICATION_IDENTIFIER, result.stderr)
-        self.assertTrue(self.codesign_calls(), "the refusal did not come from a signature read")
-
-    def test_a_matching_embedded_profile_passes(self) -> None:
-        self.write_profile(
-            {
-                "TeamIdentifier": [TEAM],
-                "Entitlements": {
+        cases = [
+            (
+                "no entitlements",
+                None,
+                "a bundle with no entitlements passed",
+                ("[ERROR]", ENTITLEMENT),
+                True,
+            ),
+            (
+                "declared false",
+                {ENTITLEMENT: False},
+                "an entitlement declared false passed",
+                ("[ERROR]", f"{ENTITLEMENT} is declared False"),
+                False,
+            ),
+            (
+                "audio key absent",
+                {"com.apple.security.cs.allow-jit": True},
+                "a set without the audio key passed",
+                ("[ERROR]", f"{ENTITLEMENT} is absent, expected true"),
+                True,
+            ),
+            # The audio entitlement is present and the keychain pair is not:
+            # the shape of a build that would leave the biometric gate dormant.
+            (
+                "keychain pair missing",
+                {ENTITLEMENT: True},
+                "a build without the keychain entitlements passed",
+                ("[ERROR]", APPLICATION_IDENTIFIER),
+                True,
+            ),
+            (
+                "group list excludes app id",
+                {
+                    ENTITLEMENT: True,
                     APPLICATION_IDENTIFIER: APP_ID,
+                    KEYCHAIN_ACCESS_GROUPS: ["KALKD5L7NF.other"],
+                },
+                "a group list without the app id passed",
+                ("[ERROR]", KEYCHAIN_ACCESS_GROUPS),
+                False,
+            ),
+            (
+                "empty group list",
+                {
+                    ENTITLEMENT: True,
+                    APPLICATION_IDENTIFIER: APP_ID,
+                    KEYCHAIN_ACCESS_GROUPS: [],
+                },
+                "an empty group list passed",
+                ("[ERROR]", f"{KEYCHAIN_ACCESS_GROUPS} is absent"),
+                False,
+            ),
+            (
+                "empty app id",
+                {
+                    ENTITLEMENT: True,
+                    APPLICATION_IDENTIFIER: "   ",
                     KEYCHAIN_ACCESS_GROUPS: [APP_ID],
                 },
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.openssl_calls(), "the gate passed without decoding the profile")
+                "a whitespace app id passed",
+                ("[ERROR]", APPLICATION_IDENTIFIER),
+                False,
+            ),
+        ]
+        for case, entitlements, message, errors, signature_read in cases:
+            with self.subTest(case=case):
+                self.write_entitlements(entitlements)
+                result = self.run_gate()
+                self.assertEqual(result.returncode, 1, f"{case}: {message}")
+                for expected in errors:
+                    self.assertIn(expected, result.stderr, case)
+                if signature_read:
+                    self.assertTrue(
+                        self.codesign_calls(),
+                        f"{case}: the refusal did not come from a signature read",
+                    )
 
     def test_a_developer_id_bundle_with_no_profile_is_refused(self) -> None:
         # The build the updater tarball shipped: keychain pair declared,
@@ -354,56 +383,109 @@ class CheckClientEntitlementsTest(unittest.TestCase):
         self.assertIn("not Developer ID-signed", result.stderr)
 
     def test_an_expired_profile_is_refused(self) -> None:
-        self.write_profile(
-            {
-                "TeamIdentifier": [TEAM],
-                "ExpirationDate": datetime.datetime(2020, 1, 1),
-                "Entitlements": {
-                    APPLICATION_IDENTIFIER: APP_ID,
-                    KEYCHAIN_ACCESS_GROUPS: [APP_ID],
+        valid_entitlements = {
+            APPLICATION_IDENTIFIER: APP_ID,
+            KEYCHAIN_ACCESS_GROUPS: [APP_ID],
+        }
+        cases = [
+            (
+                "expired",
+                {
+                    "TeamIdentifier": [TEAM],
+                    "ExpirationDate": datetime.datetime(2020, 1, 1),
+                    "Entitlements": valid_entitlements,
                 },
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "an expired profile passed")
-        self.assertIn("expired", result.stderr)
-
-    def test_a_non_date_expiration_is_refused(self) -> None:
-        # A string expiry is not a date the gate can read, so it fails closed.
-        self.write_profile(
-            {
-                "TeamIdentifier": [TEAM],
-                "ExpirationDate": "2020-01-01",
-                "Entitlements": {
-                    APPLICATION_IDENTIFIER: APP_ID,
-                    KEYCHAIN_ACCESS_GROUPS: [APP_ID],
+                "an expired profile passed",
+                ("expired",),
+            ),
+            # A string expiry is not a date the gate can read, so it fails
+            # closed.
+            (
+                "non-date expiry",
+                {
+                    "TeamIdentifier": [TEAM],
+                    "ExpirationDate": "2020-01-01",
+                    "Entitlements": valid_entitlements,
                 },
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a non-date expiry passed")
-        self.assertIn("ExpirationDate", result.stderr)
-
-    def test_a_profile_with_the_wrong_team_is_refused(self) -> None:
-        self.write_profile(
-            {
-                "TeamIdentifier": ["WRONGTEAM"],
-                "Entitlements": {
-                    APPLICATION_IDENTIFIER: APP_ID,
-                    KEYCHAIN_ACCESS_GROUPS: [APP_ID],
+                "a non-date expiry passed",
+                ("ExpirationDate",),
+            ),
+            (
+                "wrong team",
+                {
+                    "TeamIdentifier": ["WRONGTEAM"],
+                    "Entitlements": valid_entitlements,
                 },
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a profile with the wrong team passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn("embedded.provisionprofile", result.stderr)
+                "a profile with the wrong team passed",
+                ("[ERROR]", "embedded.provisionprofile"),
+            ),
+            (
+                "wrong app id",
+                {
+                    "TeamIdentifier": [TEAM],
+                    "Entitlements": {
+                        APPLICATION_IDENTIFIER: "KALKD5L7NF.dev.other",
+                        KEYCHAIN_ACCESS_GROUPS: [APP_ID],
+                    },
+                },
+                "a profile with the wrong app id passed",
+                ("[ERROR]", "embedded.provisionprofile"),
+            ),
+            # The docstring and the release notes require the profile to pin
+            # the signing certificate; a profile that carries none cannot be
+            # checked against the signature, so it is refused rather than
+            # skipped.
+            (
+                "no developer certificates",
+                {
+                    "TeamIdentifier": [TEAM],
+                    "Entitlements": valid_entitlements,
+                    "DeveloperCertificates": [],
+                },
+                "a profile with no certificates passed",
+                ("[ERROR]", "DeveloperCertificates"),
+            ),
+            # The team and app id match, but the profile's DeveloperCertificates
+            # does not carry the certificate the signature was made with.
+            (
+                "another certificate",
+                {
+                    "TeamIdentifier": [TEAM],
+                    "Entitlements": valid_entitlements,
+                    "DeveloperCertificates": [b"a different certificate"],
+                },
+                "a profile for another certificate passed",
+                ("[ERROR]", "does not carry the signing certificate"),
+            ),
+            (
+                "groups do not authorise the app id",
+                {
+                    "TeamIdentifier": [TEAM],
+                    "Entitlements": {
+                        APPLICATION_IDENTIFIER: APP_ID,
+                        KEYCHAIN_ACCESS_GROUPS: ["KALKD5L7NF.other"],
+                    },
+                },
+                "a narrow profile passed",
+                ("[ERROR]", "do not authorise"),
+            ),
+            (
+                "no groups",
+                {
+                    "TeamIdentifier": [TEAM],
+                    "Entitlements": {APPLICATION_IDENTIFIER: APP_ID},
+                },
+                "a profile with no groups passed",
+                (f"embedded.provisionprofile carries no {KEYCHAIN_ACCESS_GROUPS}",),
+            ),
+        ]
+        for case, profile, message, errors in cases:
+            with self.subTest(case=case):
+                self.write_profile(profile)
+                result = self.run_gate()
+                self.assertEqual(result.returncode, 1, f"{case}: {message}")
+                for expected in errors:
+                    self.assertIn(expected, result.stderr, case)
 
     def test_an_application_identifier_for_another_team_is_refused(self) -> None:
         # The signature's application-identifier names a team the certificate
@@ -423,94 +505,6 @@ class CheckClientEntitlementsTest(unittest.TestCase):
         self.assertIn("[ERROR]", result.stderr)
         self.assertIn("names team", result.stderr)
 
-    def test_a_profile_with_the_wrong_app_id_is_refused(self) -> None:
-        self.write_profile(
-            {
-                "TeamIdentifier": [TEAM],
-                "Entitlements": {
-                    APPLICATION_IDENTIFIER: "KALKD5L7NF.dev.other",
-                    KEYCHAIN_ACCESS_GROUPS: [APP_ID],
-                },
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a profile with the wrong app id passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn("embedded.provisionprofile", result.stderr)
-
-    def test_a_profile_without_developer_certificates_is_refused(self) -> None:
-        # The docstring and the release notes require the profile to pin the
-        # signing certificate; a profile that carries none cannot be checked
-        # against the signature, so it is refused rather than skipped.
-        self.write_profile(
-            {
-                "TeamIdentifier": [TEAM],
-                "Entitlements": {
-                    APPLICATION_IDENTIFIER: APP_ID,
-                    KEYCHAIN_ACCESS_GROUPS: [APP_ID],
-                },
-                "DeveloperCertificates": [],
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a profile with no certificates passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn("DeveloperCertificates", result.stderr)
-
-    def test_a_profile_minted_for_another_certificate_is_refused(self) -> None:
-        # The team and app id match, but the profile's DeveloperCertificates
-        # does not carry the certificate the signature was made with.
-        self.write_profile(
-            {
-                "TeamIdentifier": [TEAM],
-                "Entitlements": {
-                    APPLICATION_IDENTIFIER: APP_ID,
-                    KEYCHAIN_ACCESS_GROUPS: [APP_ID],
-                },
-                "DeveloperCertificates": [b"a different certificate"],
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a profile for another certificate passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn("does not carry the signing certificate", result.stderr)
-
-    def test_a_profile_whose_groups_do_not_authorise_the_app_id_is_refused(self) -> None:
-        self.write_profile(
-            {
-                "TeamIdentifier": [TEAM],
-                "Entitlements": {
-                    APPLICATION_IDENTIFIER: APP_ID,
-                    KEYCHAIN_ACCESS_GROUPS: ["KALKD5L7NF.other"],
-                },
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a narrow profile passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn("do not authorise", result.stderr)
-
-    def test_a_profile_with_no_groups_is_refused(self) -> None:
-        self.write_profile(
-            {
-                "TeamIdentifier": [TEAM],
-                "Entitlements": {APPLICATION_IDENTIFIER: APP_ID},
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a profile with no groups passed")
-        self.assertIn(f"embedded.provisionprofile carries no {KEYCHAIN_ACCESS_GROUPS}", result.stderr)
-
     def test_a_profile_whose_team_wildcard_authorises_the_app_id_passes(self) -> None:
         self.write_profile(
             {
@@ -525,51 +519,6 @@ class CheckClientEntitlementsTest(unittest.TestCase):
         result = self.run_gate()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_a_group_list_that_excludes_the_app_id_is_refused(self) -> None:
-        self.write_entitlements(
-            {
-                ENTITLEMENT: True,
-                APPLICATION_IDENTIFIER: APP_ID,
-                KEYCHAIN_ACCESS_GROUPS: ["KALKD5L7NF.other"],
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a group list without the app id passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn(KEYCHAIN_ACCESS_GROUPS, result.stderr)
-
-    def test_an_empty_group_list_is_refused(self) -> None:
-        self.write_entitlements(
-            {
-                ENTITLEMENT: True,
-                APPLICATION_IDENTIFIER: APP_ID,
-                KEYCHAIN_ACCESS_GROUPS: [],
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "an empty group list passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn(f"{KEYCHAIN_ACCESS_GROUPS} is absent", result.stderr)
-
-    def test_an_empty_application_identifier_is_refused(self) -> None:
-        self.write_entitlements(
-            {
-                ENTITLEMENT: True,
-                APPLICATION_IDENTIFIER: "   ",
-                KEYCHAIN_ACCESS_GROUPS: [APP_ID],
-            }
-        )
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "a whitespace app id passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn(APPLICATION_IDENTIFIER, result.stderr)
 
     def test_an_openssl_failure_is_refused(self) -> None:
         self.write_profile(
@@ -609,26 +558,6 @@ class CheckClientEntitlementsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, "unreadable profile bytes passed")
         self.assertIn("[ERROR]", result.stderr)
         self.assertIn("not a readable plist", result.stderr)
-
-    def test_openssl_is_handed_the_cms_verify_argv(self) -> None:
-        self.write_profile(
-            {
-                "TeamIdentifier": [TEAM],
-                "Entitlements": {
-                    APPLICATION_IDENTIFIER: APP_ID,
-                    KEYCHAIN_ACCESS_GROUPS: [APP_ID],
-                },
-            }
-        )
-
-        self.run_gate()
-
-        profile = self.bundle / "Contents" / "embedded.provisionprofile"
-        self.assertIn(
-            ["cms", "-verify", "-inform", "DER", "-in", str(profile), "-noverify"],
-            self.openssl_calls(),
-            "the profile decode did not pass the exact argv and profile path",
-        )
 
     def test_a_bundle_without_the_usage_string_is_refused(self) -> None:
         self.write_info({"CFBundleIdentifier": "dev.vedhavyas.forge"})

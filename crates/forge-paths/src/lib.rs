@@ -153,13 +153,10 @@ mod tests {
         assert_eq!(first, config_dir_hash(path), "same config dir hashes identically");
         assert_eq!(first.len(), 16, "digest is 16 hex chars");
         assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "digest is hex: {first}");
-    }
-
-    #[test]
-    fn config_dir_hash_differs_across_config_dirs() {
         assert_ne!(
             config_dir_hash(Path::new("/tmp/forge-config-dir-hash-a")),
             config_dir_hash(Path::new("/tmp/forge-config-dir-hash-b")),
+            "a different config dir hashes differently",
         );
     }
 

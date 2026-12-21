@@ -552,15 +552,6 @@ mod tests {
     }
 
     #[test]
-    fn fresh_activity_resets_the_idle_clock() {
-        let base = Instant::now();
-        // Long after connect, a frame moves last_activity forward; measured
-        // from that fresh timestamp the stream is nowhere near the deadline.
-        let refreshed = base + Duration::from_secs(10_000);
-        assert!(!idle_past_deadline(refreshed, refreshed + Duration::from_secs(1)));
-    }
-
-    #[test]
     fn app_name_to_id_maps() {
         let body = r#"[{"id":3,"name":"web-api","token":"A.abc","description":""}]"#;
         let apps: Vec<GotifyApp> = serde_json::from_str(body).expect("parse application list");

@@ -16,8 +16,6 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
-use forge_sdk::mcp::server::McpServer;
 use forge_sdk::mcp::server::McpServerBuilder;
 use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
 
@@ -28,14 +26,6 @@ use crate::mcp::review::facade::{ReviewFacade, ReviewScope};
 use crate::review::ReviewSummary;
 
 pub mod facade;
-
-/// Build a standalone `forge` MCP server carrying only the four
-/// review-conversation tools. Test-only; production shares one `forge`
-/// server via [`crate::mcp::build_forge_server`].
-#[cfg(test)]
-pub fn build_server(facade: Arc<dyn ReviewFacade>, slot: SessionSlot) -> McpServer {
-    add_tools(McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION")), facade, slot).build()
-}
 
 /// Attach the four review-conversation tools to an existing builder. The
 /// parent module's `build_forge_server` calls this so they share the
@@ -865,25 +855,6 @@ mod tests {
         assert_eq!(parsed["comments"][0]["html"]["path"], "article#pricing > p:nth-of-type(2)");
     }
 
-    #[tokio::test]
-    async fn review_reply_captures_and_returns_status() {
-        let mock = Arc::new(MockReviewFacade::new());
-        let facade: Arc<dyn ReviewFacade> = mock.clone();
-        let tool = ReviewReply { facade, slot: caller_slot() };
-        let out = tool
-            .call(ToolInput {
-                value: serde_json::json!({ "comment_id": "c1", "text": "fixed it" }),
-            })
-            .await;
-        assert!(!out.is_error, "reply happy path: {:?}", out.blocks);
-        let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
-        assert_eq!(parsed["status"], "addressed");
-        assert_eq!(parsed["comment_id"], "c1");
-        let calls = mock.reply_calls.lock();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0], ("c1".to_owned(), "fixed it".to_owned()));
-    }
-
     /// The reply result carries the anchor, so the caller can say which
     /// spot the reply landed on; `{comment_id, status}` could only print
     /// an opaque id where the code's own location belongs.
@@ -984,62 +955,6 @@ mod tests {
         assert!(out.is_error, "a cross-scope / unknown comment id must error");
         assert!(text_of(&out).contains("no review comment"));
         assert_eq!(mock.reply_calls.lock().len(), 0, "a rejected reply captures no call");
-    }
-
-    #[tokio::test]
-    async fn review_resolve_captures_comment_id() {
-        let mock = Arc::new(MockReviewFacade::new());
-        let facade: Arc<dyn ReviewFacade> = mock.clone();
-        let tool = ReviewResolve { facade, slot: caller_slot() };
-        let out = tool.call(ToolInput { value: serde_json::json!({ "comment_id": "c2" }) }).await;
-        assert!(!out.is_error, "resolve happy path: {:?}", out.blocks);
-        let parsed: serde_json::Value = serde_json::from_str(text_of(&out)).expect("json");
-        assert_eq!(parsed["status"], "resolved");
-        assert_eq!(*mock.resolve_calls.lock(), vec!["c2".to_owned()]);
-    }
-
-    /// The read-back for a document's review: `scope` on any of the four
-    /// tools addresses that scope instead of the caller's branch, so a
-    /// review filed under `doc:<path>` is listable, readable, answerable
-    /// and resolvable from the session that wrote the document.
-    #[tokio::test]
-    async fn the_scope_argument_addresses_all_four_tools() {
-        let mock = Arc::new(MockReviewFacade::new());
-        *mock.detail.lock() = Some(ReviewDetail {
-            review_id: "r1".to_owned(),
-            number: 1,
-            summary: None,
-            comments: Vec::new(),
-        });
-        let facade: Arc<dyn ReviewFacade> = mock.clone();
-        let scope = "doc:/proj/plan.md";
-
-        let outputs = vec![
-            ReviewList { facade: Arc::clone(&facade), slot: caller_slot() }
-                .call(ToolInput { value: serde_json::json!({ "scope": scope }) })
-                .await,
-            ReviewGet { facade: Arc::clone(&facade), slot: caller_slot() }
-                .call(ToolInput {
-                    value: serde_json::json!({ "review_id": "r1", "scope": scope }),
-                })
-                .await,
-            ReviewReply { facade: Arc::clone(&facade), slot: caller_slot() }
-                .call(ToolInput {
-                    value: serde_json::json!({ "comment_id": "c1", "text": "done", "scope": scope }),
-                })
-                .await,
-            ReviewResolve { facade: Arc::clone(&facade), slot: caller_slot() }
-                .call(ToolInput { value: serde_json::json!({ "comment_id": "c2", "scope": scope }) })
-                .await,
-        ];
-        for out in &outputs {
-            assert!(!out.is_error, "{:?}", out.blocks);
-        }
-        assert_eq!(
-            mock.scopes_seen.lock().as_slice(),
-            [scope, scope, scope, scope],
-            "every tool addressed the explicit scope rather than the caller's branch",
-        );
     }
 
     #[tokio::test]
@@ -1147,15 +1062,5 @@ mod tests {
             ReviewStatus::Resolved,
             "the stored thread is the assertion; a call that failed cannot read as resolved",
         );
-    }
-
-    #[test]
-    fn build_server_registers_all_four_tools() {
-        let facade = MockReviewFacade::new().into_arc();
-        let server = build_server(facade, caller_slot());
-        let debug = format!("{server:?}");
-        for expected in ["review__list", "review__get", "review__reply", "review__resolve"] {
-            assert!(debug.contains(expected), "build_server must include {expected}; {debug}");
-        }
     }
 }

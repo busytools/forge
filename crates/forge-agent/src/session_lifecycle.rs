@@ -352,33 +352,21 @@ mod tests {
 
     #[test]
     fn humanize_known_families() {
-        assert_eq!(humanize_model_id("claude-sonnet-4-6"), "Sonnet 4.6");
-        assert_eq!(humanize_model_id("claude-opus-4-7"), "Opus 4.7");
-        assert_eq!(humanize_model_id("claude-haiku-4-5"), "Haiku 4.5");
-    }
-
-    #[test]
-    fn humanize_fable_family() {
-        assert_eq!(humanize_model_id("claude-fable-5"), "Fable 5");
-        assert_eq!(humanize_model_id("claude-fable-5[1m]"), "Fable 5 [1M]");
-    }
-
-    #[test]
-    fn humanize_with_context_suffix() {
-        assert_eq!(humanize_model_id("claude-sonnet-4-6[1m]"), "Sonnet 4.6 [1M]");
-        assert_eq!(humanize_model_id("claude-sonnet-4-6[8k]"), "Sonnet 4.6 [8k]");
-    }
-
-    #[test]
-    fn humanize_unknown_falls_through() {
-        assert_eq!(humanize_model_id("custom-model-1"), "custom-model-1");
-        assert_eq!(humanize_model_id(""), "");
-    }
-
-    #[test]
-    fn humanize_strips_release_build_tokens() {
-        // build tokens are dropped from version_parts after MAX=2
-        assert_eq!(humanize_model_id("claude-sonnet-4-6-20260101"), "Sonnet 4.6");
+        for (model_id, expected) in [
+            ("claude-sonnet-4-6", "Sonnet 4.6"),
+            ("claude-opus-4-7", "Opus 4.7"),
+            ("claude-haiku-4-5", "Haiku 4.5"),
+            ("claude-fable-5", "Fable 5"),
+            ("claude-fable-5[1m]", "Fable 5 [1M]"),
+            ("claude-sonnet-4-6[1m]", "Sonnet 4.6 [1M]"),
+            ("claude-sonnet-4-6[8k]", "Sonnet 4.6 [8k]"),
+            ("custom-model-1", "custom-model-1"),
+            ("", ""),
+            // build tokens are dropped from version_parts after MAX=2
+            ("claude-sonnet-4-6-20260101", "Sonnet 4.6"),
+        ] {
+            assert_eq!(humanize_model_id(model_id), expected, "humanize_model_id({model_id:?})");
+        }
     }
 
     #[test]

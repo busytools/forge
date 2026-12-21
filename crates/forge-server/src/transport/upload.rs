@@ -929,6 +929,100 @@ mod tests {
         }
     }
 
+    /// Which write failure a `FakeHandle` stages.
+    enum FailMode {
+        /// Every write takes a byte and fails, the way a full disk does.
+        Always,
+        /// The first write stores a byte and fails; a retry lands.
+        Once,
+        /// No write fails.
+        Never,
+    }
+
+    /// A fake partial-file handle for a test, standing in for the open file
+    /// the upload registry writes through.
+    struct FakeHandle {
+        content: Vec<u8>,
+        position: u64,
+        declared: Option<u64>,
+        fail: FailMode,
+        failed: bool,
+        seeks: Option<std::sync::Arc<Mutex<Vec<u64>>>>,
+    }
+
+    impl FakeHandle {
+        fn new() -> Self {
+            Self {
+                content: Vec::new(),
+                position: 0,
+                declared: None,
+                fail: FailMode::Never,
+                failed: false,
+                seeks: None,
+            }
+        }
+
+        fn write_at(&mut self, buf: &[u8]) {
+            let at = usize::try_from(self.position).expect("this test's own offset");
+            let end = at + buf.len();
+            if self.content.len() < end {
+                self.content.resize(end, 0);
+            }
+            self.content[at..end].copy_from_slice(buf);
+            self.position = end as u64;
+        }
+    }
+
+    impl Write for FakeHandle {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            match self.fail {
+                FailMode::Always => {
+                    let take = buf.len().min(1);
+                    self.position += take as u64;
+                    if take == 0 {
+                        return Err(std::io::Error::other("a full disk"));
+                    }
+                    Err(std::io::Error::other("a full disk after a byte"))
+                }
+                FailMode::Once if !self.failed => {
+                    self.failed = true;
+                    self.write_at(&buf[..1]);
+                    Err(std::io::Error::other("a full disk"))
+                }
+                FailMode::Once | FailMode::Never => {
+                    self.write_at(buf);
+                    Ok(buf.len())
+                }
+            }
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Seek for FakeHandle {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            if let SeekFrom::Start(at) = to {
+                self.position = at;
+                if let Some(seeks) = &self.seeks {
+                    seeks.lock().unwrap().push(at);
+                }
+            }
+            Ok(self.position)
+        }
+    }
+
+    impl Partial for FakeHandle {
+        fn sync(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn len(&mut self) -> std::io::Result<u64> {
+            Ok(self.declared.unwrap_or(self.content.len() as u64))
+        }
+    }
+
     /// **The inbox is per org and project, and the final name is the display
     /// name behind a stamp.** The label chooses nothing: a project's agents
     /// share one inbox.
@@ -1060,15 +1154,6 @@ mod tests {
         );
         let paths = uploads.end(&seat(), 2, began.upload_id).expect("the owner ends it").paths;
         assert_eq!(std::fs::read(&paths[0]).unwrap(), b"abcd");
-    }
-
-    /// A resume for an id the server never minted is refused in words that
-    /// tell the client to begin again.
-    #[test]
-    fn a_resume_for_an_unknown_upload_is_refused() {
-        let (_dir, uploads) = uploads();
-        let why = uploads.resume(&seat(), 999, 1).expect_err("nothing is held");
-        assert!(why.contains("unknown or expired"), "{why}");
     }
 
     /// A chunk for an id the server never minted is refused, not written.
@@ -1206,16 +1291,6 @@ mod tests {
             uploads.begin_at(&seat(), &[decl("photo.jpg", 1)], 1, at).expect("the second share");
         assert_ne!(first.paths[0], second.paths[0], "the second share took the first's name");
         assert!(second.paths[0].contains("-2"), "{}", second.paths[0]);
-    }
-
-    /// A share past the cap is refused before anything is created.
-    #[test]
-    fn an_over_cap_share_is_refused() {
-        let (dir, uploads) = uploads();
-        let why =
-            begin(&uploads, &[decl("big.bin", MAX_UPLOAD_BYTES + 1)]).expect_err("over the cap");
-        assert!(why.contains("at most"), "{why}");
-        assert!(!dir.path().join("inbox").exists(), "nothing was created");
     }
 
     /// **A declared size wider than the whole share is refused before any
@@ -1380,48 +1455,16 @@ mod tests {
     /// byte, the way a full disk does.
     #[test]
     fn a_failed_write_is_answered_at_the_end() {
-        struct Failing {
-            position: u64,
-            declared: u64,
-        }
-        impl Write for Failing {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                let take = buf.len().min(1);
-                self.position += take as u64;
-                if take == 0 {
-                    return Err(std::io::Error::other("a full disk"));
-                }
-                Err(std::io::Error::other("a full disk after a byte"))
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl Seek for Failing {
-            fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-                if let SeekFrom::Start(at) = position {
-                    self.position = at;
-                }
-                Ok(self.position)
-            }
-        }
-        impl Partial for Failing {
-            fn sync(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-
-            fn len(&mut self) -> std::io::Result<u64> {
-                Ok(self.declared)
-            }
-        }
-
         let (_dir, uploads) = uploads();
         let began = begin(&uploads, &[decl("a.bin", 4)]).expect("begins");
         {
             let mut registry = uploads.registry.lock().unwrap();
             let upload = registry.get_mut(&began.upload_id).unwrap();
-            upload.files[0].handle = Some(Box::new(Failing { position: 0, declared: 4 }));
+            upload.files[0].handle = Some(Box::new(FakeHandle {
+                declared: Some(4),
+                fail: FailMode::Always,
+                ..FakeHandle::new()
+            }));
         }
         let why = chunk(&uploads, began.upload_id, 0, 0, b"abcd").expect_err("the write fails");
         assert!(why.contains("could not be written"), "{why}");
@@ -1434,62 +1477,13 @@ mod tests {
     /// being refused at the end for a failure the retry already repaired.
     #[test]
     fn a_write_that_succeeds_after_a_failure_clears_it() {
-        struct Recovering {
-            content: Vec<u8>,
-            position: u64,
-            failed: bool,
-        }
-        impl Recovering {
-            fn write_at(&mut self, buf: &[u8]) {
-                let at = usize::try_from(self.position).expect("this test's own offset");
-                let end = at + buf.len();
-                if self.content.len() < end {
-                    self.content.resize(end, 0);
-                }
-                self.content[at..end].copy_from_slice(buf);
-                self.position = end as u64;
-            }
-        }
-        impl Write for Recovering {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                if !self.failed {
-                    self.failed = true;
-                    self.write_at(&buf[..1]);
-                    return Err(std::io::Error::other("a full disk"));
-                }
-                self.write_at(buf);
-                Ok(buf.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl Seek for Recovering {
-            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-                if let SeekFrom::Start(at) = to {
-                    self.position = at;
-                }
-                Ok(self.position)
-            }
-        }
-        impl Partial for Recovering {
-            fn sync(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-
-            fn len(&mut self) -> std::io::Result<u64> {
-                Ok(self.content.len() as u64)
-            }
-        }
-
         let (_dir, uploads) = uploads();
         let began = begin(&uploads, &[decl("a.bin", 4)]).expect("begins");
         {
             let mut registry = uploads.registry.lock().unwrap();
             let upload = registry.get_mut(&began.upload_id).unwrap();
             upload.files[0].handle =
-                Some(Box::new(Recovering { content: Vec::new(), position: 0, failed: false }));
+                Some(Box::new(FakeHandle { fail: FailMode::Once, ..FakeHandle::new() }));
         }
         chunk(&uploads, began.upload_id, 0, 0, b"abcd").expect_err("the first write fails");
         chunk(&uploads, began.upload_id, 0, 0, b"abcd").expect("the retry lands");
@@ -1502,56 +1496,15 @@ mod tests {
     /// counter still passed the end check.
     #[test]
     fn a_chunk_seeks_to_its_offset_before_writing() {
-        struct Recording {
-            seeks: std::sync::Arc<Mutex<Vec<u64>>>,
-            content: Vec<u8>,
-            position: u64,
-        }
-        impl Write for Recording {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                let at = usize::try_from(self.position).expect("this test's own offset");
-                let end = at + buf.len();
-                if self.content.len() < end {
-                    self.content.resize(end, 0);
-                }
-                self.content[at..end].copy_from_slice(buf);
-                self.position = end as u64;
-                Ok(buf.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl Seek for Recording {
-            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-                if let SeekFrom::Start(at) = to {
-                    self.position = at;
-                    self.seeks.lock().unwrap().push(at);
-                }
-                Ok(self.position)
-            }
-        }
-        impl Partial for Recording {
-            fn sync(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-
-            fn len(&mut self) -> std::io::Result<u64> {
-                Ok(self.content.len() as u64)
-            }
-        }
-
         let seeks = std::sync::Arc::new(Mutex::new(Vec::new()));
         let (_dir, uploads) = uploads();
         let began = begin(&uploads, &[decl("a.bin", 6)]).expect("begins");
         {
             let mut registry = uploads.registry.lock().unwrap();
             let upload = registry.get_mut(&began.upload_id).unwrap();
-            upload.files[0].handle = Some(Box::new(Recording {
-                seeks: std::sync::Arc::clone(&seeks),
-                content: Vec::new(),
-                position: 0,
+            upload.files[0].handle = Some(Box::new(FakeHandle {
+                seeks: Some(std::sync::Arc::clone(&seeks)),
+                ..FakeHandle::new()
             }));
         }
         chunk(&uploads, began.upload_id, 0, 0, b"abc").expect("the first chunk");

@@ -30,6 +30,10 @@ use forge_browser::osr::Ring;
 use forge_browser::window::{Backlog, Cdp};
 use forge_primitives::browser::{InputModifiers, MouseAction};
 use serde_json::{Value, json};
+use support::{
+    browser_path, click_until_popup, evaluate, pages, try_connect as connect, wait_for_pages,
+    wait_for_ring, wait_for_title,
+};
 
 /// How long CEF is given to boot, paint and open a popup.
 const BOUND: Duration = Duration::from_secs(30);
@@ -130,7 +134,7 @@ async fn a_pages_popup_gets_a_handle_and_becomes_a_tab_of_its_own() {
     // **A host with no viewer is paused.** The service unpauses the ring when
     // a viewer attaches, and a popup's frame exists only if this does the
     // same.
-    let ring = wait_for_ring(&ring_name, &host);
+    let ring = wait_for_ring(&ring_name, &host, BOUND);
     ring.pause(false);
     ring.key();
 
@@ -446,46 +450,6 @@ async fn a_popup_starts_under_a_browser_level_auto_attach() {
     Ring::unlink(&ring_name);
 }
 
-/// The tab a popup was reported under, when the host has said so already.
-fn created_tab(host: &support::Host, opener: u16) -> Option<u16> {
-    host.events().iter().find_map(|line| match parse(line) {
-        Some(HostEvent::TabCreated { tab, opener: Some(open), .. }) if open == opener => Some(tab),
-        _ => None,
-    })
-}
-
-/// **Click until the host reports a popup.** A gesture sent the instant a
-/// document finishes loading can be dropped by the fresh renderer, so the
-/// click is retried rather than assumed; the first one that opens a popup
-/// ends the loop.
-async fn click_until_popup(host: &mut support::Host, bound: Duration) -> u16 {
-    let deadline = Instant::now() + bound;
-    loop {
-        for action in [MouseAction::Press, MouseAction::Release] {
-            host.input(&host_line(&HostInput::Mouse {
-                tab: 1,
-                action,
-                x: 60,
-                y: 60,
-                button: 0,
-                clicks: 1,
-                modifiers: InputModifiers::default(),
-            }));
-        }
-        let settle = Instant::now() + Duration::from_millis(800);
-        loop {
-            if let Some(tab) = created_tab(host, 1) {
-                return tab;
-            }
-            if Instant::now() >= settle {
-                break;
-            }
-            tokio::time::sleep(POLL).await;
-        }
-        assert!(Instant::now() < deadline, "the page's popup never opened (log: {})", host.log());
-    }
-}
-
 /// **A gesture only lands on a page that has painted.** Wait for the host's
 /// first frame, read off its ring, before a test clicks.
 async fn wait_for_paint(name: &str, host: &support::Host) {
@@ -502,48 +466,6 @@ async fn wait_for_paint(name: &str, host: &support::Host) {
         }
         assert!(Instant::now() < deadline, "the opener never painted (log: {})", host.log());
         tokio::time::sleep(POLL).await;
-    }
-}
-
-/// The browser endpoint's websocket path, from the host's own `/json/version`.
-fn browser_path(port: u16) -> Option<String> {
-    let answer = support::http_get(&format!("http://127.0.0.1:{port}/json/version"))?;
-    let body = answer.split_once("\r\n\r\n").map(|(_, body)| body)?;
-    let parsed: Value = serde_json::from_str(body).ok()?;
-    let url = parsed.get("webSocketDebuggerUrl")?.as_str()?;
-    let path = url.split(&format!(":{port}")).nth(1)?.to_owned();
-    path.starts_with("/devtools/browser/").then_some(path)
-}
-
-/// The host's ring, once the host has mapped it.
-fn wait_for_ring(name: &str, host: &support::Host) -> Ring {
-    let deadline = Instant::now() + BOUND;
-    loop {
-        match Ring::open(name) {
-            Ok(ring) => return ring,
-            Err(why) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "the host's ring never appeared: {why} (log: {})",
-                    host.log(),
-                );
-                std::thread::sleep(POLL);
-            }
-        }
-    }
-}
-
-/// A DevTools connection bounded like every other wait here, so a target that
-/// accepts a socket and never upgrades names the failure instead of hanging.
-async fn connect(port: u16, path: &str) -> Option<(Cdp, forge_browser::window::Events)> {
-    match tokio::time::timeout(
-        Duration::from_secs(5),
-        Cdp::connect_watch(port, path, Backlog::EveryEvent, None, ""),
-    )
-    .await
-    {
-        Ok(Ok(pair)) => Some(pair),
-        _ => None,
     }
 }
 
@@ -568,27 +490,6 @@ async fn popup_value(port: u16, opener_page: &str, expression: &str) -> Option<V
     .ok()?
     .ok()?;
     reply.pointer("/result/value").cloned()
-}
-
-async fn evaluate(cdp: &mut Cdp, expression: &str) -> Value {
-    let reply = cdp
-        .call("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }), None)
-        .await
-        .expect("the page evaluates");
-    reply.pointer("/result/value").cloned().unwrap_or(Value::Null)
-}
-
-/// The page's title, once it is one of `want`.
-async fn wait_for_title(cdp: &mut Cdp, want: &[&str], bound: Duration) -> String {
-    let deadline = Instant::now() + bound;
-    loop {
-        let title = evaluate(cdp, "document.title").await;
-        if let Some(title) = title.as_str().filter(|title| want.contains(title)) {
-            return title.to_owned();
-        }
-        assert!(Instant::now() < deadline, "the page never read {want:?}; it says {title:?}");
-        tokio::time::sleep(POLL).await;
-    }
 }
 
 /// The tab number of the next popup reported under `opener`, ignoring any
@@ -665,33 +566,6 @@ async fn wait_for_repaint(
             }
         }
         assert!(Instant::now() < deadline, "tab {tab} never repainted after its DOM changed");
-        tokio::time::sleep(POLL).await;
-    }
-}
-
-/// The page targets the host's DevTools endpoint lists.
-fn pages(port: u16) -> Vec<String> {
-    let answer =
-        support::http_get(&format!("http://127.0.0.1:{port}/json/list")).unwrap_or_default();
-    let body = answer.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default();
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|parsed| parsed.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("page"))
-        .filter_map(|entry| entry.get("id")?.as_str().map(str::to_owned))
-        .collect()
-}
-
-async fn wait_for_pages(port: u16, want: usize, bound: Duration) -> Vec<String> {
-    let deadline = Instant::now() + bound;
-    loop {
-        let listed = pages(port);
-        if listed.len() == want {
-            return listed;
-        }
-        assert!(Instant::now() < deadline, "the browser lists {listed:?}, not {want} pages");
         tokio::time::sleep(POLL).await;
     }
 }

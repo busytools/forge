@@ -1,11 +1,10 @@
-import { readFileSync } from 'node:fs';
-
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
-import { repoPath } from '../repo';
 import CompactionPoint from './CompactionPoint.svelte';
 import { tokens } from './numbers';
+import { BOOK, PAGE, SHEET } from './testing/book';
+import { closedSummary } from './testing/closed-summary';
 
 /** The row drawn open, which is the state its body needs. */
 const draw = (
@@ -16,8 +15,6 @@ const draw = (
   open = true,
 ): string =>
   render(CompactionPoint, { props: { trigger, preTokens, postTokens, summary, open } }).body;
-
-const PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
 
 /**
  * The rendered row's own words, with the tags and the markers Svelte leaves
@@ -47,14 +44,14 @@ describe('the compaction point a boundary leaves in the conversation', () => {
   it('carries summary markup only while it is closed', () => {
     const text = 'the compacted account';
     // No `open` prop: the production default, which is what a reader meets.
-    const closed = render(CompactionPoint, {
-      props: { trigger: 'auto', preTokens: 12_000, postTokens: 3_000, summary: text },
-    }).body;
-    const under = closed.slice(closed.indexOf('</summary>'));
-    expect(under, 'no body under a closed point').not.toContain(text);
-
-    const open = draw('auto', 12_000, 3_000, text);
-    expect(open, 'and the account is drawn onto the open').toContain(text);
+    closedSummary({
+      closed: render(CompactionPoint, {
+        props: { trigger: 'auto', preTokens: 12_000, postTokens: 3_000, summary: text },
+      }).body,
+      open: draw('auto', 12_000, 3_000, text),
+      hidden: [['no body under a closed point', text]],
+      drawn: [['and the account is drawn onto the open', text]],
+    });
   });
 
   it('draws a hairline across the column, carrying the word and closed by default', () => {
@@ -263,12 +260,9 @@ describe('the compaction point a boundary leaves in the conversation', () => {
    * the row loses its hairline with every test still green.
    */
   it('draws the row from the app sheet and the drawing alike', () => {
-    const app = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-    const book = /<style>([\s\S]*?)<\/style>/.exec(PAGE)?.[1] ?? '';
-
     for (const [where, css] of [
-      ['web.css', app],
-      ['the book drawing', book],
+      ['web.css', SHEET],
+      ['the book drawing', BOOK],
     ] as const) {
       // The extraction's own denominator: a sheet read as empty would report
       // every rule missing, and a regex over a page can read nothing at all.

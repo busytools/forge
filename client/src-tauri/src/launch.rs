@@ -386,20 +386,14 @@ mod tests {
     }
 
     /// **A tap names the seat its notification was raised for**, and only
-    /// once: a page that asks again must not be pulled back to it.
+    /// once: a page that asks again must not be pulled back to it. A decision
+    /// wait's tap remembers the board, not only the seat.
     #[test]
     fn a_tapped_notification_names_its_seat_once() {
         let (_dir, seats) = store();
         seats.record(7, &seated(orchestrator()));
         assert_eq!(seats.take(7), Some(seated(orchestrator())));
         assert_eq!(seats.take(7), None, "the seat is taken once");
-    }
-
-    /// **A decision wait's tap remembers the board**, not only the seat: the
-    /// target is what the page routes on, and it survives the same way.
-    #[test]
-    fn a_wait_tap_remembers_the_board() {
-        let (_dir, seats) = store();
         seats.record(11, &TapTarget { seat: orchestrator(), board: true });
         assert_eq!(seats.take(11), Some(TapTarget { seat: orchestrator(), board: true }));
     }

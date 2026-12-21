@@ -256,40 +256,6 @@ describe('the locked vault card with an enrolment', () => {
   });
 
   /**
-   * The fallback gesture's button runs the same release and approval on its
-   * own fresh card, one release and one answer for the press.
-   */
-  it('runs the device-password fallback gesture from its button', async () => {
-    shell.answers.set('biometric_availability', () => ({ available: true, biometric: false }));
-    consumer.releaseVaultMaterial.mockResolvedValue({
-      outcome: 'released',
-      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
-    });
-    mountDock(aVaultAsk());
-    await settled();
-
-    button('Unlock and approve with the device password')?.click();
-    await settled();
-
-    expect(consumer.releaseVaultMaterial, 'the button runs the gesture').toHaveBeenCalledOnce();
-    expect(dispatched, 'one answer').toEqual([
-      [
-        {
-          respond_vault_ask: {
-            key: SLOT,
-            id: 'vault-1',
-            answer: {
-              decision: 'approve',
-              released: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
-            },
-          },
-        },
-        SLOT,
-      ],
-    ]);
-  });
-
-  /**
    * **One approval, one release, and no keychain read to decide the drawing.**
    * The card asks the platform only whether it can answer a gesture at all;
    * whether this client holds an item comes from its own record (the id an
@@ -315,7 +281,21 @@ describe('the locked vault card with an enrolment', () => {
     await settled();
 
     expect(consumer.releaseVaultMaterial, 'one gesture for the approval').toHaveBeenCalledTimes(1);
-    expect(dispatched, 'one answer').toHaveLength(1);
+    expect(dispatched, 'one answer').toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'vault-1',
+            answer: {
+              decision: 'approve',
+              released: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+            },
+          },
+        },
+        SLOT,
+      ],
+    ]);
   });
 
   it('draws the working state while the prompt is up', async () => {

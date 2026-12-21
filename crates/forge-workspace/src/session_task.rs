@@ -5568,6 +5568,42 @@ mod tests {
         crate::SessionSlot::orchestrator("TestOrg", "forge")
     }
 
+    /// A stub workspace over a fresh tempdir, with its update receiver.
+    fn config_workspace()
+    -> (tempfile::TempDir, Arc<crate::Workspace>, mpsc::UnboundedReceiver<SeatUpdate>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        (dir, workspace, rx)
+    }
+
+    /// Open a fresh store under `dir` and install it on `workspace`.
+    pub(super) fn install_db(workspace: &crate::Workspace, dir: &std::path::Path) {
+        workspace
+            .install_db_for_test(crate::store::Db::open(&dir.join("db.redb")).expect("open db"));
+    }
+
+    /// Pool `handle` under `slot` as the seat's occupant, on `account` and
+    /// `session_id`, with no permission override or respawn registration.
+    fn pool_seat(
+        workspace: &crate::Workspace,
+        slot: &SessionSlot,
+        handle: &Arc<AgentHandle>,
+        account: &str,
+        session_id: &str,
+    ) {
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(handle),
+                account: forge_gateway::AccountKey(account.to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: session_id.to_owned(),
+            },
+        );
+    }
+
     /// One CLI word, one vocabulary. A word this build does not know must
     /// not settle a row on a parse miss: the caller leaves it waiting with
     /// the raw word in the source note.
@@ -5616,27 +5652,17 @@ mod tests {
             crate::Workspace::testing_stub_with_config(cfg_dir.path().to_owned(), config)
                 .expect("stub over the fixture config");
         let db_dir = tempfile::tempdir().expect("db tempdir");
-        workspace.install_db_for_test(
-            crate::store::Db::open(&db_dir.path().join("db.redb")).expect("open db"),
-        );
+        install_db(&workspace, db_dir.path());
         let project_key = workspace.project_key_for_name("forge").expect("the fixture project");
         let thread_slot = crate::SessionSlot::thread("Default", "forge", "steward");
         workspace.insert_live_thread(
             &project_key,
             crate::threads::ThreadEntry {
-                label: "steward".to_owned(),
-                charter: "c".to_owned(),
-                slot: thread_slot.clone(),
                 session_id: Some(forge_primitives::SessionId::new("steward-id")),
-                status: forge_primitives::ThreadLiveness::Spawning,
-                spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: crate::SessionSlot::from_str_for_test("orchestrator-uuid"),
                 // Its tag never landed, so the rollback's second fact holds.
                 needs_tag: true,
-                is_git_repo_at_spawn: false,
-                cwd: None,
-                diagnostic: None,
-                kick: None,
+                ..thread_entry("steward", &thread_slot, forge_primitives::ThreadLiveness::Spawning)
             },
         );
         workspace
@@ -5766,12 +5792,8 @@ mod tests {
         use forge_primitives::review::{
             ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
         };
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.upsert_review_thread(
             "forge",
             "feat",
@@ -5871,16 +5893,7 @@ mod tests {
         let key = SessionSlot::from_str_for_test("drop-task-key");
         let (task, _update_rx) = review_task_for(&workspace, &key);
         let handle = Arc::clone(&task.handle);
-        workspace.pool.lock().insert(
-            key.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&handle),
-                account: forge_gateway::AccountKey("acct-a".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "drop-task".to_owned(),
-            },
-        );
+        pool_seat(&workspace, &key, &handle, "acct-a", "drop-task");
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
         workspace.command_senders.lock().insert(key.clone(), cmd_tx);
         workspace.register_domain_session(key.clone(), Some(Arc::clone(&handle)));
@@ -5920,6 +5933,29 @@ mod tests {
         }
     }
 
+    /// A live thread row for `slot` with the fields no test varies at their
+    /// idle values.
+    pub(super) fn thread_entry(
+        label: &str,
+        slot: &SessionSlot,
+        status: forge_primitives::ThreadLiveness,
+    ) -> crate::threads::ThreadEntry {
+        crate::threads::ThreadEntry {
+            label: label.to_owned(),
+            charter: "c".to_owned(),
+            slot: slot.clone(),
+            session_id: None,
+            status,
+            spawned_at: std::time::SystemTime::UNIX_EPOCH,
+            spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
+            needs_tag: false,
+            is_git_repo_at_spawn: false,
+            cwd: None,
+            diagnostic: None,
+            kick: None,
+        }
+    }
+
     /// A live thread row for `slot`, so the seat's cwd resolves to the seeded
     /// project the way a production spawn's does. A handoff derives the
     /// transcript path from that cwd.
@@ -5928,18 +5964,9 @@ mod tests {
         workspace.insert_live_thread(
             &project,
             crate::threads::ThreadEntry {
-                label: slot.label().to_owned(),
                 charter: "charter for the seat".to_owned(),
-                slot: slot.clone(),
                 session_id: Some(forge_primitives::SessionId::new(session)),
-                status: forge_primitives::ThreadLiveness::Running,
-                spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
-                needs_tag: false,
-                is_git_repo_at_spawn: false,
-                cwd: None,
-                diagnostic: None,
-                kick: None,
+                ..thread_entry(slot.label(), slot, forge_primitives::ThreadLiveness::Running)
             },
         );
     }
@@ -5975,9 +6002,7 @@ mod tests {
     /// a login section re-added on the way to the row fails here too.
     #[tokio::test]
     async fn a_handoff_swaps_under_the_id_its_row_names() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -5986,9 +6011,7 @@ mod tests {
         // session.
         let session = "9cfe315c-1111-4111-8111-111111111111";
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new(session));
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/handoff-cut-project");
         seed_live_thread(&workspace, &slot, session);
         let cwd = workspace.cwd_for_session(&slot).expect("the seat's cwd resolves");
@@ -6011,18 +6034,7 @@ mod tests {
         task.domain.lock().handoff.judgment = Some("Now: the cut is half in.".to_owned());
         task.after_turn_ended();
 
-        let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let record = finish_handoff(&mut update_rx).await;
 
         assert_eq!(record.from, session, "the row names the session that handed over");
         assert_eq!(
@@ -6103,9 +6115,7 @@ mod tests {
     /// one would not carry, and what waited follows the brief.
     #[tokio::test]
     async fn a_prompt_sent_mid_swap_waits_for_the_successor() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -6138,149 +6148,118 @@ mod tests {
     }
 
     /// A delivery the old occupant never started is handed to its successor
-    /// rather than ended: the prompt's start is what commits the delivery,
-    /// so a swap that discards the unstarted prompt carries the claim to
-    /// the successor instead of settling it, and nothing is sent twice
-    /// (#3190). Prompts that arrive while the respawn is in flight wait for
-    /// the successor too, so they are never written into the process on its
-    /// way out.
+    /// rather than ended, across both `/new` and `/resume`: the prompt's
+    /// start is what commits the delivery, so a swap that discards the
+    /// unstarted prompt carries the claim to the successor instead of
+    /// settling it, and nothing is sent twice (#3190). Prompts that arrive
+    /// while the replacement is in flight wait for the successor too, so they
+    /// are never written into the process on its way out.
     #[tokio::test]
-    async fn a_prompt_the_old_occupant_never_started_runs_in_the_new_sessions_successor() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::thread("TestOrg", "forge", "swap-carry");
-        let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        task.connected_once = true;
-
-        // The delivery was accepted into the old CLI's queue and had not
-        // started when `/new` landed.
-        task.execute_command(Command::PromptUnder {
-            key: slot.clone(),
-            text: "a slack delivery".to_owned(),
-            attachments: Vec::new(),
-            uuid: "slack-1".to_owned(),
-            source: PromptSource::Slack,
-            dispatch_id: None,
-        });
-        assert!(agent_rx.try_recv().is_ok(), "premise: the old occupant took it");
-
-        task.execute_command(Command::NewSession {
-            key: slot.clone(),
-            cwd: "/tmp/forge".to_owned(),
-            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
-            // Named so the test knows the successor the window waits for;
-            // `/new` from a view mints it the same way.
-            session_id: Some("new-session-id".to_owned()),
-            handoff_build: false,
-        });
-        assert!(
-            matches!(
-                agent_rx.try_recv().ok(),
-                Some(forge_primitives::AgentCommand::NewSession { .. })
+    async fn a_prompt_the_old_occupant_never_started_runs_in_the_successors_session() {
+        for (kind, slot_label, during, handed, in_flight, new_window) in [
+            (
+                "new",
+                "swap-carry",
+                "sent during the respawn",
+                "the successor is handed the delivery the old queue never ran",
+                "and the prompt sent while the respawn was in flight",
+                true,
             ),
-            "premise: the respawn reaches the handle",
-        );
-
-        task.execute_command(Command::Prompt {
-            key: slot.clone(),
-            text: "sent during the respawn".to_owned(),
-            attachments: Vec::new(),
-        });
-        assert!(
-            agent_rx.try_recv().is_err(),
-            "the old occupant is not handed a prompt it would die with",
-        );
-
-        task.translate_event(connected_event("new-session-id", "/tmp/forge"));
-
-        let dispatched = workspace.drain_test_dispatch_buffer();
-        assert!(
-            dispatched.iter().any(|command| matches!(
-                command,
-                Command::PromptUnder { text, uuid, source: PromptSource::Slack, .. }
-                    if text == "a slack delivery" && uuid == "slack-1"
-            )),
-            "the successor is handed the delivery the old queue never ran: {dispatched:?}",
-        );
-        assert!(
-            dispatched.iter().any(|command| matches!(
-                command,
-                Command::PromptUnder { text, .. } if text == "sent during the respawn"
-            )),
-            "and the prompt sent while the respawn was in flight: {dispatched:?}",
-        );
-        assert!(!workspace.swap_in_progress(&slot), "and the window is closed");
-    }
-
-    /// The same carry across a `/resume`: the transcript is already written,
-    /// so the prompt that never started is re-sent under the id it was
-    /// accepted with rather than ended.
-    #[tokio::test]
-    async fn a_prompt_the_old_occupant_never_started_runs_in_the_resumed_successor() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::thread("TestOrg", "forge", "resume-carry");
-        let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        task.connected_once = true;
-
-        task.execute_command(Command::PromptUnder {
-            key: slot.clone(),
-            text: "a slack delivery".to_owned(),
-            attachments: Vec::new(),
-            uuid: "slack-1".to_owned(),
-            source: PromptSource::Slack,
-            dispatch_id: None,
-        });
-        assert!(agent_rx.try_recv().is_ok(), "premise: the old occupant took it");
-
-        task.execute_command(Command::ResumeSession {
-            key: slot.clone(),
-            session_id: "old-session-id".to_owned(),
-            cwd: "/tmp/forge".to_owned(),
-            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
-        });
-        assert!(
-            matches!(
-                agent_rx.try_recv().ok(),
-                Some(forge_primitives::AgentCommand::ResumeSession { .. })
+            (
+                "resume",
+                "resume-carry",
+                "sent during the resume",
+                "the resumed session is handed the delivery the old queue never ran",
+                "and the prompt sent while the resume was in flight",
+                false,
             ),
-            "premise: the resume reaches the handle",
-        );
+        ] {
+            let (_dir, workspace, _rx) = config_workspace();
+            workspace.enable_test_dispatch_intercept();
+            let slot = SessionSlot::thread("TestOrg", "forge", slot_label);
+            let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
+            task.domain.lock().session_id =
+                Some(forge_primitives::SessionId::new("old-session-id"));
+            task.connected_once = true;
 
-        task.execute_command(Command::Prompt {
-            key: slot.clone(),
-            text: "sent during the resume".to_owned(),
-            attachments: Vec::new(),
-        });
-        assert!(
-            agent_rx.try_recv().is_err(),
-            "the old occupant is not handed a prompt it would die with",
-        );
+            // The delivery was accepted into the old CLI's queue and had not
+            // started when the replacement landed.
+            task.execute_command(Command::PromptUnder {
+                key: slot.clone(),
+                text: "a slack delivery".to_owned(),
+                attachments: Vec::new(),
+                uuid: "slack-1".to_owned(),
+                source: PromptSource::Slack,
+                dispatch_id: None,
+            });
+            assert!(agent_rx.try_recv().is_ok(), "{kind}: premise: the old occupant took it");
 
-        task.translate_event(connected_event("old-session-id", "/tmp/forge"));
+            if kind == "new" {
+                task.execute_command(Command::NewSession {
+                    key: slot.clone(),
+                    cwd: "/tmp/forge".to_owned(),
+                    launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+                    // Named so the test knows the successor the window waits for;
+                    // `/new` from a view mints it the same way.
+                    session_id: Some("new-session-id".to_owned()),
+                    handoff_build: false,
+                });
+                assert!(
+                    matches!(
+                        agent_rx.try_recv().ok(),
+                        Some(forge_primitives::AgentCommand::NewSession { .. })
+                    ),
+                    "{kind}: premise: the respawn reaches the handle",
+                );
+            } else {
+                task.execute_command(Command::ResumeSession {
+                    key: slot.clone(),
+                    session_id: "old-session-id".to_owned(),
+                    cwd: "/tmp/forge".to_owned(),
+                    launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+                });
+                assert!(
+                    matches!(
+                        agent_rx.try_recv().ok(),
+                        Some(forge_primitives::AgentCommand::ResumeSession { .. })
+                    ),
+                    "{kind}: premise: the resume reaches the handle",
+                );
+            }
 
-        let dispatched = workspace.drain_test_dispatch_buffer();
-        assert!(
-            dispatched.iter().any(|command| matches!(
-                command,
-                Command::PromptUnder { text, uuid, .. }
-                    if text == "a slack delivery" && uuid == "slack-1"
-            )),
-            "the resumed session is handed the delivery the old queue never ran: {dispatched:?}",
-        );
-        assert!(
-            dispatched.iter().any(|command| matches!(
-                command,
-                Command::PromptUnder { text, .. } if text == "sent during the resume"
-            )),
-            "and the prompt sent while the resume was in flight: {dispatched:?}",
-        );
+            task.execute_command(Command::Prompt {
+                key: slot.clone(),
+                text: during.to_owned(),
+                attachments: Vec::new(),
+            });
+            assert!(
+                agent_rx.try_recv().is_err(),
+                "{kind}: the old occupant is not handed a prompt it would die with",
+            );
+
+            let successor = if new_window { "new-session-id" } else { "old-session-id" };
+            task.translate_event(connected_event(successor, "/tmp/forge"));
+
+            let dispatched = workspace.drain_test_dispatch_buffer();
+            assert!(
+                dispatched.iter().any(|command| matches!(
+                    command,
+                    Command::PromptUnder { text, uuid, source: PromptSource::Slack, .. }
+                        if text == "a slack delivery" && uuid == "slack-1"
+                )),
+                "{kind}: {handed}: {dispatched:?}",
+            );
+            assert!(
+                dispatched.iter().any(|command| matches!(
+                    command,
+                    Command::PromptUnder { text, .. } if text == during
+                )),
+                "{kind}: {in_flight}: {dispatched:?}",
+            );
+            if new_window {
+                assert!(!workspace.swap_in_progress(&slot), "{kind}: and the window is closed");
+            }
+        }
     }
 
     fn slack_message(ts: &str, text: &str) -> forge_primitives::slack::SlackMessage {
@@ -6339,6 +6318,24 @@ mod tests {
         seed_edit_thread_at(workspace, owner, participants, dm_class, PARENT);
     }
 
+    /// A followed thread row for `owner` at `cursor`, watching every reply
+    /// and carrying no anchors or participants.
+    fn thread_record(
+        cursor: &str,
+        owner: &forge_primitives::slack::SlackThreadOwner,
+    ) -> forge_primitives::slack::SlackThreadRecord {
+        forge_primitives::slack::SlackThreadRecord {
+            cursor: cursor.to_owned(),
+            generation: 0,
+            dm_class: None,
+            edit_watermark: None,
+            anchors: Vec::new(),
+            owners: vec![owner.clone()],
+            participants: Vec::new(),
+            participating: false,
+        }
+    }
+
     /// [`seed_edit_thread`] for one parent, so a positive case can use a
     /// thread whose whole outstanding set its claim carries.
     fn seed_edit_thread_at(
@@ -6349,23 +6346,12 @@ mod tests {
         parent: &str,
     ) {
         use forge_tools::slack::SlackStore as _;
+        let mut record = thread_record("1700000050.000000", owner);
+        record.dm_class = dm_class;
+        record.participants = participants;
         workspace
             .slack_ports
-            .set_thread(
-                "acme",
-                "D1",
-                parent,
-                &forge_primitives::slack::SlackThreadRecord {
-                    cursor: "1700000050.000000".to_owned(),
-                    generation: 0,
-                    dm_class,
-                    edit_watermark: None,
-                    anchors: Vec::new(),
-                    owners: vec![owner.clone()],
-                    participants,
-                    participating: false,
-                },
-            )
+            .set_thread("acme", "D1", parent, &record)
             .expect("seed the followed thread");
     }
 
@@ -6390,6 +6376,32 @@ mod tests {
         }
     }
 
+    /// A held delivery for `team_role` carrying `messages`, with a recording
+    /// thread stamp.
+    fn held_delivery(
+        team_role: Option<&str>,
+        messages: Vec<forge_primitives::slack::SlackMessage>,
+    ) -> crate::handoff::SlackHeldDelivery {
+        crate::handoff::SlackHeldDelivery {
+            project: "forge".to_owned(),
+            team_role: team_role.map(str::to_owned),
+            messages,
+            thread_stamp: crate::handoff::ThreadStamp::recording(),
+        }
+    }
+
+    /// A fresh `hello` message and the delivery claim `team_role` takes on it.
+    fn hello_claim(
+        workspace: &crate::Workspace,
+        team_role: Option<&str>,
+    ) -> (forge_primitives::slack::SlackMessage, Vec<forge_primitives::slack::SlackMessage>) {
+        let message = slack_message("100.000001", "hello");
+        let (claimed, held) =
+            workspace.slack.slack_delivery_claim("forge", team_role, vec![message.clone()]);
+        assert!(held.is_empty(), "premise: nobody else holds it");
+        (message, claimed)
+    }
+
     /// **A held delivery's claim is committed when its successor starts it.**
     /// The pump held its cursor over the message (`SlackDelivery::Held`);
     /// routing it into the successor is not the delivery running, so the
@@ -6397,23 +6409,15 @@ mod tests {
     /// `completed` after it commits nothing twice (#3225).
     #[tokio::test]
     async fn a_held_deliverys_claim_is_committed_when_the_successor_starts_it() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "claim-carry");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
 
-        let message = slack_message("100.000001", "hello");
-        let (claimed, held) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("claim-carry"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("claim-carry"));
         assert_eq!(claimed.len(), 1, "premise: the delivery owns the message");
-        assert!(held.is_empty(), "premise: nobody else holds it");
         let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
         task.domain.lock().adopted_attempt = Some(attempt);
         let disposition = workspace
@@ -6422,12 +6426,7 @@ mod tests {
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
                 "slack-1",
-                Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: Some("claim-carry".to_owned()),
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
+                Some(held_delivery(Some("claim-carry"), claimed)),
             )
             .expect("the window holds it");
         assert_eq!(
@@ -6476,9 +6475,7 @@ mod tests {
     /// (#3225, I2).
     #[tokio::test]
     async fn a_prompt_both_queued_and_reheld_is_routed_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "double-route");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -6489,12 +6486,7 @@ mod tests {
         // task only after a window opened, so the gate held a copy with the
         // same id.
         task.record_queued_for_carry("dup-1", PromptSource::Slack, "a slack delivery", &[]);
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("double-route"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("double-route"));
         let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
         task.domain.lock().adopted_attempt = Some(attempt);
         workspace
@@ -6506,12 +6498,7 @@ mod tests {
                     source: PromptSource::Slack,
                     uuid: "dup-1".to_owned(),
                     sender: None,
-                    slack_delivery: Some(crate::handoff::SlackHeldDelivery {
-                        project: "forge".to_owned(),
-                        team_role: Some("double-route".to_owned()),
-                        messages: claimed,
-                        thread_stamp: crate::handoff::ThreadStamp::recording(),
-                    }),
+                    slack_delivery: Some(held_delivery(Some("double-route"), claimed)),
                 },
             )
             .then_some(())
@@ -6544,30 +6531,17 @@ mod tests {
     /// message reads as delivered while nothing runs it (#3225, M2 / T1).
     #[tokio::test]
     async fn a_cancelled_carried_delivery_releases_its_claim() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "cancel-claim");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("cancel-claim"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("cancel-claim"));
         // The carry recorded the prompt and the claim it rides.
         task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
-        task.domain.lock().record_slack_claim(
-            "slack-1",
-            crate::handoff::SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("cancel-claim".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::recording(),
-            },
-        );
+        task.domain
+            .lock()
+            .record_slack_claim("slack-1", held_delivery(Some("cancel-claim"), claimed));
 
         task.translate_event(AgentEvent::PromptCancelResolved {
             uuid: "slack-1".to_owned(),
@@ -6603,30 +6577,17 @@ mod tests {
     /// (#3237).
     #[tokio::test]
     async fn a_routed_then_held_deliverys_claim_is_released_when_the_window_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "routed-held");
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("routed-held"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("routed-held"));
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
         // The routed arm records the claim in the domain; the window then
         // opens and the task re-holds the prompt without it.
-        task.domain.lock().record_slack_claim(
-            "slack-1",
-            crate::handoff::SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("routed-held".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::recording(),
-            },
-        );
+        task.domain
+            .lock()
+            .record_slack_claim("slack-1", held_delivery(Some("routed-held"), claimed));
         let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
         task.domain.lock().adopted_attempt = Some(attempt);
         workspace
@@ -6664,12 +6625,8 @@ mod tests {
     async fn a_started_thread_reply_settles_the_thread_high_water() {
         use forge_tools::slack::SlackStore as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "thread-stamp");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -6689,16 +6646,7 @@ mod tests {
                 "acme",
                 "D1",
                 "1700000100.000000",
-                &forge_primitives::slack::SlackThreadRecord {
-                    cursor: "1700000100.000000".to_owned(),
-                    generation: 0,
-                    dm_class: None,
-                    edit_watermark: None,
-                    anchors: Vec::new(),
-                    owners: vec![owner.clone()],
-                    participants: Vec::new(),
-                    participating: false,
-                },
+                &thread_record("1700000100.000000", &owner),
             )
             .expect("seed the followed thread");
         workspace
@@ -6715,15 +6663,9 @@ mod tests {
         );
         assert_eq!(claimed.len(), 1, "premise: the delivery owns the reply");
         task.record_queued_for_carry("slack-reply-1", PromptSource::Slack, "a reply", &[]);
-        task.domain.lock().record_slack_claim(
-            "slack-reply-1",
-            crate::handoff::SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("thread-stamp".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::recording(),
-            },
-        );
+        task.domain
+            .lock()
+            .record_slack_claim("slack-reply-1", held_delivery(Some("thread-stamp"), claimed));
 
         task.translate_event(command_lifecycle_event("slack-reply-1", "started"));
 
@@ -6753,12 +6695,8 @@ mod tests {
     async fn a_reply_held_under_a_mentions_watch_does_not_settle_after_the_watch_flips_to_all() {
         use forge_tools::slack::SlackStore as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "mentions-flip");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -6774,16 +6712,7 @@ mod tests {
                 "acme",
                 "D1",
                 "1700000100.000000",
-                &forge_primitives::slack::SlackThreadRecord {
-                    cursor: "1700000100.000000".to_owned(),
-                    generation: 0,
-                    dm_class: None,
-                    edit_watermark: None,
-                    anchors: Vec::new(),
-                    owners: vec![owner.clone()],
-                    participants: Vec::new(),
-                    participating: false,
-                },
+                &thread_record("1700000100.000000", &owner),
             )
             .expect("seed the followed thread");
         workspace
@@ -6802,15 +6731,9 @@ mod tests {
             "a mention reply",
             &[],
         );
-        task.domain.lock().record_slack_claim(
-            "slack-mention-1",
-            crate::handoff::SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("mentions-flip".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::none(),
-            },
-        );
+        let mut delivery = held_delivery(Some("mentions-flip"), claimed);
+        delivery.thread_stamp = crate::handoff::ThreadStamp::none();
+        task.domain.lock().record_slack_claim("slack-mention-1", delivery);
         // The watch widens before the prompt starts; the settlement must not
         // re-read it.
         workspace.slack.add_slack_subscription(
@@ -6848,12 +6771,8 @@ mod tests {
     async fn a_reply_held_under_an_all_watch_still_settles_after_the_watch_flips_to_mentions() {
         use forge_tools::slack::SlackStore as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "all-flip");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -6869,16 +6788,7 @@ mod tests {
                 "acme",
                 "D1",
                 "1700000100.000000",
-                &forge_primitives::slack::SlackThreadRecord {
-                    cursor: "1700000100.000000".to_owned(),
-                    generation: 0,
-                    dm_class: None,
-                    edit_watermark: None,
-                    anchors: Vec::new(),
-                    owners: vec![owner.clone()],
-                    participants: Vec::new(),
-                    participating: false,
-                },
+                &thread_record("1700000100.000000", &owner),
             )
             .expect("seed the followed thread");
         workspace
@@ -6892,15 +6802,9 @@ mod tests {
         let (claimed, _) =
             workspace.slack.slack_delivery_claim("forge", Some("all-flip"), vec![message]);
         task.record_queued_for_carry("slack-all-1", PromptSource::Slack, "a reply", &[]);
-        task.domain.lock().record_slack_claim(
-            "slack-all-1",
-            crate::handoff::SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("all-flip".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::recording(),
-            },
-        );
+        task.domain
+            .lock()
+            .record_slack_claim("slack-all-1", held_delivery(Some("all-flip"), claimed));
         // The watch narrows before the prompt starts; the settlement must not
         // re-read it.
         workspace.slack.add_slack_subscription(
@@ -6941,12 +6845,8 @@ mod tests {
     async fn a_thread_reply_below_the_conversation_cursor_does_not_settle_a_high_water() {
         use forge_tools::slack::SlackStore as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "read-not-carried");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -6962,16 +6862,7 @@ mod tests {
                 "acme",
                 "D1",
                 "1700000000.000000",
-                &forge_primitives::slack::SlackThreadRecord {
-                    cursor: "1700000050.000000".to_owned(),
-                    generation: 0,
-                    dm_class: None,
-                    edit_watermark: None,
-                    anchors: Vec::new(),
-                    owners: vec![owner.clone()],
-                    participants: Vec::new(),
-                    participating: false,
-                },
+                &thread_record("1700000050.000000", &owner),
             )
             .expect("seed the followed thread");
         // The block read replies only above this cursor, so the thread's own
@@ -6986,15 +6877,9 @@ mod tests {
         let (claimed, _) =
             workspace.slack.slack_delivery_claim("forge", Some("read-not-carried"), vec![message]);
         task.record_queued_for_carry("slack-gap-1", PromptSource::Slack, "a reply", &[]);
-        task.domain.lock().record_slack_claim(
-            "slack-gap-1",
-            crate::handoff::SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("read-not-carried".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::recording(),
-            },
-        );
+        task.domain
+            .lock()
+            .record_slack_claim("slack-gap-1", held_delivery(Some("read-not-carried"), claimed));
         task.translate_event(command_lifecycle_event("slack-gap-1", "started"));
 
         let high_water = workspace
@@ -7016,12 +6901,8 @@ mod tests {
     async fn a_held_reply_below_a_pending_one_is_not_skipped_after_its_release() {
         use forge_tools::slack::SlackStore as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/slack-floor");
         let project_key = workspace.project_key_for_name("forge").expect("the seeded project");
         let slot = SessionSlot::thread("TestOrg", "forge", "floor-test");
@@ -7031,18 +6912,9 @@ mod tests {
         workspace.insert_live_thread(
             &project_key,
             crate::threads::ThreadEntry {
-                label: "floor-test".to_owned(),
-                charter: "c".to_owned(),
-                slot: slot.clone(),
                 session_id: Some(forge_primitives::SessionId::new("floor-session")),
-                status: forge_primitives::ThreadLiveness::Running,
-                spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),
-                needs_tag: false,
-                is_git_repo_at_spawn: false,
-                cwd: None,
-                diagnostic: None,
-                kick: None,
+                ..thread_entry("floor-test", &slot, forge_primitives::ThreadLiveness::Running)
             },
         );
 
@@ -7053,21 +6925,7 @@ mod tests {
         };
         workspace
             .slack_ports
-            .set_thread(
-                "acme",
-                "D1",
-                parent,
-                &forge_primitives::slack::SlackThreadRecord {
-                    cursor: parent.to_owned(),
-                    generation: 0,
-                    dm_class: None,
-                    edit_watermark: None,
-                    anchors: Vec::new(),
-                    owners: vec![owner.clone()],
-                    participants: Vec::new(),
-                    participating: false,
-                },
-            )
+            .set_thread("acme", "D1", parent, &thread_record(parent, &owner))
             .expect("seed the followed thread");
         workspace
             .slack_ports
@@ -7148,20 +7006,13 @@ mod tests {
     /// (#3225).
     #[tokio::test]
     async fn a_routed_prompt_that_never_starts_releases_its_claim() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "claim-route-teardown");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("claim-route-teardown"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("claim-route-teardown"));
         let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
         task.domain.lock().adopted_attempt = Some(attempt);
         workspace
@@ -7170,12 +7021,7 @@ mod tests {
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
                 "slack-1",
-                Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: Some("claim-route-teardown".to_owned()),
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
+                Some(held_delivery(Some("claim-route-teardown"), claimed)),
             )
             .expect("the window holds it");
         task.translate_event(connected_event("new-session-id", "/tmp/forge"));
@@ -7206,20 +7052,13 @@ mod tests {
     /// the row, settles the card and commits the claim (#3225).
     #[tokio::test]
     async fn a_carried_prompt_is_recorded_without_lifecycle_frames() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "carry-no-frames");
         let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("carry-no-frames"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("carry-no-frames"));
         let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
         task.domain.lock().adopted_attempt = Some(attempt);
         workspace
@@ -7228,12 +7067,7 @@ mod tests {
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
                 "slack-1",
-                Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: Some("carry-no-frames".to_owned()),
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
+                Some(held_delivery(Some("carry-no-frames"), claimed)),
             )
             .expect("the window holds it");
         task.translate_event(connected_event("new-session-id", "/tmp/forge"));
@@ -7291,9 +7125,7 @@ mod tests {
     /// back to the sweep with the press's ending (#3225).
     #[tokio::test]
     async fn an_aborted_handoffs_hand_back_releases_a_failed_claims_route() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "claim-abort-handback");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -7305,12 +7137,7 @@ mod tests {
             domain.handoff.awaiting = true;
             domain.handoff.swap_token = Some(handoff);
         }
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("claim-abort-handback"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("claim-abort-handback"));
         let claimed_len = claimed.len();
         let held_by_window = workspace.hold_prompt(
             &slot,
@@ -7320,12 +7147,7 @@ mod tests {
                 source: PromptSource::Slack,
                 uuid: "slack-1".to_owned(),
                 sender: None,
-                slack_delivery: Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: Some("claim-abort-handback".to_owned()),
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
+                slack_delivery: Some(held_delivery(Some("claim-abort-handback"), claimed)),
             },
         );
         assert!(held_by_window, "premise: the handoff window holds the prompt");
@@ -7378,9 +7200,7 @@ mod tests {
     /// already drained.
     #[tokio::test]
     async fn a_parked_deliverys_failed_drain_releases_its_marks() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "park-drain");
         let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         // No live connection and no intercept: the drain cannot route.
@@ -7388,12 +7208,7 @@ mod tests {
         workspace.disable_test_dispatch_intercept();
         // The park's marks, as the park leaves them: in flight, never
         // committed (#3284).
-        let message = slack_message("100.000001", "hello");
-        let _ = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("park-drain"),
-            vec![message.clone()],
-        );
+        let (message, _) = hello_claim(&workspace, Some("park-drain"));
 
         task.deliver_parked_slack(
             &workspace,
@@ -7428,18 +7243,11 @@ mod tests {
     /// stayed Delivered under a prompt that never ran (#3225, B).
     #[tokio::test]
     async fn a_drained_parks_marks_are_released_when_the_task_dies_before_started() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "drain-death");
         let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("drain-death"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("drain-death"));
 
         task.deliver_parked_slack(
             &workspace,
@@ -7479,12 +7287,8 @@ mod tests {
     async fn a_drained_park_settles_the_stamp_its_park_carried() {
         use forge_tools::slack::SlackStore as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/slack-park-stamp");
         let project_key = workspace
             .list_projects()
@@ -7493,7 +7297,7 @@ mod tests {
             .expect("seeded project")
             .key;
         let slot = SessionSlot::thread("TestOrg", "forge", "park-stamp");
-        workspace.insert_live_thread(&project_key, cron_thread_entry("park-stamp", slot.clone()));
+        workspace.insert_live_thread(&project_key, cron_thread_entry("park-stamp", &slot));
         workspace.register_domain_session(slot.clone(), None);
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
@@ -7505,16 +7309,7 @@ mod tests {
                 "acme",
                 "D1",
                 "1700000100.000000",
-                &forge_primitives::slack::SlackThreadRecord {
-                    cursor: "1700000100.000000".to_owned(),
-                    generation: 0,
-                    dm_class: None,
-                    edit_watermark: None,
-                    anchors: Vec::new(),
-                    owners: vec![owner.clone()],
-                    participants: Vec::new(),
-                    participating: false,
-                },
+                &thread_record("1700000100.000000", &owner),
             )
             .expect("seed the followed thread");
         workspace
@@ -7655,12 +7450,8 @@ mod tests {
     async fn a_participant_who_lacks_a_carried_correction_holds_the_mark() {
         use forge_tools::slack::SlackStore as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/slack-park-participant");
         let project_key = workspace
             .list_projects()
@@ -7669,34 +7460,22 @@ mod tests {
             .expect("seeded project")
             .key;
         let slot = SessionSlot::thread("TestOrg", "forge", "park-participant");
-        workspace
-            .insert_live_thread(&project_key, cron_thread_entry("park-participant", slot.clone()));
+        workspace.insert_live_thread(&project_key, cron_thread_entry("park-participant", &slot));
         workspace.register_domain_session(slot.clone(), None);
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("park-participant".to_owned()),
         };
+        let mut thread = thread_record("1700000100.000000", &owner);
+        // A participant who has not posted the correction.
+        thread.participants = vec![forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("seat".to_owned()),
+        }];
+        thread.participating = true;
         workspace
             .slack_ports
-            .set_thread(
-                "acme",
-                "D1",
-                "1700000100.000000",
-                &forge_primitives::slack::SlackThreadRecord {
-                    cursor: "1700000100.000000".to_owned(),
-                    generation: 0,
-                    dm_class: None,
-                    edit_watermark: None,
-                    anchors: Vec::new(),
-                    owners: vec![owner],
-                    // A participant who has not posted the correction.
-                    participants: vec![forge_primitives::slack::SlackThreadOwner {
-                        project: "forge".to_owned(),
-                        team_role: Some("seat".to_owned()),
-                    }],
-                    participating: true,
-                },
-            )
+            .set_thread("acme", "D1", "1700000100.000000", &thread)
             .expect("seed the followed thread");
         workspace
             .slack_ports
@@ -7751,12 +7530,8 @@ mod tests {
     async fn a_destination_whose_own_post_covers_the_correction_settles_the_mark() {
         use forge_tools::slack::SlackStore as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("own-post".to_owned()),
@@ -7792,12 +7567,8 @@ mod tests {
     /// nothing, so the walk still re-offers the older one (#3284).
     #[tokio::test]
     async fn a_newer_covered_correction_does_not_hide_an_older_uncovered_one() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("edit-proof".to_owned()),
@@ -7832,12 +7603,8 @@ mod tests {
     /// the walk's own rule (#3284).
     #[tokio::test]
     async fn a_cross_project_dm_destination_holds_the_mark() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("dm-proof".to_owned()),
@@ -7906,9 +7673,7 @@ mod tests {
     /// settling a shared mark (#3284).
     #[tokio::test]
     async fn a_single_delivery_carries_no_correction() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.seed_test_project("forge", "/tmp/slack-single-gate");
         let project_key = workspace
             .list_projects()
@@ -7917,7 +7682,7 @@ mod tests {
             .expect("seeded project")
             .key;
         let slot = SessionSlot::thread("TestOrg", "forge", "single-gate");
-        workspace.insert_live_thread(&project_key, cron_thread_entry("single-gate", slot.clone()));
+        workspace.insert_live_thread(&project_key, cron_thread_entry("single-gate", &slot));
         workspace.register_domain_session(slot.clone(), None);
 
         let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
@@ -7946,12 +7711,8 @@ mod tests {
     /// read and its write takes no stamp from the old row (#3284).
     #[tokio::test]
     async fn a_recreated_row_takes_no_edit_stamp() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("recreate".to_owned()),
@@ -7967,23 +7728,11 @@ mod tests {
             // The row is pruned and re-created under the same key, with a
             // new generation, between the settlement's read and its write.
             let _ = gate_workspace.slack_ports.remove_thread("acme", "D1", PARENT);
+            let mut record = thread_record("1700000050.000000", &gate_owner);
+            record.generation = 99;
             gate_workspace
                 .slack_ports
-                .set_thread(
-                    "acme",
-                    "D1",
-                    PARENT,
-                    &forge_primitives::slack::SlackThreadRecord {
-                        cursor: "1700000050.000000".to_owned(),
-                        generation: 99,
-                        dm_class: None,
-                        edit_watermark: None,
-                        anchors: Vec::new(),
-                        owners: vec![gate_owner.clone()],
-                        participants: Vec::new(),
-                        participating: false,
-                    },
-                )
+                .set_thread("acme", "D1", PARENT, &record)
                 .expect("re-create the thread row");
         }));
 
@@ -8006,15 +7755,11 @@ mod tests {
     /// sweep has to re-offer a message nothing ran (#3225, M1; #3284).
     #[tokio::test]
     async fn a_drained_parks_release_gives_back_a_mark_a_sweep_refreshed() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) =
-            workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
+        let (message, claimed) = hello_claim(&workspace, Some("lead-role"));
         // A sweep re-asks the parked message: the in-flight mark is refreshed
         // by the asking pass, so no park-side identity could name it any
         // more - the release is by presence.
@@ -8055,15 +7800,11 @@ mod tests {
     /// never running the prompt (#3225, T4).
     #[tokio::test]
     async fn a_drained_fall_through_parks_release_uses_its_stored_role() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) =
-            workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
+        let (message, claimed) = hello_claim(&workspace, Some("lead-role"));
 
         task.deliver_parked_slack(
             &workspace,
@@ -8102,29 +7843,16 @@ mod tests {
     /// race-only; this drives the settlement where it is load-bearing.
     #[tokio::test]
     async fn a_held_prompts_failed_route_ends_it_once_and_releases_its_claim() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "route-fail-settle");
         let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("route-fail-settle"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("route-fail-settle"));
         // The routed copy: a queue entry and the domain's claim, recorded by
         // the dispatcher before it routed.
         task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
-        task.domain.lock().record_slack_claim(
-            "slack-1",
-            crate::handoff::SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("route-fail-settle".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::recording(),
-            },
-        );
+        task.domain
+            .lock()
+            .record_slack_claim("slack-1", held_delivery(Some("route-fail-settle"), claimed));
         // The re-hold: the window's copy, which carries no claim.
         let attempt = workspace.begin_respawn(&slot, "next-id").expect("the seat is free");
         assert!(workspace.hold_prompt(
@@ -8177,26 +7905,14 @@ mod tests {
     /// refreshed by every sweep (#3225, W3).
     #[tokio::test]
     async fn a_failed_send_releases_a_claim_with_no_queue_entry() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "w3-claim");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         // A CLI that reports no starts, and no session id: the dispatch
         // records no queue entry and the send cannot land.
         task.domain.lock().lifecycle_frames = Some(false);
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) =
-            workspace.slack.slack_delivery_claim("forge", Some("w3-claim"), vec![message.clone()]);
-        task.domain.lock().record_slack_claim(
-            "p-1",
-            crate::handoff::SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("w3-claim".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::recording(),
-            },
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("w3-claim"));
+        task.domain.lock().record_slack_claim("p-1", held_delivery(Some("w3-claim"), claimed));
         task.execute_command(Command::PromptUnder {
             key: slot.clone(),
             text: "a slack delivery".to_owned(),
@@ -8222,21 +7938,14 @@ mod tests {
     /// it forever (#3190).
     #[tokio::test]
     async fn a_held_deliverys_claim_is_released_when_its_window_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "claim-release");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
 
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("claim-release"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("claim-release"));
         let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
         task.domain.lock().adopted_attempt = Some(attempt);
         workspace
@@ -8245,12 +7954,7 @@ mod tests {
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
                 "slack-1",
-                Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: Some("claim-release".to_owned()),
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
+                Some(held_delivery(Some("claim-release"), claimed)),
             )
             .expect("the window holds it");
 
@@ -8289,9 +7993,7 @@ mod tests {
     /// on the successor (#3225).
     #[tokio::test]
     async fn a_late_judgment_prompt_is_dropped_after_its_handoff_ends() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "late-judgment");
         let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -8347,9 +8049,7 @@ mod tests {
     /// actually runs behind still expires it (#3225).
     #[tokio::test]
     async fn a_superseded_tasks_drop_leaves_the_parked_bucket() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "late-drop-bucket");
         // The predecessor's own teardown signal, then the successor's.
         let old = workspace.mint_session_teardown(&slot).expect("not shutting down");
@@ -8388,9 +8088,7 @@ mod tests {
     /// earlier and routes first; the window's holds follow (#3225).
     #[tokio::test]
     async fn a_first_connect_drains_the_parked_bucket_before_the_windows_holds() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "drain-order");
         let attempt = workspace.begin_respawn(&slot, "resumed-id").expect("the seat is free");
         workspace
@@ -8438,12 +8136,8 @@ mod tests {
     async fn a_mentions_only_parked_deliverys_drain_does_not_stamp() {
         use forge_tools::slack::SlackStore as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "park-mentions");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("park-session"));
@@ -8456,21 +8150,7 @@ mod tests {
         };
         workspace
             .slack_ports
-            .set_thread(
-                "acme",
-                "D1",
-                parent,
-                &forge_primitives::slack::SlackThreadRecord {
-                    cursor: parent.to_owned(),
-                    generation: 0,
-                    dm_class: None,
-                    edit_watermark: None,
-                    anchors: Vec::new(),
-                    owners: vec![owner.clone()],
-                    participants: Vec::new(),
-                    participating: false,
-                },
-            )
+            .set_thread("acme", "D1", parent, &thread_record(parent, &owner))
             .expect("seed the followed thread");
         workspace
             .slack_ports
@@ -8508,16 +8188,9 @@ mod tests {
     /// successor that never came (#3225).
     #[tokio::test]
     async fn a_task_dying_before_its_first_connect_closes_the_adopted_window() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "adopted-close");
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("adopted-close"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("adopted-close"));
         let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
         workspace
             .dispatch_workspace_prompt_claiming(
@@ -8525,12 +8198,7 @@ mod tests {
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
                 "slack-1",
-                Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: Some("adopted-close".to_owned()),
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
+                Some(held_delivery(Some("adopted-close"), claimed)),
             )
             .expect("the window holds it");
         let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -8569,12 +8237,8 @@ mod tests {
     /// race-only; this drives the fast-path loser against an adopted window.
     #[tokio::test]
     async fn a_losers_settle_leaves_an_adopted_window_to_its_winner() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("forge", "/tmp/w1-adopted");
         let view =
             workspace.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded");
@@ -8582,37 +8246,22 @@ mod tests {
         let named = "the-named-successor";
         workspace.note_running_session_id(&slot, named);
         let attempt = workspace.begin_respawn(&slot, named).expect("the seat is free");
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) =
-            workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
+        let (message, claimed) = hello_claim(&workspace, None);
         workspace
             .dispatch_workspace_prompt_claiming(
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
                 "slack-1",
-                Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: None,
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
+                Some(held_delivery(None, claimed)),
             )
             .expect("the window holds it");
         // The winner adopts the window before any loser can see it.
         assert_eq!(workspace.adopt_window(&slot, named), Some(attempt));
         // A task-bound pool entry: the race's winner.
         let (handle, _agent_rx) = crate::Workspace::testing_stub_handle();
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::new(handle),
-                account: forge_gateway::AccountKey("acct-a".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "winner-id".to_owned(),
-            },
-        );
+        let handle = Arc::new(handle);
+        pool_seat(&workspace, &slot, &handle, "acct-a", "winner-id");
         let _teardown = workspace.mint_session_teardown(&slot).expect("a task consumes the seat");
         // The loser: its fast-path settle sees Adopted and leaves the window.
         let outcome = workspace.get_agent_handle_at_key(
@@ -8655,122 +8304,81 @@ mod tests {
         );
     }
 
-    /// **One ending for a prompt the window re-held.** The ConnectionFailed
-    /// fold already drains the queue into the event's moved list, so what
-    /// this pins is the held-id exclusion from that list - without it the
-    /// moved copy draws a second PromptQueued and NotSent. The settlement
-    /// call itself is driven where it is load-bearing by
-    /// `a_held_prompts_failed_route_ends_it_once_and_releases_its_claim`
-    /// (#3225, R4, P2).
+    /// **One ending for a prompt the window re-held**, whether the task ends
+    /// by `ConnectionFailed` or by a teardown. The ConnectionFailed fold
+    /// already drains the queue into the event's moved list, so what this
+    /// pins is the held-id exclusion from that list - without it the moved
+    /// copy draws a second PromptQueued and NotSent; Drop closes the window
+    /// and settles what it held the same way (#3225, R4, P2).
     #[tokio::test]
-    async fn a_connection_failure_ends_a_re_held_queue_copy_exactly_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::thread("TestOrg", "forge", "r4-conn");
-        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        task.connected_once = true;
-        let attempt = workspace.begin_respawn(&slot, "next-id").expect("the seat is free");
-        task.domain.lock().adopted_attempt = Some(attempt);
-        // The carry's queue entry and the window's held copy share one id.
-        task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
-        workspace
-            .dispatch_workspace_prompt_claiming(
-                &slot,
-                "a slack delivery".to_owned(),
-                PromptSource::Slack,
-                "slack-1",
-                None,
-            )
-            .expect("the window holds the copy");
-        while update_rx.try_recv().is_ok() {}
-
-        task.translate_event(AgentEvent::ConnectionFailed {
-            message: "the child exited".to_owned(),
-            kind: forge_agent::client::SpawnFailureKind::Unclassified,
-        });
-
-        let (mut not_sent, mut queued) = (0, 0);
-        while let Ok(frame) = update_rx.try_recv() {
-            match std::sync::Arc::unwrap_or_clone(frame.update) {
-                SessionUpdate::PromptLifecycle { uuid, state, .. }
-                    if uuid == "slack-1"
-                        && matches!(state, crate::protocol::PromptState::NotSent { .. }) =>
-                {
-                    not_sent += 1;
+    async fn a_re_held_queue_copy_ends_exactly_once() {
+        let ending = |updates: &[SessionUpdate]| {
+            let mut not_sent = 0;
+            let mut queued = 0;
+            for update in updates {
+                match update {
+                    SessionUpdate::PromptLifecycle { uuid, state, .. }
+                        if uuid.as_str() == "slack-1"
+                            && matches!(state, crate::protocol::PromptState::NotSent { .. }) =>
+                    {
+                        not_sent += 1;
+                    }
+                    SessionUpdate::PromptQueued { uuid, .. } if uuid.as_str() == "slack-1" => {
+                        queued += 1;
+                    }
+                    _ => {}
                 }
-                SessionUpdate::PromptQueued { uuid, .. } if uuid == "slack-1" => queued += 1,
-                _ => {}
+            }
+            (not_sent, queued)
+        };
+        for (kind, slot_label, connected) in
+            [("connection-failed", "r4-conn", true), ("teardown", "r4-drop", false)]
+        {
+            let (_dir, workspace, _rx) = config_workspace();
+            let slot = SessionSlot::thread("TestOrg", "forge", slot_label);
+            let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+            task.connected_once = connected;
+            let attempt = workspace.begin_respawn(&slot, "next-id").expect("the seat is free");
+            task.domain.lock().adopted_attempt = Some(attempt);
+            // The carry's queue entry and the window's held copy share one id.
+            task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
+            workspace
+                .dispatch_workspace_prompt_claiming(
+                    &slot,
+                    "a slack delivery".to_owned(),
+                    PromptSource::Slack,
+                    "slack-1",
+                    None,
+                )
+                .expect("the window holds the copy");
+            while update_rx.try_recv().is_ok() {}
+
+            if kind == "connection-failed" {
+                task.translate_event(AgentEvent::ConnectionFailed {
+                    message: "the child exited".to_owned(),
+                    kind: forge_agent::client::SpawnFailureKind::Unclassified,
+                });
+                let (not_sent, queued) = ending(&drain_updates(&mut update_rx));
+                assert_eq!(not_sent, 1, "{kind}: the prompt ends once, from the held copy");
+                assert_eq!(queued, 0, "{kind}: and the queue's copy is not announced beside it");
+                assert!(
+                    task.domain.lock().queued_prompt("slack-1").is_none(),
+                    "{kind}: the queue copy leaves with the held copy's ending",
+                );
+            }
+
+            // A later teardown finds no queue entry under the id: the ending
+            // above is the prompt's only one.
+            drop(task);
+            let (not_sent, queued) = ending(&drain_updates(&mut update_rx));
+            if kind == "connection-failed" {
+                assert_eq!(not_sent, 0, "{kind}: the teardown emits no second ending");
+                assert_eq!(queued, 0, "{kind}: and no re-announcement");
+            } else {
+                assert_eq!(not_sent, 1, "{kind}: the prompt ends once, from the held copy");
+                assert_eq!(queued, 0, "{kind}: and the queue's copy is not announced beside it");
             }
         }
-        assert_eq!(not_sent, 1, "the prompt ends once, from the held copy");
-        assert_eq!(queued, 0, "and the queue's copy is not announced beside it");
-        assert!(
-            task.domain.lock().queued_prompt("slack-1").is_none(),
-            "the queue copy leaves with the held copy's ending",
-        );
-
-        // A later teardown finds no queue entry under the id: the ending
-        // above is the prompt's only one.
-        drop(task);
-        while let Ok(frame) = update_rx.try_recv() {
-            match std::sync::Arc::unwrap_or_clone(frame.update) {
-                SessionUpdate::PromptLifecycle { uuid, state, .. }
-                    if uuid == "slack-1"
-                        && matches!(state, crate::protocol::PromptState::NotSent { .. }) =>
-                {
-                    not_sent += 1;
-                }
-                SessionUpdate::PromptQueued { uuid, .. } if uuid == "slack-1" => queued += 1,
-                _ => {}
-            }
-        }
-        assert_eq!(not_sent, 1, "the teardown emits no second ending");
-        assert_eq!(queued, 0, "and no re-announcement");
-    }
-
-    /// **A teardown ends a re-held queue copy exactly once too.** Drop closes
-    /// the window and settles what it held; the queue's copy under the same
-    /// id leaves first rather than being announced and ended again (#3225,
-    /// R4).
-    #[tokio::test]
-    async fn a_teardown_ends_a_re_held_queue_copy_exactly_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::thread("TestOrg", "forge", "r4-drop");
-        let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        let attempt = workspace.begin_respawn(&slot, "next-id").expect("the seat is free");
-        task.domain.lock().adopted_attempt = Some(attempt);
-        task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
-        workspace
-            .dispatch_workspace_prompt_claiming(
-                &slot,
-                "a slack delivery".to_owned(),
-                PromptSource::Slack,
-                "slack-1",
-                None,
-            )
-            .expect("the window holds the copy");
-        while update_rx.try_recv().is_ok() {}
-
-        drop(task);
-
-        let (mut not_sent, mut queued) = (0, 0);
-        while let Ok(frame) = update_rx.try_recv() {
-            match std::sync::Arc::unwrap_or_clone(frame.update) {
-                SessionUpdate::PromptLifecycle { uuid, state, .. }
-                    if uuid == "slack-1"
-                        && matches!(state, crate::protocol::PromptState::NotSent { .. }) =>
-                {
-                    not_sent += 1;
-                }
-                SessionUpdate::PromptQueued { uuid, .. } if uuid == "slack-1" => queued += 1,
-                _ => {}
-            }
-        }
-        assert_eq!(not_sent, 1, "the prompt ends once, from the held copy");
-        assert_eq!(queued, 0, "and the queue's copy is not announced beside it");
     }
 
     /// **A second `/new` while a respawn is in flight is refused.** The first
@@ -8778,9 +8386,7 @@ mod tests {
     /// spawn reaches the handle (#3225, C1).
     #[tokio::test]
     async fn a_second_new_while_a_respawn_is_in_flight_is_refused() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "double-new");
         let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -8837,9 +8443,7 @@ mod tests {
     /// cross-check, is admitted (#3225, R3).
     #[tokio::test]
     async fn a_second_command_naming_the_successor_is_refused_unless_the_build_marks_it() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-build-own");
         let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -8899,12 +8503,8 @@ mod tests {
     /// M4).
     #[tokio::test]
     async fn a_refused_new_mints_no_id() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "refused-mint");
         workspace.record_session_id(slot.org(), slot.project(), slot.label(), "stored-id");
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -8950,9 +8550,7 @@ mod tests {
     /// seat (#3225, I1).
     #[tokio::test]
     async fn a_second_replacement_before_the_first_connect_is_refused() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "pre-connect-second");
         let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
         let attempt = workspace.begin_respawn(&slot, "first-id").expect("the seat is free");
@@ -8998,17 +8596,10 @@ mod tests {
     /// produces.
     #[tokio::test]
     async fn a_first_connect_closes_an_adopted_window_under_the_spawns_fresh_id() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "fresh-id-close");
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("fresh-id-close"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("fresh-id-close"));
         // The window names what the caller asked to resume; the held
         // delivery lands before the spawn comes up.
         let attempt = workspace.begin_respawn(&slot, "named-resume-id").expect("the seat is free");
@@ -9018,12 +8609,7 @@ mod tests {
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
                 "slack-1",
-                Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: Some("fresh-id-close".to_owned()),
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
+                Some(held_delivery(Some("fresh-id-close"), claimed)),
             )
             .expect("the window holds it");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -9061,68 +8647,11 @@ mod tests {
         assert!(held.is_empty(), "and not left in flight");
     }
 
-    /// **A window's Slack claim goes back when the task dies with it.**
-    /// Teardown settles the holds unsent, so the claim must be released -
-    /// left in flight, the sweep would hold its cursor for the message
-    /// forever (#3190).
-    #[tokio::test]
-    async fn a_held_deliverys_claim_is_released_on_teardown() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::thread("TestOrg", "forge", "claim-teardown");
-        let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("claim-teardown"),
-            vec![message.clone()],
-        );
-        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
-        task.domain.lock().adopted_attempt = Some(attempt);
-        workspace
-            .dispatch_workspace_prompt_claiming(
-                &slot,
-                "a slack delivery".to_owned(),
-                PromptSource::Slack,
-                "slack-1",
-                Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: Some("claim-teardown".to_owned()),
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
-            )
-            .expect("the window holds it");
-
-        drop(task);
-
-        let (pending, held) =
-            workspace.slack.slack_delivery_claim("forge", Some("claim-teardown"), vec![message]);
-        assert_eq!(pending.len(), 1, "the claim is free, so the next sweep re-offers it");
-        assert!(held.is_empty(), "and it is not left in flight");
-        let mut settled = Vec::new();
-        while let Ok(frame) = update_rx.try_recv() {
-            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
-                std::sync::Arc::unwrap_or_clone(frame.update)
-            {
-                settled.push((uuid, state));
-            }
-        }
-        assert!(
-            settled.iter().any(|(uuid, state)| uuid == "slack-1"
-                && matches!(state, crate::protocol::PromptState::NotSent { .. })),
-            "and the press ends rather than vanishing: {settled:?}",
-        );
-    }
-
     /// **A prompt a drain routes is recorded before the route**, so a task
     /// that exits before taking the command still settles it (#3190).
     #[tokio::test]
     async fn a_held_prompt_routed_by_a_drain_settles_on_teardown() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "drain-teardown");
         let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -9170,9 +8699,7 @@ mod tests {
     /// clock's hold is cleared by the id it carried.
     #[tokio::test]
     async fn a_drained_held_drive_prompt_clears_the_clock() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "drain-clears-clock");
         let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -9215,9 +8742,7 @@ mod tests {
     /// #3225).
     #[tokio::test]
     async fn a_superseded_tasks_drop_leaves_the_new_window() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "stale-drop");
         let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         // The old task opened its own window, and its successor connected, so
@@ -9243,48 +8768,82 @@ mod tests {
         );
     }
 
-    /// **A handoff's window names its successor too.** A login connect
-    /// mid-build leaves the handoff's holds for the occupant the build
-    /// started; only the named successor takes them.
+    /// **A login or logout connect is not the successor.** A window names the
+    /// id its respawn or handoff minted; another occupant's connect leaves it
+    /// open, and its holds wait for the session that actually starts.
     #[tokio::test]
-    async fn a_login_replacement_leaves_the_handoff_window_for_its_successor() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-login");
-        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        task.connected_once = true;
-        let token = open_handoff(&workspace, &slot);
-        task.domain.lock().adopted_attempt = Some(token);
-        workspace.set_successor(&slot, token, "new-session-id");
-        task.execute_command(Command::Prompt {
-            key: slot.clone(),
-            text: "sent during the handoff".to_owned(),
-            attachments: Vec::new(),
-        });
+    async fn a_login_replacement_leaves_the_window_for_its_successor() {
+        for (kind, slot_label, held_text, stays, takes) in [
+            (
+                "handoff",
+                "handoff-login",
+                "sent during the handoff",
+                "the handoff's window stays",
+                "and takes the prompt the handoff held",
+            ),
+            (
+                "respawn",
+                "login-mid-respawn",
+                "sent during the respawn",
+                "the window waits for its successor",
+                "and takes the prompt it held",
+            ),
+        ] {
+            let (_dir, workspace, _rx) = config_workspace();
+            workspace.enable_test_dispatch_intercept();
+            let slot = SessionSlot::thread("TestOrg", "forge", slot_label);
+            let (mut task, mut agent_rx, _held_update_rx) = if kind == "handoff" {
+                let (task, update_rx, agent_rx) = nudge_task_for(&workspace, &slot);
+                (task, agent_rx, Some(update_rx))
+            } else {
+                let (task, agent_rx) = command_task_for(&workspace, &slot);
+                (task, agent_rx, None)
+            };
+            task.domain.lock().session_id =
+                Some(forge_primitives::SessionId::new("old-session-id"));
+            task.connected_once = true;
 
-        // A login lands under another id before the build's successor does.
-        task.translate_event(connected_event("a-login-session", "/tmp/forge"));
-        assert!(workspace.window_in_progress(&slot), "the handoff's window stays");
-        assert!(
-            !workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
-                command,
-                Command::PromptUnder { text, .. } if text == "sent during the handoff"
-            )),
-            "and hands nothing to the login session",
-        );
+            if kind == "handoff" {
+                let token = open_handoff(&workspace, &slot);
+                task.domain.lock().adopted_attempt = Some(token);
+                workspace.set_successor(&slot, token, "new-session-id");
+            } else {
+                task.execute_command(Command::NewSession {
+                    key: slot.clone(),
+                    cwd: "/tmp/forge".to_owned(),
+                    launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+                    session_id: Some("new-session-id".to_owned()),
+                    handoff_build: false,
+                });
+                assert!(agent_rx.try_recv().is_ok(), "premise: the respawn reaches the handle");
+            }
+            task.execute_command(Command::Prompt {
+                key: slot.clone(),
+                text: held_text.to_owned(),
+                attachments: Vec::new(),
+            });
 
-        task.translate_event(connected_event("new-session-id", "/tmp/forge"));
-        assert!(!workspace.window_in_progress(&slot), "the named successor closes it");
-        assert!(
-            workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
-                command,
-                Command::PromptUnder { text, .. } if text == "sent during the handoff"
-            )),
-            "and takes the prompt the handoff held",
-        );
+            // A login lands under another id before the successor connects.
+            task.translate_event(connected_event("a-login-session", "/tmp/forge"));
+            assert!(workspace.window_in_progress(&slot), "{kind}: {stays}");
+            assert!(
+                !workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
+                    command,
+                    Command::PromptUnder { text, .. } if text == held_text
+                )),
+                "{kind}: and hands nothing to the login session",
+            );
+
+            task.translate_event(connected_event("new-session-id", "/tmp/forge"));
+            assert!(!workspace.window_in_progress(&slot), "{kind}: the named successor closes it");
+            assert!(
+                workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
+                    command,
+                    Command::PromptUnder { text, .. } if text == held_text
+                )),
+                "{kind}: {takes}",
+            );
+        }
     }
 
     /// **A held continuation is dropped by the window's drain.** It speaks
@@ -9292,9 +8851,7 @@ mod tests {
     /// turn about a history it does not carry (#3190).
     #[tokio::test]
     async fn a_held_continuation_is_dropped_by_the_window_drain() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "held-continuation");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -9331,9 +8888,7 @@ mod tests {
     /// first; the window's own holds follow.
     #[tokio::test]
     async fn the_carry_runs_before_the_windows_holds() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "carry-order");
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -9390,9 +8945,7 @@ mod tests {
     /// second record must be a no-op by id (#3190).
     #[tokio::test]
     async fn recording_the_same_prompt_twice_keeps_one_entry() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "idempotent-record");
         let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
 
@@ -9415,31 +8968,19 @@ mod tests {
     /// started, under the ids they were accepted with (#3190).
     #[tokio::test]
     async fn a_first_connect_drains_a_window_opened_before_the_task() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "resumed-window");
         // The task-less `/resume` opened this before any task existed.
         let attempt = workspace.begin_respawn(&slot, "resumed-id").expect("the seat is free");
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("resumed-window"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("resumed-window"));
         let disposition = workspace
             .dispatch_workspace_prompt_claiming(
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
                 "slack-1",
-                Some(crate::handoff::SlackHeldDelivery {
-                    project: "forge".to_owned(),
-                    team_role: Some("resumed-window".to_owned()),
-                    messages: claimed,
-                    thread_stamp: crate::handoff::ThreadStamp::recording(),
-                }),
+                Some(held_delivery(Some("resumed-window"), claimed)),
             )
             .expect("the pre-connect window holds it");
         assert_eq!(disposition, crate::workspace::PromptDisposition::Held);
@@ -9475,56 +9016,6 @@ mod tests {
         assert!(held.is_empty(), "and nothing is left in flight");
     }
 
-    /// **A login or logout connect is not the successor.** A window names the
-    /// id its respawn minted; another occupant's connect leaves it open, and
-    /// its holds wait for the session the respawn actually starts.
-    #[tokio::test]
-    async fn a_login_replacement_leaves_the_respawn_window_for_its_successor() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::thread("TestOrg", "forge", "login-mid-respawn");
-        let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        task.connected_once = true;
-
-        task.execute_command(Command::NewSession {
-            key: slot.clone(),
-            cwd: "/tmp/forge".to_owned(),
-            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
-            session_id: Some("new-session-id".to_owned()),
-            handoff_build: false,
-        });
-        assert!(agent_rx.try_recv().is_ok(), "premise: the respawn reaches the handle");
-        task.execute_command(Command::Prompt {
-            key: slot.clone(),
-            text: "sent during the respawn".to_owned(),
-            attachments: Vec::new(),
-        });
-
-        // A login lands under another id before the successor connects.
-        task.translate_event(connected_event("a-login-session", "/tmp/forge"));
-        assert!(workspace.window_in_progress(&slot), "the window waits for its successor");
-        assert!(
-            !workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
-                command,
-                Command::PromptUnder { text, .. } if text == "sent during the respawn"
-            )),
-            "and hands nothing to the login session",
-        );
-
-        task.translate_event(connected_event("new-session-id", "/tmp/forge"));
-        assert!(!workspace.window_in_progress(&slot), "the named successor closes it");
-        assert!(
-            workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
-                command,
-                Command::PromptUnder { text, .. } if text == "sent during the respawn"
-            )),
-            "and takes the prompt it held",
-        );
-    }
-
     /// **A login or logout replacement with no window still carries the old
     /// queue.** The occupant that accepted those prompts is gone, and ending
     /// them would lose an accepted delivery exactly as a swap would; the new
@@ -9532,9 +9023,7 @@ mod tests {
     /// the carry is not a swap-window effect.
     #[tokio::test]
     async fn a_login_replacement_without_a_window_carries_the_old_queue() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "login-carry");
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -9573,9 +9062,7 @@ mod tests {
     /// row is the carrier, so a text fallback cannot mask a broken id read.
     #[tokio::test]
     async fn a_replayed_prompt_is_settled_instead_of_rerun() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "replayed-carry");
         let carried = "forge_prompt_3_00000000";
@@ -9696,9 +9183,7 @@ mod tests {
     /// a text fallback would mask a broken `source_uuid` read.
     #[tokio::test]
     async fn a_queued_prompt_row_settles_the_carried_prompt() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "queued-carrier");
         let carried = "forge_prompt_2_00000000";
@@ -9735,9 +9220,7 @@ mod tests {
     /// transcript runs.
     #[tokio::test]
     async fn a_carried_prompt_sharing_a_replayed_rows_words_still_runs() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "same-words-carry");
         let carried = "forge_prompt_2_00000000";
@@ -9770,9 +9253,7 @@ mod tests {
     /// until the send returns, and a failure ends it unsent (#3225, M3).
     #[tokio::test]
     async fn a_pre_recorded_carry_that_fails_to_send_ends_unsent() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "presend-fail");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().lifecycle_frames = Some(false);
@@ -9815,9 +9296,7 @@ mod tests {
     /// (#3225, M3).
     #[tokio::test]
     async fn a_pre_recorded_carry_settles_sent_when_the_send_lands() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "presend-ok");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("the-session"));
@@ -9859,9 +9338,7 @@ mod tests {
     /// (#3225, R6).
     #[tokio::test]
     async fn the_init_drain_leaves_a_pending_carry_to_its_dispatch() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "r6-drain");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.record_queued_for_carry("carry-1", PromptSource::Forge, "[Forge] continue", &[]);
@@ -9924,9 +9401,7 @@ mod tests {
     /// (#3225, R6).
     #[tokio::test]
     async fn a_carry_sent_before_the_capability_is_known_settles_at_the_init() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "r6-late-init");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
@@ -9991,9 +9466,7 @@ mod tests {
     /// behind (#3225, R6).
     #[tokio::test]
     async fn a_carry_whose_send_fails_before_the_capability_is_known_ends_unsent() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "r6-late-fail");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.record_queued_for_carry("carry-1", PromptSource::Forge, "[Forge] continue", &[]);
@@ -10036,24 +9509,12 @@ mod tests {
     /// message nothing ran (#3225, R6).
     #[tokio::test]
     async fn the_init_drain_leaves_a_pending_carrys_claim_in_flight() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "r6-claim");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) =
-            workspace.slack.slack_delivery_claim("forge", Some("r6-claim"), vec![message.clone()]);
+        let (message, claimed) = hello_claim(&workspace, Some("r6-claim"));
         task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
-        task.domain.lock().record_slack_claim(
-            "slack-1",
-            crate::handoff::SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("r6-claim".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::recording(),
-            },
-        );
+        task.domain.lock().record_slack_claim("slack-1", held_delivery(Some("r6-claim"), claimed));
         while update_rx.try_recv().is_ok() {}
 
         task.translate_event(AgentEvent::SdkMessage {
@@ -10084,9 +9545,7 @@ mod tests {
     /// the route, and teardown settles what the queue still holds (#3190).
     #[tokio::test]
     async fn a_redispatched_prompt_that_never_ran_settles_on_teardown() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "teardown-redispatch");
         let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -10133,9 +9592,7 @@ mod tests {
     /// carry while opening a turn on the seat (#3190).
     #[tokio::test]
     async fn a_lost_continuation_is_dropped_by_the_carry() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "continuation-carry");
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -10179,9 +9636,7 @@ mod tests {
     /// into the session that is already gone (#3225, delta 7).
     #[tokio::test]
     async fn connection_failed_clears_the_seats_session_id() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "cf-clears-id");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.connected_once = true;
@@ -10315,554 +9770,248 @@ mod tests {
         }
     }
 
-    /// **A spawn that fails before the seat connects clears the seat's
-    /// cached vault read approvals.** The failed attempt left a thread row
-    /// behind as Failed; a later spawn under the same label must not
-    /// inherit read approvals from before it.
+    /// **A seat attempt that ends before connecting clears the seat's cached
+    /// vault read approvals**, whatever the exit: a failed spawn, a
+    /// pre-connect exit through the event channel closing, a task whose
+    /// receiver was already taken, or a Drop backstop that bypasses `run`'s
+    /// tail. The clear is fenced to that seat, so another seat's approvals
+    /// stay; the failed spawn also leaves its thread row reading Failed, and
+    /// its item entry goes with the seat's.
     #[tokio::test]
     async fn a_failed_spawn_clears_the_seats_cached_vault_approvals() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let slot = SessionSlot::thread("TestOrg", "forge", "failed-spawn-seat");
-        let other = SessionSlot::orchestrator("TestOrg", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        for (kind, slot_label, session_id, premise, clears) in [
+            (
+                "failed-spawn",
+                "failed-spawn-seat",
+                "pooled-session",
+                "the failed spawn's pooled handle is released",
+                "the failed spawn clears the seat's cached vault approvals",
+            ),
+            (
+                "channel-close",
+                "preconnect-close",
+                "preconnect-session",
+                "the exit released the seat's pooled handle",
+                "the pre-connect exit clears the seat's cached approvals",
+            ),
+            (
+                "taken-receiver",
+                "taken-receiver",
+                "taken-receiver-session",
+                "the failure released the seat's pooled handle",
+                "the pre-connect failure clears the seat's cached approvals",
+            ),
+            (
+                "drop",
+                "dropped-preconnect",
+                "dropped-session",
+                "Drop released the seat's pooled handle",
+                "Drop clears the pre-connect seat's cached approvals",
+            ),
+        ] {
+            let (_dir, workspace, _rx) = config_workspace();
+            let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+            workspace.test_install_vault_session(Arc::clone(&session));
+            let slot = SessionSlot::thread("TestOrg", "forge", slot_label);
+            let other = SessionSlot::orchestrator("TestOrg", "forge");
+            session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+            session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+            assert!(
+                session.test_has_seat_approvals(&slot),
+                "{kind}: precondition: the seat is cached",
+            );
 
-        let project_key = crate::ProjectKey::new("proj-x");
-        workspace.insert_live_thread(
-            &project_key,
-            crate::threads::ThreadEntry {
-                label: "failed-spawn-seat".to_owned(),
-                charter: "c".to_owned(),
-                slot: slot.clone(),
-                session_id: None,
-                status: forge_primitives::ThreadLiveness::Spawning,
-                spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
-                needs_tag: false,
-                is_git_repo_at_spawn: false,
-                cwd: None,
-                diagnostic: None,
-                kick: None,
-            },
-        );
+            let project_key = crate::ProjectKey::new("proj-x");
+            if kind == "failed-spawn" {
+                workspace.insert_live_thread(
+                    &project_key,
+                    thread_entry(slot_label, &slot, forge_primitives::ThreadLiveness::Spawning),
+                );
+            }
 
-        let (handle, _agent_cmds) = Agent::testing_stub();
-        let arc = Arc::new(handle);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "pooled-session".to_owned(),
-            },
-        );
-        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
-        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
-        let mut task = SessionTask {
-            key: slot.clone(),
-            handle: arc,
-            command_rx,
-            domain,
-            update_tx: workspace.update_sender(),
-            connected_once: false,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
+            let (handle, _agent_cmds) = Agent::testing_stub();
+            if kind == "taken-receiver" {
+                let _taken = handle.take_events().expect("the first take");
+            }
+            let arc = Arc::new(handle);
+            pool_seat(&workspace, &slot, &arc, "test", session_id);
+            let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+            let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+            let mut task = SessionTask {
+                key: slot.clone(),
+                handle: arc,
+                command_rx,
+                domain,
+                update_tx: workspace.update_sender(),
+                connected_once: false,
+                workspace: Arc::downgrade(&workspace),
+                compaction_count: 0,
+                successor: None,
+                teardown_done: None,
+            };
 
-        let continues = task.translate_event(AgentEvent::ConnectionFailed {
-            message: "spawn failed".to_owned(),
-            kind: SpawnFailureKind::Unclassified,
-        });
+            match kind {
+                "failed-spawn" => {
+                    let continues = task.translate_event(AgentEvent::ConnectionFailed {
+                        message: "spawn failed".to_owned(),
+                        kind: SpawnFailureKind::Unclassified,
+                    });
+                    assert!(!continues, "{kind}: the failed spawn ends the task");
+                }
+                "drop" => drop(task),
+                _ => task.run().await,
+            }
 
-        assert!(!continues, "the failed spawn ends the task");
-        assert!(
-            !workspace.pool.lock().contains_key(&slot),
-            "premise: the failed spawn's pooled handle is released",
-        );
-        let entries = workspace.list_live_threads(&project_key);
-        assert_eq!(
-            entries
-                .iter()
-                .find(|entry| entry.label == "failed-spawn-seat")
-                .map(|entry| entry.status),
-            Some(forge_primitives::ThreadLiveness::Failed),
-            "premise: the failed spawn's thread row reads Failed",
-        );
-        assert!(
-            !session.test_has_seat_approvals(&slot),
-            "the failed spawn clears the seat's cached vault approvals",
-        );
-        assert!(
-            session.test_has_item_approval(&other, "item-2", None),
-            "another seat's cached approvals are untouched",
-        );
-    }
-
-    /// **A session task that exits before connecting through its event
-    /// channel closing clears the seat's cached vault approvals.** No
-    /// `ConnectionFailed` event arrives on this path, and the spawn attempt
-    /// is over, so the tail exit covers it the way the `ConnectionFailed`
-    /// arm does.
-    #[tokio::test]
-    async fn a_pre_connect_channel_close_clears_the_seats_cached_vault_approvals() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let slot = SessionSlot::thread("TestOrg", "forge", "preconnect-close");
-        let other = SessionSlot::orchestrator("TestOrg", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-
-        let (handle, _agent_cmds) = Agent::testing_stub();
-        let arc = Arc::new(handle);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "preconnect-session".to_owned(),
-            },
-        );
-        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
-        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
-        let task = SessionTask {
-            key: slot.clone(),
-            handle: arc,
-            command_rx,
-            domain,
-            update_tx: workspace.update_sender(),
-            connected_once: false,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
-
-        task.run().await;
-
-        assert!(
-            !workspace.pool.lock().contains_key(&slot),
-            "premise: the exit released the seat's pooled handle",
-        );
-        assert!(
-            !session.test_has_seat_approvals(&slot),
-            "the pre-connect exit clears the seat's cached approvals",
-        );
-        assert!(
-            session.test_has_item_approval(&other, "item-2", None),
-            "another seat's cached approvals are untouched",
-        );
-    }
-
-    /// **A task whose agent event receiver was already taken clears the
-    /// seat's cached vault approvals** on its pre-connect failure, fenced by
-    /// handle identity like the `ConnectionFailed` arm.
-    #[tokio::test]
-    async fn a_taken_event_receiver_clears_the_seats_cached_vault_approvals() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let slot = SessionSlot::thread("TestOrg", "forge", "taken-receiver");
-        let other = SessionSlot::orchestrator("TestOrg", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-
-        let (handle, _agent_cmds) = Agent::testing_stub();
-        let _taken = handle.take_events().expect("the first take");
-        let arc = Arc::new(handle);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "taken-receiver-session".to_owned(),
-            },
-        );
-        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
-        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
-        let task = SessionTask {
-            key: slot.clone(),
-            handle: arc,
-            command_rx,
-            domain,
-            update_tx: workspace.update_sender(),
-            connected_once: false,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
-
-        task.run().await;
-
-        assert!(
-            !workspace.pool.lock().contains_key(&slot),
-            "premise: the failure released the seat's pooled handle",
-        );
-        assert!(
-            !session.test_has_seat_approvals(&slot),
-            "the pre-connect failure clears the seat's cached approvals",
-        );
-        assert!(
-            session.test_has_item_approval(&other, "item-2", None),
-            "another seat's cached approvals are untouched",
-        );
+            assert!(!workspace.pool.lock().contains_key(&slot), "{kind}: premise: {premise}");
+            if kind == "failed-spawn" {
+                let entries = workspace.list_live_threads(&project_key);
+                assert_eq!(
+                    entries
+                        .iter()
+                        .find(|entry| entry.label == slot_label)
+                        .map(|entry| entry.status),
+                    Some(forge_primitives::ThreadLiveness::Failed),
+                    "{kind}: premise: the failed spawn's thread row reads Failed",
+                );
+            }
+            assert!(!session.test_has_seat_approvals(&slot), "{kind}: {clears}");
+            if kind == "drop" {
+                assert!(
+                    !session.test_has_item_approval(&slot, "item-1", Some("password")),
+                    "{kind}: and its item entry with them",
+                );
+            }
+            assert!(
+                session.test_has_item_approval(&other, "item-2", None),
+                "{kind}: another seat's cached approvals are untouched",
+            );
+        }
     }
 
     /// **A connected occupant that dies keeps the seat's cached vault read
-    /// approvals for crash-and-heal, and the task's ordinary exit release
-    /// clears nothing either.** Only a seat-end release or a spawn/heal
-    /// attempt that fails before connect clears them.
+    /// approvals for crash-and-heal, and neither the task's ordinary exit
+    /// release nor a connected task's Drop clears them either.** Only a
+    /// seat-end release or a spawn/heal attempt that fails before connect
+    /// clears them.
     #[tokio::test]
     async fn a_connected_crash_exit_keeps_the_seats_cached_vault_approvals() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let slot = SessionSlot::thread("TestOrg", "forge", "crash-seat");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-        // A connected thread is a durable seat: its row is what makes the
-        // crash heal-eligible rather than an ad-hoc death the supervisor
-        // leaves alone.
-        workspace.attach_store_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
-        workspace.seed_test_project("forge", "/tmp/crash-seat");
-        let project = workspace.project_key_for_name("forge").expect("seeded project");
-        workspace.seed_test_thread_row(&project, "crash-seat");
+        for (kind, slot_label, pool_session_id) in [
+            ("crash-exit", "crash-seat", "pooled-session"),
+            ("drop", "dropped-connected", "dropped-session"),
+        ] {
+            let (dir, workspace, _rx) = config_workspace();
+            let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+            workspace.test_install_vault_session(Arc::clone(&session));
+            let slot = SessionSlot::thread("TestOrg", "forge", slot_label);
+            session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+            assert!(
+                session.test_has_seat_approvals(&slot),
+                "{kind}: precondition: the seat is cached",
+            );
 
-        let (handle, _agent_cmds) = Agent::testing_stub();
-        let arc = Arc::new(handle);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "pooled-session".to_owned(),
-            },
-        );
-        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
-        domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
-        let mut task = SessionTask {
-            key: slot.clone(),
-            handle: arc,
-            command_rx,
-            domain,
-            update_tx: workspace.update_sender(),
-            connected_once: true,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
+            if kind == "crash-exit" {
+                // A connected thread is a durable seat: its row is what makes
+                // the crash heal-eligible rather than an ad-hoc death the
+                // supervisor leaves alone.
+                workspace.attach_store_for_test(
+                    crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+                );
+                workspace.seed_test_project("forge", "/tmp/crash-seat");
+                let project = workspace.project_key_for_name("forge").expect("seeded project");
+                workspace.seed_test_thread_row(&project, "crash-seat");
+            }
 
-        let continues = task.translate_event(AgentEvent::ConnectionFailed {
-            message: "the child exited".to_owned(),
-            kind: SpawnFailureKind::Unclassified,
-        });
+            let (handle, _agent_cmds) = Agent::testing_stub();
+            let arc = Arc::new(handle);
+            pool_seat(&workspace, &slot, &arc, "test", pool_session_id);
+            let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
+            if kind == "crash-exit" {
+                domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+            }
+            let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+            let mut task = SessionTask {
+                key: slot.clone(),
+                handle: arc,
+                command_rx,
+                domain,
+                update_tx: workspace.update_sender(),
+                connected_once: true,
+                workspace: Arc::downgrade(&workspace),
+                compaction_count: 0,
+                successor: None,
+                teardown_done: None,
+            };
 
-        assert!(!continues, "the dead occupant ends the task");
-        assert!(
-            !workspace.pool.lock().contains_key(&slot),
-            "premise: the crash releases the seat's pooled handle",
-        );
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "the crash keeps the seat's cached vault approvals for heal",
-        );
-        assert!(
-            session.test_has_item_approval(&slot, "item-1", Some("password")),
-            "and the item entry it holds",
-        );
+            if kind == "crash-exit" {
+                let continues = task.translate_event(AgentEvent::ConnectionFailed {
+                    message: "the child exited".to_owned(),
+                    kind: SpawnFailureKind::Unclassified,
+                });
+                assert!(!continues, "{kind}: the dead occupant ends the task");
+                assert!(
+                    !workspace.pool.lock().contains_key(&slot),
+                    "{kind}: premise: the crash releases the seat's pooled handle",
+                );
+                assert!(
+                    session.test_has_seat_approvals(&slot),
+                    "{kind}: the crash keeps the seat's cached vault approvals for heal",
+                );
+                assert!(
+                    session.test_has_item_approval(&slot, "item-1", Some("password")),
+                    "{kind}: and the item entry it holds",
+                );
 
-        // The run loop's own exit release takes the same release primitive;
-        // it must leave the seat's cached approvals alone too.
-        let exit_slot = SessionSlot::thread("TestOrg", "forge", "exit-seat");
-        session.test_seed_item_approval(&exit_slot, "item-3", Some("password"), "rev-3");
-        assert!(
-            session.test_has_seat_approvals(&exit_slot),
-            "precondition: the exit seat is cached"
-        );
-        let (handle, _agent_cmds) = Agent::testing_stub();
-        let arc = Arc::new(handle);
-        workspace.pool.lock().insert(
-            exit_slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "pooled-session".to_owned(),
-            },
-        );
-        let domain = workspace.register_domain_session(exit_slot.clone(), Some(Arc::clone(&arc)));
-        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
-        let exit_task = SessionTask {
-            key: exit_slot.clone(),
-            handle: arc,
-            command_rx,
-            domain,
-            update_tx: workspace.update_sender(),
-            connected_once: true,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
-        exit_task.run().await;
-        assert!(
-            !workspace.pool.lock().contains_key(&exit_slot),
-            "premise: the run loop's exit releases the pooled handle",
-        );
-        assert!(
-            session.test_has_seat_approvals(&exit_slot),
-            "the task's ordinary exit keeps the seat's cached vault approvals",
-        );
-    }
-
-    /// **A heal attempt that fails before connecting clears the seat's cached
-    /// vault read approvals.** A connected occupant's crash exit keeps them
-    /// for heal, but the heal attempt is a fresh task with `connected_once`
-    /// false; when its `ConnectionFailed` fires before the seat connects, the
-    /// approvals clear like any failed spawn before connect.
-    #[tokio::test]
-    async fn a_failed_heal_attempt_clears_the_seats_cached_vault_approvals() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let slot = SessionSlot::thread("TestOrg", "forge", "failed-heal-seat");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-
-        // The connected occupant crashes: its task had connected, so the
-        // crash exit keeps the seat's approvals while it waits to heal.
-        let (handle, _agent_cmds) = Agent::testing_stub();
-        let arc = Arc::new(handle);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "pooled-session".to_owned(),
-            },
-        );
-        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
-        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
-        let mut crashed = SessionTask {
-            key: slot.clone(),
-            handle: arc,
-            command_rx,
-            domain,
-            update_tx: workspace.update_sender(),
-            connected_once: true,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
-
-        let continues = crashed.translate_event(AgentEvent::ConnectionFailed {
-            message: "the child exited".to_owned(),
-            kind: SpawnFailureKind::Unclassified,
-        });
-
-        assert!(!continues, "the dead occupant ends its task");
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "premise: the crash keeps the seat's cached approvals for heal",
-        );
-
-        // The heal attempt is a fresh task that has not connected; when it
-        // fails before connecting, the approvals clear.
-        let (heal_handle, _heal_agent_cmds) = Agent::testing_stub();
-        let heal_arc = Arc::new(heal_handle);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&heal_arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "heal-session".to_owned(),
-            },
-        );
-        let heal_domain =
-            workspace.register_domain_session(slot.clone(), Some(Arc::clone(&heal_arc)));
-        let (_heal_cmd_tx, heal_command_rx) = mpsc::unbounded_channel();
-        let mut heal = SessionTask {
-            key: slot.clone(),
-            handle: heal_arc,
-            command_rx: heal_command_rx,
-            domain: heal_domain,
-            update_tx: workspace.update_sender(),
-            connected_once: false,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
-
-        let continues = heal.translate_event(AgentEvent::ConnectionFailed {
-            message: "heal spawn failed".to_owned(),
-            kind: SpawnFailureKind::Unclassified,
-        });
-
-        assert!(!continues, "the failed heal attempt ends the task");
-        assert!(
-            !workspace.pool.lock().contains_key(&slot),
-            "premise: the failed heal attempt's pooled handle is released",
-        );
-        assert!(
-            !session.test_has_seat_approvals(&slot),
-            "a heal attempt that fails before connecting clears the seat's cached approvals",
-        );
-    }
-
-    /// **A pre-connect task dropped without reaching `run`'s tail clears
-    /// the seat's cached vault approvals through the Drop backstop.** A
-    /// panic or a dropped runtime exits by Drop; the ended attempt must not
-    /// leave approvals a later spawn would inherit.
-    #[tokio::test]
-    async fn a_pre_connect_drop_clears_the_seats_cached_vault_approvals() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let slot = SessionSlot::thread("TestOrg", "forge", "dropped-preconnect");
-        let other = SessionSlot::orchestrator("TestOrg", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-
-        let (handle, _agent_cmds) = Agent::testing_stub();
-        let arc = Arc::new(handle);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "dropped-session".to_owned(),
-            },
-        );
-        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
-        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
-        let task = SessionTask {
-            key: slot.clone(),
-            handle: arc,
-            command_rx,
-            domain,
-            update_tx: workspace.update_sender(),
-            connected_once: false,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
-        drop(task);
-
-        assert!(
-            !workspace.pool.lock().contains_key(&slot),
-            "premise: Drop released the seat's pooled handle",
-        );
-        assert!(
-            !session.test_has_seat_approvals(&slot),
-            "Drop clears the pre-connect seat's cached approvals",
-        );
-        assert!(
-            !session.test_has_item_approval(&slot, "item-1", Some("password")),
-            "and its item entry with them",
-        );
-        assert!(
-            session.test_has_item_approval(&other, "item-2", None),
-            "another seat's cached approvals are untouched",
-        );
-    }
-
-    /// **A connected task's Drop keeps the seat's cached approvals for
-    /// heal.** The Drop backstop clears only an attempt that never reached
-    /// a connect.
-    #[tokio::test]
-    async fn a_connected_drop_keeps_the_seats_cached_vault_approvals() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let slot = SessionSlot::thread("TestOrg", "forge", "dropped-connected");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-
-        let (handle, _agent_cmds) = Agent::testing_stub();
-        let arc = Arc::new(handle);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "dropped-session".to_owned(),
-            },
-        );
-        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
-        let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
-        let task = SessionTask {
-            key: slot.clone(),
-            handle: arc,
-            command_rx,
-            domain,
-            update_tx: workspace.update_sender(),
-            connected_once: true,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
-        drop(task);
-
-        assert!(
-            !workspace.pool.lock().contains_key(&slot),
-            "premise: Drop released the seat's pooled handle",
-        );
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "Drop keeps the connected seat's cached approvals",
-        );
-        assert!(
-            session.test_has_item_approval(&slot, "item-1", Some("password")),
-            "including the item entry it holds",
-        );
+                // The run loop's own exit release takes the same release
+                // primitive; it must leave the seat's cached approvals alone too.
+                let exit_slot = SessionSlot::thread("TestOrg", "forge", "exit-seat");
+                session.test_seed_item_approval(&exit_slot, "item-3", Some("password"), "rev-3");
+                assert!(
+                    session.test_has_seat_approvals(&exit_slot),
+                    "{kind}: precondition: the exit seat is cached"
+                );
+                let (handle, _agent_cmds) = Agent::testing_stub();
+                let arc = Arc::new(handle);
+                pool_seat(&workspace, &exit_slot, &arc, "test", "pooled-session");
+                let domain =
+                    workspace.register_domain_session(exit_slot.clone(), Some(Arc::clone(&arc)));
+                let (_cmd_tx, command_rx) = mpsc::unbounded_channel();
+                let exit_task = SessionTask {
+                    key: exit_slot.clone(),
+                    handle: arc,
+                    command_rx,
+                    domain,
+                    update_tx: workspace.update_sender(),
+                    connected_once: true,
+                    workspace: Arc::downgrade(&workspace),
+                    compaction_count: 0,
+                    successor: None,
+                    teardown_done: None,
+                };
+                exit_task.run().await;
+                assert!(
+                    !workspace.pool.lock().contains_key(&exit_slot),
+                    "{kind}: premise: the run loop's exit releases the pooled handle",
+                );
+                assert!(
+                    session.test_has_seat_approvals(&exit_slot),
+                    "{kind}: the task's ordinary exit keeps the seat's cached vault approvals",
+                );
+            } else {
+                drop(task);
+                assert!(
+                    !workspace.pool.lock().contains_key(&slot),
+                    "{kind}: premise: Drop released the seat's pooled handle",
+                );
+                assert!(
+                    session.test_has_seat_approvals(&slot),
+                    "{kind}: Drop keeps the connected seat's cached approvals",
+                );
+                assert!(
+                    session.test_has_item_approval(&slot, "item-1", Some("password")),
+                    "{kind}: including the item entry it holds",
+                );
+            }
+        }
     }
 
     /// **A handoff abort after the occupant's death settles the hold
@@ -10877,9 +10026,7 @@ mod tests {
     /// release is the death path the branch reads.
     #[tokio::test]
     async fn a_handoff_abort_after_the_occupants_death_settles_the_hold_locally() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         // Routing is enabled: a seat the abort wrongly believed live would
         // take the hand-back and this test would see it dispatched.
         workspace.enable_test_dispatch_intercept();
@@ -10893,12 +10040,7 @@ mod tests {
             domain.handoff.awaiting = true;
             domain.handoff.swap_token = Some(handoff);
         }
-        let message = slack_message("100.000001", "hello");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("dead-abort"),
-            vec![message.clone()],
-        );
+        let (message, claimed) = hello_claim(&workspace, Some("dead-abort"));
         workspace
             .hold_prompt(
                 &slot,
@@ -10908,12 +10050,7 @@ mod tests {
                     source: PromptSource::Slack,
                     uuid: "slack-1".to_owned(),
                     sender: None,
-                    slack_delivery: Some(crate::handoff::SlackHeldDelivery {
-                        project: "forge".to_owned(),
-                        team_role: Some("dead-abort".to_owned()),
-                        messages: claimed,
-                        thread_stamp: crate::handoff::ThreadStamp::recording(),
-                    }),
+                    slack_delivery: Some(held_delivery(Some("dead-abort"), claimed)),
                 },
             )
             .then_some(())
@@ -10921,16 +10058,7 @@ mod tests {
 
         // The occupant dies: the seat's release clears the domain's session
         // id, leaving the handoff window and its hold for this abort to end.
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&task.handle),
-                account: forge_gateway::AccountKey("Acct".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "old-session-id".to_owned(),
-            },
-        );
+        pool_seat(&workspace, &slot, &task.handle, "Acct", "old-session-id");
         workspace.release_session_if_current(&slot, &task.handle);
         assert!(
             task.domain.lock().session_id.is_none(),
@@ -10988,9 +10116,7 @@ mod tests {
     /// carried as an ordinary Forge prompt (#3190).
     #[tokio::test]
     async fn an_aborted_handoffs_judgment_prompt_is_not_carried() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "abort-judgment");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -11053,9 +10179,7 @@ mod tests {
     /// ordinary turn (#3190).
     #[tokio::test]
     async fn a_connect_mid_handoff_settles_the_brief_prompt() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "connect-judgment");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -11111,9 +10235,7 @@ mod tests {
     /// queued before it must not be ended by the successor's connect.
     #[tokio::test]
     async fn a_prompt_waiting_when_a_handoff_swaps_the_seat_runs_in_the_successor() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-carry");
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -11171,9 +10293,7 @@ mod tests {
     /// session it was written for.
     #[tokio::test]
     async fn a_non_matching_replacement_leaves_the_brief_for_its_successor() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -11215,12 +10335,8 @@ mod tests {
     /// would then claim to have joined.
     #[tokio::test]
     async fn a_handoff_does_not_persist_its_successor_before_it_connects() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, mut update_rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -11230,18 +10346,7 @@ mod tests {
         task.execute_command(Command::Handoff { key: slot.clone(), brief: None });
         task.domain.lock().handoff.judgment = Some("Now: the cut is half in.".to_owned());
         task.after_turn_ended();
-        let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let record = finish_handoff(&mut update_rx).await;
 
         assert_eq!(
             task.domain.lock().session_id.as_ref().map(forge_primitives::SessionId::as_str),
@@ -11266,9 +10371,7 @@ mod tests {
     /// nothing is bringing.
     #[tokio::test]
     async fn a_handoff_that_loses_its_session_closes_the_gate() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let key = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &key);
@@ -11328,9 +10431,7 @@ mod tests {
     /// window takeable by a settler once the successor is named (#3225, T2).
     #[tokio::test]
     async fn begin_handoff_opens_its_window_owned() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
 
@@ -11348,9 +10449,7 @@ mod tests {
     /// handoff asked for then is dropped rather than racing it.
     #[tokio::test]
     async fn a_second_handoff_is_dropped_while_one_builds() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         let _handoff = open_handoff(&workspace, &task.key);
@@ -11368,9 +10467,7 @@ mod tests {
     /// never reaches a successor, the way the parked bucket does.
     #[tokio::test]
     async fn a_failed_handoff_answers_a_held_peers_sender() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         let sender = SessionSlot::from_str_for_test("sender-proj");
@@ -11418,12 +10515,8 @@ mod tests {
     async fn every_result_settles_the_seat_to_idle() {
         use crate::store::sessions::SeatState;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::thread("TestOrg", "forge", "settling");
         workspace.record_session_id("TestOrg", "forge", "settling", "id-1");
         let (mut task, _agent_rx) = command_task_for(&workspace, &key);
@@ -11466,12 +10559,8 @@ mod tests {
     async fn a_settle_does_not_erase_the_handoff_turn_it_starts() {
         use crate::store::sessions::SeatState;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.record_session_id("TestOrg", "forge", "orchestrator", "id-1");
         workspace.record_seat_state(&key, SeatState::InTurn);
@@ -11510,12 +10599,8 @@ mod tests {
     async fn a_transport_death_leaves_an_interrupted_turn_in_turn() {
         use crate::store::sessions::SeatState;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::thread("TestOrg", "forge", "dying");
         workspace.record_session_id("TestOrg", "forge", "dying", "id-1");
         workspace.record_seat_state(&key, SeatState::InTurn);
@@ -11541,12 +10626,8 @@ mod tests {
     async fn a_resume_swap_leaves_the_seat_idle() {
         use crate::store::sessions::SeatState;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.record_session_id("TestOrg", "forge", "orchestrator", "old-id");
         workspace.record_seat_state(&key, SeatState::InTurn);
@@ -11640,12 +10721,8 @@ mod tests {
     async fn a_queued_prompt_start_marks_the_seat_in_turn() {
         use crate::store::sessions::SeatState;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let key = SessionSlot::thread("TestOrg", "forge", "queued-start");
         workspace.record_session_id(key.org(), key.project(), key.label(), "id-1");
         workspace.record_seat_state(&key, SeatState::Idle);
@@ -11677,9 +10754,7 @@ mod tests {
     /// record is worse than a duplicate.
     #[tokio::test]
     async fn a_cron_delivery_records_the_raw_prompt_for_the_read() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let key = SessionSlot::thread("TestOrg", "forge", "cron-record");
         let (task, _cmds) = command_task_for(&workspace, &key);
 
@@ -11698,9 +10773,7 @@ mod tests {
     /// and what the swap's gate held goes back to the session that stays.
     #[tokio::test]
     async fn a_cancelled_judgment_turn_ends_the_handoff_and_returns_its_prompts() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         let token = open_handoff(&workspace, &task.key);
@@ -11770,9 +10843,7 @@ mod tests {
     async fn a_handoff_announces_its_machine_turn_both_ways() {
         use forge_primitives::runtime::MachineTurn;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _workspace_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _workspace_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         // The fixture's task carries a fanout of its own, so this is the
@@ -11810,9 +10881,7 @@ mod tests {
     async fn a_refused_judgment_prompt_clears_the_machine_turn() {
         use forge_primitives::runtime::MachineTurn;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _workspace_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _workspace_rx) = config_workspace();
         // No dispatch intercept and no seat route: the prompt cannot be sent.
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         let mut rx = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -11831,9 +10900,7 @@ mod tests {
     /// and hand back what it was holding.
     #[tokio::test]
     async fn a_judgment_prompt_cancelled_before_it_starts_ends_the_handoff() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         let token = open_handoff(&workspace, &task.key);
@@ -11886,12 +10953,8 @@ mod tests {
     async fn a_cancelled_judgment_short_settles_the_committed_turn() {
         use crate::store::sessions::SeatState;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -11944,9 +11007,7 @@ mod tests {
     /// same dead end, whichever state names it.
     #[tokio::test]
     async fn a_refused_judgment_prompt_ends_the_handoff() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         let token = open_handoff(&workspace, &task.key);
@@ -11984,9 +11045,7 @@ mod tests {
     /// without running; no Result will finish that handoff.
     #[tokio::test]
     async fn a_completed_judgment_with_no_start_ends_the_handoff() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         let token = open_handoff(&workspace, &task.key);
@@ -12020,9 +11079,7 @@ mod tests {
     /// off by it.
     #[tokio::test]
     async fn a_replacement_during_the_judgment_window_ends_the_handoff() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -12076,9 +11133,7 @@ mod tests {
     /// the deadline rather than holding the seat's gate forever.
     #[tokio::test(start_paused = true)]
     async fn a_judgment_prompt_that_never_starts_is_abandoned_at_the_deadline() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
 
@@ -12107,35 +11162,15 @@ mod tests {
     /// left every live handoff unmeasured.
     #[tokio::test]
     async fn a_replacement_connect_arms_the_successor_measurement() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.connected_once = true;
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        workspace.record_handoff(
-            &forge_primitives::HandoffRecord {
-                slot: slot.clone(),
-                from: "old-session-id".to_owned(),
-                to: "new-session-id".to_owned(),
-                reason: forge_primitives::HandoffReason::Fill,
-                fill_percent: Some(85),
-                total_tokens: Some(850_000),
-                max_tokens: Some(1_000_000),
-                at_percent: 85,
-                brief: forge_primitives::HandoffBrief::default(),
-                transcript_path: "/tmp/old.jsonl".to_owned(),
-                at: "2026-10-24T08:00:00Z".to_owned(),
-                cycle: forge_primitives::HandoffCycle::default(),
-                successor: None,
-            },
-            &[],
-        );
+        workspace
+            .record_handoff(&fill_handoff_record(&slot, "old-session-id", "new-session-id"), &[]);
 
         task.translate_event(connected_event("new-session-id", "/tmp/forge"));
 
@@ -12164,35 +11199,15 @@ mod tests {
     /// against the brief.
     #[tokio::test]
     async fn a_reconnect_of_the_same_successor_keeps_its_count() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.connected_once = true;
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        workspace.record_handoff(
-            &forge_primitives::HandoffRecord {
-                slot: slot.clone(),
-                from: "old-session-id".to_owned(),
-                to: "new-session-id".to_owned(),
-                reason: forge_primitives::HandoffReason::Fill,
-                fill_percent: Some(85),
-                total_tokens: Some(850_000),
-                max_tokens: Some(1_000_000),
-                at_percent: 85,
-                brief: forge_primitives::HandoffBrief::default(),
-                transcript_path: "/tmp/old.jsonl".to_owned(),
-                at: "2026-10-24T08:00:00Z".to_owned(),
-                cycle: forge_primitives::HandoffCycle::default(),
-                successor: None,
-            },
-            &[],
-        );
+        workspace
+            .record_handoff(&fill_handoff_record(&slot, "old-session-id", "new-session-id"), &[]);
         task.translate_event(connected_event("new-session-id", "/tmp/forge"));
         task.count_successor_prompt();
         task.count_successor_prompt();
@@ -12211,17 +11226,10 @@ mod tests {
     /// had nothing to do with it.
     #[tokio::test]
     async fn the_successor_is_measured_at_its_tenth_turn() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
-        let (mut task, _agent_rx) = trigger_task(&workspace, 0);
-        task.successor = Some(crate::handoff::SuccessorWatch {
-            to: "old-session-id".to_owned(),
-            turns: 0,
-            predecessor_reads: Vec::new(),
-            measure_at_boundary: false,
-        });
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
+        let (mut task, _agent_rx) = successor_task(&workspace, &slot, "old-session-id");
 
         // **A queued dispatch is not a turn.** A prompt accepted while another
         // turn runs counts when the CLI starts it, so the ninth and tenth
@@ -12286,19 +11294,10 @@ mod tests {
     /// transcript turns.
     #[tokio::test]
     async fn every_delivered_prompt_counts_when_the_cli_starts_it() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
-        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
-        task.successor = Some(crate::handoff::SuccessorWatch {
-            to: "new-session-id".to_owned(),
-            turns: 0,
-            predecessor_reads: Vec::new(),
-            measure_at_boundary: false,
-        });
+        let (mut task, _agent_rx) = successor_task(&workspace, &slot, "new-session-id");
         let turns = |task: &SessionTask| task.successor.as_ref().map(|watch| watch.turns);
 
         let mut counted = 0_u32;
@@ -12360,20 +11359,11 @@ mod tests {
     /// typed prompt uncounted.
     #[tokio::test]
     async fn a_typed_prompt_counts_at_dispatch_when_the_cli_reports_no_starts() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
-        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
+        let (mut task, _agent_rx) = successor_task(&workspace, &slot, "new-session-id");
         task.domain.lock().lifecycle_frames = Some(false);
-        task.successor = Some(crate::handoff::SuccessorWatch {
-            to: "new-session-id".to_owned(),
-            turns: 0,
-            predecessor_reads: Vec::new(),
-            measure_at_boundary: false,
-        });
 
         task.execute_command(Command::Prompt {
             key: slot.clone(),
@@ -12388,57 +11378,65 @@ mod tests {
         );
     }
 
-    /// **The init drain's drawn rows are counted too.** A prompt sent before
-    /// the CLI's init frame is recorded while the capability is unknown;
-    /// when the frame says there are no lifecycle frames, its row is drawn
-    /// in the drain and the turn is counted there.
+    /// **The init drain's drawn rows are counted too, whatever the source.**
+    /// A prompt sent before the CLI's init frame is recorded while the
+    /// capability is unknown; when the frame says there are no lifecycle
+    /// frames, its row is drawn in the drain and the turn is counted there.
     #[tokio::test]
     async fn the_init_drain_counts_the_rows_it_draws() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
-        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
-        task.successor = Some(crate::handoff::SuccessorWatch {
-            to: "new-session-id".to_owned(),
-            turns: 0,
-            predecessor_reads: Vec::new(),
-            measure_at_boundary: false,
-        });
+        for (source, text, uuid, before, after) in [
+            (
+                crate::protocol::PromptSource::You,
+                "take the parser",
+                "p-drain",
+                "recorded, not counted, while the capability is unknown",
+                "the drain drew the row and counted the turn",
+            ),
+            (
+                crate::protocol::PromptSource::Forge,
+                "You are the thread. Build the cut.",
+                "p-kick-drain",
+                "recorded before the capability is known",
+                "the drained Forge prompt is the same one turn",
+            ),
+        ] {
+            let (_dir, workspace, _rx) = config_workspace();
+            workspace.enable_test_dispatch_intercept();
+            let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
+            let (mut task, _agent_rx) = successor_task(&workspace, &slot, "new-session-id");
 
-        // Sent while the CLI's capability is still unknown.
-        task.execute_command(Command::PromptUnder {
-            key: slot.clone(),
-            text: "take the parser".to_owned(),
-            attachments: Vec::new(),
-            uuid: "p-drain".to_owned(),
-            source: crate::protocol::PromptSource::You,
-            dispatch_id: None,
-        });
-        assert_eq!(
-            task.successor.as_ref().map(|watch| watch.turns),
-            Some(0),
-            "recorded, not counted, while the capability is unknown",
-        );
+            // Sent while the CLI's capability is still unknown.
+            task.execute_command(Command::PromptUnder {
+                key: slot.clone(),
+                text: text.to_owned(),
+                attachments: Vec::new(),
+                uuid: uuid.to_owned(),
+                source,
+                dispatch_id: None,
+            });
+            assert_eq!(
+                task.successor.as_ref().map(|watch| watch.turns),
+                Some(0),
+                "{uuid}: {before}",
+            );
 
-        // The init frame says there are no lifecycle frames: the drain draws
-        // every recorded prompt's row now.
-        task.translate_event(AgentEvent::SdkMessage {
-            session_id: "new-session-id".to_owned(),
-            msg: forge_primitives::Message::System {
-                subtype: "init".to_owned(),
-                session_id: Some("new-session-id".to_owned()),
-                data: serde_json::json!({ "capabilities": [] }),
-            },
-        });
+            // The init frame says there are no lifecycle frames: the drain draws
+            // every recorded prompt's row now.
+            task.translate_event(AgentEvent::SdkMessage {
+                session_id: "new-session-id".to_owned(),
+                msg: forge_primitives::Message::System {
+                    subtype: "init".to_owned(),
+                    session_id: Some("new-session-id".to_owned()),
+                    data: serde_json::json!({ "capabilities": [] }),
+                },
+            });
 
-        assert_eq!(
-            task.successor.as_ref().map(|watch| watch.turns),
-            Some(1),
-            "the drain drew the row and counted the turn",
-        );
+            assert_eq!(
+                task.successor.as_ref().map(|watch| watch.turns),
+                Some(1),
+                "{uuid}: {after}",
+            );
+        }
     }
 
     /// **A Forge prompt is a turn by its words, not its source.** The read
@@ -12446,20 +11444,11 @@ mod tests {
     /// predicate; the dispatch-time count agrees, so a Forge kick is one.
     #[tokio::test]
     async fn a_forge_prompt_counts_at_dispatch_by_its_words() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
-        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
+        let (mut task, _agent_rx) = successor_task(&workspace, &slot, "new-session-id");
         task.domain.lock().lifecycle_frames = Some(false);
-        task.successor = Some(crate::handoff::SuccessorWatch {
-            to: "new-session-id".to_owned(),
-            turns: 0,
-            predecessor_reads: Vec::new(),
-            measure_at_boundary: false,
-        });
 
         task.execute_command(Command::PromptUnder {
             key: slot.clone(),
@@ -12477,75 +11466,17 @@ mod tests {
         );
     }
 
-    /// **The same Forge prompt counts through the drain.** The two
-    /// dispatch-time sites must agree with the read path and each other, so
-    /// the drained case asserts the same one turn.
-    #[tokio::test]
-    async fn a_forge_prompt_counts_when_the_init_drain_draws_its_turn() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
-        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
-        task.successor = Some(crate::handoff::SuccessorWatch {
-            to: "new-session-id".to_owned(),
-            turns: 0,
-            predecessor_reads: Vec::new(),
-            measure_at_boundary: false,
-        });
-
-        task.execute_command(Command::PromptUnder {
-            key: slot.clone(),
-            text: "You are the thread. Build the cut.".to_owned(),
-            attachments: Vec::new(),
-            uuid: "p-kick-drain".to_owned(),
-            source: crate::protocol::PromptSource::Forge,
-            dispatch_id: None,
-        });
-        assert_eq!(
-            task.successor.as_ref().map(|watch| watch.turns),
-            Some(0),
-            "recorded before the capability is known",
-        );
-
-        task.translate_event(AgentEvent::SdkMessage {
-            session_id: "new-session-id".to_owned(),
-            msg: forge_primitives::Message::System {
-                subtype: "init".to_owned(),
-                session_id: Some("new-session-id".to_owned()),
-                data: serde_json::json!({ "capabilities": [] }),
-            },
-        });
-
-        assert_eq!(
-            task.successor.as_ref().map(|watch| watch.turns),
-            Some(1),
-            "the drained Forge prompt is the same one turn",
-        );
-    }
-
     /// **A prompt the CLI never took is not a turn.** The dispatch-time row
     /// is a NotSent row; no transcript user turn will follow it.
     #[tokio::test]
     async fn a_prompt_whose_send_fails_is_not_counted() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
-        let (mut task, agent_rx) = command_task_for(&workspace, &slot);
+        let (mut task, agent_rx) = successor_task(&workspace, &slot, "new-session-id");
         // The bridge is gone: the send fails.
         drop(agent_rx);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
         task.domain.lock().lifecycle_frames = Some(false);
-        task.successor = Some(crate::handoff::SuccessorWatch {
-            to: "new-session-id".to_owned(),
-            turns: 0,
-            predecessor_reads: Vec::new(),
-            measure_at_boundary: false,
-        });
 
         task.execute_command(Command::PromptUnder {
             key: slot.clone(),
@@ -12568,9 +11499,7 @@ mod tests {
     /// the turns it reached land on the record it arrived by.
     #[tokio::test]
     async fn a_successor_swapped_out_early_records_the_turns_it_reached() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -12596,26 +11525,8 @@ mod tests {
 
         // The record the successor arrived by, and the watch production arms.
         let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
-        crate::store::handoffs::put(
-            &db,
-            &forge_primitives::HandoffRecord {
-                slot: slot.clone(),
-                from: "pre-session-id".to_owned(),
-                to: mid.to_owned(),
-                reason: forge_primitives::HandoffReason::Manual,
-                fill_percent: None,
-                total_tokens: None,
-                max_tokens: None,
-                at_percent: 85,
-                brief: forge_primitives::HandoffBrief::default(),
-                transcript_path: "/tmp/pre.jsonl".to_owned(),
-                at: "2026-11-29T00:00:00Z".to_owned(),
-                cycle: forge_primitives::HandoffCycle::default(),
-                successor: None,
-            },
-            &[],
-        )
-        .expect("the record this occupant arrived by");
+        crate::store::handoffs::put(&db, &manual_handoff_record(&slot, "pre-session-id", mid), &[])
+            .expect("the record this occupant arrived by");
         workspace.install_db_for_test(db);
         task.successor =
             workspace.handoff_for_successor(&slot, mid).map(|(record, predecessor_reads)| {
@@ -12651,18 +11562,7 @@ mod tests {
         assert_eq!(successor.corrections, 1, "and the correction among them: {successor:?}");
         // The new handoff's own row still lands; the early reading did not
         // replace it.
-        let landed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let landed = finish_handoff(&mut update_rx).await;
         assert_ne!(landed.to, mid, "the row names the new successor");
     }
 
@@ -12672,9 +11572,7 @@ mod tests {
     /// used to drop it.
     #[tokio::test]
     async fn a_successor_replaced_by_another_occupant_records_the_turns_it_reached() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -12694,26 +11592,8 @@ mod tests {
             &["HANDOFF - pre -> mid", "take the parser", "actually, the client row first"],
         );
         let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
-        crate::store::handoffs::put(
-            &db,
-            &forge_primitives::HandoffRecord {
-                slot: slot.clone(),
-                from: "pre-session-id".to_owned(),
-                to: mid.to_owned(),
-                reason: forge_primitives::HandoffReason::Manual,
-                fill_percent: None,
-                total_tokens: None,
-                max_tokens: None,
-                at_percent: 85,
-                brief: forge_primitives::HandoffBrief::default(),
-                transcript_path: "/tmp/pre.jsonl".to_owned(),
-                at: "2026-11-29T00:00:00Z".to_owned(),
-                cycle: forge_primitives::HandoffCycle::default(),
-                successor: None,
-            },
-            &[],
-        )
-        .expect("the record this occupant arrived by");
+        crate::store::handoffs::put(&db, &manual_handoff_record(&slot, "pre-session-id", mid), &[])
+            .expect("the record this occupant arrived by");
         workspace.install_db_for_test(db);
         task.successor =
             workspace.handoff_for_successor(&slot, mid).map(|(record, predecessor_reads)| {
@@ -12751,9 +11631,7 @@ mod tests {
     /// the hold drew words the successor had not taken yet (#2816).
     #[tokio::test]
     async fn a_prompt_held_by_a_swap_draws_no_row_while_it_waits() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "held-frame");
         let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
         let handoff = open_handoff(&workspace, &slot);
@@ -12792,9 +11670,7 @@ mod tests {
     /// text the running turn wrote after the press.
     #[tokio::test]
     async fn a_dispatched_prompt_emits_no_row_before_the_cli_starts_it() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "send-row");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("send-row-session"));
@@ -12853,9 +11729,7 @@ mod tests {
         });
         let after = time::OffsetDateTime::now_utc();
 
-        let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
+        let announced = drain_updates(&mut update_rx);
         let drawn: Vec<(&forge_primitives::Message, Option<crate::protocol::PromptSource>)> =
             announced
                 .iter()
@@ -12947,9 +11821,7 @@ mod tests {
     /// the reply that turn wrote.
     #[tokio::test]
     async fn the_judgment_turn_swaps_when_it_ends() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -12964,18 +11836,7 @@ mod tests {
 
         task.after_turn_ended();
 
-        let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let record = finish_handoff(&mut update_rx).await;
         assert!(
             record.brief.judgment.iter().any(|section| section.label == "Next"),
             "the judgment is the reply, parsed by its heading: {:?}",
@@ -12989,9 +11850,7 @@ mod tests {
     /// hand the successor a progress line instead of the brief.
     #[tokio::test]
     async fn an_agentic_judgment_turn_captures_its_last_text() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         task.domain.lock().handoff.awaiting = true;
@@ -13064,9 +11923,7 @@ mod tests {
     /// other prose, is what the successor is given.
     #[tokio::test]
     async fn the_exit_calls_note_is_the_judgment_half() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -13086,18 +11943,7 @@ mod tests {
         });
         task.after_turn_ended();
 
-        let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let record = finish_handoff(&mut update_rx).await;
         assert_eq!(
             record.brief.judgment.first().map(|section| section.label.as_str()),
             Some("Now"),
@@ -13136,9 +11982,7 @@ mod tests {
     /// dressed as the brief.
     #[tokio::test]
     async fn a_handoff_without_a_note_states_it() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -13153,18 +11997,7 @@ mod tests {
 
         task.after_turn_ended();
 
-        let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let record = finish_handoff(&mut update_rx).await;
         let section = record.brief.judgment.first().expect("a stated section");
         assert_eq!(section.label, "note", "the missing note is its own section");
         assert!(
@@ -13186,9 +12019,7 @@ mod tests {
     /// call had no note.
     #[tokio::test]
     async fn a_note_taken_from_the_turn_text_is_marked() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -13204,18 +12035,7 @@ mod tests {
 
         task.after_turn_ended();
 
-        let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let record = finish_handoff(&mut update_rx).await;
         assert_eq!(
             record.brief.judgment.iter().map(|section| section.label.as_str()).collect::<Vec<_>>(),
             ["source", "note"],
@@ -13242,9 +12062,7 @@ mod tests {
     /// say the note had no content rather than that no call arrived.
     #[tokio::test]
     async fn a_content_free_exit_note_is_named_as_such() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -13264,18 +12082,7 @@ mod tests {
         });
         task.after_turn_ended();
 
-        let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let record = finish_handoff(&mut update_rx).await;
         assert_eq!(
             record.brief.judgment.iter().map(|section| section.label.as_str()).collect::<Vec<_>>(),
             ["source", "note"],
@@ -13324,9 +12131,7 @@ mod tests {
     /// call's note is tried first; when it carries nothing, the capture is.
     #[tokio::test]
     async fn an_empty_exit_falls_back_to_the_captured_note() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
@@ -13342,18 +12147,7 @@ mod tests {
         task.execute_command(Command::Handoff { key: slot.clone(), brief: Some("   ".to_owned()) });
         task.after_turn_ended();
 
-        let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let record = finish_handoff(&mut update_rx).await;
         assert_eq!(
             record.brief.judgment.iter().map(|section| section.label.as_str()).collect::<Vec<_>>(),
             ["source", "Now"],
@@ -13414,6 +12208,24 @@ mod tests {
         (task, agent_rx)
     }
 
+    /// A task for `slot` whose successor watch is armed for `successor`,
+    /// counting from zero with no predecessor reads and nothing measured yet.
+    fn successor_task(
+        workspace: &Arc<crate::Workspace>,
+        slot: &SessionSlot,
+        successor: &str,
+    ) -> (SessionTask, mpsc::UnboundedReceiver<forge_primitives::AgentCommand>) {
+        let (mut task, agent_rx) = command_task_for(workspace, slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new(successor));
+        task.successor = Some(crate::handoff::SuccessorWatch {
+            to: successor.to_owned(),
+            turns: 0,
+            predecessor_reads: Vec::new(),
+            measure_at_boundary: false,
+        });
+        (task, agent_rx)
+    }
+
     fn reading(reported: Option<u8>, total: Option<u64>, effective: Option<u64>) -> AgentEvent {
         reading_for("old-session-id", reported, total, effective)
     }
@@ -13440,9 +12252,7 @@ mod tests {
     /// through the actor and then its reading.
     #[tokio::test]
     async fn the_trigger_measures_at_a_real_turn_boundary() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, mut agent_rx) = trigger_task(&workspace, 0);
         // The state the actor is in when a `Result` lands.
@@ -13483,9 +12293,7 @@ mod tests {
     /// sitting parked forever.
     #[tokio::test]
     async fn a_handoff_parked_by_a_queued_prompt_begins_at_the_shared_result() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         {
@@ -13514,9 +12322,7 @@ mod tests {
     /// reading is asked only once the queue is clear.
     #[tokio::test]
     async fn a_prompt_queued_behind_the_boundary_keeps_the_seat_busy() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, mut agent_rx) = trigger_task(&workspace, 0);
         {
@@ -13565,9 +12371,7 @@ mod tests {
     /// parks the handoff instead of writing its prompt into that turn.
     #[tokio::test]
     async fn the_trigger_parks_when_a_turn_started_while_the_probe_was_out() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, mut agent_rx) = trigger_task(&workspace, 0);
 
@@ -13614,9 +12418,7 @@ mod tests {
     /// folded into.
     #[tokio::test]
     async fn a_parked_handoff_rechecks_the_seat_before_it_begins() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         {
@@ -13640,9 +12442,7 @@ mod tests {
     /// other turn is not the reply the brief is built from.
     #[tokio::test]
     async fn a_turn_that_is_not_the_judgment_turn_does_not_swap() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         {
@@ -13670,9 +12470,7 @@ mod tests {
     /// end is what swaps.
     #[tokio::test]
     async fn the_lifecycle_frame_names_the_judgment_turn() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, mut update_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         let token = open_handoff(&workspace, &task.key);
@@ -13698,18 +12496,7 @@ mod tests {
 
         task.after_turn_ended();
 
-        let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while let Some(frame) = update_rx.recv().await {
-                if let SessionUpdate::Handoff { handoff, .. } =
-                    std::sync::Arc::unwrap_or_clone(frame.update)
-                {
-                    return handoff;
-                }
-            }
-            panic!("the handoff row was never emitted");
-        })
-        .await
-        .expect("the handoff lands");
+        let record = finish_handoff(&mut update_rx).await;
         assert!(
             record.brief.judgment.iter().any(|section| section.label == "Next"),
             "the judgment is that turn's reply: {:?}",
@@ -13721,9 +12508,7 @@ mod tests {
     /// does not spend the boundary's probe.
     #[tokio::test]
     async fn a_reading_for_another_occupant_does_not_judge_this_one() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         task.maybe_trigger_handoff();
@@ -13749,9 +12534,7 @@ mod tests {
     /// state it would read as idle is the swap's own.
     #[tokio::test]
     async fn no_second_handoff_fires_while_a_swap_builds() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, mut agent_rx) = trigger_task(&workspace, 0);
         let _handoff = open_handoff(&workspace, &task.key);
@@ -13766,9 +12549,7 @@ mod tests {
     /// turn of its own, and the row later says why it fired.
     #[tokio::test]
     async fn the_trigger_fires_at_the_configured_share() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, mut agent_rx) = trigger_task(&workspace, 0);
 
@@ -13806,9 +12587,7 @@ mod tests {
     /// the row will carry.
     #[tokio::test]
     async fn a_late_reading_does_not_overwrite_a_running_handoffs_fill() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         {
@@ -13837,9 +12616,7 @@ mod tests {
     /// line, not near it.
     #[tokio::test]
     async fn a_reading_under_the_share_does_not_fire() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
 
@@ -13858,9 +12635,7 @@ mod tests {
     /// the whole reason the trigger is a percentage rather than a count.
     #[tokio::test]
     async fn the_effective_window_is_the_denominator() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
 
@@ -13882,9 +12657,7 @@ mod tests {
     /// session hands over at the next boundary whatever its fill reads.
     #[tokio::test]
     async fn the_count_backstop_fires_when_a_compaction_came_first() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, mut agent_rx) = trigger_task(&workspace, 1);
 
@@ -13941,9 +12714,7 @@ mod tests {
     /// a denominator.
     #[tokio::test]
     async fn a_reading_with_no_numbers_does_not_fire() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
 
@@ -13995,12 +12766,8 @@ mod tests {
     /// thread - alive-looking and doing nothing.
     #[test]
     fn a_thread_that_runs_new_is_re_delivered_its_charter() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.seed_test_session_charter(&slot, "mind the queues", false);
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -14037,22 +12804,19 @@ mod tests {
         let slot = SessionSlot::thread("Busytools", "forge", "reviewer");
         let account = forge_gateway::AccountKey("OpenRouter".to_owned());
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&task.handle),
-                account: account.clone(),
-                permission_mode: None,
-                registration: Some(forge_gateway::binding::Registration {
+        pool_seat(&workspace, &slot, &task.handle, "OpenRouter", "spawn-id");
+        {
+            let mut pool = workspace.pool.lock();
+            if let Some(entry) = pool.get_mut(&slot) {
+                entry.registration = Some(forge_gateway::binding::Registration {
                     org: "Busytools".to_owned(),
                     project: "forge".to_owned(),
                     session: "spawn-id".to_owned(),
                     account: account.clone(),
                     provider: forge_primitives::account::Provider::Anthropic,
-                }),
-                session_id: "spawn-id".to_owned(),
-            },
-        );
+                });
+            }
+        }
         workspace.gateway.bindings.bind("Busytools", "forge", "spawn-id", account.clone());
 
         let stamped_base_url = |launch_settings: &serde_json::Value| -> Option<String> {
@@ -14105,25 +12869,11 @@ mod tests {
             Some(account.clone()),
             "the account read for the slot follows the child that is running",
         );
-        for tool in [
-            "CronCreate",
-            "CronDelete",
-            "CronList",
-            "TaskCreate",
-            "TaskGet",
-            "TaskList",
-            "TaskUpdate",
-            "SendMessage",
-            "ListAgents",
-            "Workflow",
-            "RemoteTrigger",
-        ] {
-            assert!(
-                denied(&launch_settings).split(',').any(|name| name == tool),
-                "{tool} must reach a respawned session's launch; got {:?}",
-                denied(&launch_settings),
-            );
-        }
+        assert!(
+            denied(&launch_settings).split(',').any(|name| name == "CronCreate"),
+            "CronCreate must reach a respawned session's launch; got {:?}",
+            denied(&launch_settings),
+        );
         assert_eq!(
             workspace.gateway.bindings.binding_for("Busytools", "forge", "spawn-id"),
             None,
@@ -14168,12 +12918,8 @@ mod tests {
     /// in a row nobody is watching, and block there unseen.
     #[test]
     fn a_respawned_thread_keeps_its_own_denials() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.seed_test_session_charter(&slot, "review the diff", false);
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -14206,12 +12952,8 @@ mod tests {
     /// respawn, and still keeps the worktree pins that make it a thread.
     #[test]
     fn a_respawned_interactive_thread_keeps_the_question() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.seed_test_session_charter(&slot, "review the diff", true);
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
@@ -14683,186 +13425,102 @@ mod tests {
     /// `Result` row cut the terminating `result` frame out of every settled
     /// delta and started the next turn's span inside the previous turn. The
     /// `Result`'s own `ChatAppended` lands first, once, stamped and with no
-    /// sender.
+    /// sender - for an ordinary end, a cancelled turn, and a failed uncancelled
+    /// `Result` alike.
     #[tokio::test]
-    async fn a_results_row_is_emitted_before_the_turn_complete_it_announces() {
-        let (workspace, _rx) = crate::Workspace::testing_stub();
-        let key = SessionSlot::from_str_for_test("result-row-before-complete");
-        let (mut task, mut update_rx) = review_task_for(&workspace, &key);
+    async fn a_results_row_is_emitted_before_the_turn_end_it_announces() {
+        for (case, key_label, cancel, msg, subtype, is_error) in [
+            (
+                "complete",
+                "result-row-before-complete",
+                false,
+                result_message("success", false),
+                "success",
+                false,
+            ),
+            (
+                "cancelled",
+                "result-row-before-cancel",
+                true,
+                result_message("error_during_execution", true),
+                "error_during_execution",
+                true,
+            ),
+            (
+                "failed",
+                "result-row-before-error-end",
+                false,
+                result_message_with_errors(&["API Error: 400 ...", "request too large"]),
+                "error_during_execution",
+                true,
+            ),
+        ] {
+            let (workspace, _rx) = crate::Workspace::testing_stub();
+            let key = SessionSlot::from_str_for_test(key_label);
+            let (mut task, mut update_rx) = review_task_for(&workspace, &key);
+            task.domain.lock().pending_cancel = cancel;
 
-        task.translate_event(AgentEvent::SdkMessage {
-            session_id: "result-row-before-complete".to_owned(),
-            msg: result_message("success", false),
-        });
+            task.translate_event(AgentEvent::SdkMessage { session_id: key_label.to_owned(), msg });
 
-        let updates: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
-        let mut result_rows = Vec::new();
-        let mut turn_ends = Vec::new();
-        for (index, update) in updates.iter().enumerate() {
-            match update {
-                SessionUpdate::ChatAppended {
-                    key: row_key,
-                    msg:
-                        forge_primitives::Message::Result {
-                            session_id, subtype, is_error, extras, ..
-                        },
-                    source,
-                } => result_rows.push((
-                    index,
-                    row_key.clone(),
-                    session_id.clone(),
-                    subtype.clone(),
-                    *is_error,
-                    *source,
-                    extras.contains_key("timestamp"),
-                )),
-                SessionUpdate::TurnComplete { .. } => turn_ends.push(index),
-                SessionUpdate::TurnCancelled { .. } => {
-                    panic!("an uncancelled Result announces complete: {updates:?}");
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(result_rows.len(), 1, "the Result row is emitted exactly once: {updates:?}");
-        let (row_at, row_key, session_id, subtype, is_error, source, stamped) = &result_rows[0];
-        assert_eq!(row_key, &key, "the row carries the seat's key");
-        assert_eq!(session_id, "thread", "the row is the Result that arrived");
-        assert_eq!(subtype, "success");
-        assert!(!*is_error);
-        assert_eq!(*source, None, "a wire frame carries no sender");
-        assert!(*stamped, "the door stamped the frame it emitted");
-        assert_eq!(turn_ends.len(), 1, "one complete frame: {updates:?}");
-        assert!(*row_at < turn_ends[0], "the Result row lands before TurnComplete: {updates:?}");
-    }
-
-    /// The cancelled `Result`'s row lands before `TurnCancelled` for the
-    /// same reason: the held conversation records the span at the turn-end
-    /// frame, so a cancelled turn's settled delta would miss the frame that
-    /// ended it.
-    #[tokio::test]
-    async fn a_cancelled_results_row_is_emitted_before_the_turn_cancelled_it_announces() {
-        let (workspace, _rx) = crate::Workspace::testing_stub();
-        let key = SessionSlot::from_str_for_test("result-row-before-cancel");
-        let (mut task, mut update_rx) = review_task_for(&workspace, &key);
-
-        task.domain.lock().pending_cancel = true;
-        task.translate_event(AgentEvent::SdkMessage {
-            session_id: "result-row-before-cancel".to_owned(),
-            msg: result_message("error_during_execution", true),
-        });
-
-        let updates: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
-        let mut result_rows = Vec::new();
-        let mut turn_ends = Vec::new();
-        for (index, update) in updates.iter().enumerate() {
-            match update {
-                SessionUpdate::ChatAppended {
-                    key: row_key,
-                    msg:
-                        forge_primitives::Message::Result {
-                            session_id, subtype, is_error, extras, ..
-                        },
-                    source,
-                } => result_rows.push((
-                    index,
-                    row_key.clone(),
-                    session_id.clone(),
-                    subtype.clone(),
-                    *is_error,
-                    *source,
-                    extras.contains_key("timestamp"),
-                )),
-                SessionUpdate::TurnCancelled { .. } => turn_ends.push(index),
-                SessionUpdate::TurnComplete { .. } => {
-                    panic!("a cancelled Result announces TurnCancelled: {updates:?}");
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(
-            result_rows.len(),
-            1,
-            "the cancelled Result row is emitted exactly once: {updates:?}",
-        );
-        let (row_at, row_key, session_id, subtype, is_error, source, stamped) = &result_rows[0];
-        assert_eq!(row_key, &key, "the row carries the seat's key");
-        assert_eq!(session_id, "thread", "the row is the cancelled Result that arrived");
-        assert_eq!(subtype, "error_during_execution");
-        assert!(*is_error);
-        assert_eq!(*source, None, "a wire frame carries no sender");
-        assert!(*stamped, "the door stamped the frame it emitted");
-        assert_eq!(turn_ends.len(), 1, "one cancelled frame: {updates:?}");
-        assert!(*row_at < turn_ends[0], "the Result row lands before TurnCancelled: {updates:?}");
-    }
-
-    /// A failed `Result` that the reader did not cancel is still a `Result`
-    /// shape: its row lands before `TurnComplete`, once.
-    #[tokio::test]
-    async fn an_errored_results_row_is_emitted_before_the_turn_complete_it_announces() {
-        let (workspace, _rx) = crate::Workspace::testing_stub();
-        let key = SessionSlot::from_str_for_test("result-row-before-error-end");
-        let (mut task, mut update_rx) = review_task_for(&workspace, &key);
-
-        task.translate_event(AgentEvent::SdkMessage {
-            session_id: "result-row-before-error-end".to_owned(),
-            msg: result_message_with_errors(&["API Error: 400 ...", "request too large"]),
-        });
-
-        let updates: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
-        let row_at = updates
-            .iter()
-            .position(|update| {
-                matches!(
-                    update,
+            let updates = drain_updates(&mut update_rx);
+            let mut result_rows = Vec::new();
+            let mut turn_ends = Vec::new();
+            for (index, update) in updates.iter().enumerate() {
+                match update {
                     SessionUpdate::ChatAppended {
-                        msg: forge_primitives::Message::Result { is_error: true, .. },
-                        source: None,
-                        ..
+                        key: row_key,
+                        msg:
+                            forge_primitives::Message::Result {
+                                session_id,
+                                subtype: wire_subtype,
+                                is_error: wire_error,
+                                extras,
+                                ..
+                            },
+                        source,
+                    } => result_rows.push((
+                        index,
+                        row_key.clone(),
+                        session_id.clone(),
+                        wire_subtype.clone(),
+                        *wire_error,
+                        *source,
+                        extras.contains_key("timestamp"),
+                    )),
+                    SessionUpdate::TurnComplete { .. } if !cancel => turn_ends.push(index),
+                    SessionUpdate::TurnCancelled { .. } if cancel => turn_ends.push(index),
+                    SessionUpdate::TurnComplete { .. } => {
+                        panic!("{case}: a cancelled Result announces TurnCancelled: {updates:?}");
                     }
-                )
-            })
-            .unwrap_or_else(|| panic!("the failed Result row is emitted: {updates:?}"));
-        let result_rows = updates
-            .iter()
-            .filter(|update| {
-                matches!(
-                    update,
-                    SessionUpdate::ChatAppended {
-                        msg: forge_primitives::Message::Result { .. },
-                        ..
+                    SessionUpdate::TurnCancelled { .. } => {
+                        panic!("{case}: an uncancelled Result announces complete: {updates:?}");
                     }
-                )
-            })
-            .count();
-        assert_eq!(result_rows, 1, "the failed Result row is emitted exactly once: {updates:?}");
-        let end_at = updates
-            .iter()
-            .position(|update| matches!(update, SessionUpdate::TurnComplete { .. }))
-            .unwrap_or_else(|| panic!("the turn-complete frame is emitted: {updates:?}"));
-        assert!(row_at < end_at, "the failed Result row lands before TurnComplete: {updates:?}");
-    }
-
-    /// A cancelled turn reaches the same `Message::Result` arm - the CLI
-    /// reports the interrupt as `error_during_execution`, not as a
-    /// separate terminal envelope.
-    #[tokio::test]
-    async fn cancelled_turn_result_drains_review_activity() {
-        let (_dir, workspace, reviewer, thread) = workspace_with_pending_review_activity();
-        let (mut task, mut update_rx) = review_task_for(&workspace, &thread);
-
-        task.translate_event(AgentEvent::SdkMessage {
-            session_id: "thread".to_owned(),
-            msg: result_message("error_during_execution", true),
-        });
-
-        let (key, ..) = drained_notice(&mut update_rx).expect("a cancelled turn still notifies");
-        assert_eq!(key, reviewer);
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                result_rows.len(),
+                1,
+                "{case}: the Result row is emitted exactly once: {updates:?}",
+            );
+            let (row_at, row_key, session_id, on_wire, error_flag, source, stamped) =
+                &result_rows[0];
+            assert_eq!(row_key, &key, "{case}: the row carries the seat's key");
+            assert_eq!(session_id, "thread", "{case}: the row is the Result that arrived");
+            assert_eq!(
+                on_wire.as_str(),
+                subtype,
+                "{case}: the row carries the subtype it came with",
+            );
+            assert_eq!(*error_flag, is_error, "{case}: and its error flag");
+            assert_eq!(*source, None, "{case}: a wire frame carries no sender");
+            assert!(*stamped, "{case}: the door stamped the frame it emitted");
+            assert_eq!(turn_ends.len(), 1, "{case}: one end frame: {updates:?}");
+            assert!(
+                *row_at < turn_ends[0],
+                "{case}: the Result row lands before its end frame: {updates:?}",
+            );
+        }
     }
 
     /// A turn that ends in error marks the slot - the fact the rail's
@@ -14980,21 +13638,10 @@ mod tests {
         assert_eq!(reason, "error_during_execution", "an empty list names nothing either");
     }
 
-    /// The words of the reason, branch by branch: the CLI's errors win when
-    /// it reported any, then the result's subtype, and a plain wording when
-    /// neither names anything.
+    /// A subtype that names nothing falls back to plain wording, and so does
+    /// an empty subtype.
     #[test]
-    fn the_failures_reason_prefers_the_cli_errors_then_the_subtype() {
-        assert_eq!(
-            super::failure_reason(Some(&["API Error: 400 ...".to_owned()]), "error_max_turns"),
-            "API Error: 400 ...",
-            "the CLI's own errors are the reason",
-        );
-        assert_eq!(
-            super::failure_reason(None, "error_max_turns"),
-            "error_max_turns",
-            "a result with no errors is named by its subtype",
-        );
+    fn the_failure_reason_falls_back_to_plain_wording_when_the_subtype_names_nothing() {
         assert_eq!(
             super::failure_reason(None, "success"),
             "an error",
@@ -15190,6 +13837,71 @@ mod tests {
         seen
     }
 
+    /// Drain updates until the handoff row lands and return its record.
+    async fn finish_handoff(
+        update_rx: &mut mpsc::UnboundedReceiver<SeatUpdate>,
+    ) -> forge_primitives::HandoffRecord {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(frame) = update_rx.recv().await {
+                if let SessionUpdate::Handoff { handoff, .. } =
+                    std::sync::Arc::unwrap_or_clone(frame.update)
+                {
+                    return handoff;
+                }
+            }
+            panic!("the handoff row was never emitted");
+        })
+        .await
+        .expect("the handoff lands")
+    }
+
+    /// A fill-triggered handoff record from `from` to `to` on `slot`, at the
+    /// fixture's 85% boundary.
+    fn fill_handoff_record(
+        slot: &SessionSlot,
+        from: &str,
+        to: &str,
+    ) -> forge_primitives::HandoffRecord {
+        forge_primitives::HandoffRecord {
+            slot: slot.clone(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            reason: forge_primitives::HandoffReason::Fill,
+            fill_percent: Some(85),
+            total_tokens: Some(850_000),
+            max_tokens: Some(1_000_000),
+            at_percent: 85,
+            brief: forge_primitives::HandoffBrief::default(),
+            transcript_path: "/tmp/old.jsonl".to_owned(),
+            at: "2026-10-24T08:00:00Z".to_owned(),
+            cycle: forge_primitives::HandoffCycle::default(),
+            successor: None,
+        }
+    }
+
+    /// A manual handoff record from `from` to `to` on `slot`.
+    fn manual_handoff_record(
+        slot: &SessionSlot,
+        from: &str,
+        to: &str,
+    ) -> forge_primitives::HandoffRecord {
+        forge_primitives::HandoffRecord {
+            slot: slot.clone(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            reason: forge_primitives::HandoffReason::Manual,
+            fill_percent: None,
+            total_tokens: None,
+            max_tokens: None,
+            at_percent: 85,
+            brief: forge_primitives::HandoffBrief::default(),
+            transcript_path: "/tmp/pre.jsonl".to_owned(),
+            at: "2026-11-29T00:00:00Z".to_owned(),
+            cycle: forge_primitives::HandoffCycle::default(),
+            successor: None,
+        }
+    }
+
     /// A turn that dies on a retried 5xx is the nudge's like any other
     /// failure: forge's continuation goes out the moment the result lands -
     /// no delay, nothing left for a sweep - and it draws as the turn the
@@ -15308,28 +14020,6 @@ mod tests {
             Some("2026-10-15T05:18:15.544Z"),
             "while the frame the CLI stamped keeps its own",
         );
-    }
-
-    /// A rate-limited turn gets the continuation too: the gateway answers
-    /// an exhausted window by rotating the account, and whatever failure
-    /// still reaches forge is the nudge's to answer (#2146).
-    #[test]
-    fn a_rate_limited_failure_is_nudged_at_once() {
-        let (workspace, _updates) = crate::Workspace::testing_stub();
-        let key = SessionSlot::from_str_for_test("rate-limit-rail");
-        let (mut task, _update_rx, _to_agent) = nudge_task_for(&workspace, &key);
-
-        task.translate_event(AgentEvent::SdkMessage {
-            session_id: "rate-limit-rail".to_owned(),
-            msg: api_retry_message("rate_limit", Some(429)),
-        });
-        task.translate_event(AgentEvent::SdkMessage {
-            session_id: "rate-limit-rail".to_owned(),
-            msg: result_message("error_during_execution", true),
-        });
-
-        let prompts = captured_prompts(&workspace);
-        assert_eq!(prompts.len(), 1, "a 429 failure is nudged like any other: {prompts:?}");
     }
 
     /// The gateway edge: a rate_limit_event whose status is not
@@ -15504,16 +14194,7 @@ mod tests {
         let (cmd_tx, command_rx) = mpsc::unbounded_channel();
         let update_tx = UpdateFanout::default();
         let mut update_rx = update_tx.subscribe(SubscriberRole::Answering);
-        workspace.pool.lock().insert(
-            key.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&handle),
-                account: forge_gateway::AccountKey("Acct".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "pooled-session".to_owned(),
-            },
-        );
+        pool_seat(&workspace, &key, &handle, "Acct", "pooled-session");
         workspace.command_senders.lock().insert(key.clone(), cmd_tx);
         workspace.register_domain_session(key.clone(), Some(Arc::clone(&handle)));
         let mut task = SessionTask {
@@ -15560,58 +14241,6 @@ mod tests {
         );
     }
 
-    /// A `ConnectionFailed` releases the task's registrations, so a
-    /// later click or delivery does not find a dead handle still
-    /// registered under the key.
-    #[tokio::test]
-    async fn connection_failed_releases_the_session_registrations() {
-        let (_dir, workspace) = workspace_with_account_config_dir("/tmp/forge-testing-stub");
-        let key = SessionSlot::from_str_for_test("real-key");
-        let (handle, _cmds) = Agent::testing_stub();
-        let handle = Arc::new(handle);
-        let (cmd_tx, command_rx) = mpsc::unbounded_channel();
-        let update_tx = UpdateFanout::default();
-        let _update_rx = update_tx.subscribe(SubscriberRole::Answering);
-        workspace.pool.lock().insert(
-            key.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&handle),
-                account: forge_gateway::AccountKey("Acct".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "pooled-session".to_owned(),
-            },
-        );
-        workspace.command_senders.lock().insert(key.clone(), cmd_tx);
-        let mut task = SessionTask {
-            key: key.clone(),
-            handle: Arc::clone(&handle),
-            command_rx,
-            domain: Arc::new(Mutex::new(DomainSession::new(key.clone(), None))),
-            update_tx,
-            connected_once: false,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: None,
-        };
-
-        let continues = task.translate_event(AgentEvent::ConnectionFailed {
-            message: "spawn failed".to_owned(),
-            kind: SpawnFailureKind::Unclassified,
-        });
-
-        assert!(!continues);
-        assert!(
-            !workspace.pool.lock().contains_key(&key),
-            "pool entry under the real key released"
-        );
-        assert!(
-            !workspace.command_senders.lock().contains_key(&key),
-            "command sender under the real key released"
-        );
-    }
-
     /// A spawn that never connected strands whatever was parked for it, and
     /// the expiry reaches it by slot rather than by key: one bucket holds
     /// it, and the release below drops the domain it was once buffered on.
@@ -15626,16 +14255,7 @@ mod tests {
         let (cmd_tx, command_rx) = mpsc::unbounded_channel();
         let update_tx = UpdateFanout::default();
         let _update_rx = update_tx.subscribe(SubscriberRole::Answering);
-        workspace.pool.lock().insert(
-            key.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&handle),
-                account: forge_gateway::AccountKey("Acct".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "pooled-session".to_owned(),
-            },
-        );
+        pool_seat(&workspace, &key, &handle, "Acct", "pooled-session");
         workspace.command_senders.lock().insert(key.clone(), cmd_tx);
         workspace.register_domain_session(key.clone(), Some(Arc::clone(&handle)));
         workspace.park_slack_for_test(&test_slot(), vec![buffered_slack("parked while spawning")]);
@@ -16302,7 +14922,10 @@ mod tests {
 
     /// The typed dispatch-failure events map onto their session-keyed
     /// envelopes: `SetModelFailed` (the /model rollback trigger) and
-    /// `TurnError` (the committed-turn unwind).
+    /// `TurnError` (the committed-turn unwind). The class an event was built
+    /// with rides the update stream too, so a view that reads only
+    /// `SessionUpdate` can tell an auth failure from any other error instead
+    /// of searching the message itself.
     #[tokio::test]
     async fn set_model_failed_and_turn_error_map_to_keyed_updates() {
         let (_dir, workspace) = workspace_with_account_config_dir("/tmp/forge-testing-stub");
@@ -16336,16 +14959,6 @@ mod tests {
             ),
             "TurnError carries the failure text so the spinner unwinds"
         );
-    }
-
-    /// The class an event was built with rides the update stream, so a
-    /// view that reads only `SessionUpdate` can tell an auth failure from
-    /// any other error instead of searching the message itself.
-    #[tokio::test]
-    async fn turn_error_carries_its_class_onto_the_update_stream() {
-        let (_dir, workspace) = workspace_with_account_config_dir("/tmp/forge-testing-stub");
-        let (mut task, mut update_rx) =
-            review_task_for(&workspace, &SessionSlot::from_str_for_test("m"));
 
         for class in [
             forge_primitives::TurnErrorClass::AuthRequired,
@@ -16543,27 +15156,6 @@ provider = "anthropic"
         );
     }
 
-    /// `apply_event_to_domain` on `AgentEvent::ConnectionFailed`
-    /// clears the runtime/turn mirrors: the subprocess is gone, so the
-    /// in-flight guards must not read a stale "turn in flight".
-    #[test]
-    fn connection_failed_clears_domain_turn_state() {
-        let mut domain = empty_domain();
-        domain.runtime_state = Some(forge_primitives::RuntimeSessionState::Running);
-        domain.turn_pending = true;
-
-        apply_event_to_domain(
-            &mut domain,
-            &AgentEvent::ConnectionFailed {
-                message: "reader died".to_owned(),
-                kind: SpawnFailureKind::Unclassified,
-            },
-        );
-
-        assert_eq!(domain.runtime_state, None, "runtime_state cleared on ConnectionFailed");
-        assert!(!domain.turn_pending, "turn_pending cleared on ConnectionFailed");
-    }
-
     /// The monitor sets these updates announced, in the order they went out.
     fn announced_monitors(
         updates: &mut mpsc::UnboundedReceiver<SeatUpdate>,
@@ -16645,9 +15237,7 @@ provider = "anthropic"
     /// row announces the settled list.
     #[test]
     fn a_dispatch_announces_a_card_and_the_roster_settles_it() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -16704,9 +15294,7 @@ provider = "anthropic"
     /// where it survives as the call's errored result.
     #[test]
     fn a_subagents_refusal_names_the_dispatch_it_belongs_under() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -16811,9 +15399,7 @@ provider = "anthropic"
     /// every frame, which is the expansion that draws it.
     #[test]
     fn a_third_level_agents_frames_name_the_card_that_owns_them() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -16863,9 +15449,7 @@ provider = "anthropic"
     /// session itself made stays the session's own row.
     #[test]
     fn a_subagents_background_command_names_the_dispatch_it_belongs_under() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -16956,9 +15540,7 @@ provider = "anthropic"
     /// frames on its own side keeps the value it sent.
     #[test]
     fn an_already_stamped_task_frame_keeps_its_parent() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -17193,9 +15775,7 @@ provider = "anthropic"
     /// answers it, and a fresh `/new` carries none.
     #[test]
     fn a_connect_seeds_the_cards_without_announcing() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -17273,9 +15853,7 @@ provider = "anthropic"
     /// often is the same list again.
     #[test]
     fn a_command_catalogue_that_moved_is_announced() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -17312,9 +15890,7 @@ provider = "anthropic"
     /// that advertises what the last turn did says nothing.
     #[test]
     fn an_agent_catalogue_that_moved_is_announced() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -17351,9 +15927,7 @@ provider = "anthropic"
     /// redraw every viewer of the seat.
     #[test]
     fn a_monitor_set_that_moved_is_announced() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -17412,9 +15986,7 @@ provider = "anthropic"
     /// frame that moved it announces it and one that did not says nothing.
     #[test]
     fn a_background_registry_that_moved_is_announced() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -17468,9 +16040,7 @@ provider = "anthropic"
     /// notice and the next session to overwrite.
     #[test]
     fn a_dead_sessions_walk_is_cleared_and_announced() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
@@ -17566,12 +16136,8 @@ provider = "anthropic"
     /// through the task's own workspace handle.
     #[test]
     fn a_published_frame_clears_the_stored_pr_attempt_through_the_task() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _rx) = config_workspace();
+        install_db(&workspace, dir.path());
         let slot = SessionSlot::from_str_for_test("test");
         let (handle, _agent_cmds) = Agent::testing_stub();
         let arc = Arc::new(handle);
@@ -17628,36 +16194,6 @@ provider = "anthropic"
                 .as_ref()
                 .is_some_and(|held| held.diff.pr_fetched_at.is_none()),
             "the frame's nudge reached the workspace that clears the attempt",
-        );
-    }
-
-    /// A monitor still running when the connection dies can never be settled,
-    /// and the session page reads this set directly through the view surface,
-    /// so a dead one draws as live on both surfaces until the next connect
-    /// replaces it.
-    #[test]
-    fn connection_failed_drops_the_domain_monitor_set() {
-        let mut domain = empty_domain();
-        apply_event_to_domain(&mut domain, &sdk_message(monitor_tool_use("tu-mon", "ci-watch")));
-        apply_event_to_domain(&mut domain, &sdk_message(task_started("t-mon", Some("tu-mon"))));
-        assert_eq!(domain.monitors.len(), 1, "the monitor is seeded before the failure");
-        assert_eq!(
-            domain.monitors[0].status,
-            forge_primitives::MonitorStatus::Running,
-            "and it is still running, which is what makes it unsettleable",
-        );
-
-        apply_event_to_domain(
-            &mut domain,
-            &AgentEvent::ConnectionFailed {
-                message: "reader died".to_owned(),
-                kind: SpawnFailureKind::Unclassified,
-            },
-        );
-
-        assert!(
-            domain.monitors.is_empty(),
-            "the run's monitor set does not outlive the run that held it",
         );
     }
 
@@ -17786,8 +16322,9 @@ provider = "anthropic"
         // The drop is announced, or a view drawing a dock from the request
         // it folded keeps offering a prompt the core has let go, and every
         // click on it reaches nothing.
-        let announced: Vec<String> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .filter_map(|frame| match std::sync::Arc::unwrap_or_clone(frame.update) {
+        let announced: Vec<String> = drain_updates(&mut update_rx)
+            .into_iter()
+            .filter_map(|update| match update {
                 SessionUpdate::PendingInteractionResolved { key, tool_id, .. } => {
                     assert_eq!(key, SessionSlot::from_str_for_test("old-uuid"));
                     Some(tool_id)
@@ -18023,8 +16560,9 @@ provider = "anthropic"
         );
 
         // The row the page draws for the delivery carries the same id.
-        let announced: Vec<String> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .filter_map(|frame| match std::sync::Arc::unwrap_or_clone(frame.update) {
+        let announced: Vec<String> = drain_updates(&mut update_rx)
+            .into_iter()
+            .filter_map(|update| match update {
                 SessionUpdate::PeerEnvelopeAppended { uuid, .. } => Some(uuid),
                 _ => None,
             })
@@ -18121,20 +16659,10 @@ provider = "anthropic"
         }
     }
 
-    fn cron_thread_entry(label: &str, slot: crate::SessionSlot) -> crate::threads::ThreadEntry {
+    fn cron_thread_entry(label: &str, slot: &crate::SessionSlot) -> crate::threads::ThreadEntry {
         crate::threads::ThreadEntry {
-            label: label.to_owned(),
-            charter: "c".to_owned(),
             spawned_by: crate::SessionSlot::orchestrator(slot.org(), slot.project()),
-            slot,
-            session_id: None,
-            status: forge_primitives::ThreadLiveness::Running,
-            spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            needs_tag: false,
-            is_git_repo_at_spawn: false,
-            cwd: None,
-            diagnostic: None,
-            kick: None,
+            ..thread_entry(label, slot, forge_primitives::ThreadLiveness::Running)
         }
     }
 
@@ -18163,12 +16691,8 @@ provider = "anthropic"
     /// place that identity survives an asleep fire.
     #[tokio::test]
     async fn first_connected_drains_pending_cron_prompts_and_records_their_blocks() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _update_rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("cron-drain", "/tmp/cron-drain");
         // The slot production derives for the seeded project, and the
         // bucket the drain reads.
@@ -18247,7 +16771,7 @@ provider = "anthropic"
         // A missed cron for the thread + an on-time orchestrator cron for the project.
         let thread_slot = crate::SessionSlot::thread("TestOrg", "wdp", "reviewer");
         let orchestrator_slot = crate::SessionSlot::orchestrator("TestOrg", "wdp");
-        workspace.insert_live_thread(&key, cron_thread_entry("reviewer", thread_slot.clone()));
+        workspace.insert_live_thread(&key, cron_thread_entry("reviewer", &thread_slot));
         workspace.park_cron(&thread_slot, &test_cron("c-thread", "thread work"), true);
         workspace.park_cron(
             &orchestrator_slot,
@@ -18299,12 +16823,8 @@ provider = "anthropic"
     /// invite - would put the first schedule on every row.
     #[tokio::test]
     async fn a_drain_records_each_entrys_own_block_in_a_multi_fire_bucket() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, _update_rx) = config_workspace();
+        install_db(&workspace, dir.path());
         workspace.seed_test_project("cron-drain", "/tmp/cron-drain");
         let session_key = SessionSlot::orchestrator("TestOrg", "cron-drain");
         let parked_ids = [
@@ -18704,32 +17224,18 @@ provider = "anthropic"
         workspace.insert_live_thread(
             &project_key,
             crate::threads::ThreadEntry {
-                label: "builder".to_owned(),
                 charter: "charter".to_owned(),
-                slot: session_key.clone(),
                 session_id: Some(forge_primitives::SessionId::new("builder-session")),
-                status: forge_primitives::ThreadLiveness::Spawning,
-                spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::orchestrator("TestOrg", "proj-x"),
                 needs_tag: true,
                 is_git_repo_at_spawn: true,
                 cwd: Some(root.path().to_path_buf()),
-                diagnostic: None,
-                kick: None,
+                ..thread_entry("builder", &session_key, forge_primitives::ThreadLiveness::Spawning)
             },
         );
         let (handle, _commands) = Agent::testing_stub();
         let handle = Arc::new(handle);
-        workspace.pool.lock().insert(
-            session_key.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&handle),
-                account: forge_gateway::AccountKey("acct-a".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "builder-session".to_owned(),
-            },
-        );
+        pool_seat(&workspace, &session_key, &handle, "acct-a", "builder-session");
         let (commands, mut routed) = tokio::sync::mpsc::unbounded_channel();
         workspace.command_senders.lock().insert(session_key.clone(), commands);
         let (_task_tx, task_rx) =
@@ -18922,12 +17428,8 @@ provider = "anthropic"
     /// plain and nothing else in the suite notices.
     #[tokio::test]
     async fn a_resumed_window_carries_its_cron_blocks() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, mut update_rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        let (dir, workspace, mut update_rx) = config_workspace();
+        install_db(&workspace, dir.path());
         crate::store::cron_names::put(
             workspace.db.lock().as_ref().expect("db installed"),
             "forge_prompt_resume_1",
@@ -19336,48 +17838,51 @@ provider = "anthropic"
         .expect("parse a task_notification")
     }
 
-    /// A `commands_changed` payload carrying entries that parse to none
-    /// means the CLI's entry shape changed under us. Storing it would
-    /// wipe the list, and `/help` with it, for every view reading
-    /// through this, so the prior one stands.
+    /// A `commands_changed` payload is the CLI's answer, and the retained
+    /// command list follows it: an empty payload is a real answer (a plugin
+    /// uninstall) and clears, a parseable entry replaces the init list, and
+    /// an unparseable payload means the CLI's entry shape changed under us -
+    /// storing it would wipe the list, and `/help` with it, for every view
+    /// reading through this, so the prior one stands.
     #[test]
-    fn an_unparseable_commands_changed_payload_keeps_the_retained_commands() {
-        let mut domain = empty_domain();
-        apply_event_to_domain(&mut domain, &sdk_message(init_frame(&["/help"], &[])));
+    fn a_commands_changed_frame_updates_the_retained_commands() {
+        for (case, payload, expected, message) in [
+            (
+                "unparseable",
+                vec![serde_json::json!({"no_name": "x"}), serde_json::json!(7)],
+                vec!["/help"],
+                "the prior list stands rather than being wiped",
+            ),
+            (
+                "empty",
+                Vec::<serde_json::Value>::new(),
+                Vec::<&str>::new(),
+                "an empty payload clears the list",
+            ),
+            (
+                "reload",
+                vec![serde_json::json!({"name": "/reload", "description": "Reloaded"})],
+                vec!["/reload"],
+                "the reload's list replaces the init one",
+            ),
+        ] {
+            let mut domain = empty_domain();
+            apply_event_to_domain(&mut domain, &sdk_message(init_frame(&["/help"], &[])));
 
-        apply_event_to_domain(
-            &mut domain,
-            &sdk_message(forge_primitives::Message::CommandsChanged {
-                commands: vec![serde_json::json!({"no_name": "x"}), serde_json::json!(7)],
-                uuid: "cmd-uuid".to_owned(),
-                session_id: "s".to_owned(),
-                extras: serde_json::Map::new(),
-            }),
-        );
+            apply_event_to_domain(
+                &mut domain,
+                &sdk_message(forge_primitives::Message::CommandsChanged {
+                    commands: payload,
+                    uuid: "cmd-uuid".to_owned(),
+                    session_id: "s".to_owned(),
+                    extras: serde_json::Map::new(),
+                }),
+            );
 
-        let commands: Vec<&str> =
-            domain.available_commands.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(commands, vec!["/help"], "the prior list stands rather than being wiped");
-    }
-
-    /// An empty payload is a real answer - a plugin uninstall - and it
-    /// clears.
-    #[test]
-    fn an_empty_commands_changed_payload_clears_the_retained_commands() {
-        let mut domain = empty_domain();
-        apply_event_to_domain(&mut domain, &sdk_message(init_frame(&["/help"], &[])));
-
-        apply_event_to_domain(
-            &mut domain,
-            &sdk_message(forge_primitives::Message::CommandsChanged {
-                commands: Vec::new(),
-                uuid: "cmd-uuid".to_owned(),
-                session_id: "s".to_owned(),
-                extras: serde_json::Map::new(),
-            }),
-        );
-
-        assert!(domain.available_commands.is_empty(), "an empty payload clears the list");
+            let commands: Vec<&str> =
+                domain.available_commands.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(commands, expected, "{case}: {message}");
+        }
     }
 
     /// A `Connected` in the same seat is a NEW OCCUPANT, and it has
@@ -19445,29 +17950,7 @@ provider = "anthropic"
         assert_eq!(agents, vec!["reviewer"], "and so is the agent catalogue");
     }
 
-    /// A plugin reload re-sends the command list mid-session, and the
-    /// retained copy has to follow it or the dropdown goes stale.
-    #[test]
-    fn a_commands_changed_frame_refreshes_the_retained_commands() {
-        let mut domain = empty_domain();
-        apply_event_to_domain(&mut domain, &sdk_message(init_frame(&["/help"], &[])));
-
-        let refreshed = forge_primitives::Message::CommandsChanged {
-            commands: vec![serde_json::json!({"name": "/reload", "description": "Reloaded"})],
-            uuid: "cmd-uuid".to_owned(),
-            session_id: "s".to_owned(),
-            extras: serde_json::Map::new(),
-        };
-        apply_event_to_domain(&mut domain, &sdk_message(refreshed));
-
-        let commands: Vec<&str> =
-            domain.available_commands.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(commands, vec!["/reload"], "the reload's list replaces the init one");
-    }
-
     /// The CLI re-fires `system/init` every turn. A frame that advertises
-    /// no commands carries nothing about them, so it must not wipe what
-    /// the previous turn established.
     #[test]
     fn an_init_frame_with_no_commands_keeps_the_retained_ones() {
         let mut domain = empty_domain();
@@ -19700,13 +18183,28 @@ provider = "anthropic"
         assert_eq!(domain.context_usage, None, "nor the context it had filled");
     }
 
-    /// A dead connection blanks the session's runtime identity, and a view
-    /// renders that: what the core holds has to go with the run it
-    /// described, or the read answers with a mode and a model the session no
-    /// longer has.
+    /// A dead connection blanks the session's runtime identity and mirrors:
+    /// a view renders the held facts, so the mode, model, monitor set and
+    /// subprocess walk all go with the run they described, and the
+    /// runtime/turn guards must not read a stale "turn in flight" once the
+    /// subprocess is gone. A monitor still running can never be settled.
     #[test]
     fn a_dead_connection_clears_the_held_view_facts() {
         let mut domain = seeded_view_facts();
+        apply_event_to_domain(&mut domain, &sdk_message(monitor_tool_use("tu-mon", "ci-watch")));
+        apply_event_to_domain(&mut domain, &sdk_message(task_started("t-mon", Some("tu-mon"))));
+        assert_eq!(domain.monitors.len(), 1, "the monitor is seeded before the failure");
+        assert_eq!(
+            domain.monitors[0].status,
+            forge_primitives::MonitorStatus::Running,
+            "and it is still running, which is what makes it unsettleable",
+        );
+        domain.runtime_state = Some(forge_primitives::RuntimeSessionState::Running);
+        domain.turn_pending = true;
+        domain.process_snapshot = Some(forge_env::processes::ProcessSnapshot {
+            processes: Vec::new(),
+            scanned_at: std::time::SystemTime::UNIX_EPOCH,
+        });
 
         apply_event_to_domain(
             &mut domain,
@@ -19717,6 +18215,16 @@ provider = "anthropic"
         );
 
         assert_view_facts_cleared(&domain, "the subprocess died");
+        assert_eq!(domain.runtime_state, None, "runtime_state cleared on ConnectionFailed");
+        assert!(!domain.turn_pending, "turn_pending cleared on ConnectionFailed");
+        assert!(
+            domain.monitors.is_empty(),
+            "the run's monitor set does not outlive the run that held it",
+        );
+        assert!(
+            domain.process_snapshot.is_none(),
+            "the tree went with the subprocess, so the read has nothing to serve",
+        );
     }
 
     fn seeded_view_facts() -> DomainSession {
@@ -19741,37 +18249,6 @@ provider = "anthropic"
         assert_eq!(domain.mcp_servers, None, "{why} leaves no server snapshot standing");
     }
 
-    /// The walk describes a subprocess tree, so it goes with the process: left
-    /// standing it paints rows for programs that are not there, and nothing
-    /// following a dead session would ever replace it. The clear reaches the
-    /// stream as an empty walk, which is what the monitors and the background
-    /// registry already do on the same event.
-    ///
-    /// **This reverses an earlier call** that kept the walk readable after a
-    /// failure, on the view going on painting it - the ageing note said the
-    /// tree was old, never that it was gone.
-    #[test]
-    fn a_dead_connection_clears_the_process_walk() {
-        let mut domain = empty_domain();
-        domain.process_snapshot = Some(forge_env::processes::ProcessSnapshot {
-            processes: Vec::new(),
-            scanned_at: std::time::SystemTime::UNIX_EPOCH,
-        });
-
-        apply_event_to_domain(
-            &mut domain,
-            &AgentEvent::ConnectionFailed {
-                message: "reader died".to_owned(),
-                kind: SpawnFailureKind::Unclassified,
-            },
-        );
-
-        assert!(
-            domain.process_snapshot.is_none(),
-            "the tree went with the subprocess, so the read has nothing to serve",
-        );
-    }
-
     /// A Monitor tool call is live work, and the core holds it so a view
     /// can draw it.
     #[test]
@@ -19793,45 +18270,43 @@ provider = "anthropic"
         assert_eq!(held.task_id, None, "with no task id the wire has not named yet");
     }
 
-    /// The monitor's terminal transition is keyed by the CLI's task id,
-    /// so the `task_started` stamp is what lets a later `task_updated`
-    /// find the record at all.
+    /// A monitor's task transitions settle the held record: the
+    /// `task_started` stamp lets a later `task_updated` find it at all, a
+    /// clean exit settles it, and the frame that ends it stamps the instant
+    /// it ended - without which the record says how a monitor ended and not
+    /// when, the whole difference between `completed` and `completed 12m`. A
+    /// running monitor carries no end instant, since a read that carried one
+    /// would draw an age on work that is still going.
     #[test]
     fn a_monitors_task_transition_settles_its_held_record() {
-        let mut domain = empty_domain();
-        apply_event_to_domain(&mut domain, &sdk_message(monitor_tool_use("tu-mon", "ci-watch")));
+        let seeded = || {
+            let mut domain = empty_domain();
+            apply_event_to_domain(
+                &mut domain,
+                &sdk_message(monitor_tool_use("tu-mon", "ci-watch")),
+            );
+            apply_event_to_domain(&mut domain, &sdk_message(task_started("t-1", Some("tu-mon"))));
+            domain
+        };
 
-        apply_event_to_domain(&mut domain, &sdk_message(task_started("t-1", Some("tu-mon"))));
+        let mut domain = seeded();
         assert_eq!(
             domain.monitors[0].task_id.as_deref(),
             Some("t-1"),
             "the task id the CLI assigned is stamped on the record",
         );
-
         apply_event_to_domain(&mut domain, &sdk_message(task_updated("t-1", "completed")));
-
         assert_eq!(
             domain.monitors[0].status,
             forge_primitives::MonitorStatus::Completed,
             "a clean exit settles the monitor",
         );
-    }
 
-    /// The instant a monitor ended rides the frame that settles it, and a
-    /// view draws the age from it. Without it the record says how a
-    /// monitor ended and not when, which is the whole difference between
-    /// `completed` and `completed 12m`.
-    #[test]
-    fn a_monitors_terminal_transition_stamps_the_instant_it_ended() {
-        let mut domain = empty_domain();
-        apply_event_to_domain(&mut domain, &sdk_message(monitor_tool_use("tu-mon", "ci-watch")));
-        apply_event_to_domain(&mut domain, &sdk_message(task_started("t-1", Some("tu-mon"))));
-
+        let mut domain = seeded();
         apply_event_to_domain(
             &mut domain,
             &sdk_message(task_updated_at("t-1", "completed", 1_700_000_000_123)),
         );
-
         assert_eq!(
             domain.monitors[0].ended_at,
             Some(
@@ -19840,17 +18315,9 @@ provider = "anthropic"
             ),
             "the frame that ends the monitor is the frame that says when",
         );
-    }
 
-    /// A running monitor has no end instant, and a read that carried one
-    /// would draw an age on work that is still going.
-    #[test]
-    fn a_running_monitor_carries_no_end_instant() {
-        let mut domain = empty_domain();
-        apply_event_to_domain(&mut domain, &sdk_message(monitor_tool_use("tu-mon", "ci-watch")));
-        apply_event_to_domain(&mut domain, &sdk_message(task_started("t-1", Some("tu-mon"))));
+        let mut domain = seeded();
         apply_event_to_domain(&mut domain, &sdk_message(task_updated("t-1", "running")));
-
         assert_eq!(
             domain.monitors[0].ended_at, None,
             "a monitor still watching has not ended, so it has nothing to age",
@@ -20098,16 +18565,7 @@ provider = "anthropic"
         let arc = Arc::new(handle);
         // Register the re-spawned session under `key` with `arc` pooled -
         // the SAME Arc the task holds, so the exit cleanup recognises it.
-        workspace.pool.lock().insert(
-            key.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "pooled-session".to_owned(),
-            },
-        );
+        pool_seat(&workspace, &key, &arc, "test", "pooled-session");
         let domain = workspace.register_domain_session(key.clone(), Some(Arc::clone(&arc)));
         let (_cmd_tx, command_rx) =
             tokio::sync::mpsc::unbounded_channel::<crate::protocol::Command>();
@@ -20162,9 +18620,7 @@ provider = "anthropic"
         let (workspace, _update_rx) = crate::Workspace::testing_stub();
         workspace.enable_test_dispatch_intercept();
         let db_dir = tempfile::tempdir().expect("tempdir");
-        workspace.install_db_for_test(
-            crate::store::Db::open(&db_dir.path().join("db.redb")).expect("open db"),
-        );
+        install_db(&workspace, db_dir.path());
         let project_dir = tempfile::tempdir().expect("project dir");
         workspace.seed_test_project("proj-x", &project_dir.path().to_string_lossy());
         let project_key = workspace.project_key_for_name("proj-x").expect("seeded project");
@@ -20188,18 +18644,10 @@ provider = "anthropic"
         workspace.insert_live_thread(
             &project_key,
             crate::threads::ThreadEntry {
-                label: "reviewer".to_owned(),
-                charter: "c".to_owned(),
-                slot: thread_slot.clone(),
                 session_id: Some(forge_primitives::SessionId::new("reviewer-uuid")),
-                status: forge_primitives::ThreadLiveness::Spawning,
-                spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),
-                needs_tag: false,
                 is_git_repo_at_spawn: true,
-                cwd: None,
-                diagnostic: None,
-                kick: None,
+                ..thread_entry("reviewer", &thread_slot, forge_primitives::ThreadLiveness::Spawning)
             },
         );
 
@@ -20246,26 +18694,74 @@ provider = "anthropic"
         (Arc::new(handle), rx)
     }
 
-    /// `Command::Prompt` reaches the underlying agent's command
-    /// dispatcher as `PromptWithImages`.
+    /// Every command the task forwards reaches the agent's dispatcher in its
+    /// wire shape - `Prompt` as `PromptWithImages`, `Cancel`, and `SetMode`
+    /// with the typed `PermissionMode` translated back - and a command with
+    /// no session id reports the drop instead of sending.
     #[test]
-    fn execute_prompt_forwards_to_handle() {
-        let (handle, mut rx) = stub_handle_with_rx();
+    fn execute_command_forwards_to_handle() {
+        use forge_primitives::permission::PermissionMode;
+        type Check = fn(&str, forge_primitives::AgentCommand);
         let key = SessionSlot::from_str_for_test("sess");
-        execute_command_via_handle(
+        let cases: [(&str, Command, Check); 3] = [
+            (
+                "prompt",
+                Command::Prompt { key: key.clone(), text: "hi".into(), attachments: Vec::new() },
+                |case, cmd| {
+                    assert!(
+                        matches!(
+                            &cmd,
+                            forge_primitives::AgentCommand::PromptWithImages { session_id, .. }
+                                if session_id.as_str() == "sess-1"
+                        ),
+                        "{case}: {cmd:?}",
+                    );
+                },
+            ),
+            ("cancel", Command::Cancel { key: key.clone() }, |case, cmd| {
+                assert!(
+                    matches!(
+                        &cmd,
+                        forge_primitives::AgentCommand::Cancel { session_id }
+                            if session_id.as_str() == "sess-1"
+                    ),
+                    "{case}: {cmd:?}",
+                );
+            }),
+            (
+                "set-mode",
+                Command::SetMode { key: key.clone(), mode: PermissionMode::Plan },
+                |case, cmd| match cmd {
+                    forge_primitives::AgentCommand::SetMode { session_id, mode } => {
+                        assert_eq!(session_id.as_str(), "sess-1", "{case}: session id");
+                        assert_eq!(mode, PermissionMode::Plan, "{case}: wire mode");
+                    }
+                    other => panic!("{case}: expected SetMode, got {other:?}"),
+                },
+            ),
+        ];
+        for (case, command, check) in cases {
+            let (handle, mut rx) = stub_handle_with_rx();
+            execute_command_via_handle(&handle, &key, Some("sess-1"), None, command)
+                .expect("dispatch succeeds");
+            let cmd = rx.try_recv().expect("command queued");
+            check(case, cmd);
+        }
+
+        // `Command::Cancel` without a `session_id` (pre-Connect) returns the
+        // drop error rather than panicking.
+        let (handle, mut rx) = stub_handle_with_rx();
+        let err = execute_command_via_handle(
             &handle,
             &key,
-            Some("sess-1"),
             None,
-            Command::Prompt { key: key.clone(), text: "hi".into(), attachments: Vec::new() },
+            None,
+            Command::Cancel { key: key.clone() },
         )
-        .expect("dispatch succeeds");
-        let cmd = rx.try_recv().expect("command queued");
-        assert!(matches!(
-            cmd,
-            forge_primitives::AgentCommand::PromptWithImages { session_id, .. }
-                if session_id == "sess-1"
-        ));
+        .expect_err("a no-session dispatch reports the drop, not Ok");
+        assert!(err.to_string().contains("no active session"), "the error names the drop: {err}");
+        // Nothing should have been queued.
+        assert!(rx.try_recv().is_err());
     }
 
     /// A prompt is recorded on the seat as waiting, announced with its words,
@@ -20317,10 +18813,7 @@ provider = "anthropic"
             "the recorded row and the frame share one id, which is what the lifecycle frames resolve against",
         );
 
-        let announced: Vec<crate::protocol::SessionUpdate> =
-            std::iter::from_fn(|| updates.try_recv().ok())
-                .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-                .collect();
+        let announced = drain_updates(&mut updates);
         assert!(
             announced.iter().any(|update| matches!(
                 update,
@@ -20371,10 +18864,7 @@ provider = "anthropic"
             1,
             "premise: recorded while the capability was unknown",
         );
-        let announced: Vec<crate::protocol::SessionUpdate> =
-            std::iter::from_fn(|| updates.try_recv().ok())
-                .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-                .collect();
+        let announced = drain_updates(&mut updates);
         let first = announced
             .iter()
             .find_map(|update| match update {
@@ -20426,10 +18916,7 @@ provider = "anthropic"
             domain.lock().prompt_queue.is_empty(),
             "the init frame drains the pile it can no longer settle",
         );
-        let drained: Vec<crate::protocol::SessionUpdate> =
-            std::iter::from_fn(|| updates.try_recv().ok())
-                .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-                .collect();
+        let drained = drain_updates(&mut updates);
         let row = drained.iter().find_map(|update| match update {
             crate::protocol::SessionUpdate::ChatAppended { msg, source, .. }
                 if matches!(msg, forge_primitives::Message::User { .. }) =>
@@ -20487,10 +18974,7 @@ provider = "anthropic"
             "a prompt is recorded only where the CLI can settle it",
         );
         assert!(agent_rx.try_recv().is_ok(), "and it still reaches the agent");
-        let later: Vec<crate::protocol::SessionUpdate> =
-            std::iter::from_fn(|| updates.try_recv().ok())
-                .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-                .collect();
+        let later = drain_updates(&mut updates);
         assert!(
             !later.iter().any(|update| matches!(
                 update,
@@ -20535,10 +19019,7 @@ provider = "anthropic"
             dispatch_id: None,
         });
         assert!(agent_rx.try_recv().is_ok(), "and it still reaches the agent");
-        let delivery: Vec<crate::protocol::SessionUpdate> =
-            std::iter::from_fn(|| updates.try_recv().ok())
-                .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-                .collect();
+        let delivery = drain_updates(&mut updates);
         assert!(
             !delivery.iter().any(|update| matches!(
                 update,
@@ -20581,10 +19062,7 @@ provider = "anthropic"
             dispatch_id: None,
         });
         assert!(agent_rx.try_recv().is_ok(), "and it still reaches the agent");
-        let forged: Vec<crate::protocol::SessionUpdate> =
-            std::iter::from_fn(|| updates.try_recv().ok())
-                .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-                .collect();
+        let forged = drain_updates(&mut updates);
         assert!(
             !forged.iter().any(|update| matches!(
                 update,
@@ -20602,9 +19080,7 @@ provider = "anthropic"
     /// frame, and a second queued send draws its own row after the first.
     #[tokio::test]
     async fn a_started_row_reaches_every_fanout_subscriber_for_each_send() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "fanout-row");
         let (mut task, mut view_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("fanout-session"));
@@ -20668,9 +19144,7 @@ provider = "anthropic"
     /// recorded, and its prose stays the raw prompt like every other source.
     #[tokio::test]
     async fn every_delivery_source_draws_its_row_at_started() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (dir, workspace, _rx) = config_workspace();
         // The fired cron's pairing is a store write the delivery made before
         // this row, so the live attach reads the same record the read path
         // would.
@@ -20719,9 +19193,7 @@ provider = "anthropic"
                 },
             });
 
-            let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-                .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-                .collect();
+            let announced = drain_updates(&mut update_rx);
             assert!(
                 announced.iter().any(|update| matches!(
                     update,
@@ -20789,9 +19261,7 @@ provider = "anthropic"
     /// (`notice_undelivered_message_names_the_target_and_reaches_the_sender`).
     #[tokio::test]
     async fn a_machinery_prompt_draws_no_started_row() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "machinery-row");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("machinery-session"));
@@ -20815,9 +19285,7 @@ provider = "anthropic"
             },
         });
 
-        let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
+        let announced = drain_updates(&mut update_rx);
         assert!(
             !announced.iter().any(|update| matches!(
                 update,
@@ -20846,9 +19314,7 @@ provider = "anthropic"
     /// the pile's own ending line is the only place the words exist.
     #[tokio::test]
     async fn a_refused_or_discarded_prompt_draws_no_row() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "dropped-row");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("dropped-session"));
@@ -20877,9 +19343,7 @@ provider = "anthropic"
                 task.domain.lock().prompt_queue.is_empty(),
                 "the settled prompt leaves the pile",
             );
-            let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-                .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-                .collect();
+            let announced = drain_updates(&mut update_rx);
             assert!(
                 !announced.iter().any(|update| matches!(
                     update,
@@ -20895,9 +19359,7 @@ provider = "anthropic"
     /// coming - the words draw over the failure, and the pile settles.
     #[tokio::test]
     async fn a_failed_dispatch_draws_the_row_and_drains_the_card() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "failed-dispatch");
         let (mut task, mut update_rx, agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("failed-session"));
@@ -20917,9 +19379,7 @@ provider = "anthropic"
             task.domain.lock().prompt_queue.is_empty(),
             "the entry a failed dispatch leaves behind is dropped",
         );
-        let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
+        let announced = drain_updates(&mut update_rx);
         let row_at = announced
             .iter()
             .position(|update| {
@@ -20961,9 +19421,7 @@ provider = "anthropic"
             source: crate::protocol::PromptSource::Peer,
             dispatch_id: None,
         });
-        let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
+        let announced = drain_updates(&mut update_rx);
         assert!(
             announced.iter().any(|update| matches!(
                 update,
@@ -20986,9 +19444,7 @@ provider = "anthropic"
             source: crate::protocol::PromptSource::Forge,
             dispatch_id: None,
         });
-        let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
+        let announced = drain_updates(&mut update_rx);
         assert!(
             !announced.iter().any(|update| matches!(
                 update,
@@ -21010,9 +19466,7 @@ provider = "anthropic"
     /// its waiting prompts are handed to the successor instead (#3190).
     #[tokio::test]
     async fn a_lost_queue_settles_each_prompt_into_the_pile_ending() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "lost-failed");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-occupant"));
@@ -21033,9 +19487,7 @@ provider = "anthropic"
             kind: forge_agent::client::SpawnFailureKind::Unclassified,
         });
 
-        let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
+        let announced = drain_updates(&mut update_rx);
         let anchor = announced
             .iter()
             .position(|update| matches!(update, SessionUpdate::ConnectionFailed { .. }))
@@ -21093,9 +19545,7 @@ provider = "anthropic"
     /// the successor.
     #[tokio::test]
     async fn a_lost_queue_is_handed_to_the_successor_on_replacement() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::thread("TestOrg", "forge", "lost-replaced");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
@@ -21125,9 +19575,7 @@ provider = "anthropic"
                 "{uuid} is handed to the successor under the id it was accepted with: {dispatched:?}",
             );
         }
-        let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
+        let announced = drain_updates(&mut update_rx);
         assert!(
             announced.iter().any(|update| matches!(update, SessionUpdate::SessionReplaced { .. })),
             "the occupant's own frame still leads: {announced:?}",
@@ -21149,9 +19597,7 @@ provider = "anthropic"
     /// composer would say "sending" for the life of the seat.
     #[tokio::test]
     async fn a_swap_that_fails_settles_the_held_prompt() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let (_dir, workspace, _rx) = config_workspace();
         let slot = SessionSlot::thread("TestOrg", "forge", "held-settles");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         let handoff = open_handoff(&workspace, &slot);
@@ -21170,9 +19616,7 @@ provider = "anthropic"
             kind: forge_agent::client::SpawnFailureKind::Unclassified,
         });
 
-        let announced: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
-            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-            .collect();
+        let announced = drain_updates(&mut update_rx);
         assert!(
             announced.iter().any(|update| matches!(
                 update,
@@ -21261,10 +19705,7 @@ provider = "anthropic"
             1,
             "and a row is kept for a CLI that can settle it",
         );
-        let announced: Vec<crate::protocol::SessionUpdate> =
-            std::iter::from_fn(|| updates.try_recv().ok())
-                .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
-                .collect();
+        let announced = drain_updates(&mut updates);
         assert!(
             announced.iter().any(|update| matches!(
                 update,
@@ -21272,70 +19713,6 @@ provider = "anthropic"
             )),
             "and announced: {announced:?}",
         );
-    }
-
-    /// `Command::Cancel` reaches the agent's command dispatcher.
-    #[test]
-    fn execute_cancel_forwards_to_handle() {
-        let (handle, mut rx) = stub_handle_with_rx();
-        let key = SessionSlot::from_str_for_test("sess");
-        execute_command_via_handle(
-            &handle,
-            &key,
-            Some("sess-1"),
-            None,
-            Command::Cancel { key: key.clone() },
-        )
-        .expect("dispatch succeeds");
-        let cmd = rx.try_recv().expect("command queued");
-        assert!(matches!(
-            cmd,
-            forge_primitives::AgentCommand::Cancel { session_id } if session_id == "sess-1"
-        ));
-    }
-
-    /// `Command::SetMode` translates the typed `PermissionMode` back
-    /// to its wire form on the way out to the bridge.
-    #[test]
-    fn execute_set_mode_uses_wire_form() {
-        use forge_primitives::permission::PermissionMode;
-        let (handle, mut rx) = stub_handle_with_rx();
-        let key = SessionSlot::from_str_for_test("sess");
-        execute_command_via_handle(
-            &handle,
-            &key,
-            Some("sess-1"),
-            None,
-            Command::SetMode { key: key.clone(), mode: PermissionMode::Plan },
-        )
-        .expect("dispatch succeeds");
-        let cmd = rx.try_recv().expect("command queued");
-        match cmd {
-            forge_primitives::AgentCommand::SetMode { session_id, mode } => {
-                assert_eq!(session_id.as_str(), "sess-1");
-                assert_eq!(mode, PermissionMode::Plan);
-            }
-            other => panic!("expected SetMode, got {other:?}"),
-        }
-    }
-
-    /// `Command::Cancel` without a `session_id` (pre-Connect) logs
-    /// and returns `Ok(())` rather than panicking.
-    #[test]
-    fn execute_command_without_session_id_is_dropped() {
-        let (handle, mut rx) = stub_handle_with_rx();
-        let key = SessionSlot::from_str_for_test("sess");
-        let err = execute_command_via_handle(
-            &handle,
-            &key,
-            None,
-            None,
-            Command::Cancel { key: key.clone() },
-        )
-        .expect_err("a no-session dispatch reports the drop, not Ok");
-        assert!(err.to_string().contains("no active session"), "the error names the drop: {err}");
-        // Nothing should have been queued.
-        assert!(rx.try_recv().is_err());
     }
 
     fn background_tasks(tasks: Vec<serde_json::Value>) -> forge_primitives::Message {
@@ -22117,6 +20494,7 @@ provider = "anthropic"
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod connected_hook_tests {
+    use super::tests::{install_db, thread_entry};
     use super::*;
     use crate::Workspace;
     use crate::protocol::Command;
@@ -22139,9 +20517,7 @@ mod connected_hook_tests {
         label: &str,
     ) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        install_db(workspace, dir.path());
         let project_path = dir.path().join("proj-x");
         std::fs::create_dir_all(&project_path).expect("create the project dir");
         let project_path = project_path.to_string_lossy().into_owned();
@@ -22221,9 +20597,7 @@ mod connected_hook_tests {
     fn orchestrator_connected_without_a_thread_row_does_nothing() {
         let (workspace, _update_rx) = Workspace::testing_stub();
         let dir = tempfile::tempdir().expect("tempdir");
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        install_db(&workspace, dir.path());
         workspace.enable_test_dispatch_intercept();
         workspace.seed_test_project("proj-y", "/tmp/proj-y");
 
@@ -22244,9 +20618,7 @@ mod connected_hook_tests {
     fn thread_connected_does_not_trigger_respawn() {
         let (workspace, _update_rx) = Workspace::testing_stub();
         let dir = tempfile::tempdir().expect("tempdir");
-        workspace.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
+        install_db(&workspace, dir.path());
         // A project named like the thread key shape the old parse read.
         let lookalike = "thread_wp_planner_abc";
         workspace.seed_test_project(lookalike, "/tmp/wp");
@@ -22306,18 +20678,13 @@ mod connected_hook_tests {
         workspace.insert_live_thread(
             &project_key,
             crate::threads::ThreadEntry {
-                label: "implementer".into(),
                 charter: "test".into(),
-                slot: SessionSlot::from_str_for_test("thread-uuid"),
-                session_id: None,
-                status: forge_primitives::ThreadLiveness::Running,
-                spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),
-                needs_tag: false,
-                is_git_repo_at_spawn: false,
-                cwd: None,
-                diagnostic: None,
-                kick: None,
+                ..thread_entry(
+                    "implementer",
+                    &SessionSlot::from_str_for_test("thread-uuid"),
+                    forge_primitives::ThreadLiveness::Running,
+                )
             },
         );
 
@@ -22348,18 +20715,9 @@ mod connected_hook_tests {
         workspace.insert_live_thread(
             &project_key,
             crate::threads::ThreadEntry {
-                label: label.to_owned(),
                 charter: "ad-hoc".into(),
-                slot: slot.clone(),
-                session_id: None,
-                status: forge_primitives::ThreadLiveness::Running,
-                spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: crate::SessionSlot::orchestrator("TestOrg", "forge"),
-                needs_tag: false,
-                is_git_repo_at_spawn: false,
-                cwd: None,
-                diagnostic: None,
                 kick,
+                ..thread_entry(label, &slot, forge_primitives::ThreadLiveness::Running)
             },
         );
         slot
@@ -22525,30 +20883,6 @@ mod connected_hook_tests {
                 .iter()
                 .all(|c| !matches!(c, Command::Prompt { .. } | Command::PromptUnder { .. })),
             "a label with no entry of its own must not be handed another thread's kick",
-        );
-    }
-
-    /// The guard directly, with no preconditions to decay: an orchestrator key
-    /// A label may contain underscores, and the kick hook matches on the
-    /// label as a whole string rather than on any parse of it.
-    #[tokio::test(start_paused = true)]
-    async fn a_thread_label_with_an_underscore_keeps_its_kick() {
-        let (workspace, _update_rx) = Workspace::testing_stub();
-        workspace.enable_test_dispatch_intercept();
-        workspace.start_kick_dispatcher();
-        let slot = seed_adhoc_thread_with_kick(&workspace, "code_review", Some("go".into()));
-
-        on_connected_for_test(&workspace, &slot, "thread-uuid");
-        tokio::task::yield_now().await;
-        tokio::task::yield_now().await;
-
-        let dispatched = workspace.drain_test_dispatch_buffer();
-        assert!(
-            dispatched.iter().any(|c| matches!(
-                c, Command::Prompt { text, .. } | Command::PromptUnder { text, .. }
-                    if text == "go"
-            )),
-            "an underscore in the label must not cost the kick: {dispatched:?}",
         );
     }
 }

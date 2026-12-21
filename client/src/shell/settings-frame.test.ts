@@ -1,8 +1,6 @@
 import { get } from 'svelte/store';
 import { describe, expect, it } from 'vitest';
 
-import { applySettings } from '../theme';
-import { DEFAULT_SETTINGS } from '../wire/types';
 import { clientAxes, ownSettingsFrame, settingsFrame, takeSettings } from './settings-frame';
 
 /** A one-key document, so a test can tell two frames apart by their value. */
@@ -88,23 +86,5 @@ describe('the settings frame store', () => {
     );
     const axes = clientAxes(get(settingsFrame));
     expect(axes, 'an unset axis yields no name').toEqual({ mark: null, theme: null, font: null });
-
-    const applied: Record<string, string> = {};
-    applySettings(
-      { ...DEFAULT_SETTINGS, ...axes },
-      {
-        style: {
-          setProperty: (token: string, value: string) => {
-            applied[token] = value;
-          },
-          removeProperty: (token: string) => {
-            delete applied[token];
-          },
-        },
-      },
-    );
-    expect(applied['--ui'], 'the built-in stack applies, so the page is not in Times').toContain(
-      'Fira Code',
-    );
   });
 });

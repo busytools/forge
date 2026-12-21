@@ -496,28 +496,18 @@ mod tests {
     }
 
     /// A `.gitignore` that arrives by creation (a checkout, an init, a copy
-    /// into place) forces the matcher to come back with it too.
+    /// into place) and a content change to any ignore file both force the
+    /// matcher to come back with the new rules.
     #[test]
-    fn a_created_ignore_file_forces_a_rebuild() {
-        let dir = fixture();
-        let root = dir.path();
-        let filter = WatchFilter::new(root, true);
-
-        let created = event(EventKind::Create(CreateKind::File), &root.join(".gitignore"));
-        assert_eq!(event_action(root, &filter, &created), EventAction::Rebuild);
-    }
-
-    /// A content change to any ignore file forces the matcher to come back
-    /// with the new rules.
-    #[test]
-    fn an_ignore_file_edit_forces_a_rebuild() {
+    fn an_ignore_file_create_or_edit_forces_a_rebuild() {
         let dir = fixture();
         let root = dir.path();
         let filter = WatchFilter::new(root, true);
 
         // The two shapes a backend emits for a content edit and for an
-        // atomic save renaming a new file over the old one.
+        // atomic save renaming a new file over the old one, plus a create.
         for kind in [
+            EventKind::Create(CreateKind::File),
             EventKind::Modify(ModifyKind::Data(DataChange::Any)),
             EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
         ] {

@@ -263,53 +263,6 @@ describe('the window', () => {
     expect(asked.needs[0]?.question).toBe('Approve subject t1 or say what to change');
   });
 
-  it('pins the look sentence to the artifact, the trimmed subject or this row', () => {
-    const look = (id: string, subject: string, over: Partial<Task> = {}): Task =>
-      task(id, 'waiting', {
-        subject,
-        verify: 'user',
-        waiting_on: {
-          kind: 'user',
-          detail: null,
-          on: [],
-          verification: true,
-          since: { secs_since_epoch: NOW - 10, nanos_since_epoch: 0 },
-        },
-        ...over,
-      });
-    const withPr = look('t1', 'task board waits', {
-      links: [
-        {
-          kind: 'pr',
-          label: 'PR #3475',
-          target: 'https://github.com/busytools/forge/pull/3475',
-        },
-      ],
-      waiting_on: {
-        kind: 'user',
-        detail: null,
-        on: [],
-        verification: true,
-        since: { secs_since_epoch: NOW - 30, nanos_since_epoch: 0 },
-      },
-    });
-    const padded = look('t2', '  board mock  ', {
-      waiting_on: {
-        kind: 'user',
-        detail: null,
-        on: [],
-        verification: true,
-        since: { secs_since_epoch: NOW - 20, nanos_since_epoch: 0 },
-      },
-    });
-    const asked = viewOf([row(withPr), row(padded), row(look('t3', ''))]);
-    expect(asked.needs.map((card) => [card.id, card.question])).toEqual([
-      ['t1', 'Approve PR #3475 or say what to change'],
-      ['t2', 'Approve board mock or say what to change'],
-      ['t3', 'Approve this row or say what to change'],
-    ]);
-  });
-
   it('never draws a wait on the user as blocked', () => {
     const ask = task('t1', 'waiting', {
       waiting_on: {
@@ -578,7 +531,11 @@ describe('the window', () => {
       subject: 'a short title',
       owner: { org: ORG, project: PROJECT, label: 'builder' },
     });
-    const asked = viewOf([row(long), row(sentence), row(short)]);
+    const kept = task('t4', 'in_progress', {
+      subject: 'the vault update accepts fields the item cannot carry',
+      owner: { org: ORG, project: PROJECT, label: 'builder' },
+    });
+    const asked = viewOf([row(long), row(sentence), row(short), row(kept)]);
     const byId = new Map(asked.flight.map((line) => [line.id, line]));
     expect(byId.get('t1')?.title).toBe('forge client: simplify the task board');
     // The whole subject rides the line, so the row's page can read it.
@@ -587,60 +544,58 @@ describe('the window', () => {
       'Board rows read as dossiers and the front should carry only what a person acts on',
     );
     expect(byId.get('t3')?.title).toBe('a short title');
+    expect(byId.get('t4')?.title, 'holds a title that is already short, never composing one').toBe(
+      'the vault update accepts fields the item cannot carry',
+    );
   });
 
-  it('cuts at the earliest clause break, whatever ends the clause', () => {
+  it('cuts at the earliest clause break, word-cuts inside the bound and never cuts to an empty title', () => {
     // The hyphen at 13 ends the first clause; the period at 44 must not win
     // because its separator kind is checked first.
-    expect(
-      shortTitle(
+    const cuts: [string, string, string][] = [
+      [
+        'cuts at the earliest clause break, whatever ends the clause',
         'board window - five regions, one line each. the backlog folds below the queue, and the fold counts it',
-      ),
-    ).toBe('board window');
-    expect(
-      shortTitle('fold the backlog; then wire the row lines. Keep the lanes unchanged after that.'),
-      'a semicolon ends the first clause too',
-    ).toBe('fold the backlog');
-  });
+        'board window',
+      ],
+      [
+        'a semicolon ends the first clause too',
+        'fold the backlog; then wire the row lines. Keep the lanes unchanged after that.',
+        'fold the backlog',
+      ],
+    ];
+    for (const [name, subject, title] of cuts) {
+      expect(shortTitle(subject), name).toBe(title);
+    }
 
-  it('word-cuts with an ellipsis when no clause break falls inside the bound', () => {
+    const wordCut = 'word-cuts with an ellipsis when no clause break falls inside the bound';
     const long = `${'word '.repeat(40)}tail`;
     const title = shortTitle(long);
-    expect(title.length, 'the line stays inside its limit plus the ellipsis').toBeLessThanOrEqual(
-      73,
-    );
-    expect(title.endsWith('\u{2026}'), 'a hard cut says so').toBe(true);
-    expect(title.slice(0, -1).endsWith(' '), 'the cut lands between words').toBe(false);
-    expect(long.startsWith(title.slice(0, -1)), 'nothing is composed').toBe(true);
+    expect(
+      title.length,
+      `${wordCut}: the line stays inside its limit plus the ellipsis`,
+    ).toBeLessThanOrEqual(73);
+    expect(title.endsWith('\u{2026}'), `${wordCut}: a hard cut says so`).toBe(true);
+    expect(title.slice(0, -1).endsWith(' '), `${wordCut}: the cut lands between words`).toBe(false);
+    expect(long.startsWith(title.slice(0, -1)), `${wordCut}: nothing is composed`).toBe(true);
     // Exactly at the limit is already a line.
-    expect(shortTitle('x'.repeat(72))).toBe('x'.repeat(72));
-  });
+    expect(shortTitle('x'.repeat(72)), `${wordCut}: exactly at the limit`).toBe('x'.repeat(72));
 
-  it('ignores a clause break past the bound and never cuts to an empty title', () => {
     // A period past twice the limit is no first clause a line can use; the
     // word cut with its ellipsis is the answer.
+    const pastBound = 'ignores a clause break past the bound and never cuts to an empty title';
     const late = `${'word '.repeat(30)}done. tail`;
-    const title = shortTitle(late);
-    expect(title.endsWith('\u{2026}')).toBe(true);
-    expect(title.length).toBeLessThanOrEqual(73);
+    const lateTitle = shortTitle(late);
+    expect(lateTitle.endsWith('\u{2026}'), `${pastBound}: a hard cut says so`).toBe(true);
+    expect(lateTitle.length, `${pastBound}: the line stays inside its limit`).toBeLessThanOrEqual(
+      73,
+    );
     // A subject that OPENS with a separator must not cut to nothing.
     const opening =
       '. then the rest of a much longer subject that keeps going and going past the limit';
     const cut = shortTitle(opening);
-    expect(cut.length).toBeGreaterThan(0);
+    expect(cut.length, `${pastBound}: a subject that opens with a separator`).toBeGreaterThan(0);
     expect(cut.startsWith('.')).toBe(true);
-  });
-
-  it('holds a title that is already short, never composing one', () => {
-    const asked = viewOf([
-      row(
-        task('t1', 'in_progress', {
-          subject: 'the vault update accepts fields the item cannot carry',
-          owner: { org: ORG, project: PROJECT, label: 'builder' },
-        }),
-      ),
-    ]);
-    expect(asked.flight[0]?.title).toBe('the vault update accepts fields the item cannot carry');
   });
 
   it('groups the backlog by the epic each row belongs under, excluding the ready queue', () => {

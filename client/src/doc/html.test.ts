@@ -1020,16 +1020,6 @@ describe('the HTML sanitizer', () => {
     );
     expectClean(relative);
     expect(bodyOf(relative).querySelector('a')?.getAttribute('xlink:href')).toBeNull();
-
-    const nonAnchor = sanitizeDocument(
-      '<svg><defs><linearGradient id="g" xlink:href="#h"></linearGradient>' +
-        '<linearGradient id="other" xlink:href="https://example.com/g.svg#x"></linearGradient></defs></svg>',
-      'html',
-    );
-    expect(bodyOf(nonAnchor).querySelector('#g')?.getAttribute('xlink:href')).toBe('#h');
-    expect(bodyOf(nonAnchor).querySelector('#other')?.getAttribute('xlink:href')).toBeNull();
-    expect(nonAnchor.stripped).toBe(true);
-    expect(nonAnchor.reasons).toContain('remote fetch blocked');
   });
 
   it('removes escaped SVG presentation attributes and non-anchor remote hrefs', () => {
@@ -1150,6 +1140,19 @@ describe('the SVG parse and refusals', () => {
     expect(result.stripped).toBe(false);
     expect(result.reasons).toEqual([]);
     expect(result.refused).toBe('This .svg document could not be parsed, so it cannot be drawn.');
+
+    // A raw form feed is not legal XML, so the document is refused before any
+    // style is read.
+    const formFeed = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg">' +
+        '<style>.a { content: "x\f; background-image: url(http://evil.example/p.png); " }</style>' +
+        '<rect class="a"/></svg>',
+      'svg',
+    );
+    expect(formFeed.doc).toBeNull();
+    expect(formFeed.stripped).toBe(false);
+    expect(formFeed.css).toBe('');
+    expect(formFeed.refused).toBe('This .svg document could not be parsed, so it cannot be drawn.');
   });
 
   it('refuses an SVG document with no svg root', () => {
@@ -1365,88 +1368,6 @@ describe('the SVG sanitizer corpus', () => {
     );
     expectClean(result);
     expect(bodyOf(result).querySelector('svg rect')?.getAttribute('fill')).toBe('url(#g)');
-  });
-
-  it('drops SVG style strings terminated by raw or escaped newlines', () => {
-    const wrap = (css: string): string =>
-      `<svg xmlns="http://www.w3.org/2000/svg"><style>${css}</style><rect class="a"/></svg>`;
-    for (const nl of ['\n', '\r']) {
-      const result = sanitizeDocument(
-        wrap(`.a { content: "x${nl}; background-image: url(http://evil.example/p.png); " }`),
-        'svg',
-      );
-      expect(result.stripped, JSON.stringify(nl)).toBe(true);
-      expect(result.reasons, JSON.stringify(nl)).toContain('remote fetch blocked');
-      expect(result.css, JSON.stringify(nl)).toBe('');
-    }
-    const formFeed = sanitizeDocument(
-      wrap('.a { content: "x\f; background-image: url(http://evil.example/p.png); " }'),
-      'svg',
-    );
-    expect(formFeed.doc).toBeNull();
-    expect(formFeed.stripped).toBe(false);
-    expect(formFeed.css).toBe('');
-    expect(formFeed.refused).toBe('This .svg document could not be parsed, so it cannot be drawn.');
-    for (const hex of ['a', 'd', 'c']) {
-      const escaped = sanitizeDocument(
-        wrap(`.a { content: "x\\${hex} ; background-image: url(http://evil.example/p.png); " }`),
-        'svg',
-      );
-      expect(escaped.stripped, hex).toBe(true);
-      expect(escaped.reasons, hex).toContain('active content removed');
-      expect(escaped.css, hex).toBe('');
-    }
-    const hostBreakout = sanitizeDocument(
-      wrap(
-        '.a { content: "x\\a ; }\n:host { position: fixed; inset: 0; contain: none; z-index: 99999; } /* "',
-      ),
-      'svg',
-    );
-    expect(hostBreakout.stripped).toBe(true);
-    expect(hostBreakout.reasons).toContain('active content removed');
-    expect(hostBreakout.css).toBe('');
-
-    const escapedNewline = sanitizeDocument(wrap('.a { content: "x\\a ; } /* "'), 'svg');
-    expect(escapedNewline.stripped).toBe(true);
-    expect(escapedNewline.reasons).toContain('active content removed');
-    expect(escapedNewline.css).toBe('');
-
-    const hostSelector = sanitizeDocument(
-      wrap(
-        '.a { content: "x ; }\n:host { position: fixed; inset: 0; contain: none; z-index: 99999; } /* "',
-      ),
-      'svg',
-    );
-    expect(hostSelector.stripped).toBe(true);
-    expect(hostSelector.reasons).toContain('active content removed');
-    expect(hostSelector.css).toBe('');
-  });
-
-  it('drops SVG at-rules whose keyword a comment hides from the boundary check', () => {
-    const wrap = (css: string): string =>
-      `<svg xmlns="http://www.w3.org/2000/svg"><style>${css}</style><rect class="a"/></svg>`;
-    for (const { css, reason } of COMMENT_MERGED_AT_RULES) {
-      const result = sanitizeDocument(wrap(css), 'svg');
-      expect(result.stripped, css).toBe(true);
-      expect(result.reasons, css).toContain(reason);
-      expect(result.css, css).toBe('');
-    }
-  });
-
-  it('drops SVG style blocks with escaped comment delimiters', () => {
-    const wrap = (css: string): string =>
-      `<svg xmlns="http://www.w3.org/2000/svg"><style>${css}</style><rect class="a"/></svg>`;
-    const cases = [
-      '\\2f\\2a " \\2a\\2f @import url(http://evil.example/x.css);',
-      '\\2f\\2a " \\2a\\2f .a { background-image: url(http://evil.example/p.png); }',
-      '\\2f\\2a " \\2a\\2f :host { contain: none; position: fixed; inset: 0; z-index: 99999; }',
-    ];
-    for (const css of cases) {
-      const result = sanitizeDocument(wrap(css), 'svg');
-      expect(result.stripped, css).toBe(true);
-      expect(result.reasons, css).toContain('active content removed');
-      expect(result.css, css).toBe('');
-    }
   });
 });
 

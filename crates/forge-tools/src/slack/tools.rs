@@ -2072,27 +2072,22 @@ mod tests {
         );
     }
 
+    /// A listing marks exactly the conversations the subscriptions cover: the
+    /// watched one is subscribed, its unwatched sibling and an empty set are
+    /// not.
     #[test]
-    fn list_marks_a_conversation_as_subscribed_only_when_it_is() {
-        let conversations = vec![channel("C1", "general")];
-        let rows = list_rows(&conversations, &[watching("C1")], &[]);
-        assert_eq!(rows.len(), 1, "one row per conversation");
-        assert_eq!(rows[0]["id"], "C1");
-        assert_eq!(rows[0]["name"], "general");
-        assert_eq!(rows[0]["subscribed"], true);
-
-        let rows = list_rows(&conversations, &[], &[]);
-        assert_eq!(rows[0]["subscribed"], false, "an empty subscribed set marks nothing");
-    }
-
-    #[test]
-    fn a_watched_conversation_is_marked_and_an_unwatched_one_is_not() {
+    fn list_marks_only_watched_conversations_as_subscribed() {
         let conversations = vec![channel("C1", "general"), channel("C2", "random")];
         let rows = list_rows(&conversations, &[watching("C1")], &[]);
+        assert_eq!(rows.len(), 2, "one row per conversation");
         let by_id =
             |id: &str| rows.iter().find(|row| row["id"] == id).expect("row for the id").clone();
+        assert_eq!(by_id("C1")["id"], "C1");
+        assert_eq!(by_id("C1")["name"], "general");
         assert_eq!(by_id("C1")["subscribed"], true, "the watched channel is marked");
         assert_eq!(by_id("C2")["subscribed"], false, "its unwatched sibling is not");
+        let rows = list_rows(&conversations, &[], &[]);
+        assert_eq!(rows[0]["subscribed"], false, "an empty subscribed set marks nothing");
     }
 
     #[test]

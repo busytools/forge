@@ -1336,24 +1336,18 @@ mod tests {
         let bridge = test_bridge();
         let (tx, rx) = tokio::sync::oneshot::channel::<forge_primitives::PermissionDecision>();
         bridge.inner.pending.lock().insert("tool-id-1".to_owned(), tx);
+        let (question_tx, question_rx) =
+            tokio::sync::oneshot::channel::<forge_primitives::QuestionOutcome>();
+        bridge.inner.pending_questions.lock().insert("tool-id-q1".to_owned(), question_tx);
 
         bridge.clear_client();
 
         assert!(bridge.inner.pending.lock().is_empty());
         let decision = rx.blocking_recv().expect("oneshot resolved by clear_client drain");
         assert!(!decision.is_allow(), "drain must resolve with deny");
-    }
-
-    #[test]
-    fn clear_client_drains_pending_question_map() {
-        let bridge = test_bridge();
-        let (tx, rx) = tokio::sync::oneshot::channel::<forge_primitives::QuestionOutcome>();
-        bridge.inner.pending_questions.lock().insert("tool-id-q1".to_owned(), tx);
-
-        bridge.clear_client();
 
         assert!(bridge.inner.pending_questions.lock().is_empty());
-        let outcome = rx.blocking_recv().expect("oneshot resolved by clear_client drain");
+        let outcome = question_rx.blocking_recv().expect("oneshot resolved by clear_client drain");
         assert!(matches!(outcome, forge_primitives::QuestionOutcome::Cancelled));
     }
 
@@ -1421,13 +1415,6 @@ mod tests {
             }
             other => panic!("expected SetModeFailed from the client-less early Err, got {other:?}"),
         }
-    }
-
-    #[tokio::test]
-    async fn set_model_without_client_emits_set_model_failed() {
-        let bridge = test_bridge();
-        bind_session_slot(&bridge, "session-1");
-        let mut events = bridge.take_events().expect("fresh bridge yields its events receiver");
 
         bridge
             .set_model("session-1".to_owned(), "claude-sonnet-5".to_owned())
@@ -1752,7 +1739,9 @@ mod tests {
 
     /// **An image alone is a prompt.** The composer sends a pasted screenshot
     /// with no words, and an empty text chunk is not content a user message
-    /// carries - the prompt is the image block alone.
+    /// carries - the prompt is the image block alone. With words they ride
+    /// after the image, an image the server's validation refuses is skipped,
+    /// and an empty or all-refused prompt still carries its words chunk.
     #[test]
     fn an_image_only_prompt_carries_no_empty_text_chunk() {
         let chunks = prompt_chunks(
@@ -1765,12 +1754,9 @@ mod tests {
         assert_eq!(chunks.len(), 1, "the image and nothing else: {chunks:?}");
         assert_eq!(chunks[0].kind, "image");
         assert_eq!(chunks[0].value["mime_type"], serde_json::json!("image/png"));
-    }
 
-    /// The words ride after the image when there are words, in the wire's own
-    /// order: the attachment blocks lead and the text follows.
-    #[test]
-    fn words_ride_after_the_image() {
+        // The words ride after the image when there are words, in the wire's
+        // own order: the attachment blocks lead and the text follows.
         let chunks = prompt_chunks(
             "what is wrong here?".to_owned(),
             vec![forge_primitives::ImageAttachment {
@@ -1783,12 +1769,9 @@ mod tests {
             ["image", "text"],
         );
         assert_eq!(chunks[1].value, serde_json::json!("what is wrong here?"));
-    }
 
-    /// An image the server's validation refuses is skipped, so it never rides
-    /// a prompt as a block the model would read as empty.
-    #[test]
-    fn an_image_validation_refuses_is_skipped() {
+        // An image the server's validation refuses is skipped, so it never
+        // rides a prompt as a block the model would read as empty.
         let chunks = prompt_chunks(
             "look".to_owned(),
             vec![forge_primitives::ImageAttachment {
@@ -1797,27 +1780,21 @@ mod tests {
             }],
         );
         assert_eq!(chunks.iter().map(|chunk| chunk.kind.as_str()).collect::<Vec<_>>(), ["text"]);
-    }
 
-    /// **An empty prompt keeps its words chunk.** A cron may carry an empty
-    /// prompt, and a chunk list with nothing in it has no sender to refuse it:
-    /// the bridge's error is consumed by the agent's log-only dispatcher, so a
-    /// prompt would vanish while its schedule read as delivered. With no
-    /// image, the prompt is still the words it was sent as, and the CLI
-    /// answers what it always answered.
-    #[test]
-    fn an_empty_prompt_keeps_the_text_chunk_the_cli_answers() {
+        // **An empty prompt keeps its words chunk.** A cron may carry an empty
+        // prompt, and a chunk list with nothing in it has no sender to refuse
+        // it: the bridge's error is consumed by the agent's log-only
+        // dispatcher, so a prompt would vanish while its schedule read as
+        // delivered. With no image, the prompt is still the words it was sent
+        // as, and the CLI answers what it always answered.
         let chunks = prompt_chunks(String::new(), Vec::new());
         assert_eq!(chunks.len(), 1, "never an empty chunk list: {chunks:?}");
         assert_eq!(chunks[0].kind, "text");
         assert_eq!(chunks[0].value, serde_json::json!(""));
-    }
 
-    /// An image-only prompt whose every image failed validation keeps the
-    /// words chunk too, for the same reason: the validation refusal is a
-    /// logged skip, never a visible one, so the prompt must still go.
-    #[test]
-    fn a_prompt_whose_only_image_is_refused_still_carries_a_chunk() {
+        // An image-only prompt whose every image failed validation keeps the
+        // words chunk too, for the same reason: the validation refusal is a
+        // logged skip, never a visible one, so the prompt must still go.
         let chunks = prompt_chunks(
             String::new(),
             vec![forge_primitives::ImageAttachment {

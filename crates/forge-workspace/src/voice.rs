@@ -1290,10 +1290,9 @@ mod tests {
         }
     }
 
-    /// A Hub stand-in that answers the pinned variant's release and blobs, so
-    /// the boot's install lands and the prewarm can warm.
-    fn prewarm_hub_with_valid_blobs() -> Arc<StubHub> {
-        let variant = crate::tts::SpeakingVariant::pinned();
+    /// A Hub stand-in that answers a variant's release and blobs, so the
+    /// boot's install lands and the prewarm can warm.
+    fn hub_with_valid_blobs(variant: &crate::tts::SpeakingVariant) -> Arc<StubHub> {
         Arc::new(StubHub {
             revision: Ok("test-revision".to_owned()),
             blobs: Ok(vec![
@@ -1310,6 +1309,12 @@ mod tests {
             ]),
             downloads: Mutex::new(Vec::new()),
         })
+    }
+
+    /// A Hub stand-in that answers the pinned variant's release and blobs, so
+    /// the boot's install lands and the prewarm can warm.
+    fn prewarm_hub_with_valid_blobs() -> Arc<StubHub> {
+        hub_with_valid_blobs(&crate::tts::SpeakingVariant::pinned())
     }
 
     fn prewarm_workspace(
@@ -1399,22 +1404,7 @@ mod tests {
             crate::store::Db::open(&dir.path().join("db.redb")).expect("the store opens"),
         );
         let variant = crate::tts::SpeakingVariant::pinned();
-        let hub = Arc::new(StubHub {
-            revision: Ok("test-revision".to_owned()),
-            blobs: Ok(vec![
-                crate::hub::HubBlob {
-                    path: variant.path.to_owned(),
-                    size: variant.size,
-                    sha256: Some(variant.sha256.to_owned()),
-                },
-                crate::hub::HubBlob {
-                    path: "voices/af_heart.bin".to_owned(),
-                    size: 4,
-                    sha256: Some("stub".to_owned()),
-                },
-            ]),
-            downloads: Mutex::new(Vec::new()),
-        });
+        let hub = prewarm_hub_with_valid_blobs();
         workspace.set_test_hub_for_test(Arc::clone(&hub) as Arc<dyn crate::hub::HubPort>);
         let loads = Arc::new(AtomicUsize::new(0));
         let workspace_for_loader = Arc::clone(&workspace);
@@ -1546,22 +1536,7 @@ mod tests {
         // The valid blob set the other install tests use: an unconditional
         // install would actually download from it, so `downloads.is_empty()`
         // below is a real witness.
-        let hub = Arc::new(StubHub {
-            revision: Ok("test-revision".to_owned()),
-            blobs: Ok(vec![
-                crate::hub::HubBlob {
-                    path: variant.path.to_owned(),
-                    size: variant.size,
-                    sha256: Some(variant.sha256.to_owned()),
-                },
-                crate::hub::HubBlob {
-                    path: "voices/af_heart.bin".to_owned(),
-                    size: 4,
-                    sha256: Some("stub".to_owned()),
-                },
-            ]),
-            downloads: Mutex::new(Vec::new()),
-        });
+        let hub = prewarm_hub_with_valid_blobs();
         workspace.set_test_hub_for_test(Arc::clone(&hub) as Arc<dyn crate::hub::HubPort>);
         workspace.install_voice_engine_for_test(Arc::new(StubEngine::new(Arc::new(Mutex::new(
             Vec::new(),
@@ -1618,22 +1593,7 @@ mod tests {
         // The record is present and the model file is not: the eviction the
         // boot must repair.
         workspace.install_db_for_test(db);
-        let hub = Arc::new(StubHub {
-            revision: Ok("test-revision".to_owned()),
-            blobs: Ok(vec![
-                crate::hub::HubBlob {
-                    path: variant.path.to_owned(),
-                    size: variant.size,
-                    sha256: Some(variant.sha256.to_owned()),
-                },
-                crate::hub::HubBlob {
-                    path: "voices/af_heart.bin".to_owned(),
-                    size: 4,
-                    sha256: Some("stub".to_owned()),
-                },
-            ]),
-            downloads: Mutex::new(Vec::new()),
-        });
+        let hub = prewarm_hub_with_valid_blobs();
         workspace.set_test_hub_for_test(Arc::clone(&hub) as Arc<dyn crate::hub::HubPort>);
         workspace.install_voice_engine_for_test(Arc::new(StubEngine::new(Arc::new(Mutex::new(
             Vec::new(),
@@ -1856,22 +1816,7 @@ mod tests {
         );
         let variant = crate::tts::SpeakingVariant::named("kokoro-82m-fp16")
             .expect("the fp16 variant is known");
-        let hub = Arc::new(StubHub {
-            revision: Ok("test-revision".to_owned()),
-            blobs: Ok(vec![
-                crate::hub::HubBlob {
-                    path: variant.path.to_owned(),
-                    size: variant.size,
-                    sha256: Some(variant.sha256.to_owned()),
-                },
-                crate::hub::HubBlob {
-                    path: "voices/af_heart.bin".to_owned(),
-                    size: 4,
-                    sha256: Some("stub".to_owned()),
-                },
-            ]),
-            downloads: Mutex::new(Vec::new()),
-        });
+        let hub = hub_with_valid_blobs(&variant);
         workspace.set_test_hub_for_test(Arc::clone(&hub) as Arc<dyn crate::hub::HubPort>);
         workspace.install_voice_engine_for_test(Arc::new(StubEngine::new(Arc::new(Mutex::new(
             Vec::new(),

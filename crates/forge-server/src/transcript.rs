@@ -2400,284 +2400,227 @@ mod turns {
         }
     }
 
+    fn named(value: &str) -> Option<String> {
+        Some(value.to_owned())
+    }
+
     /// A turn is named for the turn it is rather than for its place: the name
     /// is the instant the turn's own first row carried, so a turn inserted
     /// above another leaves that one named the same. A count of the turns
     /// before it renames every one after the insertion.
     #[test]
-    fn a_turn_is_named_for_its_own_opening_instant_and_not_for_its_place() {
-        let first = [
-            user_at("first", "2026-04-22T04:15:27.000Z"),
-            assistant_at("done", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
-            user_at("second", "2026-04-22T05:00:00.000Z"),
-            assistant_at("done", "2026-04-22T05:01:00.000Z", StopReason::EndTurn, None),
-        ];
-        // The same conversation with a turn inserted above the last one.
-        let inserted = [
-            user_at("first", "2026-04-22T04:15:27.000Z"),
-            assistant_at("done", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
-            user_at("inserted", "2026-04-22T04:30:00.000Z"),
-            assistant_at("done", "2026-04-22T04:31:00.000Z", StopReason::EndTurn, None),
-            user_at("second", "2026-04-22T05:00:00.000Z"),
-            assistant_at("done", "2026-04-22T05:01:00.000Z", StopReason::EndTurn, None),
-        ];
+    fn turns_are_named_for_their_own_opening_instant_or_not_at_all() {
+        struct Case {
+            name: &'static str,
+            messages: Vec<Message>,
+            names: Vec<Option<String>>,
+            turns: Option<usize>,
+            message: &'static str,
+        }
 
-        assert_eq!(
-            keys(&settled(&first)),
-            [
-                Some("2026-04-22T04:15:27.000Z".to_owned()),
-                Some("2026-04-22T05:00:00.000Z".to_owned()),
-            ],
-            "each turn is named for its own opening instant",
-        );
-        assert_eq!(
-            keys(&settled(&inserted)).last(),
-            Some(&Some("2026-04-22T05:00:00.000Z".to_owned())),
-            "and an inserted turn leaves the turn after it named the same",
-        );
-    }
-
-    /// A turn the wire settled is named the way a turn read back is: the
-    /// instant its own first row carried. The frame's id is the fallback for
-    /// a turn the fold placed no clock on, and naming the turn for the frame
-    /// instead would rename every one of them across a reload.
-    #[test]
-    fn a_wire_settled_turn_is_named_for_its_opening_instant() {
-        let messages = [
-            user_at("ship it", "2026-04-22T04:15:27.000Z"),
-            assistant_at("Shipped.", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
-            result_frame(Some("result-1")),
-        ];
-
-        assert_eq!(
-            keys(&settled(&messages)),
-            [Some("2026-04-22T04:15:27.000Z".to_owned())],
-            "the turn's own instant, not the id of the frame that reported it",
-        );
-    }
-
-    /// A turn the fold can place no clock on and whose frame carried no id
-    /// is named by nothing at all. A turn a view does not remember open is
-    /// the safe answer; a name it shares with a neighbour is the one that
-    /// opens the wrong body.
-    #[test]
-    fn a_turn_nothing_can_name_carries_no_name() {
-        let messages = [
-            clockless(user_at("ship it", "2026-04-22T04:15:27.000Z")),
-            clockless(assistant_at(
-                "Shipped.",
-                "2026-04-22T04:18:08.000Z",
-                StopReason::EndTurn,
-                None,
-            )),
-            result_frame(None),
-        ];
-
-        assert_eq!(
-            keys(&settled(&messages)),
-            [None],
-            "no clock and no frame id, so no name rather than another turn's",
-        );
-    }
-
-    /// A turn the fold placed no clock on takes the id of the frame that
-    /// reported it. The arm is reachable rather than belt-and-braces: the
-    /// baselines carry result frames with no timestamp, so a fold can meet
-    /// one with nothing in the trace to name it by.
-    #[test]
-    fn a_turn_with_no_clock_takes_the_frame_id() {
-        let messages = [
-            clockless(user_at("ship it", "2026-04-22T04:15:27.000Z")),
-            clockless(assistant_at(
-                "Shipped.",
-                "2026-04-22T04:18:08.000Z",
-                StopReason::EndTurn,
-                None,
-            )),
-            result_frame(Some("result-1")),
-        ];
-
-        assert_eq!(
-            keys(&settled(&messages)),
-            [Some("result-1".to_owned())],
-            "nothing placed a clock on the turn, so the frame's own id names it",
-        );
-    }
-
-    /// Two turns can open on one clock - the CLI writes a command and its
-    /// answer in the same millisecond - and the page keeps ONE map of the
-    /// rows it has been told to open, so two rows sharing a name open and
-    /// close together. The second turn takes a name of its own.
-    #[test]
-    fn two_turns_opening_on_one_clock_do_not_share_a_name() {
-        let messages = [
-            user_at("first", "2026-04-22T04:15:27.000Z"),
-            assistant_at("done", "2026-04-22T04:15:27.000Z", StopReason::EndTurn, None),
-            user_at("second", "2026-04-22T04:15:27.000Z"),
-            assistant_at("done", "2026-04-22T04:15:27.000Z", StopReason::EndTurn, None),
-        ];
-
-        assert_eq!(
-            keys(&settled(&messages)),
-            [
-                Some("2026-04-22T04:15:27.000Z".to_owned()),
-                Some("2026-04-22T04:15:27.000Z#2".to_owned()),
-            ],
-            "the second turn is named its own rather than the first's",
-        );
-    }
-
-    /// A transcript holds no result frame, so a turn read from one is named
-    /// from its own rows or not at all: the opening instant of the first row
-    /// the turn wrote.
-    #[test]
-    fn a_turn_read_from_a_transcript_carries_its_own_name() {
-        let messages = [
-            user_at("make the call tree the default", "2026-04-22T04:15:27.000Z"),
-            assistant_at("Done.", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
-        ];
-
-        assert_eq!(
-            keys(&settled(&messages)),
-            [Some("2026-04-22T04:15:27.000Z".to_owned())],
-            "with no result frame to name it, the turn's own opening instant does",
-        );
-    }
-
-    /// The wire's own result closes a turn, and the fold must not open a
-    /// second one for it: the turn it reported is the turn it names.
-    #[test]
-    fn a_turn_the_wire_settled_is_named_once() {
-        let messages = [
-            user_at("ship it", "2026-04-22T04:15:27.000Z"),
-            assistant_at("Shipped.", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
-            result_frame(None),
-        ];
-        let rendered = settled(&messages);
-
-        assert_eq!(rendered.turns.len(), 1, "the result closes the turn rather than opening one");
-        assert_eq!(
-            keys(&rendered),
-            [Some("2026-04-22T04:15:27.000Z".to_owned())],
-            "and the one turn is named from its own rows",
-        );
-    }
-
-    /// A turn that handed back for a tool call has not ended, so the fold
-    /// names it by nothing while it is the last thing in the conversation:
-    /// the view draws the live one while it runs.
-    #[test]
-    fn a_turn_still_calling_tools_carries_no_name() {
-        let messages = [
-            user_at("read the file", "2026-04-22T04:15:27.000Z"),
-            use_at("toolu_1", "2026-04-22T04:15:29.000Z"),
-        ];
-
-        assert_eq!(
-            keys(&settled(&messages)),
-            [None],
-            "nothing ended this turn, so nothing named it"
-        );
-    }
-
-    /// A turn the transcript has already closed is named whatever its last
-    /// frame stopped for: the rows after it are the CLI's own write that the
-    /// turn is over, which is what a turn ending on a tool call and reopened
-    /// by a row nobody typed looks like.
-    #[test]
-    fn a_turn_the_transcript_closed_carries_its_name() {
-        let messages = [
-            user_at("run the skill", "2026-04-22T04:15:27.000Z"),
-            use_at("toolu_1", "2026-04-22T04:15:29.000Z"),
-            user_at("Base directory for this skill: /tmp/skill", "2026-04-22T04:15:31.000Z"),
-        ];
-
-        assert_eq!(
-            keys(&settled(&messages)),
-            [Some("2026-04-22T04:15:27.000Z".to_owned()), None],
-            "the closed turn is named from its own rows, and the row that closed it opens a turn \
-             with nothing to name it",
-        );
-    }
-
-    /// A pair of row clocks that runs backwards or does not parse gives no
-    /// span, and a turn with no usable pair is named by nothing: a replayed
-    /// row carries the stamp it was written with, so the backwards pair is
-    /// real.
-    #[test]
-    fn a_turn_whose_clocks_give_no_span_carries_no_name() {
-        let backwards = [
-            user_at("count it", "2026-04-22T04:18:08.000Z"),
-            assistant_at("done", "2026-04-22T04:15:27.000Z", StopReason::EndTurn, None),
-        ];
-        assert_eq!(keys(&settled(&backwards)), [None], "a span that runs backwards is not one");
-
-        let unreadable = [
-            user_at("count it", "2026-04-22T04:15:27.000Z"),
-            assistant_at("done", "nope", StopReason::EndTurn, None),
-        ];
-        assert_eq!(
-            keys(&settled(&unreadable)),
-            [None],
-            "and neither is a clock that does not parse",
-        );
-    }
-
-    /// A turn whose frames carried no clock is named by nothing: a name is
-    /// not a place to invent a time from, and the fallback frame id is only
-    /// the frame's own.
-    #[test]
-    fn a_turn_with_no_row_clocks_carries_no_name() {
-        let messages = [
-            clockless(user_at("no clocks here", "2026-04-22T04:15:27.000Z")),
-            clockless(assistant_at(
-                "nor here",
-                "2026-04-22T04:15:31.000Z",
-                StopReason::EndTurn,
-                None,
-            )),
+        let cases = [
+            Case {
+                name: "each turn is named for its own opening instant",
+                messages: vec![
+                    user_at("first", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("done", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
+                    user_at("second", "2026-04-22T05:00:00.000Z"),
+                    assistant_at("done", "2026-04-22T05:01:00.000Z", StopReason::EndTurn, None),
+                ],
+                names: vec![named("2026-04-22T04:15:27.000Z"), named("2026-04-22T05:00:00.000Z")],
+                turns: None,
+                message: "each turn is named for its own opening instant",
+            },
+            Case {
+                name: "inserted turn",
+                messages: vec![
+                    user_at("first", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("done", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
+                    user_at("inserted", "2026-04-22T04:30:00.000Z"),
+                    assistant_at("done", "2026-04-22T04:31:00.000Z", StopReason::EndTurn, None),
+                    user_at("second", "2026-04-22T05:00:00.000Z"),
+                    assistant_at("done", "2026-04-22T05:01:00.000Z", StopReason::EndTurn, None),
+                ],
+                names: vec![
+                    named("2026-04-22T04:15:27.000Z"),
+                    named("2026-04-22T04:30:00.000Z"),
+                    named("2026-04-22T05:00:00.000Z"),
+                ],
+                turns: None,
+                message: "and an inserted turn leaves the turn after it named the same",
+            },
+            Case {
+                name: "wire-settled turn",
+                messages: vec![
+                    user_at("ship it", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("Shipped.", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
+                    result_frame(Some("result-1")),
+                ],
+                names: vec![named("2026-04-22T04:15:27.000Z")],
+                turns: None,
+                message: "the turn's own instant, not the id of the frame that reported it",
+            },
+            Case {
+                name: "nothing can name it",
+                messages: vec![
+                    clockless(user_at("ship it", "2026-04-22T04:15:27.000Z")),
+                    clockless(assistant_at(
+                        "Shipped.",
+                        "2026-04-22T04:18:08.000Z",
+                        StopReason::EndTurn,
+                        None,
+                    )),
+                    result_frame(None),
+                ],
+                names: vec![None],
+                turns: None,
+                message: "no clock and no frame id, so no name rather than another turn's",
+            },
+            Case {
+                name: "no clock takes the frame id",
+                messages: vec![
+                    clockless(user_at("ship it", "2026-04-22T04:15:27.000Z")),
+                    clockless(assistant_at(
+                        "Shipped.",
+                        "2026-04-22T04:18:08.000Z",
+                        StopReason::EndTurn,
+                        None,
+                    )),
+                    result_frame(Some("result-1")),
+                ],
+                names: vec![named("result-1")],
+                turns: None,
+                message: "nothing placed a clock on the turn, so the frame's own id names it",
+            },
+            Case {
+                name: "two turns opening on one clock",
+                messages: vec![
+                    user_at("first", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("done", "2026-04-22T04:15:27.000Z", StopReason::EndTurn, None),
+                    user_at("second", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("done", "2026-04-22T04:15:27.000Z", StopReason::EndTurn, None),
+                ],
+                names: vec![named("2026-04-22T04:15:27.000Z"), named("2026-04-22T04:15:27.000Z#2")],
+                turns: None,
+                message: "the second turn is named its own rather than the first's",
+            },
+            Case {
+                name: "read from a transcript",
+                messages: vec![
+                    user_at("make the call tree the default", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("Done.", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
+                ],
+                names: vec![named("2026-04-22T04:15:27.000Z")],
+                turns: None,
+                message: "with no result frame to name it, the turn's own opening instant does",
+            },
+            Case {
+                name: "wire settled once",
+                messages: vec![
+                    user_at("ship it", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("Shipped.", "2026-04-22T04:18:08.000Z", StopReason::EndTurn, None),
+                    result_frame(None),
+                ],
+                names: vec![named("2026-04-22T04:15:27.000Z")],
+                turns: Some(1),
+                message: "and the one turn is named from its own rows",
+            },
+            Case {
+                name: "still calling tools",
+                messages: vec![
+                    user_at("read the file", "2026-04-22T04:15:27.000Z"),
+                    use_at("toolu_1", "2026-04-22T04:15:29.000Z"),
+                ],
+                names: vec![None],
+                turns: None,
+                message: "nothing ended this turn, so nothing named it",
+            },
+            Case {
+                name: "transcript closed",
+                messages: vec![
+                    user_at("run the skill", "2026-04-22T04:15:27.000Z"),
+                    use_at("toolu_1", "2026-04-22T04:15:29.000Z"),
+                    user_at(
+                        "Base directory for this skill: /tmp/skill",
+                        "2026-04-22T04:15:31.000Z",
+                    ),
+                ],
+                names: vec![named("2026-04-22T04:15:27.000Z"), None],
+                turns: None,
+                message: "the closed turn is named from its own rows, and the row that closed it \
+                          opens a turn with nothing to name it",
+            },
+            Case {
+                name: "backwards clocks",
+                messages: vec![
+                    user_at("count it", "2026-04-22T04:18:08.000Z"),
+                    assistant_at("done", "2026-04-22T04:15:27.000Z", StopReason::EndTurn, None),
+                ],
+                names: vec![None],
+                turns: None,
+                message: "a span that runs backwards is not one",
+            },
+            Case {
+                name: "unreadable clock",
+                messages: vec![
+                    user_at("count it", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("done", "nope", StopReason::EndTurn, None),
+                ],
+                names: vec![None],
+                turns: None,
+                message: "and neither is a clock that does not parse",
+            },
+            Case {
+                name: "no row clocks",
+                messages: vec![
+                    clockless(user_at("no clocks here", "2026-04-22T04:15:27.000Z")),
+                    clockless(assistant_at(
+                        "nor here",
+                        "2026-04-22T04:15:31.000Z",
+                        StopReason::EndTurn,
+                        None,
+                    )),
+                ],
+                names: vec![None],
+                turns: None,
+                message: "a name invented here would be one the turn does not have",
+            },
+            Case {
+                name: "closed turn while a later one runs",
+                messages: vec![
+                    user_at("first", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("one", "2026-04-22T04:16:00.000Z", StopReason::EndTurn, None),
+                    user_at("second", "2026-04-22T04:20:00.000Z"),
+                ],
+                names: vec![named("2026-04-22T04:15:27.000Z"), None],
+                turns: None,
+                message: "the first turn's name survives a running second",
+            },
+            Case {
+                name: "each turn carries its own name",
+                messages: vec![
+                    user_at("first", "2026-04-22T04:15:27.000Z"),
+                    assistant_at("one", "2026-04-22T04:16:00.000Z", StopReason::EndTurn, None),
+                    user_at("second", "2026-04-22T04:20:00.000Z"),
+                    assistant_at("two", "2026-04-22T04:21:30.000Z", StopReason::EndTurn, None),
+                ],
+                names: vec![named("2026-04-22T04:15:27.000Z"), named("2026-04-22T04:20:00.000Z")],
+                turns: None,
+                message: "each turn's own opening instant, not the other's",
+            },
         ];
 
-        assert_eq!(
-            keys(&settled(&messages)),
-            [None],
-            "a name invented here would be one the turn does not have",
-        );
-    }
-
-    /// A turn the next prompt closed is named while a later one runs: the
-    /// trailing turn carries no name until its own report arrives.
-    #[test]
-    fn a_closed_turn_is_named_while_a_later_one_runs() {
-        let messages = [
-            user_at("first", "2026-04-22T04:15:27.000Z"),
-            assistant_at("one", "2026-04-22T04:16:00.000Z", StopReason::EndTurn, None),
-            user_at("second", "2026-04-22T04:20:00.000Z"),
-        ];
-        assert_eq!(
-            keys(&settled(&messages)),
-            [Some("2026-04-22T04:15:27.000Z".to_owned()), None],
-            "the first turn's name survives a running second",
-        );
-    }
-
-    /// Two turns each carry their own name, in the order they ran.
-    #[test]
-    fn each_turn_carries_its_own_name() {
-        let messages = [
-            user_at("first", "2026-04-22T04:15:27.000Z"),
-            assistant_at("one", "2026-04-22T04:16:00.000Z", StopReason::EndTurn, None),
-            user_at("second", "2026-04-22T04:20:00.000Z"),
-            assistant_at("two", "2026-04-22T04:21:30.000Z", StopReason::EndTurn, None),
-        ];
-
-        assert_eq!(
-            keys(&settled(&messages)),
-            [
-                Some("2026-04-22T04:15:27.000Z".to_owned()),
-                Some("2026-04-22T04:20:00.000Z".to_owned()),
-            ],
-            "each turn's own opening instant, not the other's",
-        );
+        for case in cases {
+            let rendered = settled(&case.messages);
+            if let Some(turns) = case.turns {
+                assert_eq!(
+                    rendered.turns.len(),
+                    turns,
+                    "{}: the result closes the turn rather than opening one",
+                    case.name,
+                );
+            }
+            assert_eq!(keys(&rendered), case.names, "{}: {}", case.name, case.message);
+        }
     }
 }

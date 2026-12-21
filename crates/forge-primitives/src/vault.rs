@@ -389,10 +389,16 @@ mod tests {
     /// agent's request cannot disagree about which operation is approved.
     #[test]
     fn every_tool_name_round_trips() {
+        assert_eq!(VaultTool::ALL.len(), 13);
         for tool in VaultTool::ALL {
             assert_eq!(VaultTool::parse(tool.as_str()), Some(tool), "{}", tool.as_str());
         }
         assert_eq!(VaultTool::parse("vault__hard_delete"), None);
+        assert_eq!(
+            VaultTool::parse("vault__totp_code"),
+            None,
+            "the computed code is a `fields` entry on vault__get, not its own tool",
+        );
     }
 
     /// The draft's serialised keys are exactly the safe set: adding a secret

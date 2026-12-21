@@ -267,70 +267,64 @@ class NotarizeClientTest(unittest.TestCase):
         self.assertNotIn("stapler", self.calls_text())
 
     def test_submit_failure_stops_before_stapling(self):
-        result = self.run_script(
-            str(self.app),
-            APPLE_ID="hi@example.com",
-            APPLE_PASSWORD="app-pw",
-            APPLE_TEAM_ID=TEAM,
-            SUBMIT_EXIT="1",
-        )
+        cases = [
+            (
+                "submit",
+                {"SUBMIT_EXIT": "1"},
+                1,
+                "[ERROR] notarytool could not submit forge.app",
+                ["stapler"],
+                [],
+            ),
+            ("ditto", {"DITTO_EXIT": "7"}, None, None, ["notarytool submit"], []),
+            (
+                "staple",
+                {"STAPLE_EXIT": "1"},
+                1,
+                "could not be stapled",
+                ["spctl"],
+                ["[OK] notarised and stapled"],
+            ),
+            (
+                "validate",
+                {"VALIDATE_EXIT": "1"},
+                1,
+                "does not validate",
+                ["spctl"],
+                ["[OK] notarised and stapled"],
+            ),
+            (
+                "gatekeeper",
+                {"SPCTL_EXIT": "3"},
+                1,
+                "Gatekeeper does not accept",
+                [],
+                ["[OK] notarised and stapled"],
+            ),
+        ]
+        for case, env, code, stderr, calls_absent, stdout_absent in cases:
+            with self.subTest(case=case):
+                self.calls.unlink(missing_ok=True)
+                self.zip_seen.unlink(missing_ok=True)
 
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("[ERROR] notarytool could not submit forge.app", result.stderr)
-        self.assertNotIn("stapler", self.calls_text())
+                result = self.run_script(
+                    str(self.app),
+                    APPLE_ID="hi@example.com",
+                    APPLE_PASSWORD="app-pw",
+                    APPLE_TEAM_ID=TEAM,
+                    **env,
+                )
 
-    def test_ditto_failure_stops_before_submission(self):
-        result = self.run_script(
-            str(self.app),
-            APPLE_ID="hi@example.com",
-            APPLE_PASSWORD="app-pw",
-            APPLE_TEAM_ID=TEAM,
-            DITTO_EXIT="7",
-        )
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("notarytool submit", self.calls_text())
-
-    def test_staple_failure_stops_before_gatekeeper(self):
-        result = self.run_script(
-            str(self.app),
-            APPLE_ID="hi@example.com",
-            APPLE_PASSWORD="app-pw",
-            APPLE_TEAM_ID=TEAM,
-            STAPLE_EXIT="1",
-        )
-
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("could not be stapled", result.stderr)
-        self.assertNotIn("spctl", self.calls_text())
-        self.assertNotIn("[OK] notarised and stapled", result.stdout)
-
-    def test_validate_failure_stops_before_gatekeeper(self):
-        result = self.run_script(
-            str(self.app),
-            APPLE_ID="hi@example.com",
-            APPLE_PASSWORD="app-pw",
-            APPLE_TEAM_ID=TEAM,
-            VALIDATE_EXIT="1",
-        )
-
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("does not validate", result.stderr)
-        self.assertNotIn("spctl", self.calls_text())
-        self.assertNotIn("[OK] notarised and stapled", result.stdout)
-
-    def test_gatekeeper_rejection_is_a_failure(self):
-        result = self.run_script(
-            str(self.app),
-            APPLE_ID="hi@example.com",
-            APPLE_PASSWORD="app-pw",
-            APPLE_TEAM_ID=TEAM,
-            SPCTL_EXIT="3",
-        )
-
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Gatekeeper does not accept", result.stderr)
-        self.assertNotIn("[OK] notarised and stapled", result.stdout)
+                if code is None:
+                    self.assertNotEqual(result.returncode, 0, case)
+                else:
+                    self.assertEqual(result.returncode, code, case)
+                if stderr is not None:
+                    self.assertIn(stderr, result.stderr, case)
+                for absent in calls_absent:
+                    self.assertNotIn(absent, self.calls_text(), case)
+                for absent in stdout_absent:
+                    self.assertNotIn(absent, result.stdout, case)
 
     def test_missing_credential_names_every_missing_key(self):
         result = self.run_script(

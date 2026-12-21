@@ -1667,6 +1667,12 @@ describe('the rail footer', () => {
     const early = railFooter(homeWire, ORCHESTRATOR);
     expect(early.versions.serverProtocol, 'no greeting yet claimed a protocol').toBeNull();
     expect(early.versions.skewed).toBe(false);
+
+    const named = railFooter(withPool(null), ORCHESTRATOR);
+    expect(named.versions.serverForge, 'names the server and client protocol pair').toBe(
+      homeWire.forge_version_short,
+    );
+    expect(named.versions.clientProtocol, 'the protocol this app speaks').toBe(PROTOCOL_VERSION);
   });
 
   it('states the five figures a spend-billed account reports', () => {
@@ -1734,12 +1740,6 @@ describe('the rail footer', () => {
     expect(footer.windows.map((window) => window.label)).toEqual(['5h', '7d']);
   });
 
-  it('names the server and client protocol pair', () => {
-    const footer = railFooter(withPool(null), ORCHESTRATOR);
-    expect(footer.versions.serverForge).toBe(homeWire.forge_version_short);
-    expect(footer.versions.clientProtocol, 'the protocol this app speaks').toBe(PROTOCOL_VERSION);
-  });
-
   /** The account reads by its name, with the pool's own word for its health on
    * the dot beside it and nothing else: the chip's billing word is gone. */
   it('names the account and carries no billing word', () => {
@@ -1792,6 +1792,10 @@ describe('the rail footer', () => {
       ['5h', '68%', false],
       ['7d', '-', true],
     ]);
+    expect(
+      footer.windows.map((window) => window.atLimit),
+      'marks nothing on a window nobody has reported',
+    ).toEqual([false, false]);
   });
 
   /**
@@ -1844,62 +1848,49 @@ describe('the rail footer', () => {
     expect(footer.windows[0]?.atLimit, 'a rejected window under 100% read as clear').toBe(true);
   });
 
-  /** A window with no reading keeps its dash and claims no mark. */
-  it('marks nothing on a window nobody has reported', () => {
-    const footer = railFooter(
-      withPool({ source: 'Oauth', five_hour: { utilization: 68 } }),
-      ORCHESTRATOR,
-    );
-    expect(footer.windows.map((window) => window.atLimit)).toEqual([false, false]);
-  });
-
   /**
    * A 100% window whose reset the clock has passed has rolled: the cached
-   * reading is stale, so the row claims no mark and prints no past time.
-   */
-  it('marks nothing once the window has rolled, and prints no past reset', () => {
-    const footer = railFooter(
-      withAccount('normal', {
-        source: 'Oauth',
-        five_hour: { utilization: 100, resets_at: localInstant(7, 0) },
-      }),
-      ORCHESTRATOR,
-      null,
-      FOOTER_NOW,
-    );
-    expect(footer.windows[0]?.atLimit, 'a rolled window read as spent').toBe(false);
-    expect(footer.windows[0]?.reset, 'a rolled window printed its past reset').toBe('');
-  });
-
-  /**
-   * **A rejected window is spent only until its stated reset passes.** A
-   * cached 429 reading that outlived its reset must stop drawing the mark.
-   */
-  it('stops marking a rejected window once its stated reset has passed', () => {
-    const footer = railFooter(
-      withAccount('normal', {
-        source: 'Oauth',
-        five_hour: { utilization: 80, status: 'rejected', resets_at: localInstant(7, 0) },
-      }),
-      ORCHESTRATOR,
-      null,
-      FOOTER_NOW,
-    );
-    expect(footer.windows[0]?.atLimit, 'a rolled rejected window read as spent').toBe(false);
-  });
-
-  /**
-   * A 100% window with no stated reset is not a proven cap: the walk's own
+   * reading is stale, so the row claims no mark and prints no past time. A
+   * rejected window is spent only until its stated reset passes, and a 100%
+   * window with no stated reset is not a proven cap: the walk's own
    * `is_currently_limited` needs a reset ahead, so the row claims no mark.
    */
-  it('marks no cap that states no reset', () => {
-    const footer = railFooter(
-      withAccount('normal', { source: 'Oauth', five_hour: { utilization: 100 } }),
-      ORCHESTRATOR,
-      null,
-      FOOTER_NOW,
-    );
-    expect(footer.windows[0]?.atLimit, 'a cap with no stated reset read as spent').toBe(false);
+  it('marks nothing once the window has rolled, and prints no past reset', () => {
+    const cases: {
+      name: string;
+      usage: Record<string, unknown>;
+      atLimitMessage: string;
+      reset?: { value: string; message: string };
+    }[] = [
+      {
+        name: 'marks nothing once the window has rolled, and prints no past reset',
+        usage: { utilization: 100, resets_at: localInstant(7, 0) },
+        atLimitMessage: 'a rolled window read as spent',
+        reset: { value: '', message: 'a rolled window printed its past reset' },
+      },
+      {
+        name: 'stops marking a rejected window once its stated reset has passed',
+        usage: { utilization: 80, status: 'rejected', resets_at: localInstant(7, 0) },
+        atLimitMessage: 'a rolled rejected window read as spent',
+      },
+      {
+        name: 'marks no cap that states no reset',
+        usage: { utilization: 100 },
+        atLimitMessage: 'a cap with no stated reset read as spent',
+      },
+    ];
+    for (const c of cases) {
+      const footer = railFooter(
+        withAccount('normal', { source: 'Oauth', five_hour: c.usage }),
+        ORCHESTRATOR,
+        null,
+        FOOTER_NOW,
+      );
+      expect(footer.windows[0]?.atLimit, `${c.name}: ${c.atLimitMessage}`).toBe(false);
+      if (c.reset !== undefined) {
+        expect(footer.windows[0]?.reset, `${c.name}: ${c.reset.message}`).toBe(c.reset.value);
+      }
+    }
   });
 });
 

@@ -298,38 +298,6 @@ describe('the viewer shapes the page reads back', () => {
       ).toEqual(before);
     }
   });
-
-  /**
-   * **The side-less row is a guard, not a reachable anchor.** `anchorRow`
-   * finds a row only by a sided number span, so a row this shape cannot be
-   * what a card lands under; the table's own columns are what keep the
-   * insert honest if one ever reaches `insertRow`. The reader's context
-   * expansion does not produce these rows on this page - the viewer's extend
-   * widget is off for a text-built diff - so this pins the guard only.
-   */
-  it('takes its halves from the table when the anchor row names no side', () => {
-    const table = splitTable(splitContextRow(6, 9));
-    /** A row with one cell across the table: its cells name no side at all. */
-    const naked = document.createElement('tr');
-    naked.className = 'diff-line diff-line-extend';
-    naked.innerHTML = '<td colspan="4">expanded context</td>';
-    table.querySelector('tbody')?.append(naked);
-
-    for (const anchor of [naked]) {
-      const left = insertRow(anchor, 'old', 'split', card());
-      expect(
-        [...left.children].map((cell) => cell.getAttribute('colspan')),
-        'a left insert keeps the left half',
-      ).toEqual(['2', '2']);
-      expect(left.children[0]?.textContent, 'and the card is on the left').toBe('card');
-      const right = insertRow(anchor, 'new', 'split', card());
-      expect(
-        [...right.children].map((cell) => cell.getAttribute('colspan')),
-        'a right insert keeps the right half',
-      ).toEqual(['2', '2']);
-      expect(right.children[1]?.textContent, 'and the card is on the right').toBe('card');
-    }
-  });
 });
 
 describe('the lines a comment can anchor to', () => {

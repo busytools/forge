@@ -497,58 +497,11 @@ mod tests {
     }
 
     #[test]
-    fn a_three_word_partial_of_an_eight_word_block_is_kept() {
-        let block = "alpha beta gamma delta epsilon zeta eta theta.";
-        let text = format!("{} alpha beta gamma", [block; 4].join(" "));
-        let collapsed = collapse_loops(&text).expect("the four copies are a loop");
-        assert_eq!(collapsed.text, format!("{block} alpha beta gamma"));
-    }
-
-    #[test]
-    fn a_four_word_block_six_times_keeps_a_three_word_partial() {
-        let block = "one two three four.";
-        let text = format!("{} one two three", [block; 6].join(" "));
-        let collapsed = collapse_loops(&text).expect("six copies of a four-word block are a loop");
-        assert_eq!(collapsed.text, format!("{block} one two three"));
-        assert_eq!((collapsed.block_words, collapsed.copies), (4, 6));
-    }
-
-    #[test]
     fn a_mid_text_loop_keeps_the_words_after_it() {
         let block = "alpha beta gamma delta epsilon zeta eta theta.";
         let text = format!("Before. {} After.", [block; 4].join(" "));
         let collapsed = collapse_loops(&text).expect("a mid-text loop must be detected");
         assert_eq!(collapsed.text, format!("Before. {block} After."));
-    }
-
-    #[test]
-    fn two_loops_collapse_in_one_call() {
-        let one = "alpha beta gamma delta epsilon zeta eta theta.";
-        let two = "one two three four five six seven eight.";
-        let text = format!("{} and {}", [one; 4].join(" "), [two; 4].join(" "));
-        let collapsed = collapse_loops(&text).expect("both loops must be detected");
-        assert_eq!(collapsed.text, format!("{one} and {two}"));
-    }
-
-    #[test]
-    fn two_disjoint_loops_keep_the_first_loops_evidence() {
-        let first = "alpha beta gamma delta epsilon zeta eta theta.";
-        let second = "one two three.";
-        let text = format!("{} and {}", [first; 4].join(" "), [second; 8].join(" "));
-        let collapsed = collapse_loops(&text).expect("both loops must be detected");
-        assert_eq!(collapsed.text, format!("{first} and {second}"));
-        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
-    }
-
-    #[test]
-    fn collapse_is_a_fixed_point() {
-        let collapsed = collapse_loops(&format!("{} trailing words", looped_sentence()))
-            .expect("the loop must be detected");
-        assert_eq!(
-            collapse_loops(&collapsed.text),
-            None,
-            "a collapsed result must have no qualifying run left"
-        );
     }
 
     #[test]
@@ -584,6 +537,27 @@ mod tests {
         let collapsed = collapse_loops(&text).expect("all five loops must be detected");
         assert_eq!(collapsed.text, expected);
         assert_eq!(collapse_loops(&collapsed.text), None);
+
+        let one = "alpha beta gamma delta epsilon zeta eta theta.";
+        let two = "one two three four five six seven eight.";
+        let text = format!("{} and {}", [one; 4].join(" "), [two; 4].join(" "));
+        let collapsed = collapse_loops(&text).expect("both loops must be detected");
+        assert_eq!(collapsed.text, format!("{one} and {two}"));
+
+        let first = "alpha beta gamma delta epsilon zeta eta theta.";
+        let second = "one two three.";
+        let text = format!("{} and {}", [first; 4].join(" "), [second; 8].join(" "));
+        let collapsed = collapse_loops(&text).expect("both loops must be detected");
+        assert_eq!(collapsed.text, format!("{first} and {second}"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
+
+        let collapsed = collapse_loops(&format!("{} trailing words", looped_sentence()))
+            .expect("the loop must be detected");
+        assert_eq!(
+            collapse_loops(&collapsed.text),
+            None,
+            "a collapsed result must have no qualifying run left"
+        );
     }
 
     #[test]
@@ -616,14 +590,6 @@ mod tests {
             collapse_loops(&text).expect("eight one-word copies separated by punctuation collapse");
         assert_eq!(collapsed.text, "alpha --");
         assert_eq!((collapsed.block_words, collapsed.copies), (1, 8));
-    }
-
-    #[test]
-    fn a_trailing_fragment_below_the_partial_bar_is_kept() {
-        let block = "alpha beta gamma delta epsilon zeta eta theta.";
-        let text = format!("{} alpha beta", [block; 4].join(" "));
-        let collapsed = collapse_loops(&text).expect("the four copies are a loop");
-        assert_eq!(collapsed.text, format!("{block} alpha beta"));
     }
 
     #[test]
@@ -743,49 +709,61 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_unpunctuated_prefix_before_a_multi_sentence_block_anchors_at_the_block_start() {
-        let short = format!("prefix {}", ["Hello. World."; 8].join(" "));
-        let collapsed = collapse_loops(&short).expect("the short loop must be detected");
-        assert_eq!(collapsed.text, "prefix Hello. World.");
-        assert_eq!((collapsed.block_words, collapsed.copies), (2, 8));
-
-        let block = "alpha beta. gamma delta epsilon zeta eta theta.";
-        let three = format!("prefix {}", [block; 3].join(" "));
-        let collapsed = collapse_loops(&three).expect("the three-copy loop must be detected");
-        assert_eq!(collapsed.text, format!("prefix {block}"));
-        assert_eq!((collapsed.block_words, collapsed.copies), (8, 3));
-
-        let four = format!("prefix {}", [block; 4].join(" "));
-        let collapsed = collapse_loops(&four).expect("the four-copy loop must be detected");
-        assert_eq!(collapsed.text, format!("prefix {block}"));
-        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
-    }
-
+    /// Prefixed loops anchor at the block start or the region start: an
+    /// unpunctuated prefix before a multi-sentence block, an unpunctuated
+    /// block, a sentence block, or a CJK block.
     #[test]
     fn a_prefixed_unpunctuated_block_anchors_at_the_region_start() {
-        let block = "one two three. four five six seven eight";
-        for copies in [3, 4, 5] {
-            let text = format!("intro {}", vec![block; copies].join(" "));
-            let collapsed = collapse_loops(&text).expect("the loop must be detected");
-            assert_eq!(collapsed.text, format!("intro {block}"));
-            assert_eq!((collapsed.block_words, collapsed.copies), (8, copies));
+        for (case, prefix, block, expected_prefix, copies_list, block_words) in [
+            (
+                "unpunctuated prefix before a multi-sentence short block",
+                "prefix ",
+                "Hello. World.",
+                "prefix ",
+                vec![8],
+                2,
+            ),
+            (
+                "unpunctuated prefix before a multi-sentence block",
+                "prefix ",
+                "alpha beta. gamma delta epsilon zeta eta theta.",
+                "prefix ",
+                vec![3, 4],
+                8,
+            ),
+            (
+                "prefixed unpunctuated block",
+                "intro ",
+                "one two three. four five six seven eight",
+                "intro ",
+                vec![3, 4, 5],
+                8,
+            ),
+            (
+                "prefixed sentence block",
+                "prefix words. ",
+                "alpha beta. gamma delta",
+                "prefix words. ",
+                vec![6, 7, 8],
+                4,
+            ),
+        ] {
+            for copies in copies_list {
+                let text = format!("{prefix}{}", vec![block; copies].join(" "));
+                let collapsed = collapse_loops(&text).expect("the loop must be detected");
+                assert_eq!(
+                    collapsed.text,
+                    format!("{expected_prefix}{block}"),
+                    "{case}, copies {copies}",
+                );
+                assert_eq!(
+                    (collapsed.block_words, collapsed.copies),
+                    (block_words, copies),
+                    "{case}, copies {copies}",
+                );
+            }
         }
-    }
 
-    #[test]
-    fn a_prefixed_sentence_block_anchors_at_the_region_start() {
-        let block = "alpha beta. gamma delta";
-        for copies in [6, 7, 8] {
-            let text = format!("prefix words. {}", vec![block; copies].join(" "));
-            let collapsed = collapse_loops(&text).expect("the loop must be detected");
-            assert_eq!(collapsed.text, format!("prefix words. {block}"));
-            assert_eq!((collapsed.block_words, collapsed.copies), (4, copies));
-        }
-    }
-
-    #[test]
-    fn a_prefixed_cjk_block_anchors_at_the_region_start() {
         let block = "これはテストです。次の文";
         for copies in [3, 4] {
             let text = format!("前置き{}", block.repeat(copies));
@@ -866,18 +844,43 @@ mod tests {
     }
 
     #[test]
-    fn sentence_end_skips_cjk_closing_quotes_and_brackets() {
-        assert!(ends_sentence("テストです。」"));
-        assert!(ends_sentence("テストです。』"));
-        assert!(ends_sentence("テストです。）"));
-        assert!(ends_sentence("テストです。】"));
-        assert!(ends_sentence("テストです。》"));
-        assert!(ends_sentence("テストです。\u{201d}"));
-        assert!(ends_sentence("テストです。\u{2019}"));
-        assert!(ends_sentence("テストです。\u{ff02}"));
-        assert!(ends_sentence("テストです。\u{ff07}"));
-        assert!(!ends_sentence("テストです」"));
-        assert!(!ends_sentence("テストです\u{201d}"));
+    fn sentence_end_recognizes_question_and_exclamation_terminators() {
+        for terminator in ['?', '!', '\u{ff01}', '\u{ff1f}'] {
+            assert!(ends_sentence(&format!("done{terminator}")));
+            assert!(ends_sentence(&format!("\"done{terminator}\"")));
+            assert!(ends_sentence(&format!("(done{terminator})")));
+            assert!(ends_sentence(&format!("テストです{terminator}」")));
+            assert!(!ends_sentence(&format!("done{terminator} and")));
+        }
+
+        for accepted in [
+            "\"done.\"",
+            "(done.)",
+            "'done.'",
+            "[done.]",
+            "done.",
+            "テストです。」",
+            "テストです。』",
+            "テストです。）",
+            "テストです。】",
+            "テストです。》",
+            "テストです。\u{201d}",
+            "テストです。\u{2019}",
+            "テストです。\u{ff02}",
+            "テストです。\u{ff07}",
+            "テストです｡",
+            "テストです｡」",
+        ] {
+            assert!(ends_sentence(accepted), "{accepted:?} must end a sentence");
+        }
+        for rejected in ["\"done\"", "(done)", "テストです」", "テストです\u{201d}"] {
+            assert!(!ends_sentence(rejected), "{rejected:?} must not end a sentence");
+        }
+
+        let text = "I am still here｡ and now we are going to stop here｡ and now we are going to stop here｡ and now we are going to stop here｡ and now we are going to stop here｡ and now we are going.";
+        let collapsed = collapse_loops(text).expect("a loop must be detected");
+        assert_eq!(collapsed.text, "I am still here｡ and now we are going to stop here｡");
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
     }
 
     #[test]
@@ -926,15 +929,6 @@ mod tests {
     }
 
     #[test]
-    fn a_halfwidth_katakana_loop_with_an_ideographic_full_stop_collapses_per_character() {
-        let halfwidth = "ｱｲｳ｡".repeat(8);
-        let collapsed =
-            collapse_loops(&halfwidth).expect("halfwidth katakana with ｡ must collapse");
-        assert_eq!(collapsed.text, "ｱｲｳ｡");
-        assert_eq!((collapsed.block_words, collapsed.copies), (4, 8));
-    }
-
-    #[test]
     fn cjk_extension_c_d_e_f_samples_collapse_per_character() {
         for sample in [
             "\u{2a700}\u{2a701}\u{2a702}",
@@ -947,10 +941,13 @@ mod tests {
             assert_eq!(collapsed.text, sample);
             assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
         }
-    }
 
-    #[test]
-    fn the_cjk_extension_range_includes_2fa1f_and_excludes_2fa20() {
+        let halfwidth = "ｱｲｳ｡".repeat(8);
+        let collapsed =
+            collapse_loops(&halfwidth).expect("halfwidth katakana with ｡ must collapse");
+        assert_eq!(collapsed.text, "ｱｲｳ｡");
+        assert_eq!((collapsed.block_words, collapsed.copies), (4, 8));
+
         assert!(contains_cjk("\u{2fa1f}"));
         let top = "\u{2fa1f}\u{2fa1e}\u{2fa1d}".repeat(8);
         let collapsed = collapse_loops(&top).expect("U+2FA1F is inside the CJK range");
@@ -963,59 +960,65 @@ mod tests {
 
     #[test]
     fn a_twelve_word_block_keeps_a_five_word_partial_and_drops_a_six_word_partial() {
-        let block = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu.";
-        let kept = format!("{} alpha beta gamma delta epsilon", [block; 3].join(" "));
-        let collapsed = collapse_loops(&kept).expect("the three-copy loop must be detected");
-        assert_eq!(collapsed.text, format!("{block} alpha beta gamma delta epsilon"));
-        assert_eq!((collapsed.block_words, collapsed.copies), (12, 3));
-
-        let dropped = format!("{} alpha beta gamma delta epsilon zeta", [block; 3].join(" "));
-        let collapsed = collapse_loops(&dropped).expect("the three-copy loop must be detected");
-        assert_eq!(collapsed.text, block);
-        assert_eq!((collapsed.block_words, collapsed.copies), (12, 3));
-    }
-
-    #[test]
-    fn a_six_word_block_keeps_a_three_word_partial() {
-        let block = "one two three four five six.";
-        let text = format!("{} one two three", [block; 4].join(" "));
-        let collapsed = collapse_loops(&text).expect("the four-copy loop must be detected");
-        assert_eq!(collapsed.text, format!("{block} one two three"));
-        assert_eq!((collapsed.block_words, collapsed.copies), (6, 4));
-    }
-
-    #[test]
-    fn sentence_end_skips_trailing_quotes_and_brackets() {
-        assert!(ends_sentence("\"done.\""));
-        assert!(ends_sentence("(done.)"));
-        assert!(ends_sentence("'done.'"));
-        assert!(ends_sentence("[done.]"));
-        assert!(ends_sentence("done."));
-        assert!(!ends_sentence("\"done\""));
-        assert!(!ends_sentence("(done)"));
-    }
-
-    #[test]
-    fn sentence_end_recognizes_question_and_exclamation_terminators() {
-        for terminator in ['?', '!', '\u{ff01}', '\u{ff1f}'] {
-            assert!(ends_sentence(&format!("done{terminator}")));
-            assert!(ends_sentence(&format!("\"done{terminator}\"")));
-            assert!(ends_sentence(&format!("(done{terminator})")));
-            assert!(ends_sentence(&format!("テストです{terminator}」")));
-            assert!(!ends_sentence(&format!("done{terminator} and")));
+        let twelve = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu.";
+        let cases = [
+            (
+                "a twelve-word block keeps a five-word partial",
+                twelve,
+                3,
+                "alpha beta gamma delta epsilon",
+                format!("{twelve} alpha beta gamma delta epsilon"),
+                Some((12, 3)),
+            ),
+            (
+                "a twelve-word block drops a six-word partial",
+                twelve,
+                3,
+                "alpha beta gamma delta epsilon zeta",
+                twelve.to_owned(),
+                Some((12, 3)),
+            ),
+            (
+                "a three-word partial of an eight-word block is kept",
+                "alpha beta gamma delta epsilon zeta eta theta.",
+                4,
+                "alpha beta gamma",
+                "alpha beta gamma delta epsilon zeta eta theta. alpha beta gamma".to_owned(),
+                None,
+            ),
+            (
+                "a four-word block six times keeps a three-word partial",
+                "one two three four.",
+                6,
+                "one two three",
+                "one two three four. one two three".to_owned(),
+                Some((4, 6)),
+            ),
+            (
+                "a trailing fragment below the partial bar is kept",
+                "alpha beta gamma delta epsilon zeta eta theta.",
+                4,
+                "alpha beta",
+                "alpha beta gamma delta epsilon zeta eta theta. alpha beta".to_owned(),
+                None,
+            ),
+            (
+                "a six-word block keeps a three-word partial",
+                "one two three four five six.",
+                4,
+                "one two three",
+                "one two three four five six. one two three".to_owned(),
+                Some((6, 4)),
+            ),
+        ];
+        for (case, block, copies, partial, expected, evidence) in cases {
+            let text = format!("{} {partial}", vec![block; copies].join(" "));
+            let collapsed = collapse_loops(&text).expect("the loop must be detected");
+            assert_eq!(collapsed.text, expected, "{case}");
+            if let Some(evidence) = evidence {
+                assert_eq!((collapsed.block_words, collapsed.copies), evidence, "{case}");
+            }
         }
-    }
-
-    #[test]
-    fn halfwidth_ideographic_full_stop_is_a_sentence_terminator() {
-        assert!(ends_sentence("テストです｡"));
-        assert!(ends_sentence("テストです｡」"));
-        assert!(!ends_sentence("テストです」"));
-
-        let text = "I am still here｡ and now we are going to stop here｡ and now we are going to stop here｡ and now we are going to stop here｡ and now we are going to stop here｡ and now we are going.";
-        let collapsed = collapse_loops(text).expect("a loop must be detected");
-        assert_eq!(collapsed.text, "I am still here｡ and now we are going to stop here｡");
-        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
     }
 
     #[test]

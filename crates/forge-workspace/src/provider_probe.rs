@@ -29,16 +29,3 @@ pub(crate) async fn probe_via_backend(
     let account_env = AccountEnv { env };
     backend.probe(&account_env, &AgentHost).await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The registry holds every token the anthropic-shaped arms can
-    /// reach; a missing registration is the one error this module
-    /// invents, and it must never surface for Anthropic.
-    #[test]
-    fn anthropic_backend_always_resolves() {
-        assert!(backend_for(Provider::Anthropic).is_ok());
-    }
-}

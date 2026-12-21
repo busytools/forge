@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
 
 import Leaves from './Leaves.svelte';
+import { opensOnToggle, whileMounted } from './testing/disclosure';
 import { fold, type WorkRow } from './units';
 
 /**
@@ -31,14 +31,9 @@ describe('a family of calls, mounted', () => {
     const group = units[0];
     if (group?.kind !== 'leaves') throw new Error('the fold drew no rows to draw');
 
-    const app = mount(Leaves, { target: document.body, props: { rows: group.rows } });
-    try {
-      flushSync();
+    whileMounted(Leaves, { rows: group.rows }, () => {
       expect(document.querySelectorAll('.leaves .leaf').length, 'both calls drew').toBe(2);
-    } finally {
-      void unmount(app);
-      document.body.innerHTML = '';
-    }
+    });
   });
 
   it('draws a list whose seat rows share the word orchestrator, which is one row each and no duplicate key', () => {
@@ -78,22 +73,18 @@ describe('a family of calls, mounted', () => {
       },
     ];
 
-    const app = mount(Leaves, { target: document.body, props: { rows } });
-    try {
-      flushSync();
-      // The seats' facts ride the body, which a closed row no longer holds:
-      // the row is opened the way a reader opens it, then counted.
-      const card = document.querySelector('details.leaf');
-      if (!(card instanceof HTMLDetailsElement)) throw new Error('the card row drew no details');
-      card.open = true;
-      card.dispatchEvent(new Event('toggle'));
-      flushSync();
-      expect(document.querySelectorAll('details.leaf .kv').length, 'both seat rows drew').toBe(2);
-      expect(document.body.textContent, 'under their own projects').toContain('gateway-backend');
-    } finally {
-      void unmount(app);
-      document.body.innerHTML = '';
-    }
+    // The seats' facts ride the body, which a closed row no longer holds: the
+    // row is opened the way a reader opens it, then counted.
+    opensOnToggle(
+      Leaves,
+      { rows },
+      () => {},
+      () => {
+        expect(document.querySelectorAll('details.leaf .kv').length, 'both seat rows drew').toBe(2);
+        expect(document.body.textContent, 'under their own projects').toContain('gateway-backend');
+      },
+      { selector: 'details.leaf', missing: 'the card row drew no details' },
+    );
   });
 
   it('holds nothing under a closed card and draws its body onto the open', () => {
@@ -114,22 +105,20 @@ describe('a family of calls, mounted', () => {
       },
     ];
 
-    const app = mount(Leaves, { target: document.body, props: { rows } });
-    try {
-      flushSync();
-      const card = document.querySelector('details.leaf');
-      if (!(card instanceof HTMLDetailsElement)) throw new Error('the card row drew no details');
-      expect(card.textContent ?? '', 'nothing under a closed card').not.toContain('the body alone');
-
-      card.open = true;
-      card.dispatchEvent(new Event('toggle'));
-      flushSync();
-      expect(card.textContent ?? '', 'and the body is drawn onto the open').toContain(
-        'the body alone',
-      );
-    } finally {
-      void unmount(app);
-      document.body.innerHTML = '';
-    }
+    opensOnToggle(
+      Leaves,
+      { rows },
+      (card) => {
+        expect(card.textContent ?? '', 'nothing under a closed card').not.toContain(
+          'the body alone',
+        );
+      },
+      (card) => {
+        expect(card.textContent ?? '', 'and the body is drawn onto the open').toContain(
+          'the body alone',
+        );
+      },
+      { selector: 'details.leaf', missing: 'the card row drew no details' },
+    );
   });
 });

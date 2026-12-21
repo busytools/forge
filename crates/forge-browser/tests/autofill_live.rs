@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use forge_browser::window::{Backlog, Cdp};
 use serde_json::{Value, json};
+use support::evaluate;
 
 /// How long CEF is given to boot, paint and answer.
 const BOUND: Duration = Duration::from_secs(60);
@@ -123,14 +124,6 @@ async fn try_evaluate(cdp: &mut Cdp, expression: &str) -> Option<Value> {
         .await
         .ok()?;
     reply.pointer("/result/value").cloned()
-}
-
-async fn evaluate(cdp: &mut Cdp, expression: &str) -> Value {
-    let reply = cdp
-        .call("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }), None)
-        .await
-        .expect("the page evaluates");
-    reply.pointer("/result/value").cloned().unwrap_or(Value::Null)
 }
 
 /// Put text into one field the way a person does, so the renderer reports it

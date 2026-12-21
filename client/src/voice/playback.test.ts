@@ -6,45 +6,8 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { Playback, type Speaker } from './playback.svelte';
-
-/** A speaker that records what it played and finishes only when told to. */
-class FakeSpeaker implements Speaker {
-  played: { pcm: number[]; rate: number }[] = [];
-  private readonly endings: (() => void)[] = [];
-  unlocked = 0;
-  stopped = 0;
-  closed = false;
-
-  unlock(): Promise<void> {
-    this.unlocked += 1;
-    return Promise.resolve();
-  }
-
-  async play(pcm: Int16Array, rate: number): Promise<void> {
-    this.played.push({ pcm: Array.from(pcm), rate });
-    await new Promise<void>((resolve) => this.endings.push(resolve));
-  }
-
-  stop(): void {
-    this.stopped += 1;
-    this.finish();
-  }
-
-  close(): void {
-    this.closed = true;
-  }
-
-  /** Let the clip sounding now end. */
-  finish(): void {
-    this.endings.shift()?.();
-  }
-}
-
-/** Let the player's own promise chain run. */
-async function settle(): Promise<void> {
-  for (let at = 0; at < 10; at += 1) await Promise.resolve();
-}
+import { Playback } from './playback.svelte';
+import { FakeSpeaker, settle } from './testing';
 
 describe('the playback queue', () => {
   /** A browser holds a context created outside a gesture suspended, and a

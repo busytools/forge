@@ -303,69 +303,32 @@ mod tests {
         );
     }
 
-    /// **An unsafe retired name fails the install loudly**, before anything
-    /// is written, rather than being skipped by the sweep.
-    #[test]
-    fn an_unsafe_retired_name_is_rejected_before_anything_is_written() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let files = [("forge-current.md", "current")];
-        let error = install_agent_files(dir.path(), &files, &["../escape.md"])
-            .expect_err("an unsafe retired name is refused");
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
-        assert!(!agents_dir(dir.path()).exists(), "nothing is created for a refused name");
-    }
-
     /// **An agent file name must be one safe single path component.** A
     /// nested, dot, hidden or empty name is refused before anything is
-    /// compared or written, for both the shipped files and the retired list.
-    #[test]
-    fn an_unsafe_agent_file_name_is_rejected() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        for bad in ["../escape.md", "sub/nested.md", ".hidden.md", "..", "", "/abs.md"] {
-            let error = install_agent_files(dir.path(), &[(bad, "contents")], &[])
-                .expect_err("an unsafe file name is refused");
-            assert_eq!(
-                error.kind(),
-                std::io::ErrorKind::InvalidInput,
-                "{bad:?} is an invalid input: {error}",
-            );
-            let error =
-                install_agent_files(dir.path(), &[("forge-current.md", "contents")], &[bad])
-                    .expect_err("an unsafe retired name is refused");
-            assert_eq!(
-                error.kind(),
-                std::io::ErrorKind::InvalidInput,
-                "{bad:?} is an invalid input: {error}",
-            );
-        }
-        assert!(!agents_dir(dir.path()).exists(), "nothing is created for a refused name");
-    }
-
-    /// **A bad agent file name is named as an agent file.** The refusal comes
-    /// from the agent-file rule, and the shared path checker also runs behind
-    /// it, so the error a caller reads says which installer refused the name
-    /// rather than reading as a shipped skill file path.
+    /// compared or written, for both the shipped files and the retired list,
+    /// and the error a caller reads says an agent file refused it rather
+    /// than reading as a shipped skill file path.
     #[test]
     fn an_unsafe_agent_file_name_error_names_an_agent_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         for bad in ["../escape.md", "sub/nested.md", ".hidden.md", "..", "", "/abs.md"] {
-            let error = install_agent_files(dir.path(), &[(bad, "contents")], &[])
-                .expect_err("an unsafe file name is refused");
-            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}: {error}");
-            let message = error.to_string();
-            assert!(
-                message.contains("unsafe agent file name") && !message.contains("shipped"),
-                "{bad:?} in the files list: {message}",
-            );
-            let error =
-                install_agent_files(dir.path(), &[("forge-current.md", "contents")], &[bad])
-                    .expect_err("an unsafe retired name is refused");
-            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}: {error}");
-            let message = error.to_string();
-            assert!(
-                message.contains("unsafe agent file name") && !message.contains("shipped"),
-                "{bad:?} in the retired list: {message}",
-            );
+            for (files, retired) in [
+                (vec![(bad, "contents")], Vec::<&str>::new()),
+                (vec![("forge-current.md", "contents")], vec![bad]),
+            ] {
+                let error = install_agent_files(dir.path(), &files, &retired)
+                    .expect_err("an unsafe file name is refused");
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "{bad:?} is an invalid input: {error}",
+                );
+                let message = error.to_string();
+                assert!(
+                    message.contains("unsafe agent file name") && !message.contains("shipped"),
+                    "{bad:?} in files {files:?} / retired {retired:?}: {message}",
+                );
+            }
         }
         assert!(!agents_dir(dir.path()).exists(), "nothing is created for a refused name");
     }

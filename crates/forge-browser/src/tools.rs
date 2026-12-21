@@ -353,6 +353,26 @@ mod tests {
                 .map_or_else(Vec::new, |list| list.iter().filter_map(Value::as_str).collect());
             assert_eq!(got_required, *required, "{name}: the required arguments are the capture's");
         }
+
+        // **The two arguments this family adds sit beside upstream's rather
+        // than replacing any**: `force` on the click, `expression` on the
+        // wait.
+        let click = all.iter().find(|spec| spec.name == "browser_click").expect("browser_click");
+        assert_eq!(
+            click.schema["properties"]["force"]["type"],
+            json!("boolean"),
+            "the click carries `force`: {}",
+            click.schema,
+        );
+        assert_eq!(click.schema["required"], json!(["target"]), "and requires what upstream does");
+        let wait =
+            all.iter().find(|spec| spec.name == "browser_wait_for").expect("browser_wait_for");
+        assert_eq!(
+            wait.schema["properties"]["expression"]["type"],
+            json!("string"),
+            "the wait carries `expression`: {}",
+            wait.schema,
+        );
     }
 
     /// One tool of the table, by name: a test that names the tool it drives
@@ -640,7 +660,11 @@ mod tests {
 
     /// **A page id is a string, and the field an upgrade retired is named.**
     /// A resumed seat's catalogue predates both changes, and a number must not
-    /// be read as a missing argument.
+    /// be read as a missing argument. **A stale seat's numeric tab fails by
+    /// name, with its recovery**: a resumed session's tool list is the one
+    /// recorded in its transcript, where `tab` was a number, and under it a
+    /// model has sent the digit run inside a page id (`DD241...` became `241`).
+    /// Only a fresh session refreshes the list.
     #[tokio::test]
     async fn a_hand_off_requires_a_page_id_string_and_names_the_retired_field() {
         let mock = Arc::new(MockBrowserFacade::new());
@@ -656,6 +680,13 @@ mod tests {
         assert!(text.contains("page id string"), "{text}");
         assert!(text.contains("not a number"), "{text}");
 
+        let stale = tool.call(json!({ "reason": "look", "tab": 241 })).await;
+        assert!(stale.is_error, "{:?}", stale.blocks);
+        let text = crate::test_support::block_text(&stale.blocks[0]);
+        assert!(text.contains("page id string"), "{text}");
+        assert!(text.contains("not a number"), "{text}");
+        assert!(text.contains("fresh session in this slot"), "{text}");
+
         let retired = tool.call(json!({ "reason": "sign in", "index": 2 })).await;
         assert!(retired.is_error, "{:?}", retired.blocks);
         let text = crate::test_support::block_text(&retired.blocks[0]);
@@ -666,30 +697,6 @@ mod tests {
         assert!(blank.is_error, "{:?}", blank.blocks);
         let text = crate::test_support::block_text(&blank.blocks[0]);
         assert!(text.contains("cannot be blank"), "{text}");
-        assert!(mock.hand_offs.lock().is_empty(), "and nothing was parked");
-    }
-
-    /// **A stale seat's numeric tab fails by name, with its recovery.** A
-    /// resumed session's tool list is the one recorded in its transcript,
-    /// where `tab` was a number; under it a model has sent the digit run
-    /// inside a page id (`DD241...` became `241`). The refusal must not take
-    /// the number for a page, and only a fresh session refreshes the list.
-    #[tokio::test]
-    async fn a_stale_numeric_tab_fails_by_name_and_names_the_fresh_session() {
-        let mock = Arc::new(MockBrowserFacade::new());
-        let tool = BrowserTool {
-            spec: spec_named("browser_hand_off"),
-            facade: Arc::clone(&mock) as Arc<dyn BrowserFacade>,
-            slot: seat(),
-        };
-
-        let out = tool.call(json!({ "reason": "look", "tab": 241 })).await;
-
-        assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::test_support::block_text(&out.blocks[0]);
-        assert!(text.contains("page id string"), "{text}");
-        assert!(text.contains("not a number"), "{text}");
-        assert!(text.contains("fresh session in this slot"), "{text}");
         assert!(mock.hand_offs.lock().is_empty(), "and nothing was parked");
     }
 
@@ -741,7 +748,9 @@ mod tests {
     }
 
     /// A blank reason is no reason: it would park an ask that says nothing to
-    /// the person, so the call is refused before anything reaches them.
+    /// the person, so the call is refused before anything reaches them; **no
+    /// reason at all is the call's own mistake** too, answered before anything
+    /// parks.
     #[tokio::test]
     async fn a_hand_off_with_a_blank_reason_is_refused() {
         let mock = Arc::new(MockBrowserFacade::new());
@@ -752,25 +761,11 @@ mod tests {
         };
 
         let out = tool.call(json!({ "reason": "   ", "tab": PAGE_ID })).await;
-
         assert!(out.is_error, "{:?}", out.blocks);
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("`reason`"), "{text}");
-        assert!(mock.hand_offs.lock().is_empty(), "and nothing was parked");
-    }
-
-    /// No reason is the call's own mistake, answered before anything parks.
-    #[tokio::test]
-    async fn a_hand_off_without_a_reason_is_refused() {
-        let mock = Arc::new(MockBrowserFacade::new());
-        let tool = BrowserTool {
-            spec: spec_named("browser_hand_off"),
-            facade: Arc::clone(&mock) as Arc<dyn BrowserFacade>,
-            slot: seat(),
-        };
 
         let out = tool.call(json!({})).await;
-
         assert!(out.is_error, "{:?}", out.blocks);
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("`reason`"), "{text}");

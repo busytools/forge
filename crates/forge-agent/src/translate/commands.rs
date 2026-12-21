@@ -57,24 +57,15 @@ mod tests {
     }
 
     /// The wire carries the name without the slash, and every surface
-    /// types and draws it with one.
+    /// types and draws it with one. A name that already carries one is
+    /// left alone, so applying this twice is the same as applying it once -
+    /// and an empty name is not a command, nor is a bare slash a better
+    /// answer than an empty string (no caller reaches this today, but this
+    /// is shared API).
     #[test]
     fn a_bare_name_gains_the_slash_it_is_typed_with() {
         assert_eq!(slash_name("doctor"), "/doctor");
-    }
-
-    /// A name that already carries one is left alone, so applying this
-    /// twice is the same as applying it once.
-    #[test]
-    fn a_name_that_already_carries_one_is_unchanged() {
         assert_eq!(slash_name("/doctor"), "/doctor");
-    }
-
-    /// An empty name is not a command, and a bare slash is not a better
-    /// answer than an empty string. No caller reaches this today - the
-    /// parser drops nameless entries - but this is shared API.
-    #[test]
-    fn an_empty_name_stays_empty() {
         assert_eq!(slash_name(""), "");
     }
 

@@ -17,8 +17,6 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { ServerMessage } from '../protocol';
-import type { Connection, ConnectionStatus } from '../socket';
 import type { SessionSlot } from '../wire/types';
 
 vi.mock('virtua/svelte', async () => {
@@ -27,6 +25,7 @@ vi.mock('virtua/svelte', async () => {
 });
 
 const { default: Chat } = await import('./Chat.svelte');
+const { chatStub } = await import('./testing/chat-stub');
 const { installResizeObserver } = await import('./testing/viewport');
 const { moves, records } = await import('./testing/records');
 const { PART_ROWS } = await import('./rows');
@@ -35,36 +34,7 @@ const { scrollAsk } = await import('../session/scroll-ask');
 installResizeObserver();
 
 const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
-
-/** A connection the test drives by hand, answering only what a mount asks. */
-function stub() {
-  const listeners = new Set<(message: ServerMessage) => void>();
-  const connection = {
-    subscribe: () => ({ state: () => ({ kind: 'ready' as const }) }),
-    unsubscribe: () => undefined,
-    refresh: () => undefined,
-    dispatch: () => null,
-    more: () => true,
-    onMessage: (fn: (message: ServerMessage) => void) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    onStatus: (_fn: (status: ConnectionStatus) => void) => () => undefined,
-    store: () => undefined,
-    settings: () => null,
-    status: () => 'open' as const,
-    close: () => undefined,
-  } as unknown as Connection;
-  return {
-    connection,
-    page(turns: unknown[]): void {
-      for (const fn of listeners) {
-        fn({ kind: 'page', conversation: ORCHESTRATOR, turns, cursor: null });
-      }
-      flushSync();
-    },
-  };
-}
+const stub = () => chatStub(ORCHESTRATOR);
 
 /** The reader's own frame, which is the one kind a turn opens at. */
 const prompting = (text: string): unknown => ({

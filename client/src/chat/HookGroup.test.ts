@@ -1,10 +1,8 @@
-import { readFileSync } from 'node:fs';
-
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
 import HookGroup from './HookGroup.svelte';
-import { repoPath } from '../repo';
+import { PAGE, SHEETS } from './testing/book';
 import type { HookGroupLeaf, HookLeaf } from './units';
 
 /** One run of a session start, its output empty where `body` is null. */
@@ -35,10 +33,6 @@ const draw = (group: HookGroupLeaf, open = false): string =>
 
 const summaryOf = (body: string): string =>
   body.slice(body.indexOf('<summary'), body.indexOf('</summary>'));
-
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-const PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
-const BOOK = /<style>([\s\S]*?)<\/style>/.exec(PAGE)?.[1] ?? '';
 
 describe("a session start's row", () => {
   it('says what fired and how many hooks it carried, and draws nothing else closed', () => {
@@ -117,10 +111,7 @@ describe("a session start's row", () => {
     // The group is a leaf row like any other, so it takes the shared row
     // styling; what each sheet owes it is its own box rule and the inset the
     // hooks sit in, or the page and the app draw two different rows.
-    for (const [where, sheet] of [
-      ['web.css', SHEET],
-      ['the book drawing', BOOK],
-    ] as const) {
+    for (const [where, sheet] of SHEETS) {
       expect(sheet, `${where} spells the group's own box`).toMatch(
         /details\.hookgroup|\.hookgroup/,
       );

@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-
 import { JSDOM } from 'jsdom';
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
@@ -7,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import Call from './Call.svelte';
 import Code from './Code.svelte';
 import Prose from './Prose.svelte';
+import { SHEET as sheet } from './testing/book';
 import type { ToolLeaf } from './leaves';
 
 /**
@@ -32,7 +31,6 @@ import type { ToolLeaf } from './leaves';
  * indent on the continuation row, and hard-split a token with nowhere to
  * break.
  */
-const sheet = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
 
 /**
  * Where the page puts a conversation fragment: the containers it hangs in, as

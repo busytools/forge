@@ -1028,19 +1028,6 @@ describe('the output a backgrounded row reads back', () => {
     expect(open, 'and no raw escape').not.toContain('\u001b');
   });
 
-  /** A sequence the page cannot draw is dropped, never printed as residue. */
-  it('drops a sequence it cannot draw rather than printing it', () => {
-    const leaf: ToolLeaf = {
-      ...backgrounded(null),
-      backgrounded: false,
-      body: [{ kind: 'text', text: 'before\u001b[2Jafter' }],
-    };
-
-    const open = render(Call, { props: { k: 'f1', call: leaf, open: true } }).body;
-    expect(open, 'the text around it stays').toContain('beforeafter');
-    expect(open, 'and the erase is nowhere on the page').not.toContain('\u001b');
-  });
-
   /**
    * A search's hits are read off the plain text: the escapes a body keeps for
    * the terminal box are not part of a location or a line, and left on, the

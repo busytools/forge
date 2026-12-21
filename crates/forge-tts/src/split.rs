@@ -62,20 +62,15 @@ mod tests {
 
     #[test]
     fn three_sentences_split_into_three() {
-        assert_eq!(
-            sentences("One. Two! Three?"),
-            vec!["One.".to_owned(), "Two!".to_owned(), "Three?".to_owned()]
-        );
-    }
-
-    #[test]
-    fn a_decimal_is_not_a_sentence_end() {
-        assert_eq!(sentences("Version 1.2 shipped."), vec!["Version 1.2 shipped.".to_owned()]);
-    }
-
-    #[test]
-    fn text_with_no_terminal_punctuation_is_one_unit() {
-        assert_eq!(sentences("no punctuation here"), vec!["no punctuation here".to_owned()]);
+        let cases = [
+            ("One. Two! Three?", vec!["One.", "Two!", "Three?"]),
+            ("Version 1.2 shipped.", vec!["Version 1.2 shipped."]),
+            ("no punctuation here", vec!["no punctuation here"]),
+        ];
+        for (text, expected) in cases {
+            let expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+            assert_eq!(sentences(text), expected, "{text:?}");
+        }
     }
 
     #[test]

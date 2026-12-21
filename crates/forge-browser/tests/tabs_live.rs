@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use forge_browser::channel;
 use forge_browser::osr::Ring;
+use support::{pages, wait_for_ring};
 
 /// How long CEF is given to create, paint and close a tab.
 const BOUND: Duration = Duration::from_secs(30);
@@ -57,7 +58,7 @@ fn a_second_tab_paints_and_the_first_survives_its_close() {
     );
 
     // **A host with no viewer is paused**, exactly as the service leaves it.
-    let ring = wait_for_ring(&ring_name, &host);
+    let ring = wait_for_ring(&ring_name, &host, BOUND);
     ring.pause(false);
     ring.key();
     let first_frame = rx.recv_timeout(BOUND).expect("the first tab paints");
@@ -115,37 +116,4 @@ fn a_second_tab_paints_and_the_first_survives_its_close() {
     println!("after the second tab closed, pages {after:?}");
     assert!(host.terminate(Duration::from_secs(10)).success(), "the host ends on SIGTERM");
     Ring::unlink(&ring_name);
-}
-
-/// The host's ring, once the host has mapped it.
-fn wait_for_ring(name: &str, host: &support::Host) -> Ring {
-    let deadline = Instant::now() + BOUND;
-    loop {
-        match Ring::open(name) {
-            Ok(ring) => return ring,
-            Err(why) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "the host's ring never appeared: {why} (log: {})",
-                    host.log(),
-                );
-                std::thread::sleep(POLL);
-            }
-        }
-    }
-}
-
-/// The page targets the host's DevTools endpoint lists.
-fn pages(port: u16) -> Vec<String> {
-    let answer =
-        support::http_get(&format!("http://127.0.0.1:{port}/json/list")).unwrap_or_default();
-    let body = answer.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default();
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|parsed| parsed.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter(|entry| entry.get("type").and_then(serde_json::Value::as_str) == Some("page"))
-        .filter_map(|entry| entry.get("id")?.as_str().map(str::to_owned))
-        .collect()
 }

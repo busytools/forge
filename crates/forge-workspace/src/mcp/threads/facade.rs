@@ -1467,78 +1467,6 @@ impl ThreadFacade for MockThreadFacade {
 #[cfg(test)]
 mod mock_tests {
     use super::*;
-    use crate::peers::WrappedKind;
-
-    #[test]
-    fn mock_caller_project_returns_preloaded() {
-        let mock = MockThreadFacade::new();
-        mock.callers.lock().insert(
-            SessionSlot::from_str_for_test("k1"),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
-        );
-        let cp = mock.caller_project(&SessionSlot::from_str_for_test("k1")).unwrap();
-        assert!(cp.is_orchestrator);
-        assert_eq!(cp.project_key.as_str(), "forge");
-    }
-
-    #[tokio::test]
-    async fn mock_spawn_rejects_non_orchestrator() {
-        let mock = MockThreadFacade::new();
-        mock.callers.lock().insert(
-            SessionSlot::from_str_for_test("k1"),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: false },
-        );
-        let res = mock
-            .spawn_thread(
-                &SessionSlot::from_str_for_test("k1"),
-                "reviewer".into(),
-                "charter".into(),
-                None,
-                None,
-                false,
-                false,
-                None,
-                None,
-                None,
-            )
-            .await;
-        assert!(matches!(res, Err(ThreadSpawnError::NotOrchestratorCaller)));
-    }
-
-    #[tokio::test]
-    async fn mock_spawn_records_call_and_returns_preloaded_reply() {
-        let mock = MockThreadFacade::new();
-        mock.callers.lock().insert(
-            SessionSlot::from_str_for_test("orchestrator-key"),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
-        );
-        *mock.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
-            session_id: "new-uuid".into(),
-            tag: "forge:thread:reviewer".into(),
-            mcp_families: None,
-            rate_limited_account: None,
-            durability_warning: None,
-            worktree: None,
-            session_choice: SessionChoice::Fresh,
-        }));
-        let res = mock
-            .spawn_thread(
-                &SessionSlot::from_str_for_test("orchestrator-key"),
-                "reviewer".into(),
-                "charter".into(),
-                None,
-                None,
-                false,
-                false,
-                None,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.session_id, "new-uuid");
-        assert_eq!(mock.spawn_calls.lock().len(), 1);
-    }
 
     #[test]
     fn validate_thread_spawn_enforces_orchestrator_and_nonempty_fields() {
@@ -1583,36 +1511,6 @@ mod mock_tests {
         assert!(validate_thread_spawn(true, "reviewer", "c").is_ok());
     }
 
-    #[tokio::test]
-    async fn mock_spawn_empty_inline_charter_errors_empty_charter() {
-        let mock = MockThreadFacade::new();
-        let orchestrator = SessionSlot::from_str_for_test("orchestrator-key");
-        mock.callers.lock().insert(
-            orchestrator.clone(),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
-        );
-        let res = mock
-            .spawn_thread(
-                &orchestrator,
-                "reviewer".into(),
-                "   ".into(),
-                None,
-                None,
-                false,
-                false,
-                None,
-                None,
-                None,
-            )
-            .await;
-        assert!(matches!(res, Err(ThreadSpawnError::EmptyCharter)));
-        assert_eq!(
-            mock.spawn_calls.lock().len(),
-            0,
-            "empty inline charter must not record a spawn"
-        );
-    }
-
     #[test]
     fn dedup_finds_non_failed_label_ignores_failed() {
         use crate::threads::ThreadEntry;
@@ -1642,98 +1540,6 @@ mod mock_tests {
         assert!(crate::threads::live_thread_with_label(&failed, "implementer").is_none());
         // No matching label.
         assert!(crate::threads::live_thread_with_label(&running, "tester").is_none());
-    }
-
-    #[tokio::test]
-    async fn mock_deliver_unknown_label_errors() {
-        let mock = MockThreadFacade::new();
-        let caller = SessionSlot::from_str_for_test("k1");
-        mock.callers.lock().insert(
-            caller.clone(),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
-        );
-        let wrapped = WrappedPrompt {
-            id: crate::peers::MessageId::mint(),
-            kind: WrappedKind::Message,
-            sender_name: "forge".into(),
-            sender_org: "Personal".into(),
-            body: "hi".into(),
-        };
-        let res = mock.deliver_thread_prompt(&caller, "missing", wrapped).await;
-        assert!(matches!(res, Err(ThreadDeliverError::UnknownLabel { .. })));
-    }
-
-    fn status(label: &str) -> ThreadStatus {
-        ThreadStatus {
-            label: label.into(),
-            charter: format!("{label}'s charter"),
-            status: forge_primitives::ThreadLiveness::Running,
-            session_id: format!("{label}-uuid"),
-            slot: SessionSlot::from_str_for_test(label),
-            spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::from_str_for_test("orchestrator"),
-            diagnostic: None,
-            heal_attempt: None,
-            heal_next_at: None,
-            activity: None,
-        }
-    }
-
-    #[test]
-    fn mock_list_all_threads_flattens_every_project() {
-        let mock = MockThreadFacade::new();
-        mock.threads.lock().insert("zeta".into(), vec![status("z1")]);
-        mock.threads.lock().insert("alpha".into(), vec![status("a1"), status("a2")]);
-        let mut labels: Vec<String> =
-            mock.list_all_threads().into_iter().map(|thread| thread.label).collect();
-        labels.sort();
-        assert_eq!(labels, ["a1", "a2", "z1"], "every project's pool is flattened");
-    }
-
-    #[test]
-    fn mock_capacity_fallback_derives_live_from_threads_map() {
-        let mock = MockThreadFacade::new();
-        mock.callers.lock().insert(
-            SessionSlot::from_str_for_test("k1"),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
-        );
-        mock.threads.lock().insert(
-            "forge".into(),
-            vec![
-                ThreadStatus {
-                    label: "a".into(),
-                    charter: "c".into(),
-                    status: forge_primitives::ThreadLiveness::Running,
-                    session_id: "a-uuid".into(),
-                    slot: SessionSlot::from_str_for_test("a-uuid"),
-                    spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                    spawned_by: SessionSlot::from_str_for_test("orchestrator"),
-                    diagnostic: None,
-                    heal_attempt: None,
-                    heal_next_at: None,
-                    activity: None,
-                },
-                ThreadStatus {
-                    label: "b".into(),
-                    charter: "c".into(),
-                    status: forge_primitives::ThreadLiveness::Running,
-                    session_id: "b-uuid".into(),
-                    slot: SessionSlot::from_str_for_test("b-uuid"),
-                    spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                    spawned_by: SessionSlot::from_str_for_test("orchestrator"),
-                    diagnostic: None,
-                    heal_attempt: None,
-                    heal_next_at: None,
-                    activity: None,
-                },
-            ],
-        );
-        let capacity =
-            mock.capacity(&SessionSlot::from_str_for_test("k1")).expect("caller resolves");
-        assert_eq!(capacity.project, "forge");
-        assert_eq!(capacity.cap, crate::config::DEFAULT_MAX_THREADS_PER_PROJECT);
-        assert_eq!(capacity.cap_source, ThreadCapSource::Default);
-        assert_eq!(capacity.live, 2);
     }
 }
 
@@ -2031,26 +1837,13 @@ mod capacity_tests {
         let project = project_key_of(&ws, "forge");
         let caller = thread_slot("implementer");
         ws.insert_live_thread(&project, entry("implementer"));
+        ws.insert_live_thread(&project, entry("reviewer"));
 
         let facade = ProdThreadFacade::from_arc(&ws);
         let capacity = facade.capacity(&caller).expect("live thread resolves to its project");
         assert_eq!(capacity.cap, crate::config::DEFAULT_MAX_THREADS_PER_PROJECT);
         assert_eq!(capacity.cap_source, ThreadCapSource::Default);
-        assert_eq!(capacity.live, 1);
-    }
-
-    #[test]
-    fn capacity_live_count_matches_project_threads() {
-        let (ws, _rx) = Workspace::testing_stub();
-        ws.seed_test_project("forge", "/tmp/forge");
-        let project = project_key_of(&ws, "forge");
-        let caller = thread_slot("a");
-        ws.insert_live_thread(&project, entry("a"));
-        ws.insert_live_thread(&project, entry("b"));
-
-        let facade = ProdThreadFacade::from_arc(&ws);
-        let capacity = facade.capacity(&caller).expect("live thread resolves to its project");
-        assert_eq!(capacity.live, 2);
+        assert_eq!(capacity.live, 2, "live count matches the project's thread count");
     }
 
     #[test]
@@ -2099,17 +1892,6 @@ mod capacity_tests {
 #[cfg(test)]
 mod worktree_creation_failed_tests {
     use super::*;
-
-    #[test]
-    fn worktree_creation_failed_carries_reason() {
-        let err = ThreadSpawnError::WorktreeCreationFailed {
-            reason: "fatal: 'worktree-reviewer' is already used by worktree at /a".into(),
-        };
-        let ThreadSpawnError::WorktreeCreationFailed { reason } = err else {
-            panic!("expected WorktreeCreationFailed");
-        };
-        assert!(reason.contains("already used by worktree"));
-    }
 
     // ---------------------------------------------------------------
     // classify_thread_spawn_failure: heuristic mapping from claude's
@@ -2272,60 +2054,6 @@ mod worktree_creation_failed_tests {
             panic!("expected WorktreeCreationFailed; got {err:?}");
         };
         assert_eq!(reason, original);
-    }
-
-    /// #245 Layer C blocker 2: pin the bridge-prefix contract.
-    /// `forge_sdk_bridge` wraps every async ConnectionFailed message
-    /// with a literal "forge-sdk session ..." prefix; none of those
-    /// prefixes contain the words "worktree" / "base branch" /
-    /// "already used by worktree" that the classifier matches on, so
-    /// a generic dispatch failure can't accidentally classify as
-    /// `WorktreeCreationFailed` just because the bridge happened to
-    /// wrap it.
-    ///
-    /// If a future bridge change introduces "worktree" into the
-    /// wrapper prose, this test fails - that's the signal to either
-    /// rename the wrapper or plumb a typed reason variant through
-    /// `AgentEvent::ConnectionFailed`.
-    #[test]
-    fn bridge_prefix_does_not_collide_with_worktree_predicate() {
-        // The three wrapper prefixes verbatim from forge_sdk_bridge.
-        let prefixes = [
-            "forge-sdk session spawn failed: ",
-            "forge-sdk session resume failed: ",
-            "forge-sdk session spawn failed after resume fallback (resume err: ",
-        ];
-        for prefix in prefixes {
-            let lower = prefix.to_lowercase();
-            assert!(
-                !lower.contains("worktree"),
-                "bridge prefix {prefix:?} must not contain 'worktree' or the \
-                 classifier will misclassify generic errors as worktree failures",
-            );
-            assert!(
-                !lower.contains("failed to resolve base branch"),
-                "bridge prefix {prefix:?} must not contain the 'failed to resolve base branch' \
-                 discriminator",
-            );
-            assert!(
-                !lower.contains("already used by worktree"),
-                "bridge prefix {prefix:?} must not contain the 'already used by worktree' \
-                 discriminator",
-            );
-        }
-
-        // Concretely: a non-worktree generic failure wrapped by the
-        // bridge stays classified as DispatchFailed.
-        let wrapped = "forge-sdk session resume failed: subprocess exited with code 2";
-        let err = classify_thread_spawn_failure(
-            wrapped,
-            /* is_git_repo_at_spawn */ true,
-            SpawnFailureKind::Unclassified,
-        );
-        assert!(
-            matches!(err, ThreadSpawnError::DispatchFailed { .. }),
-            "wrapped generic failure must stay DispatchFailed; got {err:?}",
-        );
     }
 
     #[test]

@@ -887,195 +887,212 @@ mod tests {
         assert!(plain.get("wake").is_none(), "wake appears only when false: {plain}");
     }
 
-    /// A thread's cron is scoped to its own session and pointed at a
-    /// worktree the despawn removes, so the caller is told to hand the
-    /// orchestrator a project cron's spec; and a recreated cron's id is a
-    /// version, so jobs are recorded by description.
+    /// The cron tools' descriptions are what a session reads at the moment it
+    /// reaches for a tool, so every rule and caveat they carry is pinned here:
+    /// the project-cron hand-off, the qualified spawn promise, the no-wake
+    /// example, the retry-cron rule, the stale-prompt audit and correction
+    /// route, the any-caller sentence and the fire target.
     #[test]
-    fn cron_create_description_scopes_a_project_cron_to_the_orchestrator() {
-        let create = Create { facade: MockCronFacade::new().into_arc(), slot: caller_slot() };
-        let desc = create.description();
-        for (clause, why) in [
-            (
-                "a thread does not create a project cron - one that should still fire if the \
-                 thread were despawned tomorrow",
-                "the rule's handle and its decision test",
-            ),
-            (
-                "A thread's own cron is invisible to the orchestrator, and for a worktree-isolated \
-                 thread it fires into a worktree that will be removed",
-                "why the thread cannot own it",
-            ),
-            (
-                "A thread hands the orchestrator the schedule, description and prompt",
-                "the hand-off",
-            ),
-            (
-                "the orchestrator creates it and confirms it in the orchestrator's own cron__list",
-                "the orchestrator's confirmation step",
-            ),
-            (
-                "the one cron a thread creates is the cron whose purpose is to wake that thread \
-                 itself",
-                "the self-wake carve-out",
-            ),
-            (
-                "A recreated cron gets a new id, so give every job that may be referenced later \
-                 - in another cron's prompt, a board row or a note to the user - a description, \
-                 the name a job is found by in `cron__list`, and resolve the id from there at \
-                 use time, before a delete or a correction",
-                "the id is a version, not a name, with the reference sites and the moment named",
-            ),
-            (
-                "a job with no description is headlined in the UI by its prompt's first line, \
-                 and the whole prompt is returned, so any distinctive text in it finds the job",
-                "the optional field's fallback is named and scoped to the UI headline",
-            ),
-        ] {
-            assert!(desc.contains(clause), "cron__create drops '{clause}' ({why}): {desc}");
-        }
-    }
-
-    /// A thread's directory can be gone with its row kept, and then
-    /// nothing starts the owner and the fire does not land - so the
-    /// spawn promise cannot be unconditional.
-    #[test]
-    fn cron_create_description_qualifies_the_spawn_promise() {
-        let create = Create { facade: MockCronFacade::new().into_arc(), slot: caller_slot() };
-        let desc = create.description();
-        assert!(
-            desc.contains("unless it can no longer be started"),
-            "the spawn promise must carry the case where the owner cannot be started: {desc}",
-        );
-    }
-
-    /// The `wake: false` example is what a fresh orchestrator meets when it reaches
-    /// for the tool, so it names the flag's own meaning rather than the
-    /// standing sweep the charter forbids. Both places that describe the
-    /// parameter are pinned together.
-    #[test]
-    fn cron_create_description_keeps_the_no_wake_example_generic() {
-        let create = Create { facade: MockCronFacade::new().into_arc(), slot: caller_slot() };
-        let desc = create.description();
-        assert!(
-            desc.contains("a job that must not wake a sleeping owner"),
-            "the no-wake example names the flag's meaning: {desc}",
-        );
-        assert!(
-            !desc.contains("standing sweep"),
-            "the no-wake example must not sell a standing sweep: {desc}",
-        );
-        let schema = create.input_schema();
-        let wake = schema["properties"]["wake"]["description"]
-            .as_str()
-            .expect("the wake parameter carries a description");
-        assert!(
-            wake.contains("a job that must not wake a sleeping owner"),
-            "the wake parameter names the flag's meaning: {wake}",
-        );
-        assert!(
-            !wake.contains("standing sweep"),
-            "the wake parameter must not sell a standing sweep: {wake}",
-        );
-    }
-
-    /// Run-once scheduling is advertised as a feature, so the description
-    /// is where a session decides to schedule a retry - and a transient
-    /// failure clears in seconds, long before the cron fires. The rule
-    /// and the staleness that makes it a rule are pinned together.
-    #[test]
-    fn cron_create_description_discourages_retry_crons() {
-        let create = Create { facade: MockCronFacade::new().into_arc(), slot: caller_slot() };
-        let desc = create.description();
-        assert!(
-            desc.contains("A run-once cron is a poor fit for retrying a transient failure"),
-            "the retry-cron rule is pinned: {desc}",
-        );
-        assert!(
-            desc.contains("the retry fires later as a user turn into a session that has moved on"),
-            "the reason the retry is stale is pinned: {desc}",
-        );
-    }
-
-    /// A cron's prompt is stored text, not used until it fires: a tool
-    /// rename leaves it instructing a call that no longer exists and
-    /// nothing fails at rest, so the list description carries the audit a
-    /// rename triggers and the create description carries the only
-    /// correction route.
-    #[test]
-    fn cron_descriptions_carry_the_stale_prompt_rule() {
-        let mock = MockCronFacade::new().into_arc();
-        let slot = caller_slot();
-        let create = Create { facade: mock.clone(), slot: slot.clone() };
-        let list = List { facade: mock, slot };
-        let list_desc = list.description();
-        let create_desc = create.description();
-        for (clause, why) in [
-            ("A cron's prompt is not used until it fires", "why a rename leaves it stale"),
-            (
-                "after any forge tool rename, read the prompts this returns for old tool names \
-                 and for state they assert, not just the schedules",
-                "the audit a rename triggers",
-            ),
-            (
-                "cron__create carries the only correction route, since a cron cannot be edited",
-                "the correction route a reader is sent to",
-            ),
-        ] {
-            assert!(list_desc.contains(clause), "cron__list drops '{clause}' ({why}): {list_desc}");
-        }
-        for (clause, why) in [
-            ("There is no cron update tool", "the missing capability"),
-            (
-                "create the corrected cron first, confirm it exists, then delete the old one",
-                "the only correction route",
-            ),
-        ] {
-            assert!(
-                create_desc.contains(clause),
-                "cron__create drops '{clause}' ({why}): {create_desc}"
-            );
-        }
-    }
-
-    /// Any-caller is an affordance a caller-scoped description cannot
-    /// carry, and a thread cannot infer it: it is who may CALL, not what
-    /// another session's crons hold.
-    #[test]
-    fn tool_descriptions_keep_the_any_caller_sentence() {
+    fn cron_tool_descriptions_carry_their_rules() {
         let mock = MockCronFacade::new().into_arc();
         let slot = caller_slot();
         let create = Create { facade: mock.clone(), slot: slot.clone() };
         let list = List { facade: mock.clone(), slot: slot.clone() };
         let delete = Delete { facade: mock, slot };
-        for (name, desc) in [
-            ("cron__create", create.description()),
-            ("cron__list", list.description()),
-            ("cron__delete", delete.description()),
-        ] {
-            assert!(
-                desc.contains("Any session in the project may"),
-                "{name} must keep saying who may call it: {desc}",
+        let create_desc = create.description();
+        let list_desc = list.description();
+        let delete_desc = delete.description();
+        let schema = create.input_schema();
+        let wake = schema["properties"]["wake"]["description"]
+            .as_str()
+            .expect("the wake parameter carries a description");
+
+        let clauses: [(&str, &str, &str, bool, &str); 24] = [
+            (
+                "cron__create",
+                create_desc,
+                "a thread does not create a project cron - one that should still fire if the \
+                 thread were despawned tomorrow",
+                true,
+                "the rule's handle and its decision test",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "A thread's own cron is invisible to the orchestrator, and for a worktree-isolated \
+                 thread it fires into a worktree that will be removed",
+                true,
+                "why the thread cannot own it",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "A thread hands the orchestrator the schedule, description and prompt",
+                true,
+                "the hand-off",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "the orchestrator creates it and confirms it in the orchestrator's own cron__list",
+                true,
+                "the orchestrator's confirmation step",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "the one cron a thread creates is the cron whose purpose is to wake that thread \
+                 itself",
+                true,
+                "the self-wake carve-out",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "A recreated cron gets a new id, so give every job that may be referenced later \
+                 - in another cron's prompt, a board row or a note to the user - a description, \
+                 the name a job is found by in `cron__list`, and resolve the id from there at \
+                 use time, before a delete or a correction",
+                true,
+                "the id is a version, not a name, with the reference sites and the moment named",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "a job with no description is headlined in the UI by its prompt's first line, \
+                 and the whole prompt is returned, so any distinctive text in it finds the job",
+                true,
+                "the optional field's fallback is named and scoped to the UI headline",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "unless it can no longer be started",
+                true,
+                "the spawn promise must carry the case where the owner cannot be started",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "a job that must not wake a sleeping owner",
+                true,
+                "the no-wake example names the flag's meaning",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "standing sweep",
+                false,
+                "the no-wake example must not sell a standing sweep",
+            ),
+            (
+                "wake parameter",
+                wake,
+                "a job that must not wake a sleeping owner",
+                true,
+                "the wake parameter names the flag's meaning",
+            ),
+            (
+                "wake parameter",
+                wake,
+                "standing sweep",
+                false,
+                "the wake parameter must not sell a standing sweep",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "A run-once cron is a poor fit for retrying a transient failure",
+                true,
+                "the retry-cron rule is pinned",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "the retry fires later as a user turn into a session that has moved on",
+                true,
+                "the reason the retry is stale is pinned",
+            ),
+            (
+                "cron__list",
+                list_desc,
+                "A cron's prompt is not used until it fires",
+                true,
+                "why a rename leaves it stale",
+            ),
+            (
+                "cron__list",
+                list_desc,
+                "after any forge tool rename, read the prompts this returns for old tool names \
+                 and for state they assert, not just the schedules",
+                true,
+                "the audit a rename triggers",
+            ),
+            (
+                "cron__list",
+                list_desc,
+                "cron__create carries the only correction route, since a cron cannot be edited",
+                true,
+                "the correction route a reader is sent to",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "There is no cron update tool",
+                true,
+                "the missing capability",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "create the corrected cron first, confirm it exists, then delete the old one",
+                true,
+                "the only correction route",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "Any session in the project may",
+                true,
+                "must keep saying who may call it",
+            ),
+            (
+                "cron__list",
+                list_desc,
+                "Any session in the project may",
+                true,
+                "must keep saying who may call it",
+            ),
+            (
+                "cron__delete",
+                delete_desc,
+                "Any session in the project may",
+                true,
+                "must keep saying who may call it",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "fires into the session that registers it",
+                true,
+                "the create description must say where the prompt lands",
+            ),
+            (
+                "cron__create",
+                create_desc,
+                "project's session",
+                false,
+                "the prompt does not land in the project's session",
+            ),
+        ];
+        for (surface, text, clause, present, why) in clauses {
+            assert_eq!(
+                text.contains(clause),
+                present,
+                "{surface} {} '{clause}' ({why}): {text}",
+                if present { "drops" } else { "must not say" },
             );
         }
-    }
-
-    /// The fired prompt lands in the session that registered the cron,
-    /// which for a thread is its own - so a description naming the
-    /// project's session points that thread at a session it is not
-    /// talking to.
-    #[test]
-    fn cron_create_description_names_the_registering_session_as_the_fire_target() {
-        let create = Create { facade: MockCronFacade::new().into_arc(), slot: caller_slot() };
-        let desc = create.description();
-        assert!(
-            desc.contains("fires into the session that registers it"),
-            "the create description must say where the prompt lands: {desc}",
-        );
-        assert!(
-            !desc.contains("project's session"),
-            "the prompt does not land in the project's session: {desc}",
-        );
     }
 
     #[test]

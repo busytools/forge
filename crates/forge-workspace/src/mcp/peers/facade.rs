@@ -309,91 +309,6 @@ impl WorkspaceFacade for MockWorkspaceFacade {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::peers::{MessageId, WrappedKind};
-    use std::path::PathBuf;
-
-    fn fake_key(s: &str) -> SessionSlot {
-        // Tests use the production constructor (no test-helpers feature
-        // here) - SessionSlot is just a String newtype, so this aligns
-        // with how the workspace itself constructs keys at runtime.
-        SessionSlot::from_str_for_test(s)
-    }
-
-    fn fake_peer(name: &str, liveness: PeerLiveness) -> PeerStatus {
-        PeerStatus {
-            name: name.to_owned(),
-            org: "TestOrg".to_owned(),
-            path: PathBuf::from(format!("/tmp/{name}")),
-            status: liveness,
-            spawned_at: None,
-        }
-    }
-
-    fn fake_wrapped() -> WrappedPrompt {
-        WrappedPrompt {
-            id: MessageId::mint(),
-            kind: WrappedKind::Message,
-            sender_name: "forge".to_owned(),
-            sender_org: "Personal".to_owned(),
-            body: "hi".to_owned(),
-        }
-    }
-
-    #[test]
-    fn mock_list_peers_returns_preloaded() {
-        let mock = MockWorkspaceFacade::new();
-        mock.peers.lock().push(fake_peer("alpha", PeerLiveness::Running));
-        mock.peers.lock().push(fake_peer("beta", PeerLiveness::Sleeping));
-        let peers = mock.list_peers();
-        assert_eq!(peers.len(), 2);
-        assert_eq!(peers[0].name, "alpha");
-        assert_eq!(peers[1].status, PeerLiveness::Sleeping);
-    }
-
-    #[test]
-    fn mock_deliver_unknown_target_errors() {
-        let mock = MockWorkspaceFacade::new();
-        let caller = fake_key("alpha");
-        let result = mock.deliver_peer_prompt(&caller, "missing", fake_wrapped());
-        assert!(
-            matches!(result, Err(DeliverError::UnknownTarget { ref name }) if name == "missing")
-        );
-    }
-
-    #[test]
-    fn mock_deliver_known_target_records_the_call() {
-        let mock = MockWorkspaceFacade::new();
-        mock.peers.lock().push(fake_peer("beta", PeerLiveness::Running));
-        let caller = fake_key("alpha");
-        assert_eq!(mock.deliver_peer_prompt(&caller, "beta", fake_wrapped()), Ok(()));
-        assert_eq!(mock.deliver_calls.lock().len(), 1);
-    }
-
-    #[test]
-    fn mock_whoami_matches_by_name() {
-        let mock = MockWorkspaceFacade::new();
-        mock.peers.lock().push(fake_peer("alpha", PeerLiveness::Running));
-        mock.peers.lock().push(fake_peer("beta", PeerLiveness::Sleeping));
-        // Convention in the mock: caller key string == project name.
-        // The prod impl matches by SessionSlot ↔ orchestrator-session lookup.
-        let identity = mock.whoami(&fake_key("alpha"));
-        assert!(identity.is_some());
-        assert_eq!(identity.unwrap().name, "alpha");
-    }
-
-    #[test]
-    fn force_deliver_error_overrides_normal_path() {
-        let mock = MockWorkspaceFacade::new();
-        mock.peers.lock().push(fake_peer("beta", PeerLiveness::Running));
-        *mock.force_deliver_error.lock() =
-            Some(DeliverError::UnknownTarget { name: "forced".to_owned() });
-        let caller = fake_key("alpha");
-        let result = mock.deliver_peer_prompt(&caller, "beta", fake_wrapped());
-        assert!(matches!(
-            result,
-            Err(DeliverError::UnknownTarget { ref name }) if name == "forced"
-        ));
-    }
 
     /// **A handler that answers nothing is not an ack.** The command was
     /// taken; the empty channel is the delivery nobody can claim, and
@@ -451,25 +366,20 @@ mod orchestrator_resolution_tests {
 
     #[test]
     fn names_the_orchestrator_slot_when_no_orchestrator_row_is_catalogued() {
-        // A project with no orchestrator transcript still has a orchestrator slot: the
+        // A project with no orchestrator transcript still has an orchestrator slot: the
         // triple names it, so the catalog cannot take it away.
         let (ws, _rx) = Workspace::testing_stub();
         let key = ProjectKey::new("p".to_owned());
         let orchestrator = session("orchestrator-uuid");
         let view =
-            ProjectView::new_for_test(key, "forge", "/tmp/forge", vec![orchestrator.clone()]);
+            ProjectView::new_for_test(key.clone(), "forge", "/tmp/forge", vec![orchestrator]);
         let (resolved, running) = orchestrator_for(&ws, &view);
         assert_eq!(resolved, SessionSlot::orchestrator("Test", "forge"));
         assert!(!running, "nothing is pooled for it here");
-    }
 
-    #[test]
-    fn names_the_orchestrator_slot_even_when_every_session_is_a_live_thread() {
         // OrchestratorGone: the orchestrator disconnected and only threads remain in
         // the catalog. The slot still names the orchestrator; only its
         // liveness is gone, which is what the caller reads.
-        let (ws, _rx) = Workspace::testing_stub();
-        let key = ProjectKey::new("p".to_owned());
         let thread = session("thread-uuid");
         let view =
             ProjectView::new_for_test(key.clone(), "forge", "/tmp/forge", vec![thread.clone()]);

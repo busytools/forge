@@ -189,15 +189,10 @@ class StageBrowserHostTests(unittest.TestCase):
                 "Forge Browser Helper.app",
             ],
         )
-
-    def test_the_framework_and_every_helper_are_signed_before_the_bundle(self) -> None:
         # A dropped or reordered nested sign is invisible to an identity-only
         # assertion: the bundle alone satisfies it, the seal then covers
         # unsigned nested code, and the host dies at launch under library
         # validation.
-        result = self.run_stage(FORGE_SIGN_IDENTITY=IDENTITY)
-
-        self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.sign_calls()
         self.assertEqual(
             [Path(target).name for target, _, _ in calls],

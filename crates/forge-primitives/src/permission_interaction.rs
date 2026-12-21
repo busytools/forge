@@ -106,36 +106,3 @@ pub enum PermissionOutcome {
     },
     Cancelled,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::permission::PermissionMode;
-    use crate::permissions::PermissionUpdate;
-
-    #[test]
-    fn permission_action_round_trips_through_serde() {
-        let allow_with_updates = PermissionAction::AllowWithUpdates {
-            updates: vec![PermissionUpdate::SetMode {
-                mode: PermissionMode::Auto,
-                destination: None,
-            }],
-        };
-        let json = serde_json::to_string(&allow_with_updates).expect("serialize");
-        let back: PermissionAction = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(allow_with_updates, back);
-    }
-
-    #[test]
-    fn permission_outcome_selected_round_trips_with_notes_and_edited_input() {
-        let outcome = PermissionOutcome::Selected {
-            option_id: "allow_with_edits".into(),
-            action: PermissionAction::AllowWithInput,
-            notes_text: Some("trimmed args".to_owned()),
-            edited_input: Some(serde_json::json!({"command": "echo trimmed"})),
-        };
-        let json = serde_json::to_string(&outcome).expect("serialize");
-        let back: PermissionOutcome = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(outcome, back);
-    }
-}

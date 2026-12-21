@@ -851,95 +851,6 @@ class RequireMain(unittest.TestCase):
                         except ProcessLookupError:
                             pass
 
-    def test_a_fork_during_the_take_down_is_the_known_residual(self) -> None:
-        # A helper the root forks on its TERM and then outlives the root
-        # leaves the tree before any walk sees it and survives: the limit the
-        # guard's comment states, pinned so a claim that the take-down cannot
-        # miss anything is contradicted by a case.
-        real_git = shutil.which("git")
-        self.assertIsNotNone(real_git)
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir()
-        helper_pidfile = self.root / "helper.pid"
-        wrapper_pidfile = self.root / "wrapper.pid"
-        root_fifo = self.root / "root.fifo"
-        os.mkfifo(root_fifo)
-        helper = self.root / "helper.sh"
-        helper.write_text(
-            "#!/bin/bash\n"
-            "echo $$ > " + str(helper_pidfile) + "\n"
-            f"exec 3<> {shlex.quote(str(root_fifo))}\n"
-            "while :; do read -r x <&3; done\n"
-        )
-        helper.chmod(0o755)
-        wrapper = bin_dir / "git"
-        wrapper.write_text(
-            "#!/bin/bash\n"
-            'for arg in "$@"; do\n'
-            '    if [ "$arg" = "fetch" ]; then\n'
-            f"        exec 3<> {shlex.quote(str(root_fifo))}\n"
-            f"        echo $$ > {shlex.quote(str(wrapper_pidfile))}\n"
-            # The root forks the helper on its own TERM and dies at once (a
-            # signal, so no exit path can delay the reparenting), leaving the
-            # helper outside the tree the re-walk is rooted at.
-            "        trap '"
-            + shlex.quote(str(helper))
-            + " </dev/null >/dev/null 2>&1 & kill -KILL $$' TERM\n"
-            "        while :; do read -r x <&3; done\n"
-            "    fi\n"
-            "done\n"
-            f'exec {shlex.quote(str(real_git))} "$@"\n'
-        )
-        wrapper.chmod(0o755)
-        run(
-            self.work,
-            "remote",
-            "set-url",
-            "origin",
-            "ssh://example.invalid/repo.git",
-        )
-        env = self.env_clean(
-            os.pathsep.join(
-                [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
-            ),
-            # The helper must be forked before the bound can be the verdict,
-            # so this case gets the same headroom as the ssh-start cases.
-            FORGE_FETCH_BOUND="10",
-        )
-
-        def kill_file(path: Path) -> None:
-            if path.exists():
-                try:
-                    os.kill(int(path.read_text().strip()), signal.SIGKILL)
-                except (ProcessLookupError, ValueError):
-                    pass
-
-        for bash in self.bashes():
-            with self.subTest(bash=bash):
-                helper_pidfile.unlink(missing_ok=True)
-                wrapper_pidfile.unlink(missing_ok=True)
-                try:
-                    result = self.guard(env=env, timeout=60, bash=bash)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    for _ in range(100):
-                        if helper_pidfile.exists():
-                            break
-                        time.sleep(0.05)
-                    self.assertTrue(
-                        helper_pidfile.exists(),
-                        "the fetch root never forked the helper",
-                    )
-                    helper = int(helper_pidfile.read_text().strip())
-                    self.assertTrue(
-                        alive_pid(helper),
-                        "the fork during the take-down died: if the guard now "
-                        "reaches it, the residual note and this case must be "
-                        "updated",
-                    )
-                finally:
-                    kill_file(helper_pidfile)
-                    kill_file(wrapper_pidfile)
-
     def test_a_late_fork_of_a_seen_helper_is_killed(self) -> None:
         # A seen helper forks a TERM-ignoring child during the take-down's
         # grace, after the last tree walk. Only walking under the helper's
@@ -1492,22 +1403,14 @@ class RequireMain(unittest.TestCase):
         )
 
     def test_a_detached_helper_is_the_known_residual(self) -> None:
-        # Pins the limit the guard's comment states: a helper that detaches
-        # itself (a double fork here) leaves the tree before the take-down,
-        # so it survives. This asserts the residual so a later claim that no
+        # Pins the limits the guard's comment states: a helper that detaches
+        # itself (a double fork here), and a helper the root forks on its TERM
+        # and then outlives the root, both leave the tree before any walk sees
+        # them and survive. These assert the residual so a later claim that no
         # helper can survive is contradicted by a case, not by prose. The
-        # sleeper is killed by pid at the end.
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir()
-        pidfile = self.root / "detached.pid"
-        stub = bin_dir / "ssh"
-        stub.write_text(
-            "#!/bin/bash\n"
-            f"( ( sleep 45 </dev/null >/dev/null 2>&1 & echo $! > {shlex.quote(str(pidfile))} ) & )\n"
-            "sleep 60\n"
-            "exit 255\n"
-        )
-        stub.chmod(0o755)
+        # survivors are killed by pid at the end.
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
         run(
             self.work,
             "remote",
@@ -1515,30 +1418,120 @@ class RequireMain(unittest.TestCase):
             "origin",
             "ssh://example.invalid/repo.git",
         )
-        env = self.env_clean(
-            os.pathsep.join(
-                [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
-            ),
-            GIT_SSH_COMMAND=str(stub),
-            # This is the case that red repeatedly at five seconds under
-            # load, hence the doubled headroom.
-            FORGE_FETCH_BOUND="10",
-        )
-        result = self.guard(env=env, timeout=30)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertTrue(pidfile.exists(), "the stub never forked the sleeper")
-        detached = int(pidfile.read_text().strip())
-        try:
-            self.assertTrue(
-                alive_pid(detached),
-                "the detached sleeper died: if the guard now reaches detached "
-                "processes, the residual note and this case must be updated",
+
+        def kill_file(path: Path) -> None:
+            if path.exists():
+                try:
+                    os.kill(int(path.read_text().strip()), signal.SIGKILL)
+                except (ProcessLookupError, ValueError):
+                    pass
+
+        with self.subTest(case="self-detached"):
+            bin_dir = self.root / "bin-detached"
+            bin_dir.mkdir()
+            pidfile = self.root / "detached.pid"
+            stub = bin_dir / "ssh"
+            stub.write_text(
+                "#!/bin/bash\n"
+                f"( ( sleep 45 </dev/null >/dev/null 2>&1 & echo $! > {shlex.quote(str(pidfile))} ) & )\n"
+                "sleep 60\n"
+                "exit 255\n"
             )
-        finally:
+            stub.chmod(0o755)
+            env = self.env_clean(
+                os.pathsep.join(
+                    [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
+                ),
+                GIT_SSH_COMMAND=str(stub),
+                # This is the case that red repeatedly at five seconds under
+                # load, hence the doubled headroom.
+                FORGE_FETCH_BOUND="10",
+            )
+            result = self.guard(env=env, timeout=30)
+            self.assertEqual(result.returncode, 1, f"self-detached: {result.stderr}")
+            self.assertTrue(
+                pidfile.exists(), "self-detached: the stub never forked the sleeper"
+            )
+            detached = int(pidfile.read_text().strip())
             try:
-                os.kill(detached, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+                self.assertTrue(
+                    alive_pid(detached),
+                    "self-detached: the detached sleeper died: if the guard now reaches detached "
+                    "processes, the residual note and this case must be updated",
+                )
+            finally:
+                kill_file(pidfile)
+
+        with self.subTest(case="forked-on-term"):
+            bin_dir = self.root / "bin-forked"
+            bin_dir.mkdir()
+            helper_pidfile = self.root / "helper.pid"
+            wrapper_pidfile = self.root / "wrapper.pid"
+            root_fifo = self.root / "root.fifo"
+            os.mkfifo(root_fifo)
+            helper = self.root / "helper.sh"
+            helper.write_text(
+                "#!/bin/bash\n"
+                "echo $$ > " + str(helper_pidfile) + "\n"
+                f"exec 3<> {shlex.quote(str(root_fifo))}\n"
+                "while :; do read -r x <&3; done\n"
+            )
+            helper.chmod(0o755)
+            wrapper = bin_dir / "git"
+            wrapper.write_text(
+                "#!/bin/bash\n"
+                'for arg in "$@"; do\n'
+                '    if [ "$arg" = "fetch" ]; then\n'
+                f"        exec 3<> {shlex.quote(str(root_fifo))}\n"
+                f"        echo $$ > {shlex.quote(str(wrapper_pidfile))}\n"
+                # The root forks the helper on its own TERM and dies at once (a
+                # signal, so no exit path can delay the reparenting), leaving the
+                # helper outside the tree the re-walk is rooted at.
+                "        trap '"
+                + shlex.quote(str(helper))
+                + " </dev/null >/dev/null 2>&1 & kill -KILL $$' TERM\n"
+                "        while :; do read -r x <&3; done\n"
+                "    fi\n"
+                "done\n"
+                f'exec {shlex.quote(str(real_git))} "$@"\n'
+            )
+            wrapper.chmod(0o755)
+            env = self.env_clean(
+                os.pathsep.join(
+                    [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
+                ),
+                # The helper must be forked before the bound can be the verdict,
+                # so this case gets the same headroom as the ssh-start cases.
+                FORGE_FETCH_BOUND="10",
+            )
+
+            for bash in self.bashes():
+                with self.subTest(case="forked-on-term", bash=bash):
+                    helper_pidfile.unlink(missing_ok=True)
+                    wrapper_pidfile.unlink(missing_ok=True)
+                    try:
+                        result = self.guard(env=env, timeout=60, bash=bash)
+                        self.assertEqual(
+                            result.returncode, 1, f"forked-on-term/{bash}: {result.stderr}"
+                        )
+                        for _ in range(100):
+                            if helper_pidfile.exists():
+                                break
+                            time.sleep(0.05)
+                        self.assertTrue(
+                            helper_pidfile.exists(),
+                            f"forked-on-term/{bash}: the fetch root never forked the helper",
+                        )
+                        helper = int(helper_pidfile.read_text().strip())
+                        self.assertTrue(
+                            alive_pid(helper),
+                            f"forked-on-term/{bash}: the fork during the take-down died: if the "
+                            "guard now reaches it, the residual note and this case must be "
+                            "updated",
+                        )
+                    finally:
+                        kill_file(helper_pidfile)
+                        kill_file(wrapper_pidfile)
 
     def test_a_signalled_guard_stops_the_fetch(self) -> None:
         # A supervisor or Ctrl-C ends the guard; the fetch it started must go
@@ -1636,40 +1629,11 @@ class RequireMain(unittest.TestCase):
             logger.write_text("#!/bin/bash\n" f"echo ran >> {marker}\n" "exit 1\n")
             logger.chmod(0o755)
             run(self.work, "config", "core.askPass", str(logger))
-            result = self.guard(
+            consulted = self.guard(
                 env=self.env_clean(os.environ.get("PATH", "/usr/bin:/bin")),
                 timeout=20,
             )
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertTrue(marker.exists(), "the configured core.askPass never ran")
-
-    def test_the_terminal_prompt_path_is_closed(self) -> None:
-        class Unauthorized(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Basic realm="forge"')
-                self.end_headers()
-
-            def log_message(self, format: str, *args: object) -> None:
-                pass
-
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Unauthorized)
-        server.daemon_threads = True
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            port = server.server_address[1]
-            run(
-                self.work,
-                "remote",
-                "set-url",
-                "origin",
-                f"http://127.0.0.1:{port}/repo.git",
-            )
+            run(self.work, "config", "--unset", "core.askPass")
             askpass_log = self.root / "askpass.log"
             askpass = self.root / "askpass"
             askpass.write_text(
@@ -1689,6 +1653,8 @@ class RequireMain(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join()
+        self.assertEqual(consulted.returncode, 1, consulted.stderr)
+        self.assertTrue(marker.exists(), "the configured core.askPass never ran")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("terminal prompts disabled", result.stderr)
         self.assertIn("[ERROR] fetching origin/main", result.stderr)

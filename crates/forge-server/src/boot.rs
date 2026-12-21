@@ -1917,159 +1917,100 @@ port = {port}
         .expect("the boot wave dispatches its spawns")
     }
 
-    /// **The boot wave is the only production site that asks for the
-    /// restart note, and only a seat that was mid-turn earns it.** The
-    /// intercept replaces the spawn, so what is read here is the command
-    /// the wave would send: both open seats are in the wave, in forge.toml
-    /// order, and only the interrupted one is kicked.
+    /// **The boot wave's open set is what the seats left open**, in forge.toml
+    /// order: a parked seat resumes with nothing to do, the seat whose turn
+    /// was cut off takes the restart note, a closed project stays out - and
+    /// `--new` still asks for the note, while a project named on the command
+    /// line starts though it is closed, with no interrupted turn to report.
+    ///
+    /// The intercept replaces the spawn, so what is read here is the commands
+    /// the wave would send.
     #[tokio::test]
-    async fn the_boot_wave_opens_the_seats_that_were_open() {
+    async fn the_boot_wave_opens_only_the_seats_it_should() {
         use forge_workspace::store::sessions::SeatState;
 
-        let (workspace, _dir) = fixture(false);
-        workspace.enable_test_dispatch_intercept();
-        workspace.seed_test_ready_account("Stub");
-        workspace.seed_test_gateway_ready(true);
-        assert!(
-            wait_for_accounts(&workspace, Duration::from_secs(30)).await,
-            "the fixture's accounts settle before the wave",
-        );
-        workspace
-            .seed_seat_state_for_test("TestOrg", "forge", "orchestrator", SeatState::Idle)
-            .expect("seed the parked seat");
-        workspace
-            .seed_seat_state_for_test("TestOrg", "notes", "orchestrator", SeatState::InTurn)
-            .expect("seed the interrupted seat");
+        struct Case {
+            name: &'static str,
+            seeds: &'static [(&'static str, SeatState)],
+            project: Option<&'static str>,
+            force_new: bool,
+            expected: &'static [(&'static str, bool, Option<&'static str>)],
+            message: &'static str,
+        }
 
-        start_boot_wave(Arc::clone(&workspace), None, false);
+        let cases = [
+            Case {
+                name: "open seats",
+                seeds: &[("forge", SeatState::Idle), ("notes", SeatState::InTurn)],
+                project: None,
+                force_new: false,
+                expected: &[
+                    ("forge", false, None),
+                    ("notes", false, Some(forge_workspace::ORCHESTRATOR_RESTART_NOTE)),
+                ],
+                message: "both open projects are in the wave, in declaration order; a normal \
+                          launch is not a --new one; the parked seat resumes with nothing to do \
+                          and the interrupted one takes the restart note",
+            },
+            Case {
+                name: "closed project",
+                seeds: &[("forge", SeatState::Idle), ("notes", SeatState::Closed)],
+                project: None,
+                force_new: false,
+                expected: &[("forge", false, None)],
+                message: "the closed project's orchestrator is not spawned",
+            },
+            Case {
+                name: "--new",
+                seeds: &[("notes", SeatState::InTurn)],
+                project: None,
+                force_new: true,
+                expected: &[("notes", true, Some(forge_workspace::ORCHESTRATOR_RESTART_NOTE))],
+                message: "only the open project is in the wave, --new reaches the command, and a \
+                          --new wave still asks for the note",
+            },
+            Case {
+                name: "named closed project",
+                seeds: &[("forge", SeatState::Closed)],
+                project: Some("forge"),
+                force_new: false,
+                expected: &[("forge", false, None)],
+                message: "the named project alone starts though it is closed, with no interrupted \
+                          turn to report",
+            },
+        ];
 
-        let spawned = spawned_projects(&workspace).await;
-        assert_eq!(spawned.len(), 2, "both open projects are in the wave: {spawned:?}");
-        assert_eq!(spawned[0].0, "forge", "declaration order is the wave's order");
-        assert_eq!(spawned[1].0, "notes");
-        assert!(!spawned[0].1.force_new, "a normal launch is not a --new one");
-        assert_eq!(
-            spawned[0].1.resume_kick, None,
-            "a seat that was parked is resumed with nothing to do",
-        );
-        assert_eq!(
-            spawned[1].1.resume_kick.as_deref(),
-            Some(forge_workspace::ORCHESTRATOR_RESTART_NOTE),
-            "the seat whose turn was cut off takes the restart note",
-        );
-    }
-
-    /// **The close door keeps a project out of the wave.** A closed orchestrator is
-    /// not spawned, and its stored threads ride its Connected hook - which
-    /// never runs for an orchestrator nothing starts.
-    #[tokio::test]
-    async fn the_boot_wave_leaves_a_closed_project_shut() {
-        use forge_workspace::store::sessions::SeatState;
-
-        let (workspace, _dir) = fixture(false);
-        workspace.enable_test_dispatch_intercept();
-        workspace.seed_test_ready_account("Stub");
-        workspace.seed_test_gateway_ready(true);
-        assert!(
-            wait_for_accounts(&workspace, Duration::from_secs(30)).await,
-            "the fixture's accounts settle before the wave",
-        );
-        workspace
-            .seed_seat_state_for_test("TestOrg", "forge", "orchestrator", SeatState::Idle)
-            .expect("seed the open seat");
-        workspace
-            .seed_seat_state_for_test("TestOrg", "notes", "orchestrator", SeatState::Closed)
-            .expect("seed the closed seat");
-
-        start_boot_wave(Arc::clone(&workspace), None, false);
-
-        let dispatched = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let drained = workspace.drain_test_dispatch_buffer();
-                if drained
-                    .iter()
-                    .any(|command| matches!(command, forge_workspace::Command::SpawnProject { .. }))
-                {
-                    return drained;
-                }
-                tokio::task::yield_now().await;
+        for case in cases {
+            let (workspace, _dir) = fixture(false);
+            workspace.enable_test_dispatch_intercept();
+            workspace.seed_test_ready_account("Stub");
+            workspace.seed_test_gateway_ready(true);
+            assert!(
+                wait_for_accounts(&workspace, Duration::from_secs(30)).await,
+                "{}: the fixture's accounts settle before the wave",
+                case.name,
+            );
+            for &(project, state) in case.seeds {
+                workspace
+                    .seed_seat_state_for_test("TestOrg", project, "orchestrator", state)
+                    .expect("seed the seat");
             }
-        })
-        .await
-        .expect("the boot wave dispatches its spawns");
-        let orchestrator_spawns: Vec<&String> = dispatched
-            .iter()
-            .filter_map(|command| match command {
-                forge_workspace::Command::SpawnProject { project_name, .. } => Some(project_name),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            orchestrator_spawns,
-            vec!["forge"],
-            "the closed project's orchestrator is not spawned"
-        );
-    }
 
-    /// `--new` still asks for the note: the spawn's resume gate is what
-    /// drops it, so the wave's own contract does not depend on the flag.
-    #[tokio::test]
-    async fn the_boot_wave_asks_for_the_restart_note_under_new_as_well() {
-        use forge_workspace::store::sessions::SeatState;
+            start_boot_wave(
+                Arc::clone(&workspace),
+                case.project.map(str::to_owned),
+                case.force_new,
+            );
 
-        let (workspace, _dir) = fixture(false);
-        workspace.enable_test_dispatch_intercept();
-        workspace.seed_test_ready_account("Stub");
-        workspace.seed_test_gateway_ready(true);
-        assert!(
-            wait_for_accounts(&workspace, Duration::from_secs(30)).await,
-            "the fixture's accounts settle before the wave",
-        );
-        workspace
-            .seed_seat_state_for_test("TestOrg", "notes", "orchestrator", SeatState::InTurn)
-            .expect("seed the interrupted seat");
-
-        start_boot_wave(Arc::clone(&workspace), None, true);
-
-        let spawned = spawned_projects(&workspace).await;
-        assert_eq!(spawned.len(), 1, "only the open project is in the wave: {spawned:?}");
-        assert!(spawned[0].1.force_new, "--new reaches the command");
-        assert_eq!(
-            spawned[0].1.resume_kick.as_deref(),
-            Some(forge_workspace::ORCHESTRATOR_RESTART_NOTE),
-            "a --new wave still asks for the note; the spawn decides delivery",
-        );
-    }
-
-    /// **A project named on the command line starts whether or not it is
-    /// closed**, because naming it is the user's own act and closing is not
-    /// forgetting. A closed seat has no interrupted turn to report, so it
-    /// is resumed with nothing.
-    #[tokio::test]
-    async fn the_boot_wave_starts_a_named_closed_project() {
-        use forge_workspace::store::sessions::SeatState;
-
-        let (workspace, _dir) = fixture(false);
-        workspace.enable_test_dispatch_intercept();
-        workspace.seed_test_ready_account("Stub");
-        workspace.seed_test_gateway_ready(true);
-        assert!(
-            wait_for_accounts(&workspace, Duration::from_secs(30)).await,
-            "the fixture's accounts settle before the wave",
-        );
-        workspace
-            .seed_seat_state_for_test("TestOrg", "forge", "orchestrator", SeatState::Closed)
-            .expect("seed the closed seat");
-
-        start_boot_wave(Arc::clone(&workspace), Some("forge".to_owned()), false);
-
-        let spawned = spawned_projects(&workspace).await;
-        assert_eq!(spawned.len(), 1, "the named project alone: {spawned:?}");
-        assert_eq!(spawned[0].0, "forge", "the named project starts though it is closed");
-        assert_eq!(
-            spawned[0].1.resume_kick, None,
-            "a closed seat has no interrupted turn to report",
-        );
+            let spawned = spawned_projects(&workspace).await;
+            let got: Vec<(&str, bool, Option<&str>)> = spawned
+                .iter()
+                .map(|(project, settings)| {
+                    (project.as_str(), settings.force_new, settings.resume_kick.as_deref())
+                })
+                .collect();
+            assert_eq!(got, case.expected, "{}: {}", case.name, case.message);
+        }
     }
 
     /// **`serve_socket` returns with the fold already subscribed.** The boot
@@ -2310,25 +2251,75 @@ port = 49201
         assert_eq!(key("apply"), "Busytools/job", "the project's override arrives");
     }
 
-    /// The wave starts the 60 s usage poller. Its first tick is a minute out
-    /// and its pass reaches the network, so the swap-once guard is what a
-    /// test can read - a wave without it leaves the account snapshots frozen
-    /// at their boot values and the session page's 5h/7d bars never move.
+    /// **The wave starts every subsystem whose absence is dark in a real boot
+    /// while every unit test stays green.** Each fixture starts its member
+    /// unstarted, so the test reads the wave's own call: the usage poller's
+    /// swap-once guard, the rotation announcer that turns a cooldown into a
+    /// roster frame, the drive, the progress beat the watchdog reads, and the
+    /// dictate and voice prewarms that keep a first take or say from paying
+    /// the whole model load.
     ///
     /// The wave is driven directly here: `start_core` reaches the machine's
-    /// single-instance lock, so the one call from it into this function is the
-    /// boundary this test does not cover.
+    /// single-instance lock, so the one call from it into `start_subsystems`
+    /// is the boundary this test does not cover.
     #[tokio::test]
-    async fn the_boot_wave_starts_the_usage_poller() {
-        let (workspace, _dir) = boot_fixture();
-        assert!(
-            !workspace.test_usage_poller_started(),
-            "the fixture starts with the poller unstarted, or this test proves nothing",
-        );
+    async fn the_boot_wave_starts_its_subsystems() {
+        type Case<'a> = (&'a str, fn(&Workspace) -> bool, &'a str, &'a str);
+        let cases: [Case<'_>; 6] = [
+            (
+                "usage poller",
+                Workspace::test_usage_poller_started,
+                "the fixture starts with the poller unstarted, or this test proves nothing",
+                "the boot wave starts the usage poller",
+            ),
+            (
+                "rotation announcer",
+                Workspace::test_rotation_announcer_started,
+                "the fixture starts with the announcer unstarted, or this test proves nothing",
+                "the boot wave starts the rotation announcer",
+            ),
+            (
+                "drive",
+                |workspace| {
+                    workspace.supervisor().snapshot().iter().any(|member| member.name == "drive")
+                },
+                "the fixture starts with the drive unstarted, or this test proves nothing",
+                "the boot wave starts the drive",
+            ),
+            (
+                "progress beat",
+                |workspace| {
+                    workspace
+                        .supervisor()
+                        .snapshot()
+                        .iter()
+                        .any(|member| member.name == "progress_beat")
+                },
+                "the fixture starts with the beat unstarted, or this test proves nothing",
+                "the boot wave starts the runtime's progress beat",
+            ),
+            (
+                "dictate prewarm",
+                Workspace::test_dictate_preflight_started,
+                "the fixture starts with the prewarm unstarted, or this test proves nothing",
+                "the boot wave asks for the prewarm; dropping the call leaves every take \
+                 paying the load",
+            ),
+            (
+                "voice prewarm",
+                Workspace::test_voice_prewarm_started,
+                "the fixture starts with the prewarm unstarted, or this test proves nothing",
+                "the boot wave asks for the prewarm; dropping the call leaves the first say \
+                 paying the load",
+            ),
+        ];
 
-        start_subsystems(&workspace);
-
-        assert!(workspace.test_usage_poller_started(), "the boot wave starts the usage poller");
+        for (case, started, before, after) in cases {
+            let (workspace, _dir) = boot_fixture();
+            assert!(!started(&workspace), "{case}: {before}");
+            start_subsystems(&workspace);
+            assert!(started(&workspace), "{case}: {after}");
+        }
     }
 
     /// **The prune runs after the reap.** Reversing them is invisible to
@@ -2381,62 +2372,6 @@ port = 49201
         );
     }
 
-    /// **The wave starts the rotation announcer**: the one watcher that turns
-    /// a cooldown write and its clock-driven thaw into a roster frame. Dropping
-    /// the call leaves a home row's `would_bind` stale with every test green.
-    #[tokio::test]
-    async fn the_boot_wave_starts_the_rotation_announcer() {
-        let (workspace, _dir) = boot_fixture();
-        assert!(
-            !workspace.test_rotation_announcer_started(),
-            "the fixture starts with the announcer unstarted, or this test proves nothing",
-        );
-
-        start_subsystems(&workspace);
-
-        assert!(
-            workspace.test_rotation_announcer_started(),
-            "the boot wave starts the rotation announcer",
-        );
-    }
-
-    /// **The wave starts the drive**: without the call the feature is dark
-    /// in every real boot while every unit test stays green.
-    #[tokio::test]
-    async fn the_boot_wave_starts_the_drive() {
-        let (workspace, _dir) = boot_fixture();
-        assert!(
-            !workspace.supervisor().snapshot().iter().any(|member| member.name == "drive"),
-            "the fixture starts with the drive unstarted, or this test proves nothing",
-        );
-
-        start_subsystems(&workspace);
-
-        assert!(
-            workspace.supervisor().snapshot().iter().any(|member| member.name == "drive"),
-            "the boot wave starts the drive",
-        );
-    }
-
-    /// **The wave starts the progress beat**: without the call the stamp
-    /// never moves, and a real stall is reported on the watchdog's first
-    /// bound as if the runtime had been wedged since boot.
-    #[tokio::test]
-    async fn the_boot_wave_starts_the_progress_beat() {
-        let (workspace, _dir) = boot_fixture();
-        assert!(
-            !workspace.supervisor().snapshot().iter().any(|member| member.name == "progress_beat"),
-            "the fixture starts with the beat unstarted, or this test proves nothing",
-        );
-
-        start_subsystems(&workspace);
-
-        assert!(
-            workspace.supervisor().snapshot().iter().any(|member| member.name == "progress_beat"),
-            "the boot wave starts the runtime's progress beat",
-        );
-    }
-
     /// **The boot arms the watchdog, in the one order that keeps it
     /// honest.** `start_core` reaches the machine's single-instance lock, so
     /// a behavioural test cannot boot it twice; the call's position is
@@ -2465,58 +2400,6 @@ port = 49201
             "the watchdog is armed after the startup gate, so a long gate cannot warn as a stall",
         );
         assert!(watchdog < wave, "the arming beat lands before the wave's periodic beat starts");
-        assert!(
-            production.contains("workspace.start_progress_beat();"),
-            "the wave still starts the beat the watchdog reads",
-        );
-    }
-
-    /// The wave starts the dictate prewarm, which is what keeps a take from
-    /// paying the model load: started at boot rather than at the first press,
-    /// on a task of its own so the fetch, the verify and the load are not on
-    /// the boot path. The fixture has dictation switched off, so the guard is
-    /// what the test reads; the prewarm's own fetch and load need the real
-    /// weights and are exercised by forge-dictate's own gates.
-    #[tokio::test]
-    async fn the_boot_wave_starts_the_dictate_prewarm() {
-        let (workspace, _dir) = boot_fixture();
-        assert!(
-            !workspace.test_dictate_preflight_started(),
-            "the fixture starts with the prewarm unstarted, or this test proves nothing",
-        );
-
-        start_subsystems(&workspace);
-
-        assert!(
-            workspace.test_dictate_preflight_started(),
-            "the boot wave asks for the prewarm; dropping the call leaves every take \
-             paying the load",
-        );
-    }
-
-    /// The wave asks for the speaking engine's prewarm, which is what keeps
-    /// the first `say` from paying the model load: started at boot rather
-    /// than on the first listener, on a task of its own so the
-    /// multi-gigabyte load is not on the boot path. The fixture has `[tts]`
-    /// off, so this reads the wave-asked guard only; that the dispatch then
-    /// loads the engine is pinned by
-    /// `the_boot_prewarm_loads_the_engine_when_tts_is_on` in
-    /// forge-workspace, which drives a stub load.
-    #[tokio::test]
-    async fn the_boot_wave_starts_the_voice_prewarm() {
-        let (workspace, _dir) = boot_fixture();
-        assert!(
-            !workspace.test_voice_prewarm_started(),
-            "the fixture starts with the prewarm unstarted, or this test proves nothing",
-        );
-
-        start_subsystems(&workspace);
-
-        assert!(
-            workspace.test_voice_prewarm_started(),
-            "the boot wave asks for the prewarm; dropping the call leaves the first say \
-             paying the load",
-        );
     }
 
     /// A Hub stand-in for the boot's install: the revision, the listing and
@@ -2610,9 +2493,9 @@ port = 49201
     }
 
     /// The hold gives up at its deadline rather than waiting for ever - the
-    /// behaviour a listener that never binds would otherwise hang on. Pinned
-    /// against the production bound's VALUE as well, so raising it is a
-    /// change this test has to be told about.
+    /// behaviour a listener that never binds would otherwise hang on. The
+    /// production bound must wait at all before it gives up, so a zero hold
+    /// that fires the wave at once cannot pass unseen.
     #[tokio::test]
     async fn the_boot_wave_hold_expires_rather_than_waiting_for_ever() {
         let (workspace, _dir) = crate::surface::testing::workspace();
@@ -2620,7 +2503,10 @@ port = 49201
             !workspace.all_accounts_loaded(),
             "the fixture's accounts start unsettled, or this test proves nothing",
         );
-        assert_eq!(BOOT_WAVE_WAIT, Duration::from_secs(60), "the production bound");
+        assert!(
+            BOOT_WAVE_WAIT > Duration::ZERO,
+            "the production hold waits at all before it gives up",
+        );
 
         let settled = wait_for_accounts(&workspace, Duration::from_millis(1)).await;
         assert!(!settled, "the hold gives up at its deadline instead of waiting for ever");

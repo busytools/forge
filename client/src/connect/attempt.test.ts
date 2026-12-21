@@ -184,62 +184,53 @@ describe('one attempt', { timeout: SOCKET_SUITE_MS }, () => {
 
   /**
    * A version difference is not a gate: the connection opens and the skew
-   * sits on it for whatever draws the notice. Nothing here refuses.
+   * sits on it for whatever draws the notice. Nothing here refuses - a
+   * server ahead, behind, below any former floor, or one naming its release
+   * all connect alike.
    */
   it('carries a forge speaking a different protocol, with the skew on the connection', async () => {
-    const server = await stubServer(PROTOCOL_VERSION + 1);
-    servers.push(server);
+    const cases: {
+      name: string;
+      version: number;
+      release?: string;
+      skew: { serverProtocol: number; serverVersion: string | null };
+    }[] = [
+      {
+        name: 'a server a version ahead',
+        version: PROTOCOL_VERSION + 1,
+        skew: { serverProtocol: PROTOCOL_VERSION + 1, serverVersion: null },
+      },
+      {
+        name: 'a server a version behind',
+        version: PROTOCOL_VERSION - 1,
+        skew: { serverProtocol: PROTOCOL_VERSION - 1, serverVersion: null },
+      },
+      {
+        name: 'a server below any former floor',
+        version: 3,
+        skew: { serverProtocol: 3, serverVersion: null },
+      },
+      {
+        name: 'a skewed greeting carrying a release',
+        version: PROTOCOL_VERSION + 1,
+        release: '1.0.116+def5678',
+        skew: { serverProtocol: PROTOCOL_VERSION + 1, serverVersion: '1.0.116+def5678' },
+      },
+    ];
+    for (const c of cases) {
+      const server = await stubServer(c.version, c.release ?? null);
+      servers.push(server);
 
-    const answer = await connectTracked(server.address);
-    expect(answer.ok).toBe(true);
-    expect(answer.ok && answer.connection.status()).toBe('open');
-    expect(answer.ok && answer.connection.skew()).not.toBeNull();
-  });
-
-  /**
-   * A server a version behind connects like any other, and the skew carries
-   * the pair the notice words.
-   */
-  it('carries a forge a version behind, with the skew on the connection', async () => {
-    const server = await stubServer(PROTOCOL_VERSION - 1);
-    servers.push(server);
-
-    const answer = await connectTracked(server.address);
-    expect(answer.ok).toBe(true);
-    expect(answer.ok && answer.connection.status()).toBe('open');
-    expect(answer.ok && answer.connection.skew()).toEqual({
-      serverProtocol: PROTOCOL_VERSION - 1,
-      serverVersion: null,
-    });
-  });
-
-  /**
-   * A server below any former floor connects too: the stamps are drawn,
-   * nothing stops the connection.
-   */
-  it('carries a forge below any former floor, with the skew on the connection', async () => {
-    const server = await stubServer(3);
-    servers.push(server);
-
-    const answer = await connectTracked(server.address);
-    expect(answer.ok).toBe(true);
-    expect(answer.ok && answer.connection.skew()).toEqual({
-      serverProtocol: 3,
-      serverVersion: null,
-    });
-  });
-
-  /**
-   * The skew names the build the greeting carried, when one crossed - the
-   * notice words the halves from here, never from a bare number.
-   */
-  it('names the release a skewed greeting carried, when one crossed', async () => {
-    const server = await stubServer(PROTOCOL_VERSION + 1, '1.0.116+def5678');
-    servers.push(server);
-
-    const answer = await connectTracked(server.address);
-    expect(answer.ok).toBe(true);
-    expect(answer.ok && answer.connection.skew()?.serverVersion).toBe('1.0.116+def5678');
+      const answer = await connectTracked(server.address);
+      expect(answer.ok, `${c.name}: the connection opened`).toBe(true);
+      expect(answer.ok && answer.connection.status(), `${c.name}: the connection is open`).toBe(
+        'open',
+      );
+      expect(
+        answer.ok && answer.connection.skew(),
+        `${c.name}: the skew on the connection`,
+      ).toEqual(c.skew);
+    }
   });
 
   /** A socket that opens and then says nothing is not one this client can draw. */

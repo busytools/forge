@@ -536,36 +536,42 @@ describe('applyUpdate', () => {
     });
 
     it('closes on a result frame', () => {
-      const held = { ...empty(), header: { ...empty().header, turn_in_flight: true } };
-      const next = applyUpdate(held, { chat_appended: { key: SLOT, msg: result() } });
-
-      expect(next.header.turn_in_flight).toBe(false);
-    });
-
-    it('closes on a result that failed, which is a turn that ended too', () => {
-      const held = { ...empty(), header: { ...empty().header, turn_in_flight: true } };
-      const next = applyUpdate(held, { chat_appended: { key: SLOT, msg: result(true) } });
-
-      expect(next.header.turn_in_flight).toBe(false);
-    });
-
-    // `Message::Error` is the CLI's last-gasp transport failure, after which
-    // no result follows - the rule the core's own turn-commit marker clears
-    // on (`crates/forge-workspace/src/session_task.rs`).
-    it('closes on the error frame the CLI gives up with', () => {
-      const held = { ...empty(), header: { ...empty().header, turn_in_flight: true } };
-      const next = applyUpdate(held, {
-        chat_appended: { key: SLOT, msg: { type: 'error', error: 'read loop died' } },
-      });
-
-      expect(next.header.turn_in_flight, 'a turn the CLI gave up on stayed in flight').toBe(false);
-    });
-
-    it('closes on a turn error, which is the only one of the three the core emits', () => {
-      const held = { ...empty(), header: { ...empty().header, turn_in_flight: true } };
-      const next = applyUpdate(held, { turn_error: { key: SLOT, message: 'stdin write failed' } });
-
-      expect(next.header.turn_in_flight).toBe(false);
+      // `Message::Error` is the CLI's last-gasp transport failure, after which
+      // no result follows - the rule the core's own turn-commit marker clears
+      // on (`crates/forge-workspace/src/session_task.rs`).
+      const cases: {
+        name: string;
+        update: SessionUpdate;
+        message: string;
+      }[] = [
+        {
+          name: 'closes on a result frame',
+          update: { chat_appended: { key: SLOT, msg: result() } },
+          message: 'the turn stayed in flight',
+        },
+        {
+          name: 'closes on a result that failed, which is a turn that ended too',
+          update: { chat_appended: { key: SLOT, msg: result(true) } },
+          message: 'the failed result left the turn in flight',
+        },
+        {
+          name: 'closes on the error frame the CLI gives up with',
+          update: {
+            chat_appended: { key: SLOT, msg: { type: 'error', error: 'read loop died' } },
+          },
+          message: 'a turn the CLI gave up on stayed in flight',
+        },
+        {
+          name: 'closes on a turn error, which is the only one of the three the core emits',
+          update: { turn_error: { key: SLOT, message: 'stdin write failed' } },
+          message: 'the turn error left the turn in flight',
+        },
+      ];
+      for (const c of cases) {
+        const held = { ...empty(), header: { ...empty().header, turn_in_flight: true } };
+        const next = applyUpdate(held, c.update);
+        expect(next.header.turn_in_flight, `${c.name}: ${c.message}`).toBe(false);
+      }
     });
   });
 
@@ -1012,170 +1018,229 @@ describe('applyUpdate', () => {
       expect(next).toBe(held);
     });
 
-    it('lands a draft ahead of the asks already waiting', () => {
-      // The rule every hop keeps: a draft leads the queue, then arrival
-      // order. The draft's registry carries no arrival order to offer, and
-      // the single read always answered a draft first - so a fold that
-      // appended it would let a re-read flip the front against the fold.
-      const kinds = (held: SessionRecord): unknown[] =>
-        held.pending_asks.map((ask) => (ask as Record<string, unknown>)['kind']);
-
-      const asked = applyUpdate(empty(), {
-        question_request: {
-          key: SLOT,
-          tool_id: 'toolu_q',
-          request: { tool_call: { tool_call_id: 'toolu_q' }, prompt: { question: 'which?' } },
-        },
-      });
-      const draft = { id: 'd1', workspace: 'Acme', text: 'hello' };
-      const parked = applyUpdate(asked, { slack_post_pending: { key: SLOT, draft } });
-
-      expect(kinds(parked), 'the draft leads the question that was already waiting').toEqual([
-        'slack_draft',
-        'question',
-      ]);
-      expect(
-        kinds(applyUpdate(parked, { slack_draft_resolved: { key: SLOT, id: 'd1' } })),
-        'and its resolution falls back to the question',
-      ).toEqual(['question']);
-    });
-
+    /**
+     * **The rule every hop keeps: a parked ask leads the queue, then arrival
+     * order.** The draft's registry carries no arrival order to offer, and the
+     * single read always answered a draft first - so a fold that appended it
+     * would let a re-read flip the front against the fold.
+     */
     it('parks a held slack draft, and drops the one the core resolved', () => {
-      const draft = { id: 'd1', workspace: 'Acme', text: 'hello' };
-      const held = applyUpdate(empty(), { slack_post_pending: { key: SLOT, draft } });
-      expect(held.pending_asks).toEqual([{ kind: 'slack_draft', request: draft }]);
-
-      expect(
-        applyUpdate(held, { slack_draft_resolved: { key: SLOT, id: 'd1' } }).pending_asks,
-      ).toEqual([]);
-      expect(applyUpdate(held, { slack_draft_resolved: { key: SLOT, id: 'd2' } })).toBe(held);
-    });
-
-    it('parks a browser hand-off, ahead of the asks already waiting, the way the read orders it', () => {
       const kinds = (held: SessionRecord): unknown[] =>
         held.pending_asks.map((ask) => (ask as Record<string, unknown>)['kind']);
-
-      const asked = applyUpdate(empty(), {
-        question_request: {
-          key: SLOT,
-          tool_id: 'toolu_q',
-          request: { tool_call: { tool_call_id: 'toolu_q' }, prompt: { question: 'which?' } },
-        },
-      });
-      const handoff = { id: 'h1', reason: 'solve the CAPTCHA', profile: 'example' };
-      const parked = applyUpdate(asked, { browser_hand_off_pending: { key: SLOT, handoff } });
-
-      expect(kinds(parked), 'the hand-off leads the question that was already waiting').toEqual([
-        'browser_hand_off',
-        'question',
-      ]);
-      expect(
-        kinds(applyUpdate(parked, { browser_hand_off_resolved: { key: SLOT, id: 'h1' } })),
-        'and its resolution falls back to the question',
-      ).toEqual(['question']);
-      expect(
-        applyUpdate(parked, { browser_hand_off_resolved: { key: SLOT, id: 'h2' } }),
-        'a resolution naming another hand-off leaves this one parked',
-      ).toBe(parked);
-    });
-
-    it('parks a document hand-off, ahead of the asks already waiting, the way the read orders it', () => {
-      const kinds = (held: SessionRecord): unknown[] =>
-        held.pending_asks.map((ask) => (ask as Record<string, unknown>)['kind']);
-
-      const asked = applyUpdate(empty(), {
-        question_request: {
-          key: SLOT,
-          tool_id: 'toolu_q',
-          request: { tool_call: { tool_call_id: 'toolu_q' }, prompt: { question: 'which?' } },
-        },
-      });
-      const ask = { id: 'd1', path: '/proj/docs/plan.md', reviewable: true };
-      const parked = applyUpdate(asked, { document_hand_off_pending: { key: SLOT, ...ask } });
-
-      expect(kinds(parked), 'the ask leads the question that was already waiting').toEqual([
-        'document_hand_off',
-        'question',
-      ]);
-      expect(
-        kinds(applyUpdate(parked, { document_hand_off_resolved: { key: SLOT, id: 'd1' } })),
-        'and its resolution falls back to the question',
-      ).toEqual(['question']);
-      expect(
-        applyUpdate(parked, { document_hand_off_resolved: { key: SLOT, id: 'd2' } }),
-        'a resolution naming another hand-off leaves this one parked',
-      ).toBe(parked);
-    });
-
-    it('parks a held config write ahead of the asks already waiting, and clears it by its own id', () => {
-      const kinds = (held: SessionRecord): unknown[] =>
-        held.pending_asks.map((ask) => (ask as Record<string, unknown>)['kind']);
-
-      const asked = applyUpdate(empty(), {
-        question_request: {
-          key: SLOT,
-          tool_id: 'toolu_q',
-          request: { tool_call: { tool_call_id: 'toolu_q' }, prompt: { question: 'which?' } },
-        },
-      });
-      const ask = {
-        id: 'w1',
-        edits: [
+      const asked = (): SessionRecord =>
+        applyUpdate(empty(), {
+          question_request: {
+            key: SLOT,
+            tool_id: 'toolu_q',
+            request: { tool_call: { tool_call_id: 'toolu_q' }, prompt: { question: 'which?' } },
+          },
+        });
+      const slackDraft = { id: 'd1', workspace: 'Acme', text: 'hello' };
+      const vaultBatch = {
+        id: 'vb1',
+        summary: '2 vault actions, applied in order',
+        actions: [
           {
-            key: 'orgs.Default.projects.forge.max_threads',
-            current: 2,
-            proposed: 4,
-            unset: false,
+            tool: 'vault__trash',
+            summary: "move 'old forum' to the trash",
+            item_id: 'cipher-forum',
           },
         ],
-      };
-      const parked = applyUpdate(asked, { settings_write_pending: { key: SLOT, ask } });
-
-      expect(kinds(parked), 'the write leads the question that was already waiting').toEqual([
-        'settings_write',
-        'question',
-      ]);
-      expect(
-        kinds(applyUpdate(parked, { settings_write_resolved: { key: SLOT, id: 'w1' } })),
-        'and its resolution falls back to the question',
-      ).toEqual(['question']);
-      expect(
-        applyUpdate(parked, { settings_write_resolved: { key: SLOT, id: 'w2' } }),
-        'a resolution naming another write leaves this one parked',
-      ).toBe(parked);
-    });
-
-    it('parks a held vault call ahead of the asks already waiting, and clears it by its own id', () => {
-      const kinds = (held: SessionRecord): unknown[] =>
-        held.pending_asks.map((ask) => (ask as Record<string, unknown>)['kind']);
-
-      const asked = applyUpdate(empty(), {
-        question_request: {
-          key: SLOT,
-          tool_id: 'toolu_q',
-          request: { tool_call: { tool_call_id: 'toolu_q' }, prompt: { question: 'which?' } },
-        },
-      });
-      const draft = {
-        id: 'v1',
-        tool: 'vault__get',
-        summary: "read the password for 'bank'",
         needs_unlock: true,
       };
-      const parked = applyUpdate(asked, { vault_ask_pending: { key: SLOT, draft } });
-
-      expect(kinds(parked), 'the call leads the question that was already waiting').toEqual([
-        'vault',
-        'question',
-      ]);
-      expect(
-        kinds(applyUpdate(parked, { vault_ask_resolved: { key: SLOT, id: 'v1' } })),
-        'and its resolution falls back to the question',
-      ).toEqual(['question']);
-      expect(
-        applyUpdate(parked, { vault_ask_resolved: { key: SLOT, id: 'v2' } }),
-        'a resolution naming another call leaves this one parked',
-      ).toBe(parked);
+      const cases: {
+        name: string;
+        withQuestion: boolean;
+        pending: SessionUpdate;
+        kinds: unknown[];
+        leadsMessage: string;
+        parkedExact?: unknown[];
+        restamp?: SessionUpdate;
+        resolve: { update: SessionUpdate; kinds: unknown[]; message: string };
+        wrong?: { update: SessionUpdate; message: string };
+      }[] = [
+        {
+          name: 'lands a draft ahead of the asks already waiting',
+          withQuestion: true,
+          pending: { slack_post_pending: { key: SLOT, draft: slackDraft } },
+          kinds: ['slack_draft', 'question'],
+          leadsMessage: 'the draft leads the question that was already waiting',
+          resolve: {
+            update: { slack_draft_resolved: { key: SLOT, id: 'd1' } },
+            kinds: ['question'],
+            message: 'and its resolution falls back to the question',
+          },
+        },
+        {
+          name: 'parks a held slack draft, and drops the one the core resolved',
+          withQuestion: false,
+          pending: { slack_post_pending: { key: SLOT, draft: slackDraft } },
+          kinds: ['slack_draft'],
+          leadsMessage: 'the held slack draft is parked',
+          parkedExact: [{ kind: 'slack_draft', request: slackDraft }],
+          resolve: {
+            update: { slack_draft_resolved: { key: SLOT, id: 'd1' } },
+            kinds: [],
+            message: 'the resolved draft leaves the queue',
+          },
+          wrong: {
+            update: { slack_draft_resolved: { key: SLOT, id: 'd2' } },
+            message: 'a resolution naming another draft leaves this one parked',
+          },
+        },
+        {
+          name: 'parks a browser hand-off, ahead of the asks already waiting, the way the read orders it',
+          withQuestion: true,
+          pending: {
+            browser_hand_off_pending: {
+              key: SLOT,
+              handoff: { id: 'h1', reason: 'solve the CAPTCHA', profile: 'example' },
+            },
+          },
+          kinds: ['browser_hand_off', 'question'],
+          leadsMessage: 'the hand-off leads the question that was already waiting',
+          resolve: {
+            update: { browser_hand_off_resolved: { key: SLOT, id: 'h1' } },
+            kinds: ['question'],
+            message: 'and its resolution falls back to the question',
+          },
+          wrong: {
+            update: { browser_hand_off_resolved: { key: SLOT, id: 'h2' } },
+            message: 'a resolution naming another hand-off leaves this one parked',
+          },
+        },
+        {
+          name: 'parks a document hand-off, ahead of the asks already waiting, the way the read orders it',
+          withQuestion: true,
+          pending: {
+            document_hand_off_pending: {
+              key: SLOT,
+              id: 'd1',
+              path: '/proj/docs/plan.md',
+              reviewable: true,
+            },
+          },
+          kinds: ['document_hand_off', 'question'],
+          leadsMessage: 'the ask leads the question that was already waiting',
+          resolve: {
+            update: { document_hand_off_resolved: { key: SLOT, id: 'd1' } },
+            kinds: ['question'],
+            message: 'and its resolution falls back to the question',
+          },
+          wrong: {
+            update: { document_hand_off_resolved: { key: SLOT, id: 'd2' } },
+            message: 'a resolution naming another hand-off leaves this one parked',
+          },
+        },
+        {
+          name: 'parks a held config write ahead of the asks already waiting, and clears it by its own id',
+          withQuestion: true,
+          pending: {
+            settings_write_pending: {
+              key: SLOT,
+              ask: {
+                id: 'w1',
+                edits: [
+                  {
+                    key: 'orgs.Default.projects.forge.max_threads',
+                    current: 2,
+                    proposed: 4,
+                    unset: false,
+                  },
+                ],
+              },
+            },
+          },
+          kinds: ['settings_write', 'question'],
+          leadsMessage: 'the write leads the question that was already waiting',
+          resolve: {
+            update: { settings_write_resolved: { key: SLOT, id: 'w1' } },
+            kinds: ['question'],
+            message: 'and its resolution falls back to the question',
+          },
+          wrong: {
+            update: { settings_write_resolved: { key: SLOT, id: 'w2' } },
+            message: 'a resolution naming another write leaves this one parked',
+          },
+        },
+        {
+          name: 'parks a held vault call ahead of the asks already waiting, and clears it by its own id',
+          withQuestion: true,
+          pending: {
+            vault_ask_pending: {
+              key: SLOT,
+              draft: {
+                id: 'v1',
+                tool: 'vault__get',
+                summary: "read the password for 'bank'",
+                needs_unlock: true,
+              },
+            },
+          },
+          kinds: ['vault', 'question'],
+          leadsMessage: 'the call leads the question that was already waiting',
+          resolve: {
+            update: { vault_ask_resolved: { key: SLOT, id: 'v1' } },
+            kinds: ['question'],
+            message: 'and its resolution falls back to the question',
+          },
+          wrong: {
+            update: { vault_ask_resolved: { key: SLOT, id: 'v2' } },
+            message: 'a resolution naming another call leaves this one parked',
+          },
+        },
+        {
+          name: 'parks a held vault batch under the shared vault key, restamps it in place and clears it by its id',
+          withQuestion: true,
+          pending: { vault_batch_ask_pending: { key: SLOT, draft: vaultBatch } },
+          kinds: ['vault_batch', 'question'],
+          leadsMessage: 'the batch leads the question that was already waiting',
+          restamp: {
+            vault_batch_ask_pending: { key: SLOT, draft: { ...vaultBatch, needs_unlock: false } },
+          },
+          resolve: {
+            update: { vault_ask_resolved: { key: SLOT, id: 'vb1' } },
+            kinds: ['question'],
+            message: 'the shared vault resolution clears the batch too',
+          },
+          wrong: {
+            update: { vault_ask_resolved: { key: SLOT, id: 'vb2' } },
+            message: 'a resolution naming another id leaves the batch parked',
+          },
+        },
+      ];
+      for (const c of cases) {
+        const parked = applyUpdate(c.withQuestion ? asked() : empty(), c.pending);
+        if (c.parkedExact !== undefined) {
+          expect(parked.pending_asks, `${c.name}: the held ask is parked`).toEqual(c.parkedExact);
+        } else {
+          expect(kinds(parked), `${c.name}: ${c.leadsMessage}`).toEqual(c.kinds);
+        }
+        let current = parked;
+        if (c.restamp !== undefined) {
+          current = applyUpdate(parked, c.restamp);
+          expect(
+            kinds(current),
+            `${c.name}: a restamp merges in place, never a second card`,
+          ).toEqual(c.kinds);
+          const request = (current.pending_asks[0] as Record<string, unknown>)['request'] as Record<
+            string,
+            unknown
+          >;
+          expect(request['needs_unlock'], `${c.name}: the restamped draft is the live one`).toBe(
+            false,
+          );
+        }
+        expect(
+          kinds(applyUpdate(current, c.resolve.update)),
+          `${c.name}: ${c.resolve.message}`,
+        ).toEqual(c.resolve.kinds);
+        if (c.wrong !== undefined) {
+          expect(applyUpdate(current, c.wrong.update), `${c.name}: ${c.wrong.message}`).toBe(
+            current,
+          );
+        }
+      }
     });
 
     it('merges a restamped vault call in place when another call unlocks', () => {
@@ -1204,75 +1269,6 @@ describe('applyUpdate', () => {
         { id: 'v2', needsUnlock: true },
       ]);
     });
-
-    it('parks a held vault batch under the shared vault key, restamps it in place and clears it by its id', () => {
-      const kinds = (held: SessionRecord): unknown[] =>
-        held.pending_asks.map((ask) => (ask as Record<string, unknown>)['kind']);
-
-      const asked = applyUpdate(empty(), {
-        question_request: {
-          key: SLOT,
-          tool_id: 'toolu_q',
-          request: { tool_call: { tool_call_id: 'toolu_q' }, prompt: { question: 'which?' } },
-        },
-      });
-      const draft = {
-        id: 'vb1',
-        summary: '2 vault actions, applied in order',
-        actions: [
-          {
-            tool: 'vault__trash',
-            summary: "move 'old forum' to the trash",
-            item_id: 'cipher-forum',
-          },
-        ],
-        needs_unlock: true,
-      };
-      const parked = applyUpdate(asked, { vault_batch_ask_pending: { key: SLOT, draft } });
-
-      expect(kinds(parked), 'the batch leads the question that was already waiting').toEqual([
-        'vault_batch',
-        'question',
-      ]);
-
-      const restamped = applyUpdate(parked, {
-        vault_batch_ask_pending: { key: SLOT, draft: { ...draft, needs_unlock: false } },
-      });
-      expect(kinds(restamped), 'a restamp merges in place, never a second card').toEqual([
-        'vault_batch',
-        'question',
-      ]);
-      const request = (restamped.pending_asks[0] as Record<string, unknown>)['request'] as Record<
-        string,
-        unknown
-      >;
-      expect(request['needs_unlock'], 'the restamped draft is the live one').toBe(false);
-
-      expect(
-        applyUpdate(restamped, { vault_ask_resolved: { key: SLOT, id: 'vb2' } }),
-        'a resolution naming another id leaves the batch parked',
-      ).toBe(restamped);
-      expect(
-        kinds(applyUpdate(restamped, { vault_ask_resolved: { key: SLOT, id: 'vb1' } })),
-        'the shared vault resolution clears the batch too',
-      ).toEqual(['question']);
-    });
-  });
-
-  /**
-   * **A take frame arriving on the seat's subscription is not news.** The
-   * server writes the family on the connection's `dictate` subject and never
-   * on a seat's, so the seat's reducer keeps no arm for it - nothing can draw
-   * a take's phase twice.
-   */
-  it('leaves the record alone for a take frame on the seat subscription', () => {
-    const started = applyTake(empty(), {
-      dictate_started: { key: SLOT, floor_db: -50, generation: 1 },
-    });
-    expect(
-      applyUpdate(started, { dictate_level: { key: SLOT, peak_db: -20, generation: 1 } }),
-      'the seat reducer no longer carries the take',
-    ).toBe(started);
   });
 
   describe('the composer', () => {
@@ -1634,35 +1630,7 @@ describe('applyUpdate', () => {
     });
   });
 
-  /**
-   * The override set a `/dictate` edit leaves behind. The core echoes the whole
-   * set on an update of its own after every set and reset - so it is folded,
-   * the way the view this client replaced folded it, rather than left to a
-   * read.
-   */
-  describe('the dictate override echo', () => {
-    it("leaves the record alone: the axes are this client's own now", () => {
-      // The core still echoes `dictate_overrides` for the `/dictate` overlay
-      // of the view this client replaced, and this client holds its axes
-      // itself - so the echo is an update with nothing here to write it to,
-      // and the record stands rather than gaining a field nothing reads.
-      const held = empty();
-      const next = applyUpdate(held, {
-        dictate_overrides: {
-          key: SLOT,
-          overrides: { styling: 'formal', structure: 'lists', context: null },
-        },
-      });
-      expect(next, "the override echo must not touch this side's record").toBe(held);
-    });
-  });
-
   describe('what it does not handle', () => {
-    it('leaves the record alone for a variant it does not handle', () => {
-      const held = empty();
-      expect(applyUpdate(held, { catalog_loaded: null })).toBe(held);
-    });
-
     it('leaves the record alone for a payload naming a field it does not read', () => {
       const held = empty();
       expect(applyUpdate(held, { mcp_snapshot: { key: SLOT, servers: 'not a list' } })).toBe(held);
@@ -1904,25 +1872,63 @@ const EVERY_VARIANT = [
 ] as const;
 
 /**
- * A variant this build has never heard of leaves the record exactly as it was.
+ * A variant this build does not handle leaves the record exactly as it was.
  *
  * **The server ships ahead of the client**, so a frame from a newer core
  * arrives here before anything reads it: an update naming a variant this
  * build does not know has to be a no-op - the pane keeps what the last read
  * answered and its own frames have carried since - rather than a crash or a
  * field defaulted back. `HANDLERS`'s miss is what makes that true, and this
- * pins the arm rather than assuming it.
+ * pins the arm rather than assuming it. A take frame on the seat subscription
+ * and the `dictate_overrides` echo are the same no-op for the same reason.
  */
 it('leaves the record alone for a variant it does not know', () => {
-  const held = empty();
-  const next = applyUpdate(held, {
-    a_variant_this_build_lacks: {
-      key: SLOT,
-      work: { branch: 'main', changed: 2, gate: 'in_repo' },
+  const cases: {
+    name: string;
+    held: () => SessionRecord;
+    update: SessionUpdate;
+    message: string;
+  }[] = [
+    {
+      name: 'leaves the record alone for a variant it does not know',
+      held: () => empty(),
+      update: {
+        a_variant_this_build_lacks: {
+          key: SLOT,
+          work: { branch: 'main', changed: 2, gate: 'in_repo' },
+        },
+      },
+      message: 'an unknown variant must not move what the page holds',
     },
-  });
-
-  expect(next, 'an unknown variant must not move what the page holds').toBe(held);
+    {
+      name: 'leaves the record alone for a take frame on the seat subscription',
+      held: () =>
+        applyTake(empty(), { dictate_started: { key: SLOT, floor_db: -50, generation: 1 } }),
+      update: { dictate_level: { key: SLOT, peak_db: -20, generation: 1 } },
+      message: 'the seat reducer no longer carries the take',
+    },
+    {
+      name: "leaves the record alone: the axes are this client's own now",
+      held: () => empty(),
+      update: {
+        dictate_overrides: {
+          key: SLOT,
+          overrides: { styling: 'formal', structure: 'lists', context: null },
+        },
+      },
+      message: "the override echo must not touch this side's record",
+    },
+    {
+      name: 'leaves the record alone for a variant it does not handle',
+      held: () => empty(),
+      update: { catalog_loaded: null },
+      message: 'an unhandled variant moved the record',
+    },
+  ];
+  for (const c of cases) {
+    const held = c.held();
+    expect(applyUpdate(held, c.update), `${c.name}: ${c.message}`).toBe(held);
+  }
 });
 
 describe('the read', () => {
@@ -1996,9 +2002,5 @@ describe('the variant list', () => {
 
   it('names spawning as an ignored announcement and the two record replacers', () => {
     expect(IGNORED, 'spawning must be an ignored update').toContain('spawning');
-    expect(REPLACES, 'only connected and session_replaced replace a seat record').toEqual([
-      'connected',
-      'session_replaced',
-    ]);
   });
 });

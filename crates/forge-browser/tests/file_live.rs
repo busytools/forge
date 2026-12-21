@@ -12,38 +12,15 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use forge_browser::control::{HostEvent, parse};
+use forge_browser::control::HostEvent;
 use forge_browser::input::{HostInput, host_line};
 use forge_browser::window::{Backlog, Cdp};
 use serde_json::json;
+use support::wait_event;
 
 /// How long CEF is given to boot, paint and answer.
 const BOUND: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
-
-/// Wait for the host's answer that `wanted` accepts, failing with what it
-/// wrote otherwise. The deadline is the caller's, so priming and the answer
-/// share one bound rather than each starting its own sixty seconds.
-fn wait_event(
-    host: &support::Host,
-    wanted: impl Fn(&HostEvent) -> bool,
-    deadline: Instant,
-) -> HostEvent {
-    loop {
-        if let Some(event) =
-            host.events().iter().filter_map(|line| parse(line)).find(|event| wanted(event))
-        {
-            return event;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the host never answered; it wrote {:?} (log: {})",
-            host.events(),
-            host.log(),
-        );
-        std::thread::sleep(POLL);
-    }
-}
 
 /// **A click on a file input raises the dialog here, and the answer's path
 /// becomes the input's file.** The name the page sees is the file's own,

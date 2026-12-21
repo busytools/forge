@@ -16,35 +16,16 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use forge_browser::control::{HostEvent, parse};
+use forge_browser::control::HostEvent;
 use forge_browser::input::{HostInput, host_line};
 use forge_browser::osr::Ring;
 use forge_browser::window::{Backlog, Cdp};
 use serde_json::json;
+use support::wait_event;
 
 /// How long CEF is given to boot, paint and answer a take.
 const BOUND: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
-
-/// Wait for the host's answer that `wanted` accepts, failing with what it
-/// wrote otherwise.
-fn wait_event(host: &support::Host, wanted: impl Fn(&HostEvent) -> bool) -> HostEvent {
-    let deadline = Instant::now() + BOUND;
-    loop {
-        if let Some(event) =
-            host.events().iter().filter_map(|line| parse(line)).find(|event| wanted(event))
-        {
-            return event;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the host never answered; it wrote {:?} (log: {})",
-            host.events(),
-            host.log(),
-        );
-        std::thread::sleep(POLL);
-    }
-}
 
 /// How long the writer is given to encode its first frame. **Generous against
 /// load, bounded against a broken encoder**: a take that encodes nothing fails
@@ -125,9 +106,11 @@ async fn a_recording_writes_the_viewport_to_an_mp4() {
         path: path.to_string_lossy().into_owned(),
     }));
 
-    let HostEvent::Recording { started, error, .. } =
-        wait_event(&host, |event| matches!(event, HostEvent::Recording { .. }))
-    else {
+    let HostEvent::Recording { started, error, .. } = wait_event(
+        &host,
+        |event| matches!(event, HostEvent::Recording { .. }),
+        Instant::now() + BOUND,
+    ) else {
         panic!("the answer is a recording event");
     };
     assert!(started, "the writer opened: {error:?}");
@@ -137,9 +120,11 @@ async fn a_recording_writes_the_viewport_to_an_mp4() {
     wait_first_frame(&path);
     host.input(&host_line(&HostInput::RecordStop));
 
-    let HostEvent::Recording { started, seconds, bytes, capped, error } =
-        wait_event(&host, |event| matches!(event, HostEvent::Recording { started: false, .. }))
-    else {
+    let HostEvent::Recording { started, seconds, bytes, capped, error } = wait_event(
+        &host,
+        |event| matches!(event, HostEvent::Recording { started: false, .. }),
+        Instant::now() + BOUND,
+    ) else {
         panic!("the answer is a recording event");
     };
     assert!(!started);

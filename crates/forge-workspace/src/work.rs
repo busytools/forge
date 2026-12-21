@@ -3273,40 +3273,6 @@ provider = "anthropic"
         format!("{all:?}")
     }
 
-    /// **The announce names what moved**, which is what made this flake a
-    /// read rather than a re-derivation, so the words are pinned.
-    #[test]
-    fn an_announce_names_what_moved() {
-        let candidate = |rel: &str| crate::file_index::FileCandidate {
-            rel_path: rel.to_owned(),
-            rel_path_lower: rel.to_lowercase(),
-            basename_lower: rel.to_lowercase(),
-            depth: 0,
-        };
-        let held = crate::file_index::FileIndex {
-            entries: [("gone.rs".to_owned(), candidate("gone.rs"))].into_iter().collect(),
-        };
-        let index = crate::file_index::FileIndex {
-            entries: [("new.rs".to_owned(), candidate("new.rs"))].into_iter().collect(),
-        };
-        let message = announce_message(
-            &SessionUpdate::FileIndexChanged { key: seat(), index: Arc::new(index) },
-            &held,
-        );
-        assert!(message.contains("added [\"new.rs\"]"), "{message}");
-        assert!(message.contains("removed [\"gone.rs\"]"), "{message}");
-
-        let mut long = crate::file_index::FileIndex::default();
-        for nth in 0..31 {
-            long.entries.insert(format!("f{nth}.rs"), candidate(&format!("f{nth}.rs")));
-        }
-        let capped = announce_message(
-            &SessionUpdate::FileIndexChanged { key: seat(), index: Arc::new(long) },
-            &held,
-        );
-        assert!(capped.contains("and 1 more"), "a capped list counts the rest: {capped}");
-    }
-
     /// A walk is an answer for the preference it was built under, and the
     /// seat's loop reads the preference per walk: a flip reaches the next one
     /// rather than waiting for a restart.

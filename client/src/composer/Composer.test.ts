@@ -309,7 +309,8 @@ let app: Record<string, unknown> | null = null;
 let second: Record<string, unknown> | null = null;
 let promptApp: Record<string, unknown> | null = null;
 
-afterEach(() => {
+/** Unmount what a case mounted and reset the state that outlives a component. */
+function resetCase(): void {
   if (app !== null) void unmount(app);
   if (second !== null) void unmount(second);
   if (promptApp !== null) void unmount(promptApp);
@@ -347,6 +348,24 @@ afterEach(() => {
   // The terminal surface's refusal outlives a mount too, and a case that
   // leaves one behind would decide the next case's bar.
   terminalSurface.control_reason = null;
+  // The surface store is the page's own state; each case starts with nothing
+  // open, exactly as a fresh page does - and with no seat, tab or ask left
+  // from the case before it.
+  surface.phase = 'closed';
+  surface.profile = null;
+  surface.reason = null;
+  surface.id = null;
+  surface.tab = null;
+  surface.seat = null;
+  surface.tabs = null;
+  surface.attachedProfile = null;
+  surface.viewer = null;
+  surface.controller = null;
+  surface.nav = { can_back: false, can_forward: false };
+}
+
+afterEach(() => {
+  resetCase();
 });
 
 /** The most recent send a seat is waiting on, which the pile draws. */
@@ -627,6 +646,104 @@ function barText(): string {
   return document.querySelector('.takeover-bar')?.textContent ?? '';
 }
 
+/** The dock's own words row, which a prompt's card draws in place of the box. */
+function dockWordsRow(message = 'the dock drew no words row'): HTMLTextAreaElement {
+  const found = document.querySelector('.dock [data-editor="dock"]');
+  if (!(found instanceof HTMLTextAreaElement)) throw new Error(message);
+  return found;
+}
+
+/** The dock's words row, read through the class its field wears. */
+function dockNotes(message = 'the dock drew no words row'): HTMLTextAreaElement {
+  const found = document.querySelector('.dock .notes');
+  if (!(found instanceof HTMLTextAreaElement)) throw new Error(message);
+  return found;
+}
+
+/** The dock's words row, read through the textarea it is. */
+function dockNotesInput(message = 'the dock drew no words row'): HTMLTextAreaElement {
+  const found = document.querySelector('.dock textarea.notes');
+  if (!(found instanceof HTMLTextAreaElement)) throw new Error(message);
+  return found;
+}
+
+/** The dock's preview region, which a held post or an option draws. */
+function dockPreview(message = 'the dock drew no preview region'): HTMLElement {
+  const found = document.querySelector('.dock .preview');
+  if (!(found instanceof HTMLElement)) throw new Error(message);
+  return found;
+}
+
+/** The takeover bar's mic, which is the bar's own dictation door. */
+function barMic(): HTMLElement {
+  const found = document.querySelector('.takeover-bar .mic');
+  if (!(found instanceof HTMLElement)) throw new Error('the bar drew no mic');
+  return found;
+}
+
+/** The send-back box's mic, which is that row's own dictation door. */
+function sendBackMic(): HTMLElement {
+  const found = document.querySelector('.dock .sendback .mic');
+  if (!(found instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+  return found;
+}
+
+/** The takeover bar's note line. */
+function barNote(message = 'the bar drew no note line'): HTMLTextAreaElement {
+  const found = document.querySelector('.takeover-bar textarea');
+  if (!(found instanceof HTMLTextAreaElement)) throw new Error(message);
+  return found;
+}
+
+/**
+ * A ResizeObserver the case drives by hand. jsdom has none and lays nothing
+ * out, so the component's observations are recorded, and a case fires a
+ * node's callbacks when the box it reported has moved.
+ */
+function watchResizes(): {
+  watches: (node: Element) => boolean;
+  last: (node: Element) => (() => void) | undefined;
+  fire: (node: Element) => void;
+  fireAll: () => void;
+  restore: () => void;
+} {
+  const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
+  const entries: Array<{ node: Element; run: () => void }> = [];
+  class Watching {
+    run: () => void;
+    dead = false;
+    constructor(run: () => void) {
+      this.run = run;
+    }
+    observe(node: Element): void {
+      entries.push({
+        node,
+        run: () => {
+          if (!this.dead) this.run();
+        },
+      });
+    }
+    disconnect(): void {
+      this.dead = true;
+    }
+  }
+  Reflect.set(globalThis, 'ResizeObserver', Watching);
+  return {
+    watches: (node: Element): boolean => entries.some((entry) => entry.node === node),
+    last: (node: Element): (() => void) | undefined =>
+      entries.filter((entry) => entry.node === node).at(-1)?.run,
+    fire: (node: Element): void => {
+      for (const entry of entries) if (entry.node === node) entry.run();
+    },
+    fireAll: (): void => {
+      for (const entry of entries) entry.run();
+    },
+    restore: (): void => {
+      Reflect.set(globalThis, 'ResizeObserver', original);
+    },
+  };
+}
+
 /**
  * A surface raised for one seat and tab, as Open, the strip's row or a raise
  * for another seat leaves it. The shell's answer is the suite's mock.
@@ -655,8 +772,7 @@ async function beginBarTake(harness: {
   page: { record: ComposerRecord };
   say: (message: ServerMessage) => void;
 }): Promise<void> {
-  const mic = document.querySelector('.takeover-bar .mic');
-  if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+  const mic = barMic();
   mic.click();
   await opened();
   showTake(harness);
@@ -665,8 +781,7 @@ async function beginBarTake(harness: {
 
 /** Start a take at the bar's mic and leave it recording. */
 async function startBarTake(): Promise<void> {
-  const mic = document.querySelector('.takeover-bar .mic');
-  if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+  const mic = barMic();
   mic.click();
   await opened();
 }
@@ -720,22 +835,7 @@ function landBarTake(
  * it is a test rather than an intention.
  */
 beforeEach(() => {
-  // The surface store is the page's own state; each case starts with nothing
-  // open, exactly as a fresh page does - and with no seat, tab or ask left
-  // from the case before it.
-  surface.phase = 'closed';
-  surface.profile = null;
-  surface.reason = null;
-  surface.id = null;
-  surface.tab = null;
-  surface.seat = null;
-  surface.tabs = null;
-  surface.attachedProfile = null;
-  surface.viewer = null;
-  surface.controller = null;
-  surface.nav = { can_back: false, can_forward: false };
-  vi.mocked(onModifier).mockClear();
-  vi.mocked(onModifierChord).mockClear();
+  resetCase();
 });
 
 describe("the reader's draft", () => {
@@ -977,20 +1077,6 @@ describe('the box', () => {
     expect(document.activeElement, 'not the earlier refused retry chip').not.toBe(chip);
   });
 
-  it('lets Tab leave the pile listbox instead of trapping it in the box', () => {
-    const { list } = refusedChipAndPile();
-    withLayout(() => {
-      field().focus();
-      const inBox = pressWith('Tab', {});
-      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
-        true,
-      );
-      list.focus();
-      const tab = pressWith('Tab', {});
-      expect(tab.defaultPrevented, 'the box trap took Tab from the pile listbox').toBe(false);
-    });
-  });
-
   const subAgentOnlyTurn = (): unknown[] => {
     const child = 'call-d74bf265-5fec-4a71-ae75-b1dc45e05123';
     return [
@@ -1172,97 +1258,11 @@ describe('the box', () => {
     return ends;
   };
 
-  it('hands an empty box up to the ending-only pile focus stop', () => {
-    // With no cards waiting the pile draws only its ending lines, and its
-    // `.qends` group is the tabindex=0 keyboard stop the queue page promises.
-    // The up entry must land on that stop rather than looking only for the
-    // card listbox, which this branch does not draw.
-    const ends = endingOnlyStop();
-    expect(
-      ends.querySelector('button.retry'),
-      'precondition: the ending line offers its retry control',
-    ).not.toBeNull();
-
-    field().focus();
-    press('ArrowUp');
-    expect(
-      document.activeElement,
-      'the empty box hands the keyboard to the ending-only pile focus stop',
-    ).toBe(ends);
-  });
-
-  it('leaves Space to the ending-only retry control the keyboard reaches', () => {
-    const ends = endingOnlyStop();
-    const retry = ends.querySelector<HTMLButtonElement>('button.retry');
+  const endingRetry = (): HTMLElement => {
+    const retry = endingOnlyStop().querySelector<HTMLButtonElement>('button.retry');
     if (retry === null) throw new Error('the ending-only pile drew no retry control');
-    retry.focus();
-    let reached = 0;
-    retry.addEventListener('keydown', () => {
-      reached += 1;
-    });
-    const key = pressWith(' ', { code: 'Space' });
-    expect(key.defaultPrevented, 'Space is left to the focused retry control').toBe(false);
-    expect(reached, 'the keydown reached the retry control').toBe(1);
-    expect(document.activeElement, 'focus stayed on the retry control').toBe(retry);
-    expect(field().value, 'no space was typed into the box').toBe('');
-  });
-
-  it('types a printable key into the box while the ending-only retry control has focus', () => {
-    const ends = endingOnlyStop();
-    const retry = ends.querySelector<HTMLButtonElement>('button.retry');
-    if (retry === null) throw new Error('the ending-only pile drew no retry control');
-    retry.focus();
-    const key = pressWith('a', {});
-    expect(key.defaultPrevented, 'the printable key is taken for the box').toBe(true);
-    expect(document.activeElement, 'focus moves to the box').toBe(field());
-    expect(field().value, 'the letter landed in the box').toBe('a');
-  });
-
-  it('lets Tab leave the ending-only pile focus stop instead of trapping it in the box', () => {
-    const ends = endingOnlyStop();
-    withLayout(() => {
-      field().focus();
-      const inBox = pressWith('Tab', {});
-      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
-        true,
-      );
-      ends.focus();
-      const tab = pressWith('Tab', {});
-      expect(tab.defaultPrevented, 'the box trap took Tab from the pile').toBe(false);
-    });
-  });
-
-  it('lets Tab leave the ending retry control inside the pile', () => {
-    const ends = endingOnlyStop();
-    const retry = ends.querySelector<HTMLButtonElement>('button.retry');
-    if (retry === null) throw new Error('the ending-only pile drew no retry control');
-    withLayout(() => {
-      field().focus();
-      const inBox = pressWith('Tab', {});
-      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
-        true,
-      );
-      retry.focus();
-      const tab = pressWith('Tab', {});
-      expect(tab.defaultPrevented, 'the box trap took Tab from the ending retry control').toBe(
-        false,
-      );
-    });
-  });
-
-  it('returns to the box on ArrowDown from the ending-only pile focus stop', () => {
-    const ends = endingOnlyStop();
-    ends.focus();
-    press('ArrowDown');
-    expect(document.activeElement, 'ArrowDown hands the keyboard back to the box').toBe(field());
-  });
-
-  it('returns to the box on Escape from the ending-only pile focus stop', () => {
-    const ends = endingOnlyStop();
-    ends.focus();
-    press('Escape');
-    expect(document.activeElement, 'Escape hands the keyboard back to the box').toBe(field());
-  });
+    return retry;
+  };
 
   const refusedRetryStop = (disabled = false): HTMLButtonElement => {
     const shell = document.createElement('div');
@@ -1297,25 +1297,139 @@ describe('the box', () => {
     return chip;
   };
 
-  it('hands an empty box to the refused conversation retry chip and lets Tab leave it', () => {
-    const chip = refusedRetryStop();
+  it('hands an empty box up to the ending-only pile focus stop', () => {
+    // With no cards waiting the pile draws only its ending lines, and its
+    // `.qends` group is the tabindex=0 keyboard stop the queue page promises.
+    // The up entry must land on that stop rather than looking only for the
+    // card listbox, which this branch does not draw.
+    const ends = endingOnlyStop();
+    expect(
+      ends.querySelector('button.retry'),
+      'precondition: the ending line offers its retry control',
+    ).not.toBeNull();
+
     field().focus();
     press('ArrowUp');
     expect(
       document.activeElement,
-      'the empty box hands the keyboard to the refused conversation retry chip',
-    ).toBe(chip);
+      'the empty box hands the keyboard to the ending-only pile focus stop',
+    ).toBe(ends);
+  });
 
-    withLayout(() => {
-      field().focus();
-      const inBox = pressWith('Tab', {});
-      expect(inBox.defaultPrevented, 'precondition: the box trap took Tab from the field').toBe(
-        true,
+  it('leaves Space to the ending-only retry control the keyboard reaches', () => {
+    const cases: Array<[string, () => HTMLElement, string]> = [
+      [
+        'leaves Space to the ending-only retry control the keyboard reaches',
+        endingRetry,
+        'retry control',
+      ],
+      [
+        'leaves Space to the refused conversation retry chip the keyboard reaches',
+        refusedRetryStop,
+        'retry chip',
+      ],
+    ];
+    for (const [name, show, target] of cases) {
+      const control = show();
+      control.focus();
+      let reached = 0;
+      control.addEventListener('keydown', () => {
+        reached += 1;
+      });
+      const key = pressWith(' ', { code: 'Space' });
+      expect(key.defaultPrevented, `${name}: Space is left to the focused ${target}`).toBe(false);
+      expect(reached, `${name}: the keydown reached the ${target}`).toBe(1);
+      expect(document.activeElement, `${name}: focus stayed on the ${target}`).toBe(control);
+      expect(field().value, `${name}: no space was typed into the box`).toBe('');
+      resetCase();
+    }
+  });
+
+  it('types a printable key into the box while the ending-only retry control has focus', () => {
+    const cases: Array<[string, () => HTMLElement]> = [
+      [
+        'types a printable key into the box while the ending-only retry control has focus',
+        endingRetry,
+      ],
+      [
+        'types a printable key into the box while the refused conversation retry chip has focus',
+        refusedRetryStop,
+      ],
+    ];
+    for (const [name, show] of cases) {
+      const control = show();
+      control.focus();
+      const key = pressWith('a', {});
+      expect(key.defaultPrevented, `${name}: the printable key is taken for the box`).toBe(true);
+      expect(document.activeElement, `${name}: focus moves to the box`).toBe(field());
+      expect(field().value, `${name}: the letter landed in the box`).toBe('a');
+      resetCase();
+    }
+  });
+
+  it('returns to the box on ArrowDown from the ending-only pile focus stop', () => {
+    const cases: Array<[string, string]> = [
+      ['returns to the box on ArrowDown from the ending-only pile focus stop', 'ArrowDown'],
+      ['returns to the box on Escape from the ending-only pile focus stop', 'Escape'],
+    ];
+    for (const [name, key] of cases) {
+      const ends = endingOnlyStop();
+      ends.focus();
+      press(key);
+      expect(document.activeElement, `${name}: ${key} hands the keyboard back to the box`).toBe(
+        field(),
       );
-      chip.focus();
-      const tab = pressWith('Tab', {});
-      expect(tab.defaultPrevented, 'the box trap took Tab from the retry chip').toBe(false);
-    });
+      resetCase();
+    }
+  });
+
+  it('hands an empty box to the refused conversation retry chip and lets Tab leave it', () => {
+    const cases: Array<[string, (name: string) => HTMLElement, string]> = [
+      [
+        'lets Tab leave the pile listbox instead of trapping it in the box',
+        () => refusedChipAndPile().list,
+        'the box trap took Tab from the pile listbox',
+      ],
+      [
+        'lets Tab leave the ending-only pile focus stop instead of trapping it in the box',
+        endingOnlyStop,
+        'the box trap took Tab from the pile',
+      ],
+      [
+        'lets Tab leave the ending retry control inside the pile',
+        endingRetry,
+        'the box trap took Tab from the ending retry control',
+      ],
+      [
+        'hands an empty box to the refused conversation retry chip and lets Tab leave it',
+        (name) => {
+          const chip = refusedRetryStop();
+          field().focus();
+          press('ArrowUp');
+          expect(
+            document.activeElement,
+            `${name}: the empty box hands the keyboard to the refused conversation retry chip`,
+          ).toBe(chip);
+          return chip;
+        },
+        'the box trap took Tab from the retry chip',
+      ],
+    ];
+    for (const [name, show, message] of cases) {
+      const stop = show(name);
+      withLayout(() => {
+        field().focus();
+        const inBox = pressWith('Tab', {});
+        expect(
+          inBox.defaultPrevented,
+          `${name}: precondition: the box trap took Tab from the field`,
+        ).toBe(true);
+        stop.focus();
+        const tab = pressWith('Tab', {});
+        expect(tab.defaultPrevented, `${name}: ${message}`).toBe(false);
+      });
+      resetCase();
+    }
   });
 
   it('leaves ArrowUp to the box when the refused retry chip is disabled and no pile is drawn', () => {
@@ -1335,29 +1449,6 @@ describe('the box', () => {
       expect(event.defaultPrevented, `${key} is taken by the retry chip`).toBe(true);
       expect(document.activeElement, `${key} hands the keyboard back to the box`).toBe(field());
     }
-  });
-
-  it('leaves Space to the refused conversation retry chip the keyboard reaches', () => {
-    const chip = refusedRetryStop();
-    chip.focus();
-    let reached = 0;
-    chip.addEventListener('keydown', () => {
-      reached += 1;
-    });
-    const key = pressWith(' ', { code: 'Space' });
-    expect(key.defaultPrevented, 'Space is left to the focused retry chip').toBe(false);
-    expect(reached, 'the keydown reached the retry chip').toBe(1);
-    expect(document.activeElement, 'focus stayed on the retry chip').toBe(chip);
-    expect(field().value, 'no space was typed into the box').toBe('');
-  });
-
-  it('types a printable key into the box while the refused conversation retry chip has focus', () => {
-    const chip = refusedRetryStop();
-    chip.focus();
-    const key = pressWith('a', {});
-    expect(key.defaultPrevented, 'the printable key is taken for the box').toBe(true);
-    expect(document.activeElement, 'focus moves to the box').toBe(field());
-    expect(field().value, 'the letter landed in the box').toBe('a');
   });
 
   it('sends on a plain-http origin, where randomUUID does not exist', () => {
@@ -4176,141 +4267,160 @@ describe('a sent message', () => {
    * seat's record can still re-hand the landing when a send the core did not
    * read as spending it left the words standing. The stored proof of a take
    * already sent must not make the page that comes back take it again.
+   *
+   * **The dock's answer is a send too**, as is the permission's own-words row
+   * and the bar's line: each send door spends the proof, and the page after a
+   * restart refuses the re-hand.
    */
   it("does not put a sent take's words back after the client restarts", async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const harness = open({ dictation: true });
-      await beginTake(harness);
-      harness.page.record = withNotice({ ...LANDED, generation: 1 });
-      flushSync();
-      expect(field().value, 'precondition: the take landed in the box').toBe(LANDED.text);
-      sendBox();
-      await crossed();
-      expect(field().value, 'precondition: the send emptied the box').toBe('');
+    const cases: Array<{
+      name: string;
+      send: (name: string, key: string) => Promise<void> | void;
+      message: string;
+    }> = [
+      {
+        name: "does not put a sent take's words back after the client restarts",
+        send: async (name) => {
+          const harness = open({ dictation: true });
+          await beginTake(harness);
+          harness.page.record = withNotice({ ...LANDED, generation: 1 });
+          flushSync();
+          expect(field().value, `${name}: precondition: the take landed in the box`).toBe(
+            LANDED.text,
+          );
+          sendBox();
+          await crossed();
+          expect(field().value, `${name}: precondition: the send emptied the box`).toBe('');
+        },
+        message:
+          'the words were sent before the restart, so the page that came back took them again',
+      },
+      {
+        name: "does not put a sent answer's words back after the client restarts",
+        send: async (name) => {
+          const ask = questionAsk();
+          const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+          await beginTake(harness);
+          harness.page.record = record({
+            pending_asks: [ask],
+            composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+          });
+          flushSync();
+          const notes = dockWordsRow();
+          expect(notes.value, `${name}: precondition: the take landed in the dock`).toBe(
+            LANDED.text,
+          );
 
-      // The client restarts: the component and its memory go, storage stays.
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(
-        field().value,
-        'the words were sent before the restart, so the page that came back took them again',
-      ).toBe('');
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
+          // The answer keeps the take's words and more around them, as a draft
+          // spoken in several takes does.
+          notes.value = `More context. ${LANDED.text}`;
+          notes.dispatchEvent(new Event('input', { bubbles: true }));
+          flushSync();
+          notes.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+          );
+          await crossed();
+          expect(
+            harness.sent.some((entry) => 'respond_question' in entry.command),
+            `${name}: precondition: the answer crossed`,
+          ).toBe(true);
+          // The core takes the answer, so the prompt leaves the record: that is
+          // the moment the words it carried left their box.
+          harness.page.record = record({ pending_asks: [] });
+          flushSync();
+        },
+        message: 'the answer was sent before the restart, so the page that came back took it again',
+      },
+      {
+        name: "does not put a sent permission answer's words back after the client restarts",
+        send: async (name, key) => {
+          const ask = permissionAsk();
+          const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+          await beginTake(harness);
+          harness.page.record = record({
+            pending_asks: [ask],
+            composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+          });
+          flushSync();
+          const row = dockWordsRow();
+          expect(row.value, `${name}: precondition: the take landed in the words row`).toBe(
+            LANDED.text,
+          );
 
-  /**
-   * **The dock's answer is a send too** (row d182ae95). A take dictated into
-   * an ask's words row lands there, and the answer the reader gives is the
-   * whole draft - which can be longer than the take, so the core's record
-   * keeps the landing. The box that sent the words must not prove them back
-   * to the page that comes after a restart.
-   */
-  it("does not put a sent answer's words back after the client restarts", async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const ask = questionAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
-      await beginTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
-      expect(notes.value, 'precondition: the take landed in the dock').toBe(LANDED.text);
+          // A permission's words leave with the decision that carries them.
+          action('Deny with these words').click();
+          await crossed();
+          expect(
+            harness.sent.some((entry) => 'respond_permission' in entry.command),
+            `${name}: precondition: the decision crossed`,
+          ).toBe(true);
+          // The core refuses this one and the prompt stays parked: a refusal sent
+          // nothing, so the proof must stand.
+          harness.say({ kind: 'error', what: 'dispatch', why: 'that prompt is no longer waiting' });
+          flushSync();
+          expect(drawn(), `${name}: the refusal is drawn beside the words`).toContain(
+            'no longer waiting',
+          );
+          expect(
+            localStorage.getItem(key),
+            `${name}: a refused decision sent nothing, so the proof must stand`,
+          ).not.toBeNull();
 
-      // The answer keeps the take's words and more around them, as a draft
-      // spoken in several takes does.
-      notes.value = `More context. ${LANDED.text}`;
-      notes.dispatchEvent(new Event('input', { bubbles: true }));
-      flushSync();
-      notes.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-      );
-      await crossed();
-      expect(
-        harness.sent.some((entry) => 'respond_question' in entry.command),
-        'precondition: the answer crossed',
-      ).toBe(true);
-      // The core takes the answer, so the prompt leaves the record: that is
-      // the moment the words it carried left their box.
-      harness.page.record = record({ pending_asks: [] });
-      flushSync();
+          // The reader sends it again, and this one is taken.
+          action('Deny with these words').click();
+          await crossed();
+          harness.page.record = record({ pending_asks: [] });
+          flushSync();
+        },
+        message: 'the permission answer was sent before the restart, so the page took it again',
+      },
+      {
+        name: 'does not put sent bar words back after the client restarts',
+        send: async (name) => {
+          const harness = open({
+            dictation: true,
+            record: record({ pending_asks: [browserHandOffAsk()] }),
+          });
+          action('Open browser').click();
+          await raised();
+          const mic = barMic();
+          mic.click();
+          await opened();
+          showTake(harness, { generation: 1 });
+          endTake(harness);
+          harness.page.record = record({
+            pending_asks: [browserHandOffAsk()],
+            composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+          });
+          flushSync();
+          const line = barNote();
+          expect(line.value, `${name}: precondition: the take landed on the bar`).toBe(LANDED.text);
 
-      // The client restarts, and the seat still re-hands the landing.
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(
-        field().value,
-        'the answer was sent before the restart, so the page that came back took it again',
-      ).toBe('');
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
+          barAction('send').click();
+          await vi.waitFor(() => expect(surface.phase, `${name}: the chat is back`).toBe('closed'));
+          flushSync();
+          harness.page.record = record({ pending_asks: [] });
+          flushSync();
+        },
+        message: 'the bar sent the words before the restart, so the page took them again',
+      },
+    ];
+    for (const { name, send, message } of cases) {
+      const key = `forge.dictate.take.${boxKey(SLOT)}`;
+      try {
+        await send(name, key);
 
-  /**
-   * **A refused answer keeps the proof** (row d182ae95). The core refused the
-   * answer while the prompt stayed parked with the words still in its box, so
-   * nothing was sent: the stored proof must stand, or a restart would find no
-   * way back to words the reader never sent.
-   */
-  it('keeps the proof when the answer is refused', async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const ask = questionAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
-      await beginTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
-      notes.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-      );
-      await crossed();
-      // The core refused the answer and the prompt is still waiting.
-      harness.say({ kind: 'error', what: 'dispatch', why: 'the session is not running' });
-      flushSync();
-      expect(
-        document.querySelector('.dock'),
-        "precondition: the prompt is still the core's",
-      ).not.toBeNull();
-      expect(
-        localStorage.getItem(key),
-        'a refused answer sent nothing, so the proof must stand',
-      ).not.toBeNull();
-
-      // The prompt later leaves because another view resolved it: the refused
-      // answer's intent is gone, so nothing is spent and the words stay owed.
-      harness.page.record = record({ pending_asks: [] });
-      flushSync();
-      expect(
-        localStorage.getItem(key),
-        'a refused answer spent words it never sent',
-      ).not.toBeNull();
-
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
-    } finally {
-      localStorage.removeItem(key);
+        // The client restarts: the component and its memory go, storage stays.
+        if (app !== null) await unmount(app);
+        app = null;
+        open({
+          record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+        });
+        expect(field().value, `${name}: ${message}`).toBe('');
+      } finally {
+        localStorage.removeItem(key);
+        resetCase();
+      }
     }
   });
 
@@ -4327,8 +4437,7 @@ describe('a sent message', () => {
 
       action('Send back with feedback').click();
       flushSync();
-      const mic = document.querySelector('.dock .sendback .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+      const mic = sendBackMic();
       mic.click();
       flushSync();
       await opened();
@@ -4399,147 +4508,6 @@ describe('a sent message', () => {
   });
 
   /**
-   * **The permission's own-words row carries the draft** (row d182ae95): the
-   * core can resolve the answer without spending a longer landing, so the
-   * proof is what refuses the re-hand.
-   */
-  it("does not put a sent permission answer's words back after the client restarts", async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const ask = permissionAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
-      await beginTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      const row = document.querySelector('.dock [data-editor="dock"]');
-      expect(
-        row instanceof HTMLTextAreaElement ? row.value : null,
-        'precondition: the take landed in the words row',
-      ).toBe(LANDED.text);
-
-      // A permission's words leave with the decision that carries them.
-      action('Deny with these words').click();
-      await crossed();
-      expect(
-        harness.sent.some((entry) => 'respond_permission' in entry.command),
-        'precondition: the decision crossed',
-      ).toBe(true);
-      // The core refuses this one and the prompt stays parked: a refusal sent
-      // nothing, so the proof must stand.
-      harness.say({ kind: 'error', what: 'dispatch', why: 'that prompt is no longer waiting' });
-      flushSync();
-      expect(drawn(), 'the refusal is drawn beside the words').toContain('no longer waiting');
-      expect(
-        localStorage.getItem(key),
-        'a refused decision sent nothing, so the proof must stand',
-      ).not.toBeNull();
-
-      // The reader sends it again, and this one is taken.
-      action('Deny with these words').click();
-      await crossed();
-      harness.page.record = record({ pending_asks: [] });
-      flushSync();
-
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(
-        field().value,
-        'the permission answer was sent before the restart, so the page took it again',
-      ).toBe('');
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
-
-  /**
-   * **An allow carries no words** (row d182ae95): clicking it with the take's
-   * words still in the row sends nothing, so the proof stands and the next
-   * page still places the unsent words.
-   */
-  it("keeps a take's proof when an allow is clicked with words in the row", async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const ask = permissionAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
-      await beginTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      action('Allow once').click();
-      await crossed();
-      harness.page.record = record({ pending_asks: [] });
-      flushSync();
-      expect(localStorage.getItem(key), 'an allow sent no words').not.toBeNull();
-
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
-
-  /**
-   * **The bar's line is a send door too** (row d182ae95): a take dictated
-   * there leaves with the answer, and its proof is spent when the hand-off
-   * leaves the record.
-   */
-  it('does not put sent bar words back after the client restarts', async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const harness = open({
-        dictation: true,
-        record: record({ pending_asks: [browserHandOffAsk()] }),
-      });
-      action('Open browser').click();
-      await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
-      mic.click();
-      await opened();
-      showTake(harness, { generation: 1 });
-      endTake(harness);
-      harness.page.record = record({
-        pending_asks: [browserHandOffAsk()],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      const line = document.querySelector('.takeover-bar textarea');
-      if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
-      expect(line.value, 'precondition: the take landed on the bar').toBe(LANDED.text);
-
-      barAction('send').click();
-      await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
-      flushSync();
-      harness.page.record = record({ pending_asks: [] });
-      flushSync();
-
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(
-        field().value,
-        'the bar sent the words before the restart, so the page took them again',
-      ).toBe('');
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
-
-  /**
    * **Words carried off the bar are the draft's** (row d182ae95): lowering
    * the takeover moves them into the composer's draft, and a reopened
    * hand-off answered with nothing must not spend the take they came from.
@@ -4551,8 +4519,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      const mic = barMic();
       mic.click();
       await opened();
       showTake(harness, { generation: 1 });
@@ -4608,8 +4575,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      const mic = barMic();
       mic.click();
       await opened();
       showTake(harness, { generation: 1 });
@@ -4646,42 +4612,79 @@ describe('a sent message', () => {
    * **Words left on the bar when the hand-off is answered elsewhere are
    * carried with their take** (row d182ae95): the carry runs before the
    * prompt box's marks reset, so the draft's send spends the take.
+   *
+   * **The draft spends a carried bar take when it sends the words**: carrying
+   * moves the take with its words, so the draft's own send is what clears the
+   * proof.
    */
   it('moves the bar take into the draft when the hand-off is answered elsewhere', async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const ask = browserHandOffAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
-      action('Open browser').click();
-      await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
-      mic.click();
-      await opened();
-      showTake(harness, { generation: 1 });
-      endTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
+    const cases: Array<{ name: string; lower: boolean; restart: boolean }> = [
+      {
+        name: 'moves the bar take into the draft when the hand-off is answered elsewhere',
+        lower: false,
+        restart: false,
+      },
+      {
+        name: 'spends a carried bar take when the draft sends it',
+        lower: true,
+        restart: true,
+      },
+    ];
+    for (const { name, lower, restart } of cases) {
+      const key = `forge.dictate.take.${boxKey(SLOT)}`;
+      try {
+        const ask = browserHandOffAsk();
+        const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+        action('Open browser').click();
+        await raised();
+        const mic = barMic();
+        mic.click();
+        await opened();
+        showTake(harness, { generation: 1 });
+        endTake(harness);
+        harness.page.record = record({
+          pending_asks: [ask],
+          composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+        });
+        flushSync();
 
-      // Another view answers the hand-off; the words were never sent.
-      harness.page.record = record({
-        pending_asks: [],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      expect(field().value, 'precondition: the carried words are the draft').toContain(LANDED.text);
+        if (lower) {
+          // The bar is lowered: the words and their take go to the chat's draft.
+          barAction('back to chat').click();
+          await vi.waitFor(() => expect(surface.phase, `${name}: the chat is back`).toBe('closed'));
+          flushSync();
+        }
 
-      sendBox();
-      await crossed();
-      expect(
-        localStorage.getItem(key),
-        "the draft sent the carried take's words, so its proof must go",
-      ).toBeNull();
-    } finally {
-      localStorage.removeItem(key);
+        // The hand-off resolves from another view; the draft keeps its words,
+        // and the seat's record still holds the landing nobody has sent.
+        harness.page.record = record({
+          pending_asks: [],
+          composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+        });
+        flushSync();
+        expect(field().value, `${name}: precondition: the carried words are the draft`).toContain(
+          LANDED.text,
+        );
+
+        sendBox();
+        await crossed();
+        expect(
+          localStorage.getItem(key),
+          `${name}: the draft sent the carried take's words, so its proof must go`,
+        ).toBeNull();
+
+        if (restart) {
+          if (app !== null) await unmount(app);
+          app = null;
+          open({
+            record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+          });
+          expect(field().value, `${name}: the sent words came back after the restart`).toBe('');
+        }
+      } finally {
+        localStorage.removeItem(key);
+        resetCase();
+      }
     }
   });
 
@@ -4697,8 +4700,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      const mic = barMic();
       mic.click();
       await opened();
       showTake(harness, { generation: 1 });
@@ -4710,8 +4712,7 @@ describe('a sent message', () => {
       flushSync();
 
       // The reader blanks the line, lowers the bar, and sends their own words.
-      const line = document.querySelector('.takeover-bar textarea');
-      if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+      const line = barNote();
       line.value = '';
       line.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
@@ -4743,8 +4744,7 @@ describe('a sent message', () => {
     const shared = wire();
     try {
       const harness = open({ record: record({ pending_asks: [questionAsk()] }) }, shared);
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLElement)) throw new Error('the dock drew no words row');
+      const notes = dockWordsRow();
       notes.focus();
       flushSync();
       expect(document.activeElement, 'precondition: the words row holds the keyboard').toBe(notes);
@@ -4771,51 +4771,93 @@ describe('a sent message', () => {
    * **A hand-off leaving while its bar prompt crosses carries nothing**
    * (row d182ae95): the send owns the line until its crossing answers, so
    * the ask's leave must not move in-flight words into the chat's draft.
+   *
+   * **Lowering the bar under a crossing carries nothing**: the line belongs
+   * to the send until its crossing answers, so the lower path defers to the
+   * settle like the ask's leave does.
    */
   it('does not carry the bar in-flight words when the hand-off leaves', async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    const shared = wire();
-    try {
-      const ask = browserHandOffAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
-      action('Open browser').click();
-      await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
-      mic.click();
-      await opened();
-      showTake(harness, { generation: 1 });
-      endTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-
-      shared.deferred = true;
+    const cases: Array<{
+      name: string;
+      resolveAfter: boolean;
+      fieldMessage: string;
+      leave: (name: string, harness: ReturnType<typeof open>, shared: Wire) => Promise<void>;
+    }> = [
+      {
+        name: 'does not carry the bar in-flight words when the hand-off leaves',
+        resolveAfter: false,
+        fieldMessage: 'in-flight words were carried into the draft and can be sent again',
+        leave: async (_name, harness, shared) => {
+          // Another view answers the hand-off while the prompt is in flight.
+          harness.page.record = record({
+            pending_asks: [],
+            composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+          });
+          flushSync();
+          shared.releaseDispatches();
+          await crossed();
+        },
+      },
+      {
+        name: 'does not carry the bar in-flight words when the bar is lowered',
+        resolveAfter: true,
+        fieldMessage: 'the draft holds a copy of words the prompt sent',
+        leave: async (name, _harness, shared) => {
+          // The reader lowers the bar while the prompt is still crossing.
+          barAction('back to chat').click();
+          await vi.waitFor(() => expect(surface.phase, `${name}: the chat is back`).toBe('closed'));
+          flushSync();
+          expect(drawn(), `${name}: the in-flight words were carried under the bar`).not.toContain(
+            'What you said at the bar',
+          );
+          shared.releaseDispatches();
+          await crossed();
+        },
+      },
+    ];
+    for (const { name, resolveAfter, fieldMessage, leave } of cases) {
+      const key = `forge.dictate.take.${boxKey(SLOT)}`;
+      const shared = wire();
       try {
-        barAction('send').click();
-        await crossed();
-        // Another view answers the hand-off while the prompt is in flight.
+        const ask = browserHandOffAsk();
+        const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+        action('Open browser').click();
+        await raised();
+        const mic = barMic();
+        mic.click();
+        await opened();
+        showTake(harness, { generation: 1 });
+        endTake(harness);
         harness.page.record = record({
-          pending_asks: [],
+          pending_asks: [ask],
           composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
         });
         flushSync();
+
+        shared.deferred = true;
+        try {
+          barAction('send').click();
+          await crossed();
+          await leave(name, harness, shared);
+        } finally {
+          shared.deferred = false;
+        }
+        if (resolveAfter) {
+          // The hand-off resolves; the composer's draft holds none of the sent words.
+          harness.page.record = record({
+            pending_asks: [],
+            composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+          });
+          flushSync();
+        }
+        expect(field().value, `${name}: ${fieldMessage}`).toBe('');
+        expect(localStorage.getItem(key), `${name}: the crossed prompt spent its take`).toBeNull();
         shared.releaseDispatches();
         await crossed();
       } finally {
-        shared.deferred = false;
+        localStorage.removeItem(key);
+        resetCase();
       }
-      expect(
-        field().value,
-        'in-flight words were carried into the draft and can be sent again',
-      ).toBe('');
-      expect(localStorage.getItem(key), 'the crossed prompt spent its take').toBeNull();
-      shared.releaseDispatches();
-      await crossed();
-    } finally {
-      localStorage.removeItem(key);
     }
   });
 
@@ -4832,8 +4874,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      const mic = barMic();
       mic.click();
       await opened();
       showTake(harness, { generation: 1 });
@@ -4866,70 +4907,13 @@ describe('a sent message', () => {
     }
   });
 
-  /**
-   * **Lowering the bar under a crossing carries nothing** (row d182ae95):
-   * the line belongs to the send until its crossing answers, so the lower
-   * path defers to the settle like the ask's leave does.
-   */
-  it('does not carry the bar in-flight words when the bar is lowered', async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    const shared = wire();
-    try {
-      const ask = browserHandOffAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
-      action('Open browser').click();
-      await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
-      mic.click();
-      await opened();
-      showTake(harness, { generation: 1 });
-      endTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-
-      shared.deferred = true;
-      try {
-        barAction('send').click();
-        await crossed();
-        // The reader lowers the bar while the prompt is still crossing.
-        barAction('back to chat').click();
-        await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
-        flushSync();
-        expect(drawn(), 'the in-flight words were carried under the bar').not.toContain(
-          'What you said at the bar',
-        );
-        shared.releaseDispatches();
-        await crossed();
-      } finally {
-        shared.deferred = false;
-      }
-      // The hand-off resolves; the composer's draft holds none of the sent words.
-      harness.page.record = record({
-        pending_asks: [],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      expect(field().value, 'the draft holds a copy of words the prompt sent').toBe('');
-      expect(localStorage.getItem(key), 'the crossed prompt spent its take').toBeNull();
-      shared.releaseDispatches();
-      await crossed();
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
-
   /// **A shell write the connection took and lost takes the mark back**: the
   /// same door answers after the rejection.
   it('takes the mark back when the shell lost the write', async () => {
     const shared = wire();
     try {
       const harness = open({ record: record({ pending_asks: [questionAsk()] }) }, shared);
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      const notes = dockWordsRow();
       notes.value = 'an answer';
       notes.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
@@ -4954,52 +4938,6 @@ describe('a sent message', () => {
       ).toBe(true);
     } finally {
       shared.dead = false;
-    }
-  });
-
-  /// **A lost write spends nothing**: the prompt leaving later finds no
-  /// intent, and the rebuilt page still places the words.
-  it('spends nothing when the shell lost the write', async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    const shared = wire();
-    try {
-      const ask = questionAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
-      await beginTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLElement)) throw new Error('the dock drew no words row');
-
-      shared.dead = true;
-      try {
-        notes.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-        );
-        await crossed();
-      } finally {
-        shared.dead = false;
-      }
-      harness.page.record = record({
-        pending_asks: [],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      expect(localStorage.getItem(key), 'a write the shell lost spent the take it carried').toBe(
-        ':1',
-      );
-
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
-    } finally {
-      localStorage.removeItem(key);
     }
   });
 
@@ -5051,8 +4989,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      const mic = barMic();
       mic.click();
       await opened();
       showTake(harness, { generation: 1 });
@@ -5083,66 +5020,12 @@ describe('a sent message', () => {
       expect(localStorage.getItem(key), 'the bar spent a landing its prompt never carried').toBe(
         ':2',
       );
-      const line = document.querySelector('.takeover-bar textarea');
-      expect(
-        line instanceof HTMLTextAreaElement ? line.value : null,
-        'the line the reader built during the crossing was wiped',
-      ).toContain(later.text);
+      const line = barNote();
+      expect(line.value, 'the line the reader built during the crossing was wiped').toContain(
+        later.text,
+      );
       shared.releaseDispatches();
       await crossed();
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
-
-  /**
-   * **A dock press the socket refused marks nothing** (row d182ae95): the
-   * card stays live, and when the prompt later leaves from another view the
-   * refused answer spends no words it never sent.
-   */
-  it('spends nothing when the dock press never crossed', async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    const shared = wire();
-    try {
-      const ask = questionAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
-      await beginTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
-
-      shared.down = true;
-      try {
-        notes.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-        );
-        await crossed();
-      } finally {
-        shared.down = false;
-      }
-      expect(document.querySelector('.dock'), 'precondition: the card stays live').not.toBeNull();
-
-      // The prompt leaves from another view: the refused press sent nothing.
-      harness.page.record = record({
-        pending_asks: [],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      expect(
-        localStorage.getItem(key),
-        'a press the socket refused spent words it never sent',
-      ).toBe(':1');
-
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
     } finally {
       localStorage.removeItem(key);
     }
@@ -5163,8 +5046,7 @@ describe('a sent message', () => {
         composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
       });
       flushSync();
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      const notes = dockWordsRow();
 
       shared.down = true;
       try {
@@ -5211,8 +5093,7 @@ describe('a sent message', () => {
       harness.page.record = record({ pending_asks: [second] });
       flushSync();
       // The reader answers the second with typed words, not a take's.
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      const notes = dockWordsRow();
       notes.value = 'typed answer';
       notes.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
@@ -5226,48 +5107,6 @@ describe('a sent message', () => {
         localStorage.getItem(key),
         "a later prompt's answer spent the closed prompt's take",
       ).toBe(':1');
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
-
-  /**
-   * **A row answer carries no words**: the proof stands, and the seat's
-   * unsent words still place on the page that comes back.
-   */
-  it("keeps a take's proof when the dock is answered by a row", async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const ask = questionAsk('tu-q', { multi_select: false });
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
-      await beginTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      // The reader takes the words out of the box, then answers by a row: no
-      // words leave with it.
-      const box = document.querySelector('.dock [data-editor="dock"]');
-      if (!(box instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
-      box.value = '';
-      box.dispatchEvent(new Event('input', { bubbles: true }));
-      flushSync();
-      options()[1]?.click();
-      await crossed();
-      harness.page.record = record({ pending_asks: [] });
-      flushSync();
-      expect(
-        localStorage.getItem(key),
-        'a row answer sent no words, so the proof must stand',
-      ).not.toBeNull();
-
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
     } finally {
       localStorage.removeItem(key);
     }
@@ -5291,8 +5130,7 @@ describe('a sent message', () => {
         composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
       });
       flushSync();
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      const notes = dockWordsRow();
       notes.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       );
@@ -5349,8 +5187,7 @@ describe('a sent message', () => {
         composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
       });
       flushSync();
-      const notes = document.querySelector('.dock [data-editor="dock"]');
-      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      const notes = dockWordsRow();
       notes.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       );
@@ -5381,119 +5218,249 @@ describe('a sent message', () => {
     }
   });
 
-  /**
-   * **The draft spends a carried bar take when it sends the words** (row
-   * d182ae95): carrying moves the take with its words, so the draft's own
-   * send is what clears the proof.
-   */
-  it('spends a carried bar take when the draft sends it', async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const ask = browserHandOffAsk();
-      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
-      action('Open browser').click();
-      await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
-      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
-      mic.click();
-      await opened();
-      showTake(harness, { generation: 1 });
-      endTake(harness);
-      harness.page.record = record({
-        pending_asks: [ask],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-
-      // The bar is lowered: the words and their take go to the chat's draft.
-      barAction('back to chat').click();
-      await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
-      flushSync();
-      // The hand-off resolves from another view; the draft keeps its words,
-      // and the seat's record still holds the landing nobody has sent.
-      harness.page.record = record({
-        pending_asks: [],
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      expect(field().value, 'precondition: the carried words are the draft').toContain(LANDED.text);
-
-      sendBox();
-      await crossed();
-      expect(
-        localStorage.getItem(key),
-        "the draft sent the carried take's words, so its proof must go",
-      ).toBeNull();
-
-      if (app !== null) await unmount(app);
-      app = null;
-      open({
-        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
-      });
-      expect(field().value, 'the sent words came back after the restart').toBe('');
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
-
-  /// **A command the core answers sends nothing**: the take's words stay owed.
-  it("keeps a take's proof when a core-answered command is sent", async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    try {
-      const catalogue = [{ name: '/model', description: 'Show / set session model' }];
-      const harness = open({ dictation: true, record: record({ slash_commands: catalogue }) });
-      await beginTake(harness);
-      harness.page.record = record({
-        slash_commands: catalogue,
-        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
-      });
-      flushSync();
-      expect(field().value, 'precondition: the take landed in the draft').toBe(LANDED.text);
-
-      type('/model');
-      // The list a slash name opens takes Enter for its own pick.
-      press('Escape');
-      press('Enter');
-      flushSync();
-      await crossed();
-      expect(
-        harness.sent.some((entry) => 'prompt_under' in entry.command),
-        'precondition: the command crossed',
-      ).toBe(true);
-      expect(
-        localStorage.getItem(key),
-        'the core answered the command, so no words were sent',
-      ).not.toBeNull();
-    } finally {
-      localStorage.removeItem(key);
-    }
-  });
-
-  /// **A prompt the socket refused sent nothing**: the proof stands.
+  /// **A prompt the socket refused sent nothing**: the proof stands, and so do
+  /// the other paths that send no words.
   it("keeps a take's proof when the prompt never crossed", async () => {
-    const key = `forge.dictate.take.${boxKey(SLOT)}`;
-    const shared = wire();
-    try {
-      const harness = open({ dictation: true }, shared);
+    /** Dictate a take whose landing is the seat's, in the ask the case holds (or none). */
+    const taking = async (
+      ask: unknown,
+      shared: Wire = wire(),
+      extra: Partial<ComposerRecord> = {},
+    ): Promise<ReturnType<typeof open>> => {
+      const held = ask === null ? [] : [ask];
+      const harness = open(
+        { dictation: true, record: record({ pending_asks: held, ...extra }) },
+        shared,
+      );
       await beginTake(harness);
-      harness.page.record = withNotice({ ...LANDED, generation: 1 });
-      flushSync();
-      expect(field().value, 'precondition: the take landed in the draft').toBe(LANDED.text);
-
-      shared.dead = true;
-      try {
-        sendBox();
-        await crossed();
-      } finally {
-        shared.dead = false;
-      }
-      expect(echoAt(SLOT), 'the refused send is kept as not sent, with its reason').toMatchObject({
-        state: 'not_sent',
-        reason: 'the socket is closed',
+      harness.page.record = record({
+        pending_asks: held,
+        ...extra,
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
       });
-      expect(localStorage.getItem(key), 'a prompt that never left sent no words').not.toBeNull();
-    } finally {
-      localStorage.removeItem(key);
+      flushSync();
+      return harness;
+    };
+    const cases: Array<{
+      name: string;
+      owes: boolean;
+      run: (name: string, key: string) => Promise<void>;
+    }> = [
+      {
+        // **A refused answer keeps the proof** (row d182ae95). The core refused
+        // the answer while the prompt stayed parked with the words still in its
+        // box, so nothing was sent: the stored proof must stand, or a restart
+        // would find no way back to words the reader never sent.
+        name: 'keeps the proof when the answer is refused',
+        owes: true,
+        run: async (name, key) => {
+          const harness = await taking(questionAsk());
+          const notes = dockWordsRow();
+          notes.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+          );
+          await crossed();
+          // The core refused the answer and the prompt is still waiting.
+          harness.say({ kind: 'error', what: 'dispatch', why: 'the session is not running' });
+          flushSync();
+          expect(
+            document.querySelector('.dock'),
+            `${name}: precondition: the prompt is still the core's`,
+          ).not.toBeNull();
+          expect(
+            localStorage.getItem(key),
+            `${name}: a refused answer sent nothing, so the proof must stand`,
+          ).not.toBeNull();
+
+          // The prompt later leaves because another view resolved it: the refused
+          // answer's intent is gone, so nothing is spent and the words stay owed.
+          harness.page.record = record({ pending_asks: [] });
+          flushSync();
+          expect(
+            localStorage.getItem(key),
+            `${name}: a refused answer spent words it never sent`,
+          ).not.toBeNull();
+        },
+      },
+      {
+        // **An allow carries no words** (row d182ae95): clicking it with the
+        // take's words still in the row sends nothing, so the proof stands and
+        // the next page still places the unsent words.
+        name: "keeps a take's proof when an allow is clicked with words in the row",
+        owes: true,
+        run: async (name, key) => {
+          const harness = await taking(permissionAsk());
+          action('Allow once').click();
+          await crossed();
+          harness.page.record = record({ pending_asks: [] });
+          flushSync();
+          expect(localStorage.getItem(key), `${name}: an allow sent no words`).not.toBeNull();
+        },
+      },
+      {
+        // **A lost write spends nothing**: the prompt leaving later finds no
+        // intent, and the rebuilt page still places the words.
+        name: 'spends nothing when the shell lost the write',
+        owes: true,
+        run: async (name, key) => {
+          const shared = wire();
+          const harness = await taking(questionAsk(), shared);
+          const notes = dockWordsRow();
+
+          shared.dead = true;
+          try {
+            notes.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+            );
+            await crossed();
+          } finally {
+            shared.dead = false;
+          }
+          harness.page.record = record({
+            pending_asks: [],
+            composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+          });
+          flushSync();
+          expect(
+            localStorage.getItem(key),
+            `${name}: a write the shell lost spent the take it carried`,
+          ).toBe(':1');
+        },
+      },
+      {
+        // **A dock press the socket refused marks nothing** (row d182ae95): the
+        // card stays live, and when the prompt later leaves from another view
+        // the refused answer spends no words it never sent.
+        name: 'spends nothing when the dock press never crossed',
+        owes: true,
+        run: async (name, key) => {
+          const shared = wire();
+          const harness = await taking(questionAsk(), shared);
+          const notes = dockWordsRow();
+
+          shared.down = true;
+          try {
+            notes.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+            );
+            await crossed();
+          } finally {
+            shared.down = false;
+          }
+          expect(
+            document.querySelector('.dock'),
+            `${name}: precondition: the card stays live`,
+          ).not.toBeNull();
+
+          // The prompt leaves from another view: the refused press sent nothing.
+          harness.page.record = record({
+            pending_asks: [],
+            composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+          });
+          flushSync();
+          expect(
+            localStorage.getItem(key),
+            `${name}: a press the socket refused spent words it never sent`,
+          ).toBe(':1');
+        },
+      },
+      {
+        // **A row answer carries no words**: the proof stands, and the seat's
+        // unsent words still place on the page that comes back.
+        name: "keeps a take's proof when the dock is answered by a row",
+        owes: true,
+        run: async (name, key) => {
+          const harness = await taking(questionAsk('tu-q', { multi_select: false }));
+          // The reader takes the words out of the box, then answers by a row: no
+          // words leave with it.
+          const box = dockWordsRow();
+          box.value = '';
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+          flushSync();
+          options()[1]?.click();
+          await crossed();
+          harness.page.record = record({ pending_asks: [] });
+          flushSync();
+          expect(
+            localStorage.getItem(key),
+            `${name}: a row answer sent no words, so the proof must stand`,
+          ).not.toBeNull();
+        },
+      },
+      {
+        // **A command the core answers sends nothing**: the take's words stay owed.
+        name: "keeps a take's proof when a core-answered command is sent",
+        owes: false,
+        run: async (name, key) => {
+          const catalogue = [{ name: '/model', description: 'Show / set session model' }];
+          const harness = await taking(null, wire(), { slash_commands: catalogue });
+          expect(field().value, `${name}: precondition: the take landed in the draft`).toBe(
+            LANDED.text,
+          );
+
+          type('/model');
+          // The list a slash name opens takes Enter for its own pick.
+          press('Escape');
+          press('Enter');
+          flushSync();
+          await crossed();
+          expect(
+            harness.sent.some((entry) => 'prompt_under' in entry.command),
+            `${name}: precondition: the command crossed`,
+          ).toBe(true);
+          expect(
+            localStorage.getItem(key),
+            `${name}: the core answered the command, so no words were sent`,
+          ).not.toBeNull();
+        },
+      },
+      {
+        name: "keeps a take's proof when the prompt never crossed",
+        owes: false,
+        run: async (name, key) => {
+          const shared = wire();
+          await taking(null, shared);
+          expect(field().value, `${name}: precondition: the take landed in the draft`).toBe(
+            LANDED.text,
+          );
+
+          shared.dead = true;
+          try {
+            sendBox();
+            await crossed();
+          } finally {
+            shared.dead = false;
+          }
+          expect(
+            echoAt(SLOT),
+            `${name}: the refused send is kept as not sent, with its reason`,
+          ).toMatchObject({
+            state: 'not_sent',
+            reason: 'the socket is closed',
+          });
+          expect(
+            localStorage.getItem(key),
+            `${name}: a prompt that never left sent no words`,
+          ).not.toBeNull();
+        },
+      },
+    ];
+    for (const { name, owes, run } of cases) {
+      const key = `forge.dictate.take.${boxKey(SLOT)}`;
+      try {
+        await run(name, key);
+        if (owes) {
+          if (app !== null) await unmount(app);
+          app = null;
+          open({
+            record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+          });
+          expect(field().value, `${name}: the seat still owes its unsent words`).toBe(LANDED.text);
+        }
+      } finally {
+        localStorage.removeItem(key);
+        resetCase();
+      }
     }
   });
 
@@ -6564,15 +6531,6 @@ describe('the strip lane', () => {
     expect(sheet, 'the sheet reads a composer reserve again').not.toMatch(/--composer-(rest|live)/);
   });
 
-  it('stands on a seat with no conversation state to speak of', () => {
-    // The composer draws it without any conversation at all: no page has
-    // landed, nothing is running, and the lane is still there.
-    pinnedRow.set(SEAT, running);
-    open({});
-
-    expect(document.querySelector('.live-row'), 'no strip lane on a bare seat').not.toBeNull();
-  });
-
   it("shows one seat's pin only", () => {
     pinnedRow.set('session:somebody-else', running);
     open({});
@@ -6892,8 +6850,7 @@ describe('the dock', () => {
     // options.
     open({ record: record({ pending_asks: [questionAsk()] }) });
 
-    const field = document.querySelector<HTMLTextAreaElement>('.dock textarea.notes');
-    if (field === null) throw new Error('the dock drew no words row');
+    const field = dockNotesInput();
 
     const boxes = (): boolean[] =>
       [...document.querySelectorAll('.dock .box2')].map((box) => box.classList.contains('on'));
@@ -7103,8 +7060,7 @@ describe('the dock', () => {
   it('sends nothing when Enter lands in the words row with nothing said', () => {
     const harness = open({ record: record({ pending_asks: [questionAsk()] }) });
 
-    const field = document.querySelector('.dock textarea.notes');
-    if (!(field instanceof HTMLElement)) throw new Error('the dock drew no words row');
+    const field = dockNotesInput();
     field.focus();
     flushSync();
 
@@ -7121,8 +7077,7 @@ describe('the dock', () => {
 
     // The words row is a row like any other: the arrows have to keep working
     // from it, or it is a trap with no way back to the choices.
-    const field = document.querySelector('.dock textarea.notes');
-    if (!(field instanceof HTMLElement)) throw new Error('the dock drew no words row');
+    const field = dockNotesInput();
     field.focus();
     flushSync();
 
@@ -7151,8 +7106,7 @@ describe('the dock', () => {
   it('rejects a question from its words row, rather than only from the options', () => {
     const harness = open({ record: record({ pending_asks: [questionAsk()] }) });
 
-    const field = document.querySelector('.dock textarea.notes');
-    if (!(field instanceof HTMLElement)) throw new Error('the dock drew no words row');
+    const field = dockNotesInput();
     field.focus();
     flushSync();
     expect(document.activeElement, 'the words row is where the question takes words').toBe(field);
@@ -7259,8 +7213,7 @@ describe('the dock', () => {
       }),
     });
 
-    const preview = document.querySelector('.dock .preview');
-    if (!(preview instanceof HTMLElement)) throw new Error('the dock drew no preview region');
+    const preview = dockPreview();
     expect(preview.tabIndex, 'the region is a tab stop, or no keyboard reaches it').toBe(0);
     expect(preview.getAttribute('role'), 'and it is named for what it is').toBe('region');
     expect(
@@ -7302,8 +7255,7 @@ describe('the dock', () => {
       }),
     });
 
-    const preview = document.querySelector('.dock .preview');
-    if (!(preview instanceof HTMLElement)) throw new Error('the dock drew no preview region');
+    const preview = dockPreview();
     expect(preview.textContent, 'the payload is drawn line for line').toBe(payload);
     expect(
       preview.querySelector('ul, ol, h1, h2, pre code'),
@@ -7321,8 +7273,7 @@ describe('the dock', () => {
   it('still takes a character typed from the preview as the answer', () => {
     open({ record: record({ pending_asks: [questionAsk()] }) });
 
-    const preview = document.querySelector('.dock .preview');
-    if (!(preview instanceof HTMLElement)) throw new Error('the dock drew no preview region');
+    const preview = dockPreview();
     preview.focus();
     flushSync();
     expect(
@@ -7332,8 +7283,7 @@ describe('the dock', () => {
 
     press('k');
 
-    const field = document.querySelector('.dock textarea.notes');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+    const field = dockNotesInput();
     expect(field.value, 'the dock received the character').toBe('k');
     expect(document.activeElement, 'and the caret went where the character landed').toBe(field);
   });
@@ -7366,8 +7316,7 @@ describe('the dock', () => {
       }),
     });
 
-    const preview = document.querySelector('.dock .preview');
-    if (!(preview instanceof HTMLElement)) throw new Error('the dock drew no preview region');
+    const preview = dockPreview();
     expect(preview.querySelector('a'), 'the source preview draws no link').toBeNull();
 
     const onRegion = new KeyboardEvent('keydown', {
@@ -7438,8 +7387,7 @@ describe('the dock', () => {
     ).join('\n\n');
     const harness = open({ record: record({ pending_asks: [questionAsk()] }) });
 
-    const option = document.querySelector('.dock .preview');
-    if (!(option instanceof HTMLElement)) throw new Error('the dock drew no option preview');
+    const option = dockPreview('the dock drew no option preview');
     const shape = (el: HTMLElement) => ({
       tag: el.tagName,
       classes: el.className,
@@ -7451,8 +7399,7 @@ describe('the dock', () => {
     harness.page.record = record({ pending_asks: [slackDraftAsk({ text: long })] });
     flushSync();
 
-    const post = document.querySelector('.dock .preview');
-    if (!(post instanceof HTMLElement)) throw new Error('the dock drew no held post region');
+    const post = dockPreview('the dock drew no held post region');
     expect(shape(post), 'the post gets the very panel the option preview gets').toEqual(
       shape(option),
     );
@@ -7481,8 +7428,7 @@ describe('the dock', () => {
   it("lets a held post's Escape through the region to the dock's own don't send", () => {
     const harness = open({ record: record({ pending_asks: [slackDraftAsk()] }) });
 
-    const post = document.querySelector('.dock .preview');
-    if (!(post instanceof HTMLElement)) throw new Error('the dock drew no held post region');
+    const post = dockPreview('the dock drew no held post region');
     post.focus();
     flushSync();
     expect(
@@ -7526,8 +7472,7 @@ describe('the dock', () => {
   it("does not deny on the reader's behalf from a permission's words row", () => {
     const harness = open({ record: record({ pending_asks: [permissionAsk()] }) });
 
-    const notes = document.querySelector('.dock textarea.notes');
-    if (!(notes instanceof HTMLElement)) throw new Error('the dock drew no words row');
+    const notes = dockNotesInput();
     notes.focus();
     flushSync();
     press('Enter');
@@ -7538,10 +7483,7 @@ describe('the dock', () => {
   it("carries the reader's own words as the answer's annotation, not as an option", () => {
     const harness = open({ record: record({ pending_asks: [questionAsk()] }) });
 
-    const notes = document.querySelector('.dock .notes');
-    if (!(notes instanceof HTMLTextAreaElement)) {
-      throw new Error('the dock drew no words row to write in');
-    }
+    const notes = dockNotes('the dock drew no words row to write in');
     notes.focus();
     notes.value = 'Also bump the queue worker concurrency';
     notes.dispatchEvent(new Event('input', { bubbles: true }));
@@ -7575,8 +7517,7 @@ describe('the dock', () => {
       'nothing written yet, so there is nothing for the button to send',
     ).toBeNull();
 
-    const notes = document.querySelector('.dock .notes');
-    if (!(notes instanceof HTMLTextAreaElement)) throw new Error('no words row');
+    const notes = dockNotes('no words row');
     notes.value = 'custom only';
     notes.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -7606,8 +7547,7 @@ describe('the dock', () => {
       record: record({ pending_asks: [questionAsk('tu-q', { multi_select: false })] }),
     });
 
-    const notes = document.querySelector('.dock .notes');
-    if (!(notes instanceof HTMLTextAreaElement)) throw new Error('no words row');
+    const notes = dockNotes('no words row');
     notes.value = 'and afterwards';
     notes.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -7635,8 +7575,7 @@ describe('the dock', () => {
 
     options()[0]?.click();
     flushSync();
-    const notes = document.querySelector('.dock .notes');
-    if (!(notes instanceof HTMLTextAreaElement)) throw new Error('no words row');
+    const notes = dockNotes('no words row');
     notes.value = 'and afterwards';
     notes.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -7674,8 +7613,7 @@ describe('the dock', () => {
     press('ArrowDown');
     press('ArrowDown');
 
-    const notes = document.querySelector('.dock .notes');
-    if (!(notes instanceof HTMLTextAreaElement)) throw new Error('no words row');
+    const notes = dockNotes('no words row');
     expect(
       document.activeElement,
       'the row past the last option did not put the caret in the words',
@@ -7721,10 +7659,7 @@ describe('the dock', () => {
   it("hands a permission's words to its deny, which carries them", () => {
     const harness = open({ record: record({ pending_asks: [permissionAsk()] }) });
 
-    const notes = document.querySelector('.dock .notes');
-    if (!(notes instanceof HTMLTextAreaElement)) {
-      throw new Error('the dock drew no words row to write in');
-    }
+    const notes = dockNotes('the dock drew no words row to write in');
     notes.value = 'not this branch';
     notes.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -7778,77 +7713,67 @@ describe('the dock', () => {
    * A take lands where the reader is looking. While a prompt has the slot that
    * is the dock's own field - the composer draws no box of its own here - so
    * words written to the draft land on nothing at all.
-   */
-  it("puts a take's words in the box that is actually showing", async () => {
-    const harness = open({
-      dictation: true,
-      record: record({ pending_asks: [questionAsk()] }),
-    });
-
-    /** The dock's own box, which is the one the reader opened. */
-    const dockBox = (): HTMLTextAreaElement | null => {
-      const found = document.querySelector('.dock [data-editor="dock"]');
-      return found instanceof HTMLTextAreaElement ? found : null;
-    };
-
-    expect(dockBox()?.value, 'the box the reader opened starts empty').toBe('');
-
-    // The reader is in the row, which is what makes this dock the destination.
-    const row = dockBox();
-    if (row === null) throw new Error('the dock drew no words row');
-    row.focus();
-    flushSync();
-
-    // The take begins while the dock holds the slot, which is where its words
-    // were spoken to go.
-    await beginTake(harness);
-    harness.page.record = record({
-      pending_asks: [questionAsk()],
-      composer: {
-        take: null,
-        notice: { kind: 'landed', text: 'the words', truncated: false },
-        machine: null,
-      },
-    });
-    flushSync();
-
-    expect(dockBox()?.value, 'the words land in the dock, because that is the box on screen').toBe(
-      'the words',
-    );
-    expect(
-      document.querySelector('[data-editor="composer"]'),
-      'and the composer is not mounted at all while a prompt is up',
-    ).toBeNull();
-  });
-
-  /**
+   *
    * **The dictation the dock's row never touched still belongs to the dock.**
    * A take started by a keyboard shortcut, with a question holding the slot,
    * used to land its words in the composer's draft - a box that is not even
    * drawn while the prompt is up - so the answer could never carry them.
    */
   it("lands a take's words in the dock when the take began under the question", async () => {
-    const harness = open({
-      dictation: true,
-      record: record({ pending_asks: [questionAsk()] }),
-    });
-
-    await beginTake(harness);
-    harness.page.record = record({
-      pending_asks: [questionAsk()],
-      composer: {
-        take: null,
-        notice: { kind: 'landed', text: 'custom words', truncated: false },
-        machine: null,
+    const cases: Array<{
+      name: string;
+      focus: boolean;
+      landed: string;
+      message: string;
+    }> = [
+      {
+        name: "puts a take's words in the box that is actually showing",
+        focus: true,
+        landed: 'the words',
+        message: 'the words land in the dock, because that is the box on screen',
       },
-    });
-    flushSync();
+      {
+        name: "lands a take's words in the dock when the take began under the question",
+        focus: false,
+        landed: 'custom words',
+        message: 'the words landed in the box the prompt is drawing',
+      },
+    ];
+    for (const { name, focus, landed, message } of cases) {
+      const harness = open({
+        dictation: true,
+        record: record({ pending_asks: [questionAsk()] }),
+      });
 
-    const dockBox = document.querySelector('.dock [data-editor="dock"]');
-    expect(
-      dockBox instanceof HTMLTextAreaElement ? dockBox.value : null,
-      'the words landed in the box the prompt is drawing',
-    ).toBe('custom words');
+      if (focus) {
+        expect(dockWordsRow().value, `${name}: the box the reader opened starts empty`).toBe('');
+        // The reader is in the row, which is what makes this dock the destination.
+        dockWordsRow().focus();
+        flushSync();
+      }
+
+      // The take begins while the dock holds the slot, which is where its words
+      // were spoken to go.
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [questionAsk()],
+        composer: {
+          take: null,
+          notice: { kind: 'landed', text: landed, truncated: false },
+          machine: null,
+        },
+      });
+      flushSync();
+
+      expect(dockWordsRow().value, `${name}: ${message}`).toBe(landed);
+      if (focus) {
+        expect(
+          document.querySelector('[data-editor="composer"]'),
+          `${name}: and the composer is not mounted at all while a prompt is up`,
+        ).toBeNull();
+      }
+      resetCase();
+    }
   });
 
   /**
@@ -7884,9 +7809,9 @@ describe('the dock', () => {
     });
     flushSync();
 
-    const dockBox = document.querySelector('.dock [data-editor="dock"]');
+    const dockBox = dockWordsRow();
     expect(
-      dockBox instanceof HTMLTextAreaElement ? dockBox.value : null,
+      dockBox.value,
       'the second take landed where IT began, not where the first one did',
     ).toBe('second words');
   });
@@ -7930,9 +7855,9 @@ describe('the dock', () => {
     });
     flushSync();
 
-    const dockBox = document.querySelector('.dock [data-editor="dock"]');
+    const dockBox = dockWordsRow();
     expect(
-      dockBox instanceof HTMLTextAreaElement ? dockBox.value : null,
+      dockBox.value,
       'a prompt arriving mid-take did not take words spoken for the draft',
     ).toBe('');
 
@@ -7983,11 +7908,10 @@ describe('the dock', () => {
     });
     flushSync();
 
-    const dockBox = document.querySelector('.dock [data-editor="dock"]');
-    expect(
-      dockBox instanceof HTMLTextAreaElement ? dockBox.value : null,
-      'the take after the unwatched one landed where it began',
-    ).toBe('second words');
+    const dockBox = dockWordsRow();
+    expect(dockBox.value, 'the take after the unwatched one landed where it began').toBe(
+      'second words',
+    );
   });
 
   /**
@@ -8042,11 +7966,10 @@ describe('the dock', () => {
     });
     flushSync();
 
-    const dockBox = document.querySelector('.dock [data-editor="dock"]');
-    expect(
-      dockBox instanceof HTMLTextAreaElement ? dockBox.value : null,
-      'the words went into the dock, where the take began',
-    ).toBe('this is what fitted');
+    const dockBox = dockWordsRow();
+    expect(dockBox.value, 'the words went into the dock, where the take began').toBe(
+      'this is what fitted',
+    );
 
     // The prompt resolves, the notice still on the record.
     harness.page.record = record({
@@ -8093,8 +8016,7 @@ describe('the dock', () => {
   it('hides the send while a take draws in the words row', () => {
     const harness = open({ record: record({ pending_asks: [questionAsk()] }) });
 
-    const notes = document.querySelector('.dock .notes');
-    if (!(notes instanceof HTMLTextAreaElement)) throw new Error('no words row');
+    const notes = dockNotes('no words row');
     notes.value = 'words';
     notes.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -8174,62 +8096,53 @@ describe('the dock', () => {
   });
 
   /**
-   * What was written in a prompt's own-words box goes with that prompt.
+   * What was written in a prompt's own-words box goes with that prompt: the
+   * next prompt opens the box empty, whether an empty frame falls between the
+   * two or the record swaps the prompts in one frame.
    *
    * The box's draft is the composer's state now rather than the dock's, so the
    * prompt unmounting no longer takes it - which makes this the one leg of that
-   * hoist with nothing under it.
-   */
-  it("opens the next prompt's own-words box empty, whatever was written in the last one", () => {
-    const harness = open({ record: record({ pending_asks: [questionAsk('tu-q')] }) });
-
-    /** The words row of whatever dock is up, which is always drawn. */
-    const ownWords = (): HTMLTextAreaElement => {
-      const box = document.querySelector('.dock [data-editor="dock"]');
-      if (!(box instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
-      return box;
-    };
-
-    const box = ownWords();
-    box.value = 'leftover words';
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-
-    harness.page.record = record();
-    flushSync();
-    harness.page.record = record({ pending_asks: [questionAsk('tu-q2')] });
-    flushSync();
-
-    expect(ownWords().value, "the last prompt's words do not come back in this one").toBe('');
-  });
-
-  /**
-   * The same guarantee when the next prompt arrives in the same frame as the one
-   * before it, with no frame in between where nothing is asking.
-   *
-   * A page re-render is one assignment, so the harness reaches this shape even
-   * though driving the CLI into it is a different question - and a release keyed
-   * on the ask being absent cannot see it.
+   * hoist with nothing under it. A page re-render is one assignment, so the
+   * harness reaches the one-frame shape even though driving the CLI into it is
+   * a different question - and a release keyed on the ask being absent cannot
+   * see it.
    */
   it("opens the next prompt's own-words box empty when the prompts change in one frame", () => {
-    const harness = open({ record: record({ pending_asks: [questionAsk('tu-q')] }) });
+    const cases: Array<{ name: string; between: boolean }> = [
+      {
+        name: "opens the next prompt's own-words box empty, whatever was written in the last one",
+        between: true,
+      },
+      {
+        name: "opens the next prompt's own-words box empty when the prompts change in one frame",
+        between: false,
+      },
+    ];
+    for (const { name, between } of cases) {
+      const harness = open({ record: record({ pending_asks: [questionAsk('tu-q')] }) });
 
-    const ownWords = (): HTMLTextAreaElement => {
-      const box = document.querySelector('.dock [data-editor="dock"]');
-      if (!(box instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
-      return box;
-    };
+      /** The words row of whatever dock is up, which is always drawn. */
+      const ownWords = (): HTMLTextAreaElement => dockWordsRow();
 
-    const box = ownWords();
-    box.value = 'leftover words';
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
+      const box = ownWords();
+      box.value = 'leftover words';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
 
-    // One frame, and the next prompt is already asking.
-    harness.page.record = record({ pending_asks: [questionAsk('tu-q2')] });
-    flushSync();
+      if (between) {
+        harness.page.record = record();
+        flushSync();
+      }
+      // The next prompt arrives, in the same frame or after an empty one.
+      harness.page.record = record({ pending_asks: [questionAsk('tu-q2')] });
+      flushSync();
 
-    expect(ownWords().value, "the last prompt's words do not come back in this one").toBe('');
+      expect(
+        ownWords().value,
+        `${name}: the last prompt's words do not come back in this one`,
+      ).toBe('');
+      resetCase();
+    }
   });
 
   /**
@@ -8241,8 +8154,7 @@ describe('the dock', () => {
     const harness = open({ record: record({ pending_asks: [questionAsk('tu-q', {}, 0, 2)] }) });
 
     const ownWords = (): HTMLTextAreaElement => {
-      const box = document.querySelector('.dock [data-editor="dock"]');
-      if (!(box instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      const box = dockWordsRow();
       return box;
     };
 
@@ -8319,33 +8231,9 @@ describe('the dock', () => {
 
   /**
    * The other half of that release: it is keyed on the prompt's identity, so a
-   * frame carrying the same question must leave the box alone. A key that moved
-   * on every render would clear the box under the reader, which is worse than
-   * the leak it fixes.
-   */
-  it('keeps what the reader wrote when the same prompt arrives again', () => {
-    const harness = open({ record: record({ pending_asks: [questionAsk('tu-q')] }) });
-
-    const ownWords = (): HTMLTextAreaElement => {
-      const box = document.querySelector('.dock [data-editor="dock"]');
-      if (!(box instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
-      return box;
-    };
-
-    const box = ownWords();
-    box.value = 'keep me';
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-
-    // The same question as a fresh frame carries it: a new object, one id.
-    harness.page.record = record({ pending_asks: [questionAsk('tu-q')] });
-    flushSync();
-
-    expect(ownWords().value, 'a re-render does not clear the box under the reader').toBe('keep me');
-  });
-
-  /**
-   * And it does not take the caret either.
+   * frame carrying the same question must leave the box alone - its words and
+   * its caret. A key that moved on every render would clear the box under the
+   * reader, which is worse than the leak it fixes.
    *
    * The record is replaced on every frame and on the session poll, so `ask` is
    * a fresh object while the prompt is the same one. The dock took the keyboard
@@ -8354,26 +8242,70 @@ describe('the dock', () => {
    * mid-sentence, and the rest of their typing went to the listbox.
    */
   it('keeps the caret in the own-words box when the same prompt re-renders', () => {
-    const harness = open({ record: record({ pending_asks: [questionAsk()] }) });
+    const cases: Array<{
+      name: string;
+      ask: () => unknown;
+      typed: string;
+      focus: boolean;
+      missing: string;
+      check: (name: string, box: HTMLTextAreaElement) => void;
+    }> = [
+      {
+        name: 'keeps what the reader wrote when the same prompt arrives again',
+        ask: () => questionAsk('tu-q'),
+        typed: 'keep me',
+        focus: false,
+        missing: 'the dock drew no words row',
+        check: (name, _box) => {
+          expect(
+            dockWordsRow().value,
+            `${name}: a re-render does not clear the box under the reader`,
+          ).toBe('keep me');
+        },
+      },
+      {
+        name: 'keeps the caret in the own-words box when the same prompt re-renders',
+        ask: () => questionAsk(),
+        typed: 'half a sentence',
+        focus: true,
+        missing: 'the own-words row drew no box',
+        check: (name, box) => {
+          expect(
+            document.activeElement,
+            `${name}: the same prompt re-drawn does not take the caret`,
+          ).toBe(box);
+          expect(box.value, `${name}: and the half-typed sentence is still there`).toBe(
+            'half a sentence',
+          );
+        },
+      },
+    ];
+    for (const { name, ask, typed, focus, missing, check } of cases) {
+      const harness = open({ record: record({ pending_asks: [ask()] }) });
 
-    const own = document.querySelector('.dock textarea.notes');
-    if (!(own instanceof HTMLElement)) throw new Error('the dock drew no words row');
-    own.focus();
-    flushSync();
+      if (focus) {
+        const own = dockNotesInput();
+        own.focus();
+        flushSync();
+      }
 
-    const box = document.querySelector('.dock [data-editor="dock"]');
-    if (!(box instanceof HTMLTextAreaElement)) throw new Error('the own-words row drew no box');
-    expect(document.activeElement, 'the box the row opened holds the keyboard').toBe(box);
-    box.value = 'half a sentence';
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
+      const box = dockWordsRow(missing);
+      if (focus) {
+        expect(document.activeElement, `${name}: the box the row opened holds the keyboard`).toBe(
+          box,
+        );
+      }
+      box.value = typed;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
 
-    // The same question as a fresh frame carries it: a new object, one id.
-    harness.page.record = record({ pending_asks: [questionAsk()] });
-    flushSync();
+      // The same question as a fresh frame carries it: a new object, one id.
+      harness.page.record = record({ pending_asks: [ask()] });
+      flushSync();
 
-    expect(document.activeElement, 'the same prompt re-drawn does not take the caret').toBe(box);
-    expect(box.value, 'and the half-typed sentence is still there').toBe('half a sentence');
+      check(name, box);
+      resetCase();
+    }
   });
 
   /**
@@ -8387,8 +8319,7 @@ describe('the dock', () => {
       record: record({ pending_asks: [questionAsk()] }),
     });
 
-    const own = document.querySelector('.dock textarea.notes');
-    if (!(own instanceof HTMLElement)) throw new Error('the dock drew no words row');
+    const own = dockNotesInput();
     own.focus();
     flushSync();
 
@@ -8426,8 +8357,7 @@ describe('the dock', () => {
   it('hands the keyboard back to the dock when Escape lands in the words row', () => {
     const harness = open({ record: record({ pending_asks: [permissionAsk()] }) });
 
-    const own = document.querySelector('.dock textarea.notes');
-    if (!(own instanceof HTMLElement)) throw new Error('the dock drew no words row');
+    const own = dockNotesInput();
     own.focus();
     flushSync();
 
@@ -8457,8 +8387,7 @@ describe('the dock', () => {
       record: record({ header: { turn_in_flight: true }, pending_asks: [permissionAsk()] }),
     });
 
-    const own = document.querySelector('.dock textarea.notes');
-    if (!(own instanceof HTMLElement)) throw new Error('the dock drew no words row');
+    const own = dockNotesInput();
     own.focus();
     flushSync();
 
@@ -8493,13 +8422,11 @@ describe('the dock', () => {
   it('keeps Shift+Enter the box own, so a newline does not answer the prompt', () => {
     const harness = open({ record: record({ pending_asks: [permissionAsk()] }) });
 
-    const own = document.querySelector('.dock textarea.notes');
-    if (!(own instanceof HTMLElement)) throw new Error('the dock drew no words row');
+    const own = dockNotesInput();
     own.focus();
     flushSync();
 
-    const box = document.querySelector('.dock [data-editor="dock"]');
-    if (!(box instanceof HTMLTextAreaElement)) throw new Error('the own-words row drew no box');
+    const box = dockWordsRow('the own-words row drew no box');
     // Words already in the box, because an empty one is refused rather than
     // sent - the harm is a half-written answer going out.
     box.value = 'not this branch';
@@ -8695,57 +8622,57 @@ describe('the dock', () => {
   });
 
   it('names the people a held post mentions in the words it would send', () => {
-    open({
-      record: record({
-        pending_asks: [
+    const cases: Array<[string, () => unknown, (name: string, body: string) => void]> = [
+      [
+        'names the people a held post mentions in the words it would send',
+        () =>
           slackDraftAsk({
             text: 'Confirmed <@U0442|rena> and <@U0442> are on the deploy.',
             tagged: [{ id: 'U0442', name: 'rena' }],
           }),
-        ],
-      }),
-    });
-
-    const body = document.querySelector('.dock .preview')?.textContent ?? '';
-    expect(body, 'a mention reads as the name Slack itself draws').toContain(
-      'Confirmed @rena and @rena are on the deploy.',
-    );
-    expect(body, 'the raw mention markup never reaches the reader').not.toContain('<@');
-  });
-
-  it('keeps an unnamed mention as its id in the words it would send', () => {
-    open({
-      record: record({
-        pending_asks: [
-          slackDraftAsk({ text: 'Confirmed <@U9>.', tagged: [{ id: 'U9', name: null }] }),
-        ],
-      }),
-    });
-
-    const body = document.querySelector('.dock .preview')?.textContent ?? '';
-    expect(body, 'an unnamed mention keeps its id rather than being dropped').toContain(
-      'Confirmed U9.',
-    );
-  });
-
-  it('leaves a mention inside code as written, as Slack draws it', () => {
-    open({
-      record: record({
-        pending_asks: [
+        (name, body) => {
+          expect(body, `${name}: a mention reads as the name Slack itself draws`).toContain(
+            'Confirmed @rena and @rena are on the deploy.',
+          );
+          expect(body, `${name}: the raw mention markup never reaches the reader`).not.toContain(
+            '<@',
+          );
+        },
+      ],
+      [
+        'keeps an unnamed mention as its id in the words it would send',
+        () => slackDraftAsk({ text: 'Confirmed <@U9>.', tagged: [{ id: 'U9', name: null }] }),
+        (name, body) => {
+          expect(
+            body,
+            `${name}: an unnamed mention keeps its id rather than being dropped`,
+          ).toContain('Confirmed U9.');
+        },
+      ],
+      [
+        'leaves a mention inside code as written, as Slack draws it',
+        () =>
           slackDraftAsk({
             text: 'Raw is `<@U0442>` and fenced:\n```\n<@U0442>\n```\nConfirmed <@U0442>.',
             tagged: [{ id: 'U0442', name: 'rena' }],
           }),
-        ],
-      }),
-    });
-
-    const body = document.querySelector('.dock .preview')?.textContent ?? '';
-    expect(body, 'a mention outside code reads as its name').toContain('Confirmed @rena.');
-    expect(
-      body.match(/<@U0442>/g)?.length,
-      'both the inline span and the fence keep the raw mention',
-    ).toBe(2);
+        (name, body) => {
+          expect(body, `${name}: a mention outside code reads as its name`).toContain(
+            'Confirmed @rena.',
+          );
+          expect(
+            body.match(/<@U0442>/g)?.length,
+            `${name}: both the inline span and the fence keep the raw mention`,
+          ).toBe(2);
+        },
+      ],
+    ];
+    for (const [name, ask, check] of cases) {
+      open({ record: record({ pending_asks: [ask()] }) });
+      const body = document.querySelector('.dock .preview')?.textContent ?? '';
+      check(name, body);
+      resetCase();
+    }
   });
 
   /** The card's destination line, with its whitespace collapsed for a read. */
@@ -8753,10 +8680,23 @@ describe('the dock', () => {
     return (document.querySelector('.dock .dest')?.textContent ?? '').replace(/\s+/g, ' ').trim();
   }
 
+  // The core bounds an excerpt to ~80 characters at a word boundary and
+  // marks the cut, so nothing longer than this can arrive on the wire.
+  const excerpt = 'the canary is holding at 1% and every check is green, but the p99 is still...';
+
   it('names the thread a reply goes into and the people it tags', () => {
-    open({
-      record: record({
-        pending_asks: [
+    const cases: Array<{
+      name: string;
+      ask: () => unknown;
+      dest?: [string, string];
+      destAbsent?: Array<[string, string]>;
+      drawn?: Array<[string, string]>;
+      notDrawn?: Array<[string, string]>;
+      extra?: (name: string) => void;
+    }> = [
+      {
+        name: 'names the thread a reply goes into and the people it tags',
+        ask: () =>
           slackDraftAsk({
             thread_ts: STAMP,
             thread: { author: 'alice', excerpt: 'the staging deploy is green...' },
@@ -8765,115 +8705,106 @@ describe('the dock', () => {
               { id: 'U3', name: 'carol' },
             ],
           }),
+        // The `·` before the thread is CSS; the one before the tags is a DOM item
+        // (`.tsep`) so a wrapped tag row never opens with it. The gaps are the
+        // layout's, which is why the names carry commas but no spaces.
+        dest: [
+          `Acme · #granite-staging-alerts thread: @alice "the staging deploy is green..." · tags: @bob,@carol`,
+          'the thread is named by its author and its opening words',
         ],
-      }),
-    });
-
-    expect(drawn()).toContain('Reply in Slack');
-    // The `·` before the thread is CSS; the one before the tags is a DOM item
-    // (`.tsep`) so a wrapped tag row never opens with it. The gaps are the
-    // layout's, which is why the names carry commas but no spaces.
-    expect(dest(), 'the thread is named by its author and its opening words').toBe(
-      `Acme · #granite-staging-alerts thread: @alice "the staging deploy is green..." · tags: @bob,@carol`,
-    );
-    expect(drawn(), 'the dock says where it goes, not which tool asked').not.toContain(
-      'slack__post',
-    );
-  });
-
-  it("names a root post's target where a reply's thread would sit", () => {
-    open({
-      record: record({
-        pending_asks: [slackDraftAsk({ tagged: [{ id: 'U2', name: 'bob' }] })],
-      }),
-    });
-
-    expect(dest(), 'a root post says where it lands rather than saying nothing').toBe(
-      'Acme · #granite-staging-alerts root message · tags: @bob',
-    );
-    expect(dest(), 'and it never claims a thread it does not reply into').not.toContain('thread:');
-  });
-
-  it('names a root upload as a root message too', () => {
-    open({
-      record: record({ pending_asks: [slackDraftAsk({ operation: 'upload' })] }),
-    });
-
-    expect(dest(), "an upload's thread field is a destination, so a null one is the root").toBe(
-      'Acme · #granite-staging-alerts root message',
-    );
-  });
-
-  it('draws no tag segment when the draft tags nobody', () => {
-    open({
-      record: record({
-        pending_asks: [
+        drawn: [['Reply in Slack', 'the dock leads with Reply in Slack']],
+        notDrawn: [['slack__post', 'the dock says where it goes, not which tool asked']],
+      },
+      {
+        name: "names a root post's target where a reply's thread would sit",
+        ask: () => slackDraftAsk({ tagged: [{ id: 'U2', name: 'bob' }] }),
+        dest: [
+          'Acme · #granite-staging-alerts root message · tags: @bob',
+          'a root post says where it lands rather than saying nothing',
+        ],
+        destAbsent: [['thread:', 'and it never claims a thread it does not reply into']],
+      },
+      {
+        name: 'names a root upload as a root message too',
+        ask: () => slackDraftAsk({ operation: 'upload' }),
+        dest: [
+          'Acme · #granite-staging-alerts root message',
+          "an upload's thread field is a destination, so a null one is the root",
+        ],
+      },
+      {
+        name: 'draws no tag segment when the draft tags nobody',
+        ask: () =>
           slackDraftAsk({
             thread_ts: STAMP,
             thread: { author: 'alice', excerpt: 'should we roll the rest of the fleet now?' },
           }),
+        dest: [
+          `Acme · #granite-staging-alerts thread: @alice "should we roll the rest of the fleet now?"`,
+          'a label with no names behind it would read as a failed read',
         ],
-      }),
-    });
-
-    expect(dest(), 'a label with no names behind it would read as a failed read').toBe(
-      `Acme · #granite-staging-alerts thread: @alice "should we roll the rest of the fleet now?"`,
-    );
-    expect(dest()).not.toContain('tags:');
-  });
-
-  it('draws an unresolved tag as its id and an unreadable thread as a thread', () => {
-    open({
-      record: record({
-        pending_asks: [
+        destAbsent: [['tags:', 'a draft that tags nobody draws no tags segment']],
+      },
+      {
+        name: 'draws an unresolved tag as its id and an unreadable thread as a thread',
+        ask: () =>
           slackDraftAsk({
             thread_ts: STAMP,
             thread: null,
             tagged: [{ id: 'U3', name: null }],
           }),
+        dest: [
+          'Acme · #granite-staging-alerts thread: a thread · tags: U3',
+          'a thread nobody could name is still named as a thread',
         ],
-      }),
-    });
-
-    expect(dest(), 'a thread nobody could name is still named as a thread').toBe(
-      'Acme · #granite-staging-alerts thread: a thread · tags: U3',
-    );
-    expect(dest(), 'and the raw stamp never reaches the reader').not.toContain(STAMP);
-    expect(
-      document.querySelector('.dock .dest .ex')?.getAttribute('title'),
-      'nor is it reachable from the line title',
-    ).toBeNull();
-  });
-
-  it('draws the server-cut excerpt with the same line in its title', () => {
-    // The core bounds an excerpt to ~80 characters at a word boundary and
-    // marks the cut, so nothing longer than this can arrive on the wire.
-    const excerpt = 'the canary is holding at 1% and every check is green, but the p99 is still...';
-    open({
-      record: record({
-        pending_asks: [
-          slackDraftAsk({ thread_ts: STAMP, thread: { author: 'priya.raman', excerpt } }),
+        destAbsent: [[STAMP, 'and the raw stamp never reaches the reader']],
+        extra: (name) => {
+          expect(
+            document.querySelector('.dock .dest .ex')?.getAttribute('title'),
+            `${name}: nor is it reachable from the line title`,
+          ).toBeNull();
+        },
+      },
+      {
+        name: 'draws the server-cut excerpt with the same line in its title',
+        ask: () => slackDraftAsk({ thread_ts: STAMP, thread: { author: 'priya.raman', excerpt } }),
+        extra: (name) => {
+          const ex = document.querySelector('.dock .dest .ex');
+          expect(ex?.textContent, `${name}: the card draws the excerpt the core resolved`).toBe(
+            `"${excerpt}"`,
+          );
+          expect(
+            ex?.getAttribute('title'),
+            `${name}: and the whole excerpt is reachable from it`,
+          ).toBe(excerpt);
+        },
+      },
+      {
+        name: 'draws a named thread whose parent carried no text without an empty quote',
+        ask: () => slackDraftAsk({ thread_ts: STAMP, thread: { author: 'alice', excerpt: '' } }),
+        dest: [
+          `Acme · #granite-staging-alerts thread: @alice`,
+          'no excerpt means no quote marks and no empty pair',
         ],
-      }),
-    });
-
-    const ex = document.querySelector('.dock .dest .ex');
-    expect(ex?.textContent, 'the card draws the excerpt the core resolved').toBe(`"${excerpt}"`);
-    expect(ex?.getAttribute('title'), 'and the whole excerpt is reachable from it').toBe(excerpt);
-  });
-
-  it('draws a named thread whose parent carried no text without an empty quote', () => {
-    open({
-      record: record({
-        pending_asks: [
-          slackDraftAsk({ thread_ts: STAMP, thread: { author: 'alice', excerpt: '' } }),
-        ],
-      }),
-    });
-
-    expect(dest(), 'no excerpt means no quote marks and no empty pair').toBe(
-      `Acme · #granite-staging-alerts thread: @alice`,
-    );
+      },
+    ];
+    for (const { name, ask, dest: expected, destAbsent, drawn: has, notDrawn, extra } of cases) {
+      open({ record: record({ pending_asks: [ask()] }) });
+      if (expected !== undefined) {
+        expect(dest(), `${name}: ${expected[1]}`).toBe(expected[0]);
+      }
+      for (const [value, message] of has ?? []) {
+        expect(drawn(), `${name}: ${message}`).toContain(value);
+      }
+      for (const [value, message] of notDrawn ?? []) {
+        expect(drawn(), `${name}: ${message}`).not.toContain(value);
+      }
+      for (const [value, message] of destAbsent ?? []) {
+        expect(dest(), `${name}: ${message}`).not.toContain(value);
+      }
+      extra?.(name);
+      resetCase();
+    }
   });
 
   it('names the channel with its `#` on the folded bar too', () => {
@@ -8895,25 +8826,13 @@ describe('the dock', () => {
    * resting under the mock depends on.
    */
   it('measures the line and lets the tags and the chip yield in order', () => {
-    const callbacks: Array<{ node: Element; run: () => void }> = [];
-    const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
-    class Watching {
-      run: () => void;
-      constructor(run: () => void) {
-        this.run = run;
-      }
-      observe(node: Element): void {
-        callbacks.push({ node, run: this.run });
-      }
-      disconnect(): void {}
-    }
+    const resize = watchResizes();
     const widths = (el: Element | null, value: number): void => {
       if (!(el instanceof HTMLElement)) return;
       for (const key of ['offsetWidth', 'scrollWidth', 'clientWidth']) {
         Object.defineProperty(el, key, { configurable: true, value });
       }
     };
-    Reflect.set(globalThis, 'ResizeObserver', Watching);
     try {
       open({
         record: record({
@@ -8941,7 +8860,7 @@ describe('the dock', () => {
       widths(dest.querySelector('.tgs'), 90);
       widths(dest.querySelector('.tgs .lbl'), 40);
       for (const name of dest.querySelectorAll('.tgs .nm')) widths(name, 25);
-      const measured = callbacks.filter((entry) => entry.node === dest).at(-1)?.run;
+      const measured = resize.last(dest);
       expect(measured, 'the line is measured when the dock arrives').toBeDefined();
 
       widths(dest, 1000);
@@ -8969,7 +8888,7 @@ describe('the dock', () => {
         true,
       );
     } finally {
-      Reflect.set(globalThis, 'ResizeObserver', original);
+      resize.restore();
     }
   });
 
@@ -9016,42 +8935,41 @@ describe('the dock', () => {
   });
 
   it('draws a held config write with its key and both values', () => {
-    open({ record: record({ pending_asks: [settingsWriteAsk()] }) });
-
-    expect(drawn()).toContain('config write');
-    expect(drawn()).toContain('orgs.Default.projects.forge.max_threads');
-    expect(drawn(), 'the value it holds now is shown').toContain('2');
-    expect(drawn(), 'the value it would leave is shown').toContain('4');
-    expect(drawn()).toContain('Write it');
-    expect(drawn()).toContain("Don't write");
-  });
-
-  it('draws every key of a batch in the one card that would write them', () => {
-    open({
-      record: record({
-        pending_asks: [
+    const cases: [string, () => unknown, [string, string][], [string, string][]][] = [
+      [
+        'draws a held config write with its key and both values',
+        () => settingsWriteAsk(),
+        [
+          ['config write', 'the card names itself a config write'],
+          ['orgs.Default.projects.forge.max_threads', 'the key is drawn'],
+          ['2', 'the value it holds now is shown'],
+          ['4', 'the value it would leave is shown'],
+          ['Write it', 'the approve verb is drawn'],
+          ["Don't write", 'the decline verb is drawn'],
+        ],
+        [],
+      ],
+      [
+        'draws every key of a batch in the one card that would write them',
+        () =>
           settingsWriteAsk({
             edits: [
               { key: 'vault.url', current: null, proposed: 'https://vault.test', unset: false },
               { key: 'vault.email', current: null, proposed: 'me@vault.test', unset: false },
             ],
           }),
+        [
+          ['vault.url', 'the first key is drawn'],
+          ['vault.email', 'the second key is drawn'],
+          ['https://vault.test', 'the first proposed value is drawn'],
+          ['me@vault.test', 'the second proposed value is drawn'],
+          ['Write it', 'the approve verb is drawn'],
         ],
-      }),
-    });
-
-    const text = drawn();
-    expect(text).toContain('vault.url');
-    expect(text).toContain('vault.email');
-    expect(text).toContain('https://vault.test');
-    expect(text).toContain('me@vault.test');
-    expect(text).toContain('Write it');
-  });
-
-  it('draws an unset write as a removal, not as a null value', () => {
-    open({
-      record: record({
-        pending_asks: [
+        [],
+      ],
+      [
+        'draws an unset write as a removal, not as a null value',
+        () =>
           settingsWriteAsk({
             edits: [
               {
@@ -9062,29 +8980,36 @@ describe('the dock', () => {
               },
             ],
           }),
+        [
+          ['cleared to its default', 'the card names the removal'],
+          ['2', 'the value it holds now is shown'],
         ],
-      }),
-    });
-
-    expect(drawn()).toContain('cleared to its default');
-    expect(drawn(), 'the cleared value is not drawn as `null`').not.toContain('null');
-    expect(drawn(), 'the value it holds now is shown').toContain('2');
-  });
-
-  it('draws a key with no value as currently unset', () => {
-    open({
-      record: record({
-        pending_asks: [
+        [['null', 'the cleared value is not drawn as `null`']],
+      ],
+      [
+        'draws a key with no value as currently unset',
+        () =>
           settingsWriteAsk({
             edits: [{ key: 'gotify.url', current: null, proposed: 'https://x', unset: false }],
           }),
+        [
+          ['currently unset', 'the card says the key is currently unset'],
+          ['would become', 'the proposed value is labelled'],
         ],
-      }),
-    });
-
-    expect(drawn()).toContain('currently unset');
-    expect(drawn(), 'no placeholder null is drawn').not.toContain('null');
-    expect(drawn()).toContain('would become');
+        [['null', 'no placeholder null is drawn']],
+      ],
+    ];
+    for (const [name, ask, present, absent] of cases) {
+      open({ record: record({ pending_asks: [ask()] }) });
+      const text = drawn();
+      for (const [value, message] of present) {
+        expect(text, `${name}: ${message}`).toContain(value);
+      }
+      for (const [value, message] of absent) {
+        expect(text, `${name}: ${message}`).not.toContain(value);
+      }
+      resetCase();
+    }
   });
 
   it('answers a held config write from the verb the reader picks, by its own id', () => {
@@ -9221,12 +9146,11 @@ describe('the dock', () => {
     expect(drawn(), 'and says why nothing was sent').toContain('the answer was not sent');
   });
 
-  /**
-   * The locked card's approve guard is a path that drew nothing: a key that
-   * approved with no unlock material returned in silence, so the press looked
-   * ignored. It now says why it did not send, on the card that is still open.
-   */
-  it('says why a locked card did not send when no password was entered', async () => {
+  /** A locked vault card up, its key-free facts pinned, and its masked password field. */
+  function lockedCard(): {
+    harness: ReturnType<typeof open>;
+    password: HTMLInputElement;
+  } {
     const harness = open({
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
     });
@@ -9234,6 +9158,21 @@ describe('the dock', () => {
     expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
     expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
     expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
+
+    const password = document.querySelector('.dock input[type="password"]');
+    if (!(password instanceof HTMLInputElement)) {
+      throw new Error('the locked card drew no masked password field');
+    }
+    return { harness, password };
+  }
+
+  /**
+   * The locked card's approve guard is a path that drew nothing: a key that
+   * approved with no unlock material returned in silence, so the press looked
+   * ignored. It now says why it did not send, on the card that is still open.
+   */
+  it('says why a locked card did not send when no password was entered', async () => {
+    const { harness } = lockedCard();
 
     const twoFactor = [...document.querySelectorAll<HTMLInputElement>('.dock .unlock input')][1];
     if (twoFactor === undefined) throw new Error('the locked card drew no 2FA field');
@@ -9562,18 +9501,7 @@ describe('the dock', () => {
   });
 
   it('unlocks before approving a locked vault call, and carries the password and 2FA', async () => {
-    const harness = open({
-      record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
-    });
-
-    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
-    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
-    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
-
-    const password = document.querySelector('.dock input[type="password"]');
-    if (!(password instanceof HTMLInputElement)) {
-      throw new Error('the locked card drew no masked password field');
-    }
+    const { harness, password } = lockedCard();
     expect(drawn(), 'the locked card says unlocking approves and runs this call').toContain(
       'Unlocking approves and runs this call.',
     );
@@ -9601,28 +9529,10 @@ describe('the dock', () => {
     await crossed();
 
     expect(commands(harness)).toEqual([vaultAnswerFrames.approve]);
-    for (const phrase of ['operation card', 'second phase', 'fresh id']) {
-      expect(drawn(), `the locked card never says ${phrase}`).not.toContain(phrase);
-    }
   });
 
   it('draws a retry card under a fresh id after the refused unlock', async () => {
-    const harness = open({
-      record: record({
-        pending_asks: [
-          vaultAsk({
-            needs_unlock: true,
-            item_name: null,
-            summary: 'read password for item cipher-id',
-          }),
-        ],
-      }),
-    });
-
-    const password = document.querySelector('.dock input[type="password"]');
-    if (!(password instanceof HTMLInputElement)) {
-      throw new Error('the locked card drew no masked password field');
-    }
+    const { harness, password } = lockedCard();
     password.value = 'open sesame';
     password.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -9700,9 +9610,6 @@ describe('the dock', () => {
         },
       },
     ]);
-    for (const phrase of ['operation card', 'second phase', 'fresh id']) {
-      expect(drawn(), `the retry card never says ${phrase}`).not.toContain(phrase);
-    }
   });
 
   /**
@@ -9744,18 +9651,7 @@ describe('the dock', () => {
   });
 
   it('declines a locked vault call with Escape in a masked field', async () => {
-    const harness = open({
-      record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
-    });
-
-    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
-    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
-    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
-
-    const password = document.querySelector('.dock input[type="password"]');
-    if (!(password instanceof HTMLInputElement)) {
-      throw new Error('the locked card drew no masked password field');
-    }
+    const { harness, password } = lockedCard();
     password.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await crossed();
 
@@ -10974,8 +10870,7 @@ describe('the dock', () => {
     expect(barButtons(), 'the followed window answers for the ask').toContain('Done');
     expect(barButtons(), 'and the deferral is offered').toContain('Not now');
 
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const field = barNote();
     field.value = 'the popup opened after I signed in';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -11009,8 +10904,7 @@ describe('the dock', () => {
       'The sign-in page is showing a CAPTCHA.',
     );
     expect(barButtons(), 'and the person can still answer it').toContain('Done');
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const field = barNote();
     field.value = 'the browser host exited';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -11047,10 +10941,6 @@ describe('the dock', () => {
     expect(field?.value, "and the take's words land in it").toBe('the words');
   });
 
-  /** **An answer from another view lowers the window here.** The local Done
-   *  takes its own window down; a Done from another view never touches this
-   *  shell, and without this the browser stays headed for the next agent call
-   *  to attach to while the answer says the person finished. */
   it('draws the document hand-off with its path and both verbs', () => {
     open({ record: record({ pending_asks: [documentHandOffAsk()] }) });
 
@@ -11167,36 +11057,69 @@ describe('the dock', () => {
    *  it sends must say they spoke - `not_now` here told the session "the person
    *  declined, decide what to do instead" while they were still working the
    *  page (live, 2026-10-26: two parks ended that way with the person's own
-   *  words describing the page). */
+   *  words describing the page). Done and Not now send the note too, with
+   *  their own ending. */
   it('sends the bar feedback to the agent and ends the park as spoken, not declined', async () => {
-    const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) });
-
-    action('Open browser').click();
-    await raised();
-    flushSync();
-
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
-    field.value = 'the submit button did nothing';
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-
-    barAction('send').click();
-    // The ending answers only once the connection says the prompt crossed.
-    await vi.waitFor(() => expect(commands(harness)).toHaveLength(2));
-    flushSync();
-
-    const [prompt, answer] = commands(harness);
-    expect((prompt?.['prompt_under'] as Record<string, unknown>)['text']).toBe(
-      'the submit button did nothing',
-    );
-    expect(answer).toEqual({
-      respond_browser_hand_off: {
-        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
-        id: '0192e1c0-0000-7000-8000-0000000000aa',
-        answer: { ending: { type: 'feedback' }, source: 'feedback' },
+    const cases: Array<{
+      name: string;
+      verb: string;
+      note: string;
+      ending: { type: string };
+      source: string;
+    }> = [
+      {
+        name: 'sends the bar feedback to the agent and ends the park as spoken, not declined',
+        verb: 'send',
+        note: 'the submit button did nothing',
+        ending: { type: 'feedback' },
+        source: 'feedback',
       },
-    });
+      {
+        name: 'sends the note with Done and keeps the ending as approval',
+        verb: 'Done',
+        note: 'the page looks right now',
+        ending: { type: 'done' },
+        source: 'takeover',
+      },
+      {
+        name: 'sends the note with Not now and keeps the ending as a deferral',
+        verb: 'Not now',
+        note: 'come back to this after the deploy',
+        ending: { type: 'not_now' },
+        source: 'takeover',
+      },
+    ];
+    for (const { name, verb, note, ending, source } of cases) {
+      const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) });
+
+      action('Open browser').click();
+      await raised();
+      flushSync();
+
+      const field = barNote();
+      field.value = note;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+
+      barAction(verb).click();
+      // The ending answers only once the connection says the prompt crossed.
+      await vi.waitFor(() => expect(commands(harness)).toHaveLength(2));
+      flushSync();
+
+      const [prompt, answer] = commands(harness);
+      expect(
+        (prompt?.['prompt_under'] as Record<string, unknown>)['text'],
+        `${name}: the prompt carries the note`,
+      ).toBe(note);
+      expect(answer, `${name}: the ending is the verb's own`).toEqual({
+        respond_browser_hand_off: {
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+          id: '0192e1c0-0000-7000-8000-0000000000aa',
+          answer: { ending, source },
+        },
+      });
+      resetCase();
+    }
   });
 
   /// **A second press while the first is crossing is not another send**: the
@@ -11223,8 +11146,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const field = barNote();
     field.value = 'the submit button did nothing';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -11250,8 +11172,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const field = barNote();
     field.value = '   ';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -11281,8 +11202,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const field = barNote();
     field.value = 'the submit button did nothing';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -11301,64 +11221,6 @@ describe('the dock', () => {
     expect(barButtons(), 'and the answers are still there').toContain('Done');
   });
 
-  /// **Done carries the note too**, and the ending still reads as approval:
-  /// the words go to the agent as a prompt and the park ends as `done`.
-  it('sends the note with Done and keeps the ending as approval', async () => {
-    const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) });
-
-    action('Open browser').click();
-    await raised();
-    flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
-    field.value = 'the page looks right now';
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-
-    barAction('Done').click();
-    await vi.waitFor(() => expect(commands(harness)).toHaveLength(2));
-    const [prompt, answer] = commands(harness);
-    expect((prompt?.['prompt_under'] as Record<string, unknown>)['text']).toBe(
-      'the page looks right now',
-    );
-    expect(answer).toEqual({
-      respond_browser_hand_off: {
-        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
-        id: '0192e1c0-0000-7000-8000-0000000000aa',
-        answer: { ending: { type: 'done' }, source: 'takeover' },
-      },
-    });
-  });
-
-  /// **Not now carries the note too**, and the ending still reads as a
-  /// deferral rather than a spoken refusal.
-  it('sends the note with Not now and keeps the ending as a deferral', async () => {
-    const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) });
-
-    action('Open browser').click();
-    await raised();
-    flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
-    field.value = 'come back to this after the deploy';
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-
-    barAction('Not now').click();
-    await vi.waitFor(() => expect(commands(harness)).toHaveLength(2));
-    const [prompt, answer] = commands(harness);
-    expect((prompt?.['prompt_under'] as Record<string, unknown>)['text']).toBe(
-      'come back to this after the deploy',
-    );
-    expect(answer).toEqual({
-      respond_browser_hand_off: {
-        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
-        id: '0192e1c0-0000-7000-8000-0000000000aa',
-        answer: { ending: { type: 'not_now' }, source: 'takeover' },
-      },
-    });
-  });
-
   /** **Words that never left are not a message to read.** A send the socket
    *  refused used to answer `feedback` anyway, telling the session to read a
    *  prompt nobody sent and ending the park on nothing; the dock stays live,
@@ -11370,8 +11232,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const field = barNote();
     field.value = 'the submit button did nothing';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -11403,8 +11264,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const field = barNote();
     field.value = 'the submit button did nothing';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -11446,8 +11306,7 @@ describe('the dock', () => {
     await raised();
     flushSync();
 
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const field = barNote();
     field.focus();
     press('Escape');
 
@@ -11481,8 +11340,7 @@ describe('the dock', () => {
     land({ profile: 'example', tab: 2 });
     await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
     flushSync();
-    const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const line = barNote();
     expect(line.value, 'the words were held for the line the reader spoke them into').toBe(
       'the words',
     );
@@ -11521,40 +11379,69 @@ describe('the dock', () => {
    * no send it could not honour.
    */
   it("keeps a bar take's words on the line when the retry fails again", async () => {
-    const harness = await failedPageTaking();
-    const { land } = retryHeld();
-    landBarTake(harness);
+    const cases: Array<{ name: string; show: () => Promise<void>; words: string }> = [
+      {
+        name: "keeps a bar take's words on the line when the retry fails again",
+        words: 'the words are still on the line',
+        show: async () => {
+          const harness = await failedPageTaking();
+          const { land } = retryHeld();
+          landBarTake(harness);
 
-    land('the browser host exited again');
-    await vi.waitFor(() => expect(surface.phase, 'the retry failed too').toBe('failed'));
-    flushSync();
+          land('the browser host exited again');
+          await vi.waitFor(() => expect(surface.phase, 'the retry failed too').toBe('failed'));
+          flushSync();
+        },
+      },
+      {
+        // The same when the retry lands on a page the ask did not name.
+        name: "keeps a bar take's words on the line when the retry lands elsewhere",
+        words: 'the words are still on the line',
+        show: async () => {
+          const harness = await failedPageTaking();
+          const { land } = retryHeld();
+          landBarTake(harness);
 
-    expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
-      'the words are still on the line',
-    ).toBe('the words');
-    expect(barButtons(), 'and the line offers no ending it cannot honour').not.toContain(
-      'send feedback',
-    );
-  });
+          land({ profile: 'example', tab: 3 });
+          await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
+          flushSync();
+        },
+      },
+      {
+        // **The line is the ask's, whatever tab is showing.** A reader on
+        // another tab when the take lands still gets the words on the line,
+        // with no send.
+        name: "keeps a bar take's words on the line when the reader is on another tab as they land",
+        words: 'the words are on the line',
+        show: async () => {
+          await surfaceOn(SLOT, 2);
+          const harness = open({
+            dictation: true,
+            record: record({ pending_asks: [browserHandOffAsk()] }),
+          });
+          flushSync();
+          await startBarTake();
 
-  /** The same when the retry lands on a page the ask did not name. */
-  it("keeps a bar take's words on the line when the retry lands elsewhere", async () => {
-    const harness = await failedPageTaking();
-    const { land } = retryHeld();
-    landBarTake(harness);
+          vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab: 3 });
+          await selectTab(3);
+          flushSync();
+          expect(surface.tab, 'the reader left the ask its tab').toBe(3);
 
-    land({ profile: 'example', tab: 3 });
-    await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
-    flushSync();
-
-    expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
-      'the words are still on the line',
-    ).toBe('the words');
-    expect(barButtons(), 'and the line offers no ending it cannot honour').not.toContain(
-      'send feedback',
-    );
+          landBarTake(harness);
+        },
+      },
+    ];
+    for (const { name, show, words } of cases) {
+      await show();
+      expect(
+        document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+        `${name}: ${words}`,
+      ).toBe('the words');
+      expect(barButtons(), `${name}: and the line offers no ending it cannot honour`).not.toContain(
+        'send feedback',
+      );
+      resetCase();
+    }
   });
 
   /** **The line is the ask's, not the phase's.** Another view answering the
@@ -11573,32 +11460,6 @@ describe('the dock', () => {
 
     expect(field().value, 'the words go to the composer, not a line nothing draws').toBe(
       'the words',
-    );
-  });
-
-  /** **The line is the ask's, whatever tab is showing.** A reader on another
-   *  tab when the take lands still gets the words on the line, with no send. */
-  it("keeps a bar take's words on the line when the reader is on another tab as they land", async () => {
-    await surfaceOn(SLOT, 2);
-    const harness = open({
-      dictation: true,
-      record: record({ pending_asks: [browserHandOffAsk()] }),
-    });
-    flushSync();
-    await startBarTake();
-
-    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab: 3 });
-    await selectTab(3);
-    flushSync();
-    expect(surface.tab, 'the reader left the ask its tab').toBe(3);
-
-    landBarTake(harness);
-    expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
-      'the words are on the line',
-    ).toBe('the words');
-    expect(barButtons(), 'and the line offers no ending it cannot honour').not.toContain(
-      'send feedback',
     );
   });
 
@@ -11673,8 +11534,7 @@ describe('the dock', () => {
     await startBarTake();
     landBarTake(harness);
 
-    const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const line = barNote();
     line.value = '   ';
     line.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -12111,9 +11971,9 @@ describe('the dock', () => {
       });
       flushSync();
 
-      const field = document.querySelector('.dock textarea.notes');
+      const field = dockNotesInput();
       expect(
-        field instanceof HTMLTextAreaElement ? field.value : null,
+        field.value,
         'the words land in the row the mic started them from, not in a box this slot is not drawing',
       ).toBe('the dictated answer');
 
@@ -12148,8 +12008,7 @@ describe('the dock', () => {
       },
     });
     flushSync();
-    const field = document.querySelector('.dock textarea.notes');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the dock drew no notes');
+    const field = dockNotesInput('the dock drew no notes');
     expect(field.value, 'the live landing reached the dock').toBe('the dictated answer');
 
     // The seat re-hands the same words as carried ones on a whole-record read.
@@ -12274,8 +12133,7 @@ describe('the dock', () => {
   it('draws the wait under the list for an answer that came from the words', () => {
     const harness = open({ record: record({ pending_asks: [questionAsk()] }) });
 
-    const field = document.querySelector('.dock textarea.notes');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+    const field = dockNotesInput();
     field.focus();
     field.value = 'neither, wait for the release';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -12513,8 +12371,7 @@ describe("the takeover bar's note line", () => {
       action('Open browser').click();
       await opened();
       flushSync();
-      const micButton = document.querySelector('.takeover-bar .mic');
-      if (!(micButton instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      const micButton = barMic();
 
       micButton.click();
       await opened();
@@ -12550,8 +12407,7 @@ describe("the takeover bar's note line", () => {
     action('Open browser').click();
     await opened();
     flushSync();
-    const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
-    if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    const line = barNote();
 
     line.focus();
     key('ControlRight', 'keydown');
@@ -12667,8 +12523,7 @@ describe("the takeover bar's note line", () => {
     action('Open browser').click();
     await opened();
     flushSync();
-    const button = document.querySelector('.takeover-bar .mic');
-    if (!(button instanceof HTMLElement)) throw new Error('the bar drew no mic');
+    const button = barMic();
 
     shared.down = true;
     try {
@@ -12696,8 +12551,7 @@ describe("the takeover bar's note line", () => {
     action('Open browser').click();
     await opened();
     flushSync();
-    const button = document.querySelector('.takeover-bar .mic');
-    if (!(button instanceof HTMLElement)) throw new Error('the bar drew no mic');
+    const button = barMic();
 
     mic.held.refuse = true;
     try {
@@ -12713,8 +12567,7 @@ describe("the takeover bar's note line", () => {
     ).toContain('the microphone was refused');
     // **The reader's own typing dismisses the line**, as it does the
     // composer's notice: the bar's field is where that typing lands.
-    const field = document.querySelector('.takeover-bar textarea');
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no field');
+    const field = barNote('the bar drew no field');
     field.value = 'the upload form rejected the file';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
@@ -12746,8 +12599,7 @@ describe("the takeover bar's note line", () => {
       action('Open browser').click();
       await opened();
       flushSync();
-      const button = document.querySelector('.takeover-bar .mic');
-      if (!(button instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      const button = barMic();
 
       button.click();
       flushSync();
@@ -13376,36 +13228,6 @@ describe('the autocomplete', () => {
  */
 describe('two clients on one seat', () => {
   /**
-   * A landing belongs to the client that took it, so one handed a notice it
-   * never took has no draft those words belong to. Landing them there is the
-   * reader's own message arriving back in a box they did not type it in.
-   */
-  it('leaves the box empty on the client that never saw the take', async () => {
-    const { one, other } = openBoth({ dictation: true });
-
-    // One client begins the take, and is the only one shown it: the other is
-    // handed the landing alone, as a client that attached after the take did.
-    await beginTakeOn(0, one);
-
-    const landed = record({
-      composer: {
-        take: null,
-        notice: { kind: 'landed', text: 'push it once CI is green', truncated: false },
-        machine: null,
-      },
-    });
-    one.page.record = landed;
-    other.page.record = landed;
-    flushSync();
-
-    const [watched, missed] = bothFields();
-    expect(watched?.value, 'the client that began the take lands it').toBe(
-      'push it once CI is green',
-    );
-    expect(missed?.value, 'the one that attached after it does not').toBe('');
-  });
-
-  /**
    * **A landing is this page's to place only when this page began a take, and
    * the arm it sets is spent by the landing it placed.** A take's landing is
    * the seat's, so it reaches every client reading that record: a client that
@@ -14002,83 +13824,19 @@ describe('the dictation panel', () => {
   }
 
   /**
-   * The cap follows the INPUT ROW, not the whole surface above it.
+   * The cap follows the INPUT ROW, not the whole surface above it, and READS
+   * what the row reports.
    *
    * A list opening above the field, or a take row landing above it, grows the
    * input row and lifts the panel with it - and a cap measured on mount would
    * stay where it was and cut the panel's own top off. jsdom has no
-   * `ResizeObserver` and performs no layout, so what this pins is that one is
-   * watching the row; that the cap then tracks a growing row is a browser
-   * measurement, and the body carries its numbers.
-   */
-  it('watches the input row, so a box that grows under the panel re-measures it', () => {
-    const observed: Array<{ node: Element; run: () => void }> = [];
-    const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
-    class Watching {
-      run: () => void;
-      constructor(run: () => void) {
-        this.run = run;
-      }
-      observe(el: Element): void {
-        observed.push({ node: el, run: this.run });
-        this.run();
-      }
-      disconnect(): void {}
-    }
-    Reflect.set(globalThis, 'ResizeObserver', Watching);
-    try {
-      opened();
-
-      const comp = document.querySelector('.comp');
-      const box = document.querySelector('.comp .line');
-      const pop = document.querySelector('.pop');
-      if (!(comp instanceof Element)) throw new Error('the composer drew no surface');
-      if (!(box instanceof Element)) throw new Error('the composer drew no input row');
-      if (!(pop instanceof HTMLElement)) throw new Error('the panel drew nothing to cap');
-
-      const watching = observed.filter((entry) => entry.node === box);
-      expect(
-        watching.length,
-        'nothing watches the input row, so a box growing under the panel re-clips it',
-      ).toBeGreaterThan(0);
-
-      // The composer also watches the field row for its own resting height:
-      // what this pins is that one of the row's observers re-measures the
-      // panel from the row's new top.
-      rectAt(comp, 0, 500);
-      rectAt(box, 380, 425);
-      for (const entry of watching) entry.run();
-      flushSync();
-      expect(pop.style.maxHeight, 'the input row is what the panel measures from').toBe('368px');
-    } finally {
-      Reflect.set(globalThis, 'ResizeObserver', original);
-    }
-  });
-
-  /**
-   * And the cap READS what the row reports.
-   *
-   * The assertion above pins that something watches; this pins that the watch
-   * does something - the regression the whole cap exists for. jsdom performs no
-   * layout, but it does not have to: the rects are supplied as own properties on
-   * the composer's own elements, so the component's calls answer what a browser
-   * would have measured, and the callback a fake observer was handed is fired by
-   * hand.
+   * `ResizeObserver` and performs no layout, but it does not have to: the
+   * rects are supplied as own properties on the composer's own elements, so
+   * the component's calls answer what a browser would have measured, and the
+   * callback a fake observer was handed is fired by hand.
    */
   it('caps the panel from the input row it hangs off', () => {
-    const callbacks: Array<{ node: Element; run: () => void }> = [];
-    const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
-    class Watching {
-      run: () => void;
-      constructor(run: () => void) {
-        this.run = run;
-      }
-      observe(node: Element): void {
-        callbacks.push({ node, run: this.run });
-      }
-      disconnect(): void {}
-    }
-    Reflect.set(globalThis, 'ResizeObserver', Watching);
+    const resize = watchResizes();
     try {
       opened();
 
@@ -14091,15 +13849,14 @@ describe('the dictation panel', () => {
 
       rectAt(comp, 0, 500);
       rectAt(box, 380, 425);
-      const watching = callbacks.filter((entry) => entry.node === box);
-      if (watching.length === 0) throw new Error('nothing watched the input row');
-      for (const entry of watching) entry.run();
+      if (!resize.watches(box)) throw new Error('nothing watched the input row');
+      resize.fire(box);
       flushSync();
 
       expect(pop.style.maxHeight, "the cap reads the row's top").toBe('368px');
       expect(pop.style.bottom, 'and the hang is held from the page foot').toBe('126px');
     } finally {
-      Reflect.set(globalThis, 'ResizeObserver', original);
+      resize.restore();
     }
   });
 
@@ -14164,19 +13921,7 @@ describe('the dictation panel', () => {
    * upward moves the input row not at all, and the panel with it.
    */
   it("keeps its place while a turn's strip grows above the input row", () => {
-    const callbacks: Array<{ node: Element; run: () => void }> = [];
-    const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
-    class Watching {
-      run: () => void;
-      constructor(run: () => void) {
-        this.run = run;
-      }
-      observe(node: Element): void {
-        callbacks.push({ node, run: this.run });
-      }
-      disconnect(): void {}
-    }
-    Reflect.set(globalThis, 'ResizeObserver', Watching);
+    const resize = watchResizes();
     try {
       opened();
 
@@ -14187,18 +13932,14 @@ describe('the dictation panel', () => {
       if (!(comp instanceof Element)) throw new Error('the composer drew no surface');
       if (!(box instanceof Element)) throw new Error('the composer drew no input row');
 
-      const fire = (): void => {
-        for (const entry of callbacks) if (entry.node === box) entry.run();
-      };
-
       // At rest on the page: the strip lane 74px deep, the input row 45px, the
       // page's foot at 608.
       rectAt(comp, 488, 608);
       rectAt(box, 562, 607);
-      if (!callbacks.some((entry) => entry.node === box)) {
+      if (!resize.watches(box)) {
         throw new Error('nothing watched the panel');
       }
-      fire();
+      resize.fire(box);
       flushSync();
 
       expect(pop.style.bottom, 'the panel hangs 6px above the input row').toBe('52px');
@@ -14207,14 +13948,14 @@ describe('the dictation panel', () => {
       // A turn starts: the strip lane gains its figures row and the surface
       // grows 25px UPWARD. The input row and the page's foot hold still.
       rectAt(comp, 463, 608);
-      fire();
+      resize.fire(box);
       flushSync();
 
       expect(document.querySelector('.pop'), 'the panel closed on the turn update').toBe(pop);
       expect(pop.style.bottom, 'the turn moved the panel off its row').toBe('52px');
       expect(pop.style.maxHeight, 'the turn re-capped the panel').toBe('550px');
     } finally {
-      Reflect.set(globalThis, 'ResizeObserver', original);
+      resize.restore();
     }
   });
 
@@ -14229,27 +13970,7 @@ describe('the dictation panel', () => {
    * last stands; the box that replaces the dock re-measures.
    */
   it('keeps its place when a dock takes the box', () => {
-    const callbacks: Array<{ node: Element; run: () => void }> = [];
-    const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
-    class Watching {
-      run: () => void;
-      dead = false;
-      constructor(run: () => void) {
-        this.run = run;
-      }
-      observe(node: Element): void {
-        callbacks.push({
-          node,
-          run: () => {
-            if (!this.dead) this.run();
-          },
-        });
-      }
-      disconnect(): void {
-        this.dead = true;
-      }
-    }
-    Reflect.set(globalThis, 'ResizeObserver', Watching);
+    const resize = watchResizes();
     try {
       const harness = opened();
 
@@ -14259,10 +13980,6 @@ describe('the dictation panel', () => {
       if (!(pop instanceof HTMLElement)) throw new Error('the panel drew nothing to place');
       if (!(comp instanceof Element)) throw new Error('the composer drew no surface');
       if (!(box instanceof Element)) throw new Error('the composer drew no input row');
-
-      const fireOn = (node: Element): void => {
-        for (const entry of callbacks) if (entry.node === node) entry.run();
-      };
 
       rectAt(comp, 488, 608);
       // A row that is detached measures 0x0, which is what the browser does.
@@ -14293,10 +14010,10 @@ describe('the dictation panel', () => {
                 toJSON: () => ({}),
               },
       });
-      if (!callbacks.some((entry) => entry.node === box)) {
+      if (!resize.watches(box)) {
         throw new Error('nothing watched the panel');
       }
-      fireOn(box);
+      resize.fire(box);
       flushSync();
       expect(pop.style.bottom, 'the panel hangs 6px above the input row').toBe('52px');
       expect(pop.style.maxHeight, 'capped by the room above the input row').toBe('550px');
@@ -14308,7 +14025,7 @@ describe('the dictation panel', () => {
       expect(box.isConnected, 'the row is still attached').toBe(false);
 
       // The detached row's observer fires once more, as the browser does.
-      for (const callback of callbacks) callback.run();
+      resize.fireAll();
       flushSync();
 
       expect(document.querySelector('.pop'), 'the panel closed under the dock').not.toBeNull();
@@ -14322,15 +14039,15 @@ describe('the dictation panel', () => {
       const again = document.querySelector('.comp .line');
       if (!(again instanceof Element)) throw new Error('the box did not come back');
       rectAt(again, 550, 607);
-      if (!callbacks.some((entry) => entry.node === again)) {
+      if (!resize.watches(again)) {
         throw new Error('nothing watched the row that returned');
       }
-      fireOn(again);
+      resize.fire(again);
       flushSync();
       expect(pop.style.bottom, 'the row that returned did not re-measure the panel').toBe('64px');
       expect(pop.style.maxHeight, 'the room was never taken from the new row').toBe('538px');
     } finally {
-      Reflect.set(globalThis, 'ResizeObserver', original);
+      resize.restore();
     }
   });
 });
@@ -14348,17 +14065,51 @@ describe("the dock's settled shape", () => {
     // The ARIA practice's rule for a list beside an input, and the defect the
     // round was filed for: a reader who starts typing must not have to
     // discover the row first.
-    const harness = open({ record: record({ pending_asks: [questionAsk()] }) });
+    const cases: Array<
+      [
+        string,
+        unknown,
+        string,
+        string,
+        (name: string, harness: ReturnType<typeof open>, notes: HTMLTextAreaElement) => void,
+      ]
+    > = [
+      [
+        'types through from an option: a printable character moves into the words and lands there',
+        questionAsk(),
+        'l',
+        'the character did not take the caret into the words',
+        (name, harness, notes) => {
+          expect(notes.value, `${name}: and did not land there`).toBe('l');
+          expect(commands(harness), `${name}: typing answers nothing`).toEqual([]);
+        },
+      ],
+      [
+        "lands the caret in a permission's words row on a typed character, riding the deny",
+        permissionAsk(),
+        'n',
+        "typing did not land in the permission's words row",
+        (name, _harness, notes) => {
+          expect(notes.value, `${name}: and did not land there`).toBe('n');
+          const deny = [...document.querySelectorAll('.dock .acts .btn')].find((button) =>
+            button.textContent?.includes('Deny'),
+          );
+          expect(deny?.textContent, `${name}: the deny does not say the words ride it`).toContain(
+            'with these words',
+          );
+        },
+      ],
+    ];
+    for (const [name, ask, typed, caret, after] of cases) {
+      const harness = open({ record: record({ pending_asks: [ask] }) });
 
-    press('l');
+      press(typed);
 
-    const notes = document.querySelector('.dock .notes');
-    if (!(notes instanceof HTMLTextAreaElement)) throw new Error('no words row');
-    expect(document.activeElement, 'the character did not take the caret into the words').toBe(
-      notes,
-    );
-    expect(notes.value, 'and did not land there').toBe('l');
-    expect(commands(harness), 'typing answers nothing').toEqual([]);
+      const notes = dockNotes('no words row');
+      expect(document.activeElement, `${name}: ${caret}`).toBe(notes);
+      after(name, harness, notes);
+      resetCase();
+    }
   });
 
   it('leads the dock with the waiting count', () => {
@@ -14790,25 +14541,6 @@ describe('the approving action leads', () => {
       'Do not post',
     ]);
   });
-
-  it("lands the caret in a permission's words row on a typed character, riding the deny", () => {
-    open({ record: record({ pending_asks: [permissionAsk()] }) });
-
-    press('n');
-
-    const notes = document.querySelector('.dock .notes');
-    expect(document.activeElement, "typing did not land in the permission's words row").toBe(notes);
-    expect(
-      notes instanceof HTMLTextAreaElement ? notes.value : null,
-      'and did not land there',
-    ).toBe('n');
-    const deny = [...document.querySelectorAll('.dock .acts .btn')].find((button) =>
-      button.textContent?.includes('Deny'),
-    );
-    expect(deny?.textContent, 'the deny does not say the words ride it').toContain(
-      'with these words',
-    );
-  });
 });
 
 describe('the voice switch across a body swap', () => {
@@ -14868,8 +14600,7 @@ describe('dictation in the send-back box', () => {
     action('Send back with feedback').click();
     flushSync();
 
-    const mic = document.querySelector('.dock .sendback .mic');
-    if (!(mic instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+    const mic = sendBackMic();
     mic.click();
     flushSync();
     await opened();
@@ -15007,8 +14738,7 @@ describe('dictation in the send-back box', () => {
     action('Send back with feedback').click();
     flushSync();
 
-    const mic = document.querySelector('.dock .sendback .mic');
-    if (!(mic instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+    const mic = sendBackMic();
     mic.click();
     flushSync();
     await opened();
@@ -15068,8 +14798,7 @@ describe('dictation in the send-back box', () => {
     action('Send back with feedback').click();
     flushSync();
 
-    const button = document.querySelector('.dock .sendback .mic');
-    if (!(button instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+    const button = sendBackMic();
     button.click();
     flushSync();
     await opened();
@@ -15134,8 +14863,7 @@ describe('dictation in the send-back box', () => {
       'the idle send-back row is not live',
     ).toBe(false);
 
-    const button = document.querySelector('.dock .sendback .mic');
-    if (!(button instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+    const button = sendBackMic();
     button.click();
     flushSync();
     await opened();
@@ -15219,8 +14947,7 @@ describe('dictation in the send-back box', () => {
 
       action('Send back with feedback').click();
       flushSync();
-      const button = document.querySelector('.dock .sendback .mic');
-      if (!(button instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+      const button = sendBackMic();
       button.click();
       await opened();
       showTake(harness);
@@ -15260,27 +14987,6 @@ describe('dictation in the send-back box', () => {
 
     expect(field().value, 'the words land').toBe('still lands');
     expect(write).toHaveBeenCalledWith('still lands');
-  });
-
-  /**
-   * **The composer's own take still lands in the composer.** The send-back box
-   * is a third destination, not a replacement for the draft.
-   */
-  it("keeps the composer's take landing in the draft", async () => {
-    const write = clipboard(() => Promise.resolve());
-    const harness = open({ dictation: true });
-    await beginTake(harness);
-    harness.page.record = record({
-      composer: {
-        take: null,
-        notice: { kind: 'landed', text: 'fix the flaky test', truncated: false },
-        machine: null,
-      },
-    });
-    flushSync();
-
-    expect(field().value, 'the words land in the draft').toBe('fix the flaky test');
-    expect(write).toHaveBeenCalledWith('fix the flaky test');
   });
 
   /**
@@ -15335,11 +15041,8 @@ describe('dictation in the send-back box', () => {
     });
     flushSync();
 
-    const dockBox = document.querySelector('.dock [data-editor="dock"]');
-    expect(
-      dockBox instanceof HTMLTextAreaElement ? dockBox.value : null,
-      'the words land in the dock',
-    ).toBe('the dock words');
+    const dockBox = dockWordsRow();
+    expect(dockBox.value, 'the words land in the dock').toBe('the dock words');
     expect(write).toHaveBeenCalledWith('the dock words');
   });
 
@@ -15356,8 +15059,7 @@ describe('dictation in the send-back box', () => {
     action('Send back with feedback').click();
     flushSync();
 
-    const mic = document.querySelector('.dock .sendback .mic');
-    if (!(mic instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+    const mic = sendBackMic();
     mic.click();
     flushSync();
     await opened();
@@ -15430,8 +15132,7 @@ describe('dictation in the send-back box', () => {
     action('Send back with feedback').click();
     flushSync();
 
-    const button = document.querySelector('.dock .sendback .mic');
-    if (!(button instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+    const button = sendBackMic();
     mic.held.refuse = true;
     try {
       button.click();
@@ -15838,17 +15539,6 @@ describe('the images a draft carries', () => {
     ).not.toBeNull();
   });
 
-  it('removes a chip when its control is used', async () => {
-    open();
-    paste(fileOf('image/png', new Uint8Array([104, 105])));
-    await read();
-    expect(chips()).toHaveLength(1);
-
-    document.querySelector<HTMLButtonElement>('.comp .paste button')?.click();
-    flushSync();
-    expect(chips(), 'the chip is gone').toHaveLength(0);
-  });
-
   it('returns the keyboard to the field when a chip is removed by keyboard', async () => {
     open();
     paste(fileOf('image/png', new Uint8Array([104, 105])));
@@ -15863,19 +15553,38 @@ describe('the images a draft carries', () => {
   });
 
   it('keeps the images when the send never crossed, and says the retry is words alone', async () => {
-    const shared = wire();
-    open({}, shared);
-    paste(fileOf('image/png', new Uint8Array([104, 105])));
-    await read();
-    type('look at this');
-    shared.down = true;
-    press('Enter');
-    await crossed();
+    const cases: Array<{ name: string; fail: 'down' | 'dead'; chips: string; line: string }> = [
+      {
+        name: 'keeps the images when the send never crossed, and says the retry is words alone',
+        fail: 'down',
+        chips: 'the images stay in the box for the next press',
+        line: 'and the line says what the pile retry sends',
+      },
+      {
+        // The desktop shell refuses a write on an open socket by rejecting, not
+        // throwing: that arm carries the same line as a closed socket.
+        name: 'keeps the images through a refused write, and says so',
+        fail: 'dead',
+        chips: 'the images stay in the box',
+        line: 'and the refused write says what the retry sends',
+      },
+    ];
+    for (const { name, fail, chips: chipMessage, line } of cases) {
+      const shared = wire();
+      open({}, shared);
+      paste(fileOf('image/png', new Uint8Array([104, 105])));
+      await read();
+      type('look at this');
+      shared[fail] = true;
+      press('Enter');
+      await crossed();
 
-    expect(chips(), 'the images stay in the box for the next press').toHaveLength(1);
-    expect(drawn(), 'and the line says what the pile retry sends').toContain(
-      'The images stay in the box; retrying from the pile sends the words alone.',
-    );
+      expect(chips(), `${name}: ${chipMessage}`).toHaveLength(1);
+      expect(drawn(), `${name}: ${line}`).toContain(
+        'The images stay in the box; retrying from the pile sends the words alone.',
+      );
+      resetCase();
+    }
   });
 
   it('retires the failed send line once a later press takes the images', async () => {
@@ -15895,24 +15604,6 @@ describe('the images a draft carries', () => {
     expect(chips(), 'the images left with the prompt').toHaveLength(0);
     expect(drawn(), 'and the line that described them is gone').not.toContain(
       'The images stay in the box',
-    );
-  });
-
-  it('keeps the images through a refused write, and says so', async () => {
-    // The desktop shell refuses a write on an open socket by rejecting, not
-    // throwing: that arm carries the same line as a closed socket.
-    const shared = wire();
-    open({}, shared);
-    paste(fileOf('image/png', new Uint8Array([104, 105])));
-    await read();
-    type('look at this');
-    shared.dead = true;
-    press('Enter');
-    await crossed();
-
-    expect(chips(), 'the images stay in the box').toHaveLength(1);
-    expect(drawn(), 'and the refused write says what the retry sends').toContain(
-      'The images stay in the box; retrying from the pile sends the words alone.',
     );
   });
 

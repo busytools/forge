@@ -37,17 +37,37 @@ fn file_with(value: u64) -> String {
 fn jitter_inside_the_deadband_leaves_the_file_byte_identical() {
     let committed = file_with(FIXTURE_MS);
 
-    for jitter in [0, 1, 5, 9, 10] {
-        let measured = FIXTURE_MS + jitter;
+    for (case, measured) in [
+        ("upward jitter", FIXTURE_MS),
+        ("upward jitter", FIXTURE_MS + 1),
+        ("upward jitter", FIXTURE_MS + 5),
+        ("upward jitter", FIXTURE_MS + 9),
+        ("upward jitter", FIXTURE_MS + 10),
+        ("downward jitter", FIXTURE_MS - 1),
+        ("downward jitter", FIXTURE_MS - 5),
+        ("downward jitter", FIXTURE_MS - 9),
+        ("downward jitter", FIXTURE_MS - 10),
+    ] {
         let settled = settle(measured, Some(FIXTURE_MS), DEADBAND_MS);
         assert_eq!(
             file_with(settled),
             committed,
-            "a measurement of {measured} ms is within the {DEADBAND_MS} ms deadband of the \
-             committed {FIXTURE_MS} ms, so the file must not change; otherwise every run dirties \
-             the tree and the file earns a gitignore"
+            "{case}: a measurement of {measured} ms is within the {DEADBAND_MS} ms deadband of \
+             the committed {FIXTURE_MS} ms, so the file must not change; otherwise every run \
+             dirties the tree and the file earns a gitignore. Jitter is symmetric and the band \
+             has to be too"
         );
     }
+
+    // A drift that stays inside the deadband on every step still has to
+    // hold the ORIGINAL committed value, or the file walks one deadband at
+    // a time and the trend is lost.
+    let settled = settle(FIXTURE_MS + 9, Some(FIXTURE_MS), DEADBAND_MS);
+    assert_eq!(
+        settled, FIXTURE_MS,
+        "inside the deadband the committed value is preserved verbatim, so repeated small drift \
+         cannot ratchet the number upward"
+    );
 }
 
 /// The deadband has a DIRECTION, and getting faster is the direction that
@@ -75,27 +95,6 @@ fn a_move_past_the_deadband_downward_changes_the_file_too() {
              slower value"
         );
     }
-}
-
-#[test]
-fn jitter_inside_the_deadband_downward_leaves_the_file_byte_identical() {
-    let committed = file_with(FIXTURE_MS);
-
-    for jitter in [1, 5, 9, 10] {
-        let measured = FIXTURE_MS - jitter;
-        let settled = settle(measured, Some(FIXTURE_MS), DEADBAND_MS);
-        assert_eq!(
-            file_with(settled),
-            committed,
-            "a measurement {jitter} ms faster is still inside the {DEADBAND_MS} ms deadband, so \
-             the file must not change; jitter is symmetric and the band has to be too"
-        );
-    }
-}
-
-#[test]
-fn a_move_past_the_deadband_changes_the_file() {
-    let committed = file_with(FIXTURE_MS);
 
     for excess in [11, 25, 100] {
         let measured = FIXTURE_MS + excess;
@@ -113,19 +112,6 @@ fn a_move_past_the_deadband_changes_the_file() {
              stand-in"
         );
     }
-}
-
-#[test]
-fn the_deadband_is_measured_against_the_committed_value_not_zero() {
-    // A drift that stays inside the deadband on every step still has to
-    // hold the ORIGINAL committed value, or the file walks one deadband at
-    // a time and the trend is lost.
-    let settled = settle(FIXTURE_MS + 9, Some(FIXTURE_MS), DEADBAND_MS);
-    assert_eq!(
-        settled, FIXTURE_MS,
-        "inside the deadband the committed value is preserved verbatim, so repeated small drift \
-         cannot ratchet the number upward"
-    );
 }
 
 /// Every deadband test above compares `render` against itself, so a writer
@@ -242,11 +228,12 @@ fn an_absent_file_or_a_missing_key_is_a_first_run() {
     );
 }
 
-/// Same reasoning as the unparseable case one test down, and it needs its
-/// own coverage rather than inheriting it: a value that parses as TOML but
-/// is not a figure is still a file we cannot trust. Treating either of
-/// these as "absent" would overwrite the trend, and reading `-5` as `5`
-/// would hold the deadband against a number nobody wrote.
+/// A value that parses as TOML but is not a figure is still a file we
+/// cannot trust: treating it as "absent" would overwrite the trend, and
+/// reading `-5` as `5` would hold the deadband against a number nobody
+/// wrote. The deliberate call: the file says do not hand-edit, so a file
+/// we cannot parse means someone did, or it is corrupt. Overwriting would
+/// destroy the trend and hide the corruption in the same step.
 #[test]
 fn a_figure_that_is_present_but_malformed_is_an_error() {
     for (label, body) in [
@@ -260,17 +247,9 @@ fn a_figure_that_is_present_but_malformed_is_an_error() {
              either way the committed trend is destroyed by the next write. got {outcome:?}"
         );
     }
-}
 
-/// The deliberate call: the file says do not hand-edit, so a file we cannot
-/// parse means someone did, or it is corrupt. Overwriting would destroy the
-/// trend and hide the corruption in the same step.
-#[test]
-fn an_unparseable_results_file_is_an_error_not_a_fresh_start() {
     let mangled = "[end_to_end\nmedian_ms = ";
-
     let outcome = committed(Some(mangled), "end_to_end", "median_ms");
-
     assert!(
         outcome.is_err(),
         "an unparseable results file must refuse to proceed rather than silently starting over, \

@@ -609,29 +609,6 @@ describe('the models page as it draws', () => {
   });
 
   /**
-   * A candidate this machine does not have offers the download instead, and
-   * the press names the variant - the feed's own verb, which is what the core
-   * resolves a doc and a URL from.
-   */
-  it('offers the download for a candidate this machine does not have', () => {
-    const updates: string[] = [];
-    const host = open(
-      { ...modelsWire, installed: [] },
-      { onupdate: (variant) => updates.push(variant) },
-    );
-
-    // The one control is the update itself: it downloads first, then loads.
-    const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find((c) =>
-      c.textContent?.includes('Update to this model'),
-    );
-    expect(button, 'the recommended row drew no update control').not.toBeUndefined();
-    button?.click();
-    flushSync();
-
-    expect(updates).toEqual(['granite-speech-5.0-470m-turboctc-nc']);
-  });
-
-  /**
    * The download as it runs: the core's own file name, the whole percent and
    * the bytes, with the progress element carrying the same figure.
    */

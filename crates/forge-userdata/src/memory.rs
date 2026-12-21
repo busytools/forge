@@ -26,26 +26,18 @@ mod tests {
 
     #[test]
     fn project_memory_path_uses_project_key_layout() {
-        let config_dir = PathBuf::from("/tmp/forge_test_memory_cfg");
-        let path = project_memory_path(&config_dir, Path::new("/tmp/some/proj"));
-        let expected: PathBuf =
-            ["projects", "-tmp-some-proj", "memory", "MEMORY.md"].iter().collect();
-        let expected_full = config_dir.join(expected);
-        assert_eq!(path, expected_full);
-    }
-
-    #[test]
-    fn project_memory_path_drops_no_leading_dash() {
-        // The CLI's project-key layout keeps the leading dash from
-        // absolute paths starting with `/`. Earlier TUI code stripped
-        // it, which produced a different directory than the CLI uses
-        // and thus never found the memory file. Pin the behaviour.
-        let config_dir = PathBuf::from("/tmp/forge_test_memory_cfg2");
-        let path = project_memory_path(&config_dir, Path::new("/Users/me/proj"));
-        let path_str = path.to_string_lossy();
-        assert!(
-            path_str.contains("/projects/-Users-me-proj/memory/"),
-            "expected `-Users-me-proj` (leading dash kept), got {path_str}"
-        );
+        // The CLI's project-key layout keeps the leading dash from absolute
+        // paths starting with `/`. Earlier TUI code stripped it, which
+        // produced a different directory than the CLI uses and thus never
+        // found the memory file. Pin the behaviour.
+        let cases = [
+            ("/tmp/forge_test_memory_cfg", "/tmp/some/proj", "-tmp-some-proj"),
+            ("/tmp/forge_test_memory_cfg2", "/Users/me/proj", "-Users-me-proj"),
+        ];
+        for (config_dir, cwd, key) in cases {
+            let path = project_memory_path(Path::new(config_dir), Path::new(cwd));
+            let expected: PathBuf = ["projects", key, "memory", "MEMORY.md"].iter().collect();
+            assert_eq!(path, Path::new(config_dir).join(expected), "{cwd}");
+        }
     }
 }

@@ -3072,24 +3072,56 @@ mod tests {
         }
     }
 
-    /// A body that is simply not polled is not an upstream going silent:
-    /// client backpressure, a sleeping machine or a wedged reader all
-    /// stop the polls without stopping the upstream. The wrapper restarts
-    /// its clock rather than cutting. Driven directly, because whether
-    /// hyper stops polling a small body on a paused reader is its own
-    /// buffering decision and would make a client-shaped test flaky.
-    #[tokio::test]
-    async fn a_body_that_is_not_polled_is_not_a_stalled_upstream() {
+    /// Run one wrapper scenario against the `StalledStream`: optionally
+    /// pause before the first poll and between the first and second, then
+    /// check each expected chunk arrives and the body ends with no stall
+    /// record.
+    async fn assert_stream_not_stalled(
+        case: &str,
+        inner: Pin<Box<dyn Stream<Item = Result<Frame<Bytes>, BoxError>>>>,
+        pre_poll_pause: Duration,
+        between_pause: Duration,
+        expected: &[&[u8]],
+    ) {
         use tracing_subscriber::layer::SubscriberExt;
 
         let caught = Caught::default();
         let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        // The keepalive, then a pause, then the content: the poll after
-        // the pause finds the inner stream pending, which is where a
-        // stale deadline would fire.
-        let inner = futures_util::stream::unfold(0usize, |step| async move {
+        let mut stream = StalledStream::new(
+            inner,
+            StallBounds {
+                first_content: Duration::from_millis(100),
+                content_idle: Duration::from_millis(100),
+            },
+            stall_context(),
+        );
+        if !pre_poll_pause.is_zero() {
+            tokio::time::sleep(pre_poll_pause).await;
+        }
+        for (index, expected_chunk) in expected.iter().enumerate() {
+            if index == 1 && !between_pause.is_zero() {
+                tokio::time::sleep(between_pause).await;
+            }
+            let item = stream
+                .next()
+                .await
+                .unwrap_or_else(|| panic!("{case}: expected chunk {index}"))
+                .unwrap_or_else(|error| panic!("{case}: chunk {index} failed: {error}"));
+            assert_eq!(
+                item.data_ref().map(|data| &data[..]),
+                Some(*expected_chunk),
+                "{case}: chunk {index}",
+            );
+        }
+        assert!(stream.next().await.is_none(), "{case}: the body completes");
+        let records = forward_records(&caught);
+        assert!(records.is_empty(), "{case}: a pause is not a stall: {records:?}");
+    }
+
+    fn keepalive_then_hello_body() -> Pin<Box<dyn Stream<Item = Result<Frame<Bytes>, BoxError>>>> {
+        Box::pin(futures_util::stream::unfold(0usize, |step| async move {
             match step {
                 0 => Some((
                     Ok::<Frame<Bytes>, BoxError>(Frame::data(Bytes::from_static(b": keepalive\n"))),
@@ -3106,90 +3138,11 @@ mod tests {
                 }
                 _ => None,
             }
-        });
-        let mut stream = StalledStream::new(
-            Box::pin(inner),
-            StallBounds {
-                first_content: Duration::from_millis(100),
-                content_idle: Duration::from_millis(100),
-            },
-            stall_context(),
-        );
-
-        let first = stream.next().await.expect("the keepalive").expect("bytes");
-        assert_eq!(first.data_ref().map(|data| &data[..]), Some(&b": keepalive\n"[..]));
-
-        // The reader stops polling the body for well past the bound.
-        tokio::time::sleep(Duration::from_millis(400)).await;
-
-        let second = stream.next().await.expect("the content after the pause").expect("bytes");
-        assert_eq!(second.data_ref().map(|data| &data[..]), Some(&b"data: hello\n\n"[..]));
-        assert!(stream.next().await.is_none(), "the body completes");
-        let records = forward_records(&caught);
-        assert!(records.is_empty(), "a body that was not polled is not a stall: {records:?}");
+        }))
     }
 
-    /// **The gap is the quantity, not the lateness.** A 120 ms pause
-    /// against a 100 ms bound resumes only 20 ms past the deadline, so a
-    /// re-arm keyed on lateness would leave the stale deadline to cut;
-    /// keyed on the gap it restarts and the content arrives.
-    #[tokio::test]
-    async fn a_pause_past_the_bound_restarts_even_when_the_resume_is_barely_late() {
-        use tracing_subscriber::layer::SubscriberExt;
-
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let inner = futures_util::stream::unfold(0usize, |step| async move {
-            match step {
-                0 => Some((
-                    Ok::<Frame<Bytes>, BoxError>(Frame::data(Bytes::from_static(b": keepalive\n"))),
-                    1,
-                )),
-                1 => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    Some((
-                        Ok::<Frame<Bytes>, BoxError>(Frame::data(Bytes::from_static(
-                            b"data: hello\n\n",
-                        ))),
-                        2,
-                    ))
-                }
-                _ => None,
-            }
-        });
-        let mut stream = StalledStream::new(
-            Box::pin(inner),
-            StallBounds {
-                first_content: Duration::from_millis(100),
-                content_idle: Duration::from_millis(100),
-            },
-            stall_context(),
-        );
-
-        let first = stream.next().await.expect("the keepalive").expect("bytes");
-        assert_eq!(first.data_ref().map(|data| &data[..]), Some(&b": keepalive\n"[..]));
-
-        tokio::time::sleep(Duration::from_millis(120)).await;
-
-        let second = stream.next().await.expect("the content after the pause").expect("bytes");
-        assert_eq!(second.data_ref().map(|data| &data[..]), Some(&b"data: hello\n\n"[..]));
-        let records = forward_records(&caught);
-        assert!(records.is_empty(), "a pause past the bound is not a stall: {records:?}");
-    }
-
-    /// The same gap rule holds after content starts: a pause is not the
-    /// upstream degrading to comments.
-    #[tokio::test]
-    async fn a_pause_after_content_restarts_the_content_idle_clock() {
-        use tracing_subscriber::layer::SubscriberExt;
-
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let inner = futures_util::stream::unfold(0usize, |step| async move {
+    fn content_then_comment_body() -> Pin<Box<dyn Stream<Item = Result<Frame<Bytes>, BoxError>>>> {
+        Box::pin(futures_util::stream::unfold(0usize, |step| async move {
             match step {
                 0 => Some((
                     Ok::<Frame<Bytes>, BoxError>(Frame::data(Bytes::from_static(b"data: one\n\n"))),
@@ -3206,58 +3159,68 @@ mod tests {
                 }
                 _ => None,
             }
-        });
-        let mut stream = StalledStream::new(
-            Box::pin(inner),
-            StallBounds {
-                first_content: Duration::from_millis(100),
-                content_idle: Duration::from_millis(100),
-            },
-            stall_context(),
-        );
-
-        let first = stream.next().await.expect("the content").expect("bytes");
-        assert_eq!(first.data_ref().map(|data| &data[..]), Some(&b"data: one\n\n"[..]));
-
-        tokio::time::sleep(Duration::from_millis(120)).await;
-
-        let second = stream.next().await.expect("the comment after the pause").expect("bytes");
-        assert_eq!(second.data_ref().map(|data| &data[..]), Some(&b": keepalive\n"[..]));
-        let records = forward_records(&caught);
-        assert!(records.is_empty(), "a pause after content is not a stall: {records:?}");
+        }))
     }
 
-    /// The first-content clock starts at the first body poll, so a first
-    /// poll arriving after the bound is not cut for the head's delay.
+    /// A body that is simply not polled is not an upstream going silent:
+    /// client backpressure, a sleeping machine or a wedged reader all
+    /// stop the polls without stopping the upstream. The wrapper restarts
+    /// its clock rather than cutting. Driven directly, because whether
+    /// hyper stops polling a small body on a paused reader is its own
+    /// buffering decision and would make a client-shaped test flaky.
     #[tokio::test]
-    async fn the_first_content_clock_starts_at_the_first_poll() {
-        use tracing_subscriber::layer::SubscriberExt;
+    async fn a_body_that_is_not_polled_is_not_a_stalled_upstream() {
+        // The keepalive, then a pause, then the content: the poll after
+        // the pause finds the inner stream pending, which is where a
+        // stale deadline would fire.
+        assert_stream_not_stalled(
+            "a body that was not polled is not a stall",
+            keepalive_then_hello_body(),
+            Duration::ZERO,
+            Duration::from_millis(400),
+            &[&b": keepalive\n"[..], &b"data: hello\n\n"[..]],
+        )
+        .await;
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
-        let _guard = tracing::subscriber::set_default(subscriber);
+        // **The gap is the quantity, not the lateness.** A 120 ms pause
+        // against a 100 ms bound resumes only 20 ms past the deadline, so a
+        // re-arm keyed on lateness would leave the stale deadline to cut;
+        // keyed on the gap it restarts and the content arrives.
+        assert_stream_not_stalled(
+            "a pause past the bound is not a stall",
+            keepalive_then_hello_body(),
+            Duration::ZERO,
+            Duration::from_millis(120),
+            &[&b": keepalive\n"[..], &b"data: hello\n\n"[..]],
+        )
+        .await;
 
-        let inner = futures_util::stream::iter(vec![
-            Ok::<Frame<Bytes>, BoxError>(Frame::data(Bytes::from_static(b": keepalive\n"))),
-            Ok::<Frame<Bytes>, BoxError>(Frame::data(Bytes::from_static(b"data: x\n\n"))),
-        ]);
-        let mut stream = StalledStream::new(
-            Box::pin(inner),
-            StallBounds {
-                first_content: Duration::from_millis(100),
-                content_idle: Duration::from_millis(100),
-            },
-            stall_context(),
-        );
+        // The same gap rule holds after content starts: a pause is not the
+        // upstream degrading to comments.
+        assert_stream_not_stalled(
+            "a pause after content is not a stall",
+            content_then_comment_body(),
+            Duration::ZERO,
+            Duration::from_millis(120),
+            &[&b"data: one\n\n"[..], &b": keepalive\n"[..]],
+        )
+        .await;
 
-        tokio::time::sleep(Duration::from_millis(150)).await;
-
-        let first = stream.next().await.expect("the keepalive").expect("bytes");
-        assert_eq!(first.data_ref().map(|data| &data[..]), Some(&b": keepalive\n"[..]));
-        let second = stream.next().await.expect("the content").expect("bytes");
-        assert_eq!(second.data_ref().map(|data| &data[..]), Some(&b"data: x\n\n"[..]));
-        let records = forward_records(&caught);
-        assert!(records.is_empty(), "the clock starts at the first poll: {records:?}");
+        // The first-content clock starts at the first body poll, so a first
+        // poll arriving after the bound is not cut for the head's delay.
+        let iter_body: Pin<Box<dyn Stream<Item = Result<Frame<Bytes>, BoxError>>>> =
+            Box::pin(futures_util::stream::iter(vec![
+                Ok::<Frame<Bytes>, BoxError>(Frame::data(Bytes::from_static(b": keepalive\n"))),
+                Ok::<Frame<Bytes>, BoxError>(Frame::data(Bytes::from_static(b"data: x\n\n"))),
+            ]));
+        assert_stream_not_stalled(
+            "the clock starts at the first poll",
+            iter_body,
+            Duration::from_millis(150),
+            Duration::ZERO,
+            &[&b": keepalive\n"[..], &b"data: x\n\n"[..]],
+        )
+        .await;
     }
 
     /// A flood of comments keeps the inner stream ready on every poll, so
@@ -3706,86 +3669,105 @@ mod tests {
     /// The full five-key block lands in the forwarded body exactly, after
     /// the slug splice: the upstream body is the request plus the
     /// `provider` object in declaration order plus the account's upstream
-    /// spelling.
+    /// spelling. Optionality at the wire: a block that sets one key sends
+    /// one key; **an empty block sends nothing** (the forward skips
+    /// `"provider":{}`, byte-identical to a no-block forward); and a model
+    /// the bound OpenRouter account does not declare takes no block, even
+    /// one the routing map holds under the body's own spelling, because
+    /// the declared-model gate comes before the lookup (AC8).
     #[tokio::test]
     async fn a_model_provider_block_rides_the_openrouter_body() {
-        let harness = harness(Duration::ZERO).await;
-        harness.gateway.set_provider_routing(HashMap::from([(
-            "glm-5.3-flash".to_owned(),
-            ProviderRouting {
-                sort: Some("price".to_owned()),
-                order: Some(vec!["deepinfra".to_owned()]),
-                quantizations: Some(vec!["fp8".to_owned()]),
-                allow_fallbacks: Some(false),
-                require_parameters: Some(true),
-            },
-        )]));
-
-        let response = post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
-        assert_eq!(
-            recorded.body,
-            r#"{"model":"zai-org/glm-5.3-flash","messages":[],"provider":{"sort":"price","order":["deepinfra"],"quantizations":["fp8"],"allow_fallbacks":false,"require_parameters":true}}"#,
-            "the provider block is the model's own, spliced before the closing brace",
-        );
-    }
-
-    /// Optionality at the wire: a block that sets one key sends one key.
-    #[tokio::test]
-    async fn a_single_key_block_sends_only_that_key() {
-        let harness = harness(Duration::ZERO).await;
-        harness.gateway.set_provider_routing(HashMap::from([(
-            "glm-5.3-flash".to_owned(),
-            ProviderRouting {
-                quantizations: Some(vec!["fp8".to_owned()]),
-                ..ProviderRouting::default()
-            },
-        )]));
-
-        let response = post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
-        assert_eq!(
-            recorded.body,
-            r#"{"model":"zai-org/glm-5.3-flash","messages":[],"provider":{"quantizations":["fp8"]}}"#,
-            "a one-key block sends exactly that key",
-        );
-    }
-
-    /// **An empty block sends nothing.** The published map can hold a
-    /// zero-key block; the forward skips it rather than splicing
-    /// `"provider":{}`, so the body is byte-identical to a no-block
-    /// forward.
-    #[tokio::test]
-    async fn an_empty_provider_block_sends_nothing() {
-        let harness = harness(Duration::ZERO).await;
-        harness.gateway.set_provider_routing(HashMap::from([(
-            "glm-5.3-flash".to_owned(),
-            ProviderRouting::default(),
-        )]));
-
-        let response = post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
-        assert_eq!(
-            recorded.body, r#"{"model":"zai-org/glm-5.3-flash","messages":[]}"#,
-            "an empty block splices no provider key",
-        );
-    }
-
-    /// With no block configured the body is byte-identical to a
-    /// pre-routing forward: no `provider` key reaches the upstream.
-    #[tokio::test]
-    async fn no_block_leaves_the_body_without_a_provider_key() {
-        let harness = harness(Duration::ZERO).await;
-        let response = post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let requests = harness.requests.lock();
-        assert_eq!(
-            requests[0].body, r#"{"model":"zai-org/glm-5.3-flash","messages":[]}"#,
-            "with no routing block the body carries no provider key",
-        );
+        enum Request<'a> {
+            Cli,
+            Model(&'a str),
+        }
+        let cases = [
+            (
+                "full five-key block",
+                Some((
+                    "glm-5.3-flash",
+                    ProviderRouting {
+                        sort: Some("price".to_owned()),
+                        order: Some(vec!["deepinfra".to_owned()]),
+                        quantizations: Some(vec!["fp8".to_owned()]),
+                        allow_fallbacks: Some(false),
+                        require_parameters: Some(true),
+                    },
+                )),
+                Request::Cli,
+                r#"{"model":"zai-org/glm-5.3-flash","messages":[],"provider":{"sort":"price","order":["deepinfra"],"quantizations":["fp8"],"allow_fallbacks":false,"require_parameters":true}}"#,
+                "the provider block is the model's own, spliced before the closing brace",
+            ),
+            (
+                "single-key block",
+                Some((
+                    "glm-5.3-flash",
+                    ProviderRouting {
+                        quantizations: Some(vec!["fp8".to_owned()]),
+                        ..ProviderRouting::default()
+                    },
+                )),
+                Request::Cli,
+                r#"{"model":"zai-org/glm-5.3-flash","messages":[],"provider":{"quantizations":["fp8"]}}"#,
+                "a one-key block sends exactly that key",
+            ),
+            (
+                "empty block",
+                Some(("glm-5.3-flash", ProviderRouting::default())),
+                Request::Cli,
+                r#"{"model":"zai-org/glm-5.3-flash","messages":[]}"#,
+                "an empty block splices no provider key",
+            ),
+            (
+                "no block",
+                None,
+                Request::Cli,
+                r#"{"model":"zai-org/glm-5.3-flash","messages":[]}"#,
+                "with no routing block the body carries no provider key",
+            ),
+            (
+                "undeclared model with a block for another model",
+                Some((
+                    "glm-5.3-flash",
+                    ProviderRouting {
+                        quantizations: Some(vec!["fp8".to_owned()]),
+                        ..ProviderRouting::default()
+                    },
+                )),
+                Request::Model("other-model"),
+                r#"{"model":"other-model","messages":[]}"#,
+                "an undeclared model takes no block and keeps its own spelling",
+            ),
+            (
+                "undeclared model with a block keyed by its spelling",
+                Some((
+                    "other-model",
+                    ProviderRouting {
+                        quantizations: Some(vec!["fp8".to_owned()]),
+                        ..ProviderRouting::default()
+                    },
+                )),
+                Request::Model("other-model"),
+                r#"{"model":"other-model","messages":[]}"#,
+                "an undeclared model takes no block even one keyed by its spelling",
+            ),
+        ];
+        for (case, routing, request, expected, message) in cases {
+            let harness = harness(Duration::ZERO).await;
+            if let Some((model, routing)) = routing {
+                harness.gateway.set_provider_routing(HashMap::from([(model.to_owned(), routing)]));
+            }
+            let response = match request {
+                Request::Cli => {
+                    post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await
+                }
+                Request::Model(model) => post_model(&harness.client_url, model).await,
+            };
+            assert_eq!(response.status(), StatusCode::OK, "{case}");
+            let recorded =
+                harness.requests.lock().first().expect("the upstream saw a request").clone();
+            assert_eq!(recorded.body, expected, "{case}: {message}");
+        }
     }
 
     /// A non-OpenRouter account never carries the object, even when a
@@ -3813,53 +3795,6 @@ mod tests {
         assert_eq!(
             recorded.body, r#"{"model":"claude-sonnet-5","messages":[]}"#,
             "an anthropic forward is byte-identical with a model block configured",
-        );
-    }
-
-    /// A model the bound OpenRouter account does not declare has no block
-    /// to resolve to, even with one configured for another model: the
-    /// body forwards byte-identical.
-    #[tokio::test]
-    async fn an_undeclared_model_on_an_openrouter_account_is_forwarded_byte_identical() {
-        let harness = harness(Duration::ZERO).await;
-        harness.gateway.set_provider_routing(HashMap::from([(
-            "glm-5.3-flash".to_owned(),
-            ProviderRouting {
-                quantizations: Some(vec!["fp8".to_owned()]),
-                ..ProviderRouting::default()
-            },
-        )]));
-
-        let response = post_model(&harness.client_url, "other-model").await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
-        assert_eq!(
-            recorded.body, r#"{"model":"other-model","messages":[]}"#,
-            "an undeclared model takes no block and keeps its own spelling",
-        );
-    }
-
-    /// A model the bound OpenRouter account does not declare takes no
-    /// block, even one the routing map holds under the body's own
-    /// spelling: the declared-model gate comes before the lookup, so the
-    /// body forwards byte-identical (AC8).
-    #[tokio::test]
-    async fn an_undeclared_model_with_a_block_is_forwarded_byte_identical() {
-        let harness = harness(Duration::ZERO).await;
-        harness.gateway.set_provider_routing(HashMap::from([(
-            "other-model".to_owned(),
-            ProviderRouting {
-                quantizations: Some(vec!["fp8".to_owned()]),
-                ..ProviderRouting::default()
-            },
-        )]));
-
-        let response = post_model(&harness.client_url, "other-model").await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
-        assert_eq!(
-            recorded.body, r#"{"model":"other-model","messages":[]}"#,
-            "an undeclared model takes no block even one keyed by its spelling",
         );
     }
 
@@ -4594,23 +4529,17 @@ mod tests {
              error (Connect) -> tcp connect error: Connection refused",
             "every layer crosses, top first and root last",
         );
-    }
 
-    /// A wrapper whose Display delegates to its cause renders the same text
-    /// twice; the walk has to pass it and still reach the root.
-    #[test]
-    fn the_chain_describer_passes_a_repeated_layer() {
+        // A wrapper whose Display delegates to its cause renders the same text
+        // twice; the walk has to pass it and still reach the root.
         assert_eq!(
             describe_error_chain(&chain(&["same text", "same text", "the root"])),
             "same text -> the root",
             "the repeat is skipped, the root below it is not lost",
         );
-    }
 
-    /// A capped chain says so, so its last line cannot read as the root -
-    /// and a source that returns itself terminates.
-    #[test]
-    fn the_chain_walk_is_bounded_and_says_so() {
+        // A capped chain says so, so its last line cannot read as the root -
+        // and a source that returns itself terminates.
         let messages: [&str; 20] = [
             "layer 0", "layer 1", "layer 2", "layer 3", "layer 4", "layer 5", "layer 6", "layer 7",
             "layer 8", "layer 9", "layer 10", "layer 11", "layer 12", "layer 13", "layer 14",
@@ -4776,12 +4705,9 @@ mod tests {
                 describe_error_chain(&error),
             );
         }
-    }
 
-    /// A needle below the cap is never reached, so the classifier is
-    /// bounded by the same walk the describer uses.
-    #[test]
-    fn the_classifier_does_not_read_past_the_cap() {
+        // A needle below the cap is never reached, so the classifier is
+        // bounded by the same walk the describer uses.
         let mut messages: [&str; 20] = [
             "layer 0", "layer 1", "layer 2", "layer 3", "layer 4", "layer 5", "layer 6", "layer 7",
             "layer 8", "layer 9", "layer 10", "layer 11", "layer 12", "layer 13", "layer 14",

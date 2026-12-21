@@ -269,22 +269,18 @@ fn unreported_snapshot() -> UsageSnapshot {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use async_trait::async_trait;
-
     use super::*;
+    use crate::test_hosts::{EmptyHost, FailingUaHost, UnreachableHost};
 
     #[test]
     fn token_bearer_takes_a_non_empty_env_token() {
         let mut env = HashMap::new();
         env.insert("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "setup-token".to_owned());
         assert_eq!(token_bearer(&env), Some("setup-token"));
-    }
 
-    /// An empty CLAUDE_CODE_OAUTH_TOKEN is not a credential: the token
-    /// is trimmed once at config load, so whitespace arrives as empty
-    /// and the account reads as token-less rather than probe-less.
-    #[test]
-    fn token_bearer_rejects_blank_tokens() {
+        // An empty CLAUDE_CODE_OAUTH_TOKEN is not a credential: the token
+        // is trimmed once at config load, so whitespace arrives as empty
+        // and the account reads as token-less rather than probe-less.
         let mut env = HashMap::new();
         env.insert("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), String::new());
         assert_eq!(token_bearer(&env), None);
@@ -329,6 +325,35 @@ mod tests {
         assert!(snapshot.seven_day_opus.is_none());
         assert!(snapshot.seven_day_sonnet.is_none());
         assert_eq!(snapshot.source, UsageSourceKind::Oauth);
+
+        // The full unified family the CLI binary enumerates; only the
+        // two windows map out of it, the rest are ignored.
+        let mut headers = unified_header_map();
+        for (name, value) in [
+            ("anthropic-ratelimit-unified-5h-status", "allowed"),
+            ("anthropic-ratelimit-unified-7d-status", "allowed"),
+            ("anthropic-ratelimit-unified-status", "allowed"),
+            ("anthropic-ratelimit-unified-reset", "1767268800"),
+            ("anthropic-ratelimit-unified-representative-claim", "5h"),
+            ("anthropic-ratelimit-unified-fallback", "0"),
+            ("anthropic-ratelimit-unified-overage-status", "active"),
+            ("anthropic-ratelimit-unified-overage-disabled-reason", ""),
+            ("anthropic-ratelimit-unified-grace-status", "none"),
+            ("anthropic-ratelimit-unified-grace-5h-utilization", "0"),
+            ("anthropic-ratelimit-unified-grace-7d-utilization", "0"),
+            ("anthropic-ratelimit-unified-upgrade-paths", "x"),
+        ] {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+        let snapshot = snapshot_from_unified_headers(&headers);
+        let five_hour = snapshot.five_hour.expect("five hour window");
+        assert!((five_hour.utilization - 53.0).abs() < 1e-9, "got {}", five_hour.utilization);
+        let seven_day = snapshot.seven_day.expect("seven day window");
+        assert!((seven_day.utilization - 6.0).abs() < 1e-9, "got {}", seven_day.utilization);
+        assert!(snapshot.seven_day_opus.is_none());
+        assert!(snapshot.seven_day_sonnet.is_none());
+        assert!(snapshot.extra_usage.is_none());
+        assert!(snapshot.spend.is_none());
     }
 
     /// **A utilisation that is not a number is not a window at zero.** `NaN`
@@ -344,26 +369,26 @@ mod tests {
         assert!(unified_window(&headers, "5h").is_none(), "a NaN is not a reading");
     }
 
-    /// The other half of the same door, and the reason the check rejects `NaN`
-    /// alone: an infinity clamps into the range and is still a reading, so
-    /// widening this to every non-finite value would throw one away.
-    #[test]
-    fn an_infinite_utilization_still_clamps_to_the_range() {
-        let mut headers = HeaderMap::new();
-        headers
-            .insert("anthropic-ratelimit-unified-5h-utilization", HeaderValue::from_static("inf"));
-
-        let window = unified_window(&headers, "5h").expect("an infinity is a reading, clamped");
-        assert!((window.utilization - 100.0).abs() < f64::EPSILON, "got {}", window.utilization);
-    }
-
+    /// An infinity clamps into the range and is still a reading, so the
+    /// non-finite check rejects `NaN` alone rather than every non-finite value.
     #[test]
     fn unified_utilization_clamps_to_the_percentage_range() {
-        let mut headers = HeaderMap::new();
-        headers
-            .insert("anthropic-ratelimit-unified-5h-utilization", HeaderValue::from_static("1.4"));
-        let window = unified_window(&headers, "5h").expect("window");
-        assert!((window.utilization - 100.0).abs() < f64::EPSILON, "got {}", window.utilization);
+        for (case, value, expect_message) in [
+            ("1.4 clamps", "1.4", "window"),
+            ("infinity is a reading, clamped", "inf", "an infinity is a reading, clamped"),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "anthropic-ratelimit-unified-5h-utilization",
+                HeaderValue::from_static(value),
+            );
+            let window = unified_window(&headers, "5h").expect(expect_message);
+            assert!(
+                (window.utilization - 100.0).abs() < f64::EPSILON,
+                "{case}: got {}",
+                window.utilization,
+            );
+        }
     }
 
     /// A 200 without the unified headers - an API-key bearer rather
@@ -570,38 +595,6 @@ mod tests {
         assert!(matches!(result, Err(OauthUsageError::Unauthorized(401))), "got {result:?}");
     }
 
-    /// The full unified family the CLI binary enumerates; only the
-    /// two windows map out of it, the rest are ignored.
-    #[test]
-    fn the_complete_unified_family_maps_only_the_two_windows() {
-        let mut headers = unified_header_map();
-        for (name, value) in [
-            ("anthropic-ratelimit-unified-5h-status", "allowed"),
-            ("anthropic-ratelimit-unified-7d-status", "allowed"),
-            ("anthropic-ratelimit-unified-status", "allowed"),
-            ("anthropic-ratelimit-unified-reset", "1767268800"),
-            ("anthropic-ratelimit-unified-representative-claim", "5h"),
-            ("anthropic-ratelimit-unified-fallback", "0"),
-            ("anthropic-ratelimit-unified-overage-status", "active"),
-            ("anthropic-ratelimit-unified-overage-disabled-reason", ""),
-            ("anthropic-ratelimit-unified-grace-status", "none"),
-            ("anthropic-ratelimit-unified-grace-5h-utilization", "0"),
-            ("anthropic-ratelimit-unified-grace-7d-utilization", "0"),
-            ("anthropic-ratelimit-unified-upgrade-paths", "x"),
-        ] {
-            headers.insert(name, HeaderValue::from_static(value));
-        }
-        let snapshot = snapshot_from_unified_headers(&headers);
-        let five_hour = snapshot.five_hour.expect("five hour window");
-        assert!((five_hour.utilization - 53.0).abs() < 1e-9, "got {}", five_hour.utilization);
-        let seven_day = snapshot.seven_day.expect("seven day window");
-        assert!((seven_day.utilization - 6.0).abs() < 1e-9, "got {}", seven_day.utilization);
-        assert!(snapshot.seven_day_opus.is_none());
-        assert!(snapshot.seven_day_sonnet.is_none());
-        assert!(snapshot.extra_usage.is_none());
-        assert!(snapshot.spend.is_none());
-    }
-
     /// Either header alone is a legal shape: utilization without a
     /// reset maps a window with no reset instant, and a reset without
     /// utilization maps no window at all.
@@ -672,68 +665,5 @@ mod tests {
         assert!(snapshot.extra_usage.is_none());
         assert!(snapshot.spend.is_none());
         assert!(snapshot.balance.is_none());
-    }
-
-    struct FailingUaHost;
-
-    #[async_trait]
-    impl ProviderHost for FailingUaHost {
-        fn http_client(&self, _timeout: Duration) -> Result<reqwest::Client, String> {
-            reqwest::Client::builder().build().map_err(|e| e.to_string())
-        }
-
-        fn streaming_http_client(
-            &self,
-            _connect_timeout: Duration,
-            _idle_timeout: Duration,
-        ) -> Result<reqwest::Client, String> {
-            unreachable!("no probe streams a response")
-        }
-
-        async fn user_agent(&self) -> Result<String, String> {
-            Err("claude missing from PATH".to_owned())
-        }
-    }
-
-    struct UnreachableHost;
-
-    #[async_trait]
-    impl ProviderHost for UnreachableHost {
-        fn http_client(&self, _timeout: Duration) -> Result<reqwest::Client, String> {
-            unreachable!("a base-url account's probe must not build a client")
-        }
-
-        fn streaming_http_client(
-            &self,
-            _connect_timeout: Duration,
-            _idle_timeout: Duration,
-        ) -> Result<reqwest::Client, String> {
-            unreachable!("a base-url account's probe must not build a client")
-        }
-
-        async fn user_agent(&self) -> Result<String, String> {
-            unreachable!("a base-url account's probe must not resolve a UA")
-        }
-    }
-
-    struct EmptyHost;
-
-    #[async_trait]
-    impl ProviderHost for EmptyHost {
-        fn http_client(&self, _timeout: Duration) -> Result<reqwest::Client, String> {
-            unreachable!("the probe must not build a client for a missing credential")
-        }
-
-        fn streaming_http_client(
-            &self,
-            _connect_timeout: Duration,
-            _idle_timeout: Duration,
-        ) -> Result<reqwest::Client, String> {
-            unreachable!("the probe must not build a client for a missing credential")
-        }
-
-        async fn user_agent(&self) -> Result<String, String> {
-            unreachable!("the probe must not resolve a UA for a missing credential")
-        }
     }
 }

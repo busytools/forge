@@ -204,41 +204,23 @@ mod tests {
 
     #[test]
     fn is_currently_limited_true_when_at_cap_with_future_reset() {
-        let future = SystemTime::now() + Duration::from_secs(60);
-        assert!(window(100.0, Some(future)).is_currently_limited());
-    }
-
-    #[test]
-    fn is_currently_limited_true_when_above_cap_with_future_reset() {
-        // utilization > 100% (e.g. server reports 101% during a brief
-        // overshoot) still counts as limited as long as the reset window
-        // is in the future.
-        let future = SystemTime::now() + Duration::from_secs(60);
-        assert!(window(101.0, Some(future)).is_currently_limited());
-    }
-
-    #[test]
-    fn is_currently_limited_false_when_at_cap_but_reset_passed() {
-        // Stale cached window: probe reported 100% an hour ago, the
-        // reset moment has come and gone but no fresh probe has yet
-        // overwritten the cache. Predicate must return false so the
-        // renderer stops painting the rate-limit label.
-        let past = SystemTime::now() - Duration::from_secs(60);
-        assert!(!window(100.0, Some(past)).is_currently_limited());
-    }
-
-    #[test]
-    fn is_currently_limited_false_when_below_cap() {
-        let future = SystemTime::now() + Duration::from_secs(60);
-        assert!(!window(99.9, Some(future)).is_currently_limited());
-    }
-
-    #[test]
-    fn is_currently_limited_false_when_resets_at_missing() {
-        // No scheduled reset means the predicate cannot prove the
-        // limit is current. Returning true would strand the account
-        // as forever-limited based on a single cached snapshot.
-        assert!(!window(100.0, None).is_currently_limited());
+        let now = SystemTime::now();
+        let future = now + Duration::from_secs(60);
+        let past = now - Duration::from_secs(60);
+        let cases = [
+            ("at cap with a future reset", 100.0, Some(future), true),
+            ("above cap with a future reset", 101.0, Some(future), true),
+            ("at cap but the reset passed", 100.0, Some(past), false),
+            ("below cap", 99.9, Some(future), false),
+            ("resets_at missing", 100.0, None, false),
+        ];
+        for (case, utilization, resets_at, expected) in cases {
+            assert_eq!(
+                window(utilization, resets_at).is_currently_limited(),
+                expected,
+                "{case}: utilization {utilization}%, resets_at {resets_at:?}",
+            );
+        }
     }
 
     /// A poll that found the same pool says nothing new, and `fetched_at`

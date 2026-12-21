@@ -3,13 +3,14 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { homeWire } from '../dev/fixture.data';
-import { PROTOCOL_VERSION } from '../protocol';
+import { PROTOCOL_VERSION, type Subject } from '../protocol';
 import { currentRoute } from '../routes';
 import { pendingShare } from '../share/pending';
 import type { Connection } from '../socket';
 import { Stores } from '../stores';
 import { DEFAULT_SETTINGS } from '../wire/types';
 import Router from './Router.svelte';
+import { refusingConnection } from './testing/router-mount';
 
 /**
  * **A second share is a new sheet.** The sheet is keyed on the share, so a
@@ -49,11 +50,8 @@ afterEach(async () => {
 /** A connection the share page reaches only for its subscribe and a prompt. */
 function connection(): Connection {
   const stores = new Stores();
-  const refuse = (): never => {
-    throw new Error('the share route reached a part of the connection it should not have');
-  };
-  return {
-    subscribe: (what: unknown) => stores.open(what as never),
+  return refusingConnection('the share route reached a part of the connection it should not have', {
+    subscribe: (what: Subject) => stores.open(what),
     unsubscribe: () => {},
     holds: () => true,
     refresh: () => true,
@@ -61,16 +59,13 @@ function connection(): Connection {
     relist: () => {},
     release: () => {},
     dispatch: () => Promise.resolve(null),
-    more: refuse,
     onMessage: () => () => {},
+    onAsk: () => () => {},
     onStatus: () => () => {},
-    store: refuse,
     settings: () => null,
-    skew: refuse,
     serverProtocol: () => PROTOCOL_VERSION,
     status: () => 'open',
-    close: refuse,
-  } as unknown as Connection;
+  });
 }
 
 function draw(): void {

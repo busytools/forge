@@ -7967,8 +7967,7 @@ fn device_pixels(css: u32, scale: f64) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use forge_primitives::browser::DOWNLOAD_BACKLOG;
-
+    use super::server_guards::install_tab_new_host;
     use super::{
         BrowserService, Call, ChooserAnswer, ChooserFuture, ChooserLedger, DeadDriverOutcome,
         DeadHost, DeadPageOutcome, DeferredTabEvent, Driven, HostEnd, Profile, State,
@@ -7979,7 +7978,6 @@ mod tests {
     };
     use crate::control::JsDialogState;
     use forge_primitives::SessionSlot;
-    use forge_primitives::browser::BrowserDownload;
     use forge_primitives::browser::ProfileKey;
     use serde_json::json;
     use std::collections::{HashMap, HashSet};
@@ -8077,6 +8075,71 @@ mod tests {
             .any(|(_, fields)| fields.contains(&needle))
     }
 
+    /// A service over a fresh temp dir, with the dir kept alive for the test.
+    pub(crate) fn test_service() -> (tempfile::TempDir, Arc<BrowserService>) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        (dir, service)
+    }
+
+    /// The default test seat: org `O`, project `p`.
+    pub(crate) fn test_seat() -> SessionSlot {
+        SessionSlot::orchestrator("O", "p")
+    }
+
+    /// The second test org's seat, whose profile key names `TestOrg`.
+    pub(crate) fn other_seat() -> SessionSlot {
+        SessionSlot::orchestrator("TestOrg", "proj")
+    }
+
+    /// A tracing capture installed for the test's duration.
+    pub(crate) fn capture() -> (Caught, tracing::subscriber::DefaultGuard) {
+        let caught = Caught::default();
+        let subscriber = tracing_subscriber::registry().with(caught.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        (caught, guard)
+    }
+
+    /// Install a fake driver with one blank target and adopt it as the seat's
+    /// tab, answering the driver for a test that reads its selections.
+    pub(crate) async fn adopted_fake(service: &BrowserService, seat: &SessionSlot) -> FakeDriver {
+        let fake = FakeDriver::with_blank("T1");
+        service.install_fake(seat, fake.clone()).await;
+        service.call(seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        fake
+    }
+
+    /// Write a stand-in host executable.
+    pub(crate) fn write_exec(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(path, body).expect("the stand-in host");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in host is executable");
+    }
+
+    /// Put a stand-in host on `profile`: a fresh 4x4 ring at `ring_name`, a
+    /// channel of its own, this process's pid and no reader or monitor.
+    /// Answers the input sender and its receiver, which the test keeps alive.
+    pub(crate) async fn install_active_host(
+        profile: &Arc<Profile>,
+        child: std::path::PathBuf,
+        port: u16,
+        ring_name: &str,
+    ) -> (crate::spawn::InputSender, std::sync::mpsc::Receiver<String>) {
+        let ring = crate::osr::Ring::create(ring_name, 4, 4).expect("a test ring");
+        let (input, receiver) = std::sync::mpsc::channel();
+        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
+            pid: std::process::id(),
+            port,
+            ring: Arc::new(ring),
+            profile: child,
+            input: input.clone(),
+            reader: None,
+            monitor: None,
+        });
+        (input, receiver)
+    }
+
     /// **A download is read once, from its own directory, or refused with a
     /// reason.** The happy path hands the bytes on and removes the server's
     /// copy; a file past the cap and a path outside the profile are both
@@ -8127,9 +8190,8 @@ mod tests {
     async fn a_control_change_cancels_an_outstanding_file_ask() {
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.files.send_replace(Some(BrowserFileAsk { id: 4, tab: 1, multiple: false }));
@@ -8171,9 +8233,8 @@ mod tests {
         use crate::service::DRIVER_ASK_BASE;
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         // **The driver's ask is still published, its slot entry is gone**,
@@ -8206,9 +8267,8 @@ mod tests {
     async fn a_file_answer_from_another_tab_is_refused() {
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 2, multiple: false }));
@@ -8225,11 +8285,9 @@ mod tests {
     async fn a_silent_browser_endpoint_keeps_the_registry_target() {
         use super::{LiveTarget, live_target};
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
         attach_dead_host(&service, &seat, dir.path()).await;
 
@@ -8251,17 +8309,8 @@ mod tests {
             .await
             .expect("the profile");
         let ring_name = format!("/forge-test-host-{}-{}", std::process::id(), profile.id);
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, _input_rx) = std::sync::mpsc::channel();
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port,
-            ring: Arc::new(ring),
-            profile: dir.join("test-host"),
-            input,
-            reader: None,
-            monitor: None,
-        });
+        let (_input, _input_rx) =
+            install_active_host(&profile, dir.join("test-host"), port, &ring_name).await;
     }
 
     /// A profile whose host is a dead port: enough for the paths that read
@@ -8277,9 +8326,8 @@ mod tests {
     /// ask the driver nothing at all.
     #[tokio::test]
     async fn a_tab_listing_asks_the_driver_nothing() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         let driver = FakeDriver::default();
         driver.push_target("T1");
         let seen = driver.clone();
@@ -8312,9 +8360,8 @@ mod tests {
     /// renderer stopped answering cannot hold it (#2732).
     #[tokio::test]
     async fn a_page_call_selects_by_target_without_listing() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let driver = FakeDriver::default();
         driver.push_target("T1");
         let seen = driver.clone();
@@ -8350,9 +8397,8 @@ mod tests {
     /// matched by target, with no driver call.
     #[tokio::test]
     async fn a_listing_refreshes_its_rows_from_the_browser() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         let driver = FakeDriver::with_blank("T1");
         let seen = driver.clone();
         service.install_fake(&seat, driver).await;
@@ -8473,16 +8519,17 @@ mod tests {
     /// **A watch whose page is gone stops asking.** The old retry
     /// listed the driver every 500 ms; a closed tab is now a page the
     /// browser's own list does not carry, so the watch lets its focus go
-    /// rather than probing for ever (#2581).
+    /// rather than probing for ever (#2581). **A watch whose row is closed
+    /// stops with it** too: a host close or a pairing pass removes the row
+    /// without the service's own close path, and the watch must not spend a
+    /// probe every 500 ms on a number the host never hands out again.
     #[tokio::test(start_paused = true)]
     async fn a_nav_watch_stops_when_the_browser_no_longer_lists_its_page() {
         use super::start_nav_watch;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
         let pages = StubEndpoint::start(&[("T1", "http://a/", "one")]);
         attach_host_port(&service, &seat, dir.path(), pages.port).await;
@@ -8501,31 +8548,14 @@ mod tests {
             }
         }
         assert!(watch.is_finished(), "a watch whose page is gone stops looking");
-    }
 
-    /// **A watch whose row is closed stops with it.** A host close or a pairing
-    /// pass removes the row without the service's own close path; the watch
-    /// must not spend a probe every 500 ms on a number the host never hands
-    /// out again.
-    #[tokio::test(start_paused = true)]
-    async fn a_nav_watch_stops_when_its_row_is_closed() {
-        use super::start_nav_watch;
-
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
-        let profile = service.find("O/default").await.expect("the profile");
-        let pages = StubEndpoint::start(&[("T1", "http://a/", "one")]);
-        attach_host_port(&service, &seat, dir.path(), pages.port).await;
-
+        // **The row goes without the service's close**: the host closed it,
+        // or a pairing pass did.
+        pages.set(&[("T1", "http://a/", "one")]);
         let watch = start_nav_watch(Arc::clone(&profile), pages.port, 1);
         tokio::time::sleep(super::NAV_RETRY * 2).await;
         assert!(!watch.is_finished(), "a listed row keeps the watch on its clock");
 
-        // **The row goes without the service's close**: the host closed it,
-        // or a pairing pass did.
         profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).close(1);
         for _ in 0..8 {
             tokio::time::sleep(super::NAV_RETRY).await;
@@ -8537,90 +8567,17 @@ mod tests {
         assert!(watch.is_finished(), "a closed row's watch stops rather than probing");
     }
 
-    /// **A fresh driver that still times out ends the host.** A host kept on
-    /// process liveness alone with pages no driver can answer is the wedge
-    /// that used to cost an hour; the call that finds it takes it down so the
-    /// next call starts a fresh browser. **The first mute selection only
-    /// drops its driver**: that call has spent its one budget, so the fresh
-    /// driver is the next call's.
-    #[tokio::test]
-    async fn a_fresh_driver_that_still_times_out_ends_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        let wedged = FakeDriver::with_blank("T1");
-        let successor = FakeDriver::with_blank("T1");
-        let replaced = successor.clone();
-        service
-            .install_fake_with_successor(&seat, wedged.clone(), move || {
-                Arc::new(replaced.clone()) as Arc<dyn crate::driver::TabDriver>
-            })
-            .await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
-        // Every selection times out from here, on the driver and on its
-        // replacement.
-        wedged.timeout_every_select();
-        successor.timeout_every_select();
-        let profile = service.find("O/default").await.expect("the profile");
-        let ring_name = format!("/forge-host-end-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, _input_rx) = std::sync::mpsc::channel();
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: 9,
-            ring: Arc::new(ring),
-            profile: dir.path().join("host-end"),
-            input,
-            reader: None,
-            monitor: None,
-        });
-
-        // The first mute selection drops the driver rather than spending a
-        // second budget on it; a fresh driver that is mute too is what proves
-        // the host's pages are wedged.
-        let first = service
-            .call(&seat, "browser_snapshot", json!({}))
-            .await
-            .expect_err("a mute selection drops its driver for the next call");
-        assert!(first.contains("the driver did not answer"), "{first}");
-        assert!(
-            profile.state.lock().await.drivers.is_empty(),
-            "the mute driver was let go, not replaced inside the spent budget"
-        );
-        assert!(successor.selected().is_empty(), "the replacement waited for the next call");
-
-        let refused = service
-            .call(&seat, "browser_snapshot", json!({}))
-            .await
-            .expect_err("a fresh driver that still times out ends the host");
-        assert!(refused.contains("stopped answering"), "{refused}");
-        assert!(refused.contains("pid"), "the host's identity is named: {refused}");
-        assert!(profile.state.lock().await.host.is_none(), "the wedged host was taken down");
-        assert!(
-            !successor.selected().is_empty(),
-            "the replacement tried to drive before the host was ended"
-        );
-        crate::osr::Ring::unlink(&ring_name);
-    }
-
     /// A host standing on the profile, as the call that drove it would have
     /// left it: an identity to end, plus the ring name the test unlinks.
     async fn install_test_host(profile: &Arc<Profile>, port: u16) -> (super::HostIdentity, String) {
         let ring_name = format!("/forge-test-host-{}-{port}", std::process::id());
-        {
-            let mut state = profile.state.lock().await;
-            let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-            let (input, _input_rx) = std::sync::mpsc::channel();
-            state.host = Some(crate::spawn::ActiveHost {
-                pid: std::process::id(),
-                port,
-                ring: Arc::new(ring),
-                profile: profile.dir.join(format!("host-{port}")),
-                input,
-                reader: None,
-                monitor: None,
-            });
-        }
+        let (_input, _input_rx) = install_active_host(
+            profile,
+            profile.dir.join(format!("host-{port}")),
+            port,
+            &ring_name,
+        )
+        .await;
         (super::HostIdentity { pid: std::process::id(), port }, ring_name)
     }
 
@@ -8630,9 +8587,8 @@ mod tests {
     /// the other session's page.
     #[tokio::test]
     async fn a_timeout_on_a_host_another_session_holds_is_refused_not_ended() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let orchestrator = test_seat();
         let thread = SessionSlot::thread("O", "p", "w");
         let wedged = FakeDriver::with_blank("T1");
         let seen = wedged.clone();
@@ -8657,17 +8613,8 @@ mod tests {
             "each session owns one tab of the one host",
         );
         let ring_name = format!("/forge-shared-host-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, _input_rx) = std::sync::mpsc::channel();
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: 9,
-            ring: Arc::new(ring),
-            profile: dir.path().join("host-shared"),
-            input,
-            reader: None,
-            monitor: None,
-        });
+        let (_input, _input_rx) =
+            install_active_host(&profile, dir.path().join("host-shared"), 9, &ring_name).await;
         // Every selection times out from here, on the driver and its
         // replacement: the second mute would end a host this call alone owned.
         wedged.timeout_every_select();
@@ -8706,9 +8653,8 @@ mod tests {
     /// working.
     #[tokio::test]
     async fn a_timeout_ends_a_host_the_caller_alone_holds_with_several_tabs() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let (drove, ring) = install_test_host(&profile, 9).await;
@@ -8752,9 +8698,8 @@ mod tests {
     /// has ended still counts: the page is what the end would destroy.
     #[tokio::test]
     async fn a_tab_whose_seat_ended_still_keeps_its_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         let thread = SessionSlot::thread("O", "p", "w");
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
@@ -8806,9 +8751,8 @@ mod tests {
     /// the caller is refused, the holder is named, and nothing is taken down.
     #[tokio::test]
     async fn a_wedged_shared_host_is_left_to_the_idle_clock() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         let thread = SessionSlot::thread("O", "p", "w");
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
@@ -8854,9 +8798,8 @@ mod tests {
     /// session's tab sat on the host.
     #[tokio::test]
     async fn a_failed_replacement_hands_back_the_shared_hosts_refusal() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         let thread = SessionSlot::thread("O", "p", "w");
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
@@ -8898,9 +8841,8 @@ mod tests {
     /// (#2573's shape).
     #[tokio::test]
     async fn a_rebuild_that_replaces_the_host_ends_the_standing_one() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         let installed = FakeDriver::with_blank("T1");
         let successor = FakeDriver::with_blank("T1");
         let fresh = successor.clone();
@@ -8958,9 +8900,8 @@ mod tests {
     /// list that cannot name it is the refusal, not a wedge to end.
     #[tokio::test]
     async fn a_create_whose_tab_never_appears_is_refused_and_keeps_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         let wedged = FakeDriver::with_blank("T1");
         wedged.timeout_every_listing();
         let successor = FakeDriver::with_blank("T1");
@@ -8971,21 +8912,8 @@ mod tests {
             })
             .await;
         let profile = service.find("O/default").await.expect("the profile");
-        let ring_name = format!("/forge-create-end-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, requests) = std::sync::mpsc::channel();
-        let (events, births) = tokio::sync::mpsc::unbounded_channel();
-        *profile.host_tab_events.lock().await = Some(births);
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: 9,
-            ring: Arc::new(ring),
-            profile: dir.path().join("host-create"),
-            input,
-            reader: None,
-            monitor: None,
-        });
-        let generation = profile.host_generation.load(Ordering::Acquire);
+        let (requests, events, generation, ring_name) =
+            install_tab_new_host(&profile, dir.path(), "create-end", "host-create", 9).await;
         let host = tokio::task::spawn_blocking(move || {
             if let Ok(line) = requests.recv_timeout(Duration::from_secs(10))
                 && let Some(crate::input::HostInput::TabNew { request, .. }) =
@@ -9036,36 +8964,22 @@ mod tests {
     /// read that handle as a watch still running.
     #[tokio::test(start_paused = true)]
     async fn a_finished_watch_is_replaced_by_the_next_start() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
 
         // A host for watch_nav's port, and the finished handle the Gone path
         // leaves in the slot.
         let pages = StubEndpoint::start(&[("T1", "http://a/", "one")]);
         let ring_name = format!("/forge-watch-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, _input_rx) = std::sync::mpsc::channel();
         let finished = tokio::spawn(async {});
         while !finished.is_finished() {
             tokio::task::yield_now().await;
         }
-        {
-            let mut state = profile.state.lock().await;
-            state.host = Some(crate::spawn::ActiveHost {
-                pid: std::process::id(),
-                port: pages.port,
-                ring: Arc::new(ring),
-                profile: dir.path().join("profile"),
-                input,
-                reader: None,
-                monitor: None,
-            });
-            state.nav_watches.insert(1, finished);
-        }
+        let (_input, _input_rx) =
+            install_active_host(&profile, dir.path().join("profile"), pages.port, &ring_name).await;
+        profile.state.lock().await.nav_watches.insert(1, finished);
 
         let before = pages.hits();
         service.watch_nav(&profile, 1, pages.port).await;
@@ -9092,90 +9006,14 @@ mod tests {
         crate::osr::Ring::unlink(&ring_name);
     }
 
-    /// **A later call keeps the session's tab.** It selects the target the
-    /// browser named rather than re-creating a tab, so the number a tool
-    /// printed is the number a hand-off accepts.
-    #[tokio::test]
-    async fn a_later_call_keeps_the_sessions_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
-
-        let parts = service
-            .call(&seat, "browser_navigate", json!({ "url": "http://a/" }))
-            .await
-            .expect("the call drives the page the session already had");
-        assert!(
-            !parts.iter().any(|part| matches!(
-                part,
-                forge_primitives::browser::BrowserPart::Text { text } if text.starts_with("tab ")
-            )),
-            "no tab was created for this call: {parts:?}",
-        );
-        let rows = service.tabs(&seat).await.expect("rows").rows;
-        assert_eq!(rows.len(), 1, "one tab, not a new one: {rows:?}");
-        let held = service
-            .hand_off_started(&seat, "T1")
-            .await
-            .expect("the page id a tool printed is what a hand-off accepts");
-        assert_eq!(held, 1, "and it resolves to the tab the strip draws");
-        service.hand_off_finished(&seat, held).await;
-    }
-
-    /// **A selection that runs out its budget is a mute driver, let go for
-    /// the next call.** The call has spent its one budget, so it answers with
-    /// the named timeout instead of spending a second on a rebuild; the
-    /// successor answering the next call proves the driver was replaced.
-    /// **A live wedge is not constructible in CI**; this path is pinned by the
-    /// fake alone.
-    #[tokio::test]
-    async fn a_select_timeout_drops_the_driver_for_the_next_call() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        let wedged = FakeDriver::with_blank("T1");
-        let seen = wedged.clone();
-        seen.timeout_every_select();
-        let successor = FakeDriver::with_blank("T1");
-        let fresh = successor.clone();
-        service
-            .install_fake_with_successor(&seat, wedged, move || {
-                Arc::new(successor.clone()) as Arc<dyn crate::driver::TabDriver>
-            })
-            .await;
-
-        let refused = service
-            .call(&seat, "browser_snapshot", json!({}))
-            .await
-            .expect_err("a selection that outlived the call's budget is not retried on it");
-        assert!(
-            refused.contains("the driver did not answer"),
-            "the call answers with its own named timeout: {refused}"
-        );
-        assert_eq!(fresh.selected().len(), 0, "no second budget was spent on the successor");
-
-        let parts = service
-            .call(&seat, "browser_snapshot", json!({}))
-            .await
-            .expect("the next call starts the successor and answers");
-        assert!(
-            matches!(parts.first(), Some(forge_primitives::browser::BrowserPart::Text { text }) if text == "ok"),
-            "the successor answered: {parts:?}"
-        );
-        assert!(!fresh.selected().is_empty(), "the successor replaced the dropped driver");
-    }
-
     /// **A browser_tabs create whose navigate mutes lets its driver go**, so a
     /// host another slot holds is not left with the same wedged child for the
     /// next call. The first mute drops the child; only a second mute on a
     /// fresh driver is the host's pages.
     #[tokio::test]
     async fn a_muted_create_in_browser_tabs_drops_the_slot_driver() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let wedged = FakeDriver::with_blank("T1");
         wedged.timeout_every_page_call();
         service.install_fake(&seat, wedged).await;
@@ -9197,17 +9035,12 @@ mod tests {
     /// and page it served, not only the tool failures.
     #[tokio::test]
     async fn a_dead_driver_is_named_before_it_is_replaced() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        let fake = FakeDriver::with_blank("T1");
-        service.install_fake(&seat, fake.clone()).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
+        let fake = adopted_fake(&service, &seat).await;
 
         fake.dies();
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         service
             .call(&seat, "browser_snapshot", json!({}))
             .await
@@ -9228,11 +9061,9 @@ mod tests {
     /// child died must not read "connected" until its next call.
     #[tokio::test]
     async fn a_driver_drop_republishes_the_connection_bit() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
         assert!(profile.rows.subscribe().borrow().connected, "the running fake reads connected");
 
@@ -9274,9 +9105,8 @@ mod tests {
     /// is not constructible in CI**; this path is pinned by the fake alone.
     #[tokio::test]
     async fn a_mute_call_answers_within_one_budget_and_drops_the_driver() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let wedged = FakeDriver::with_blank("T1");
         let seen = wedged.clone();
         let successor = FakeDriver::with_blank("T1");
@@ -9322,9 +9152,8 @@ mod tests {
     /// the fake pins this path alone.
     #[tokio::test]
     async fn a_mute_page_call_after_a_fresh_driver_ends_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         let wedged = FakeDriver::with_blank("T1");
         let seen = wedged.clone();
         let successor = FakeDriver::with_blank("T1");
@@ -9339,17 +9168,8 @@ mod tests {
         // **A host standing on the profile**, so the end has an identity to
         // aim at, as the listing-timeout test's does.
         let ring_name = format!("/forge-page-end-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, _input_rx) = std::sync::mpsc::channel();
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: 9,
-            ring: Arc::new(ring),
-            profile: dir.path().join("host-end"),
-            input,
-            reader: None,
-            monitor: None,
-        });
+        let (_input, _input_rx) =
+            install_active_host(&profile, dir.path().join("host-end"), 9, &ring_name).await;
 
         seen.timeout_every_page_call();
         let first = service
@@ -9378,17 +9198,9 @@ mod tests {
         service.install_fake(&seat, reborn).await;
         seed_tab(&profile, &seat);
         let next_ring_name = format!("/forge-page-end-again-{}", std::process::id());
-        let next_ring = crate::osr::Ring::create(&next_ring_name, 4, 4).expect("a test ring");
-        let (next_input, _next_input_rx) = std::sync::mpsc::channel();
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: 10,
-            ring: Arc::new(next_ring),
-            profile: dir.path().join("host-end-again"),
-            input: next_input,
-            reader: None,
-            monitor: None,
-        });
+        let (_next_input, _next_input_rx) =
+            install_active_host(&profile, dir.path().join("host-end-again"), 10, &next_ring_name)
+                .await;
         seen_again.timeout_every_page_call();
         let first_on_the_new_browser = service
             .call(&seat, "browser_snapshot", json!({}))
@@ -9414,9 +9226,8 @@ mod tests {
     /// not constructible in CI**; the fake pins this path alone.
     #[tokio::test]
     async fn an_initialise_timeout_replaces_the_driver_and_hands_a_navigate_back() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let wedged = FakeDriver::with_blank("T1");
         let seen = wedged.clone();
         let successor = FakeDriver::with_blank("T1");
@@ -9459,9 +9270,8 @@ mod tests {
     /// form is lost, and the orphan prune is held while the row is unresolved.
     #[tokio::test]
     async fn an_unpairable_tab_is_left_open_and_the_call_refused() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let fake = FakeDriver::with_blank("T1");
         let seen = fake.clone();
         service.install_fake(&seat, fake).await;
@@ -9509,9 +9319,8 @@ mod tests {
     /// newer driver owns is not claimed.
     #[tokio::test]
     async fn a_dead_host_answer_names_the_host_and_the_next_call() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
 
         // **The host's own last words reach the agent**, not just the banner:
@@ -9586,34 +9395,20 @@ mod tests {
     /// down.
     #[tokio::test]
     async fn a_host_that_was_not_ended_is_not_reported_as_ended() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         // A process that answers as a browser on the recorded host's port.
         let port = foreign_browser_endpoint();
         let ring_name = format!("/forge-not-ended-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, _input_rx) = std::sync::mpsc::channel();
-        {
-            let mut state = profile.state.lock().await;
-            state.host = Some(crate::spawn::ActiveHost {
-                pid: std::process::id(),
-                port,
-                ring: Arc::new(ring),
-                profile: dir.path().join("host-not-ended"),
-                input,
-                reader: None,
-                monitor: None,
-            });
-        }
+        let (_input, _input_rx) =
+            install_active_host(&profile, dir.path().join("host-not-ended"), port, &ring_name)
+                .await;
         let drove = super::HostIdentity { pid: std::process::id(), port };
 
         let why = "a listing timed out";
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         let (host, _why) = service.end_dead_host(&profile, &seat, drove, why).await;
         drop(guard);
         let answer = dead_host_answer(&profile, host, why);
@@ -9638,26 +9433,15 @@ mod tests {
     /// process leaked (#2573).
     #[tokio::test]
     async fn a_late_failure_does_not_take_a_successors_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
         // The successor host serving the profile now.
         let ring_name = format!("/forge-successor-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, _input_rx) = std::sync::mpsc::channel();
         let successor = super::HostIdentity { pid: std::process::id(), port: 9 };
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: successor.pid,
-            port: successor.port,
-            ring: Arc::new(ring),
-            profile: dir.path().join("successor"),
-            input,
-            reader: None,
-            monitor: None,
-        });
+        let (_input, _input_rx) =
+            install_active_host(&profile, dir.path().join("successor"), 9, &ring_name).await;
 
         // **Its boot marker is the successor's too**, not this call's to take.
         *profile.boot.lock().unwrap_or_else(PoisonError::into_inner) = Some((1, "T1".to_owned()));
@@ -9693,24 +9477,13 @@ mod tests {
     /// place (#2573's first half).
     #[tokio::test]
     async fn a_late_failure_with_a_newer_driver_keeps_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
         let ring_name = format!("/forge-newer-driver-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, _input_rx) = std::sync::mpsc::channel();
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: 9,
-            ring: Arc::new(ring),
-            profile: dir.path().join("newer-driver"),
-            input,
-            reader: None,
-            monitor: None,
-        });
+        let (_input, _input_rx) =
+            install_active_host(&profile, dir.path().join("newer-driver"), 9, &ring_name).await;
         // **The call looked the browser up at the installed generation; a
         // successor driver is installed on the same host since.**
         let (drove_generation, newer_generation) = {
@@ -9752,9 +9525,8 @@ mod tests {
     /// handed back untouched and its successor stands untouched too.
     #[tokio::test]
     async fn a_replacement_for_an_old_generation_keeps_the_newer_driver() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let current = FakeDriver::with_blank("T1");
         let successor = FakeDriver::with_blank("P9");
         let replacement = successor.clone();
@@ -9782,10 +9554,9 @@ mod tests {
     /// projects carried the false belief until someone checked.
     #[tokio::test]
     async fn browser_close_answers_with_the_tab_it_closed() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.entry(&orchestrator).await.expect("a profile entry");
         {
@@ -9831,9 +9602,8 @@ mod tests {
     async fn a_tabs_history_is_its_own_watch() {
         use forge_primitives::browser::BrowserNavState;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let one = seed_tab(&profile, &seat);
         profile
@@ -9858,9 +9628,8 @@ mod tests {
     async fn a_controlled_tab_reads_in_use() {
         use forge_primitives::browser::BrowserTabState;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         let rows = service.tabs(&seat).await.expect("rows").rows;
@@ -9882,9 +9651,8 @@ mod tests {
     async fn a_driver_chooser_goes_to_the_controller_and_is_held_without_one() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9937,9 +9705,8 @@ mod tests {
     async fn a_chooser_from_a_replaced_driver_is_not_published() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9975,9 +9742,8 @@ mod tests {
         use crate::driver::FileChooser;
         use forge_primitives::browser::BrowserUpload;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -10031,9 +9797,8 @@ mod tests {
     async fn a_person_windows_departure_cancels_its_own_cef_ask() {
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let opener = seed_tab(&profile, &seat);
         let window = {
@@ -10082,9 +9847,8 @@ mod tests {
     async fn a_second_slots_chooser_supersedes_the_first_and_cancels_its_child() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let a = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let a = other_seat();
         let b = SessionSlot::thread("TestOrg", "proj", "w");
         let profile = service.entry(&a).await.expect("a profile entry");
         let tab_a = seed_tab(&profile, &a);
@@ -10126,41 +9890,6 @@ mod tests {
         );
     }
 
-    /// **A seat's replacement fake is its own, not the last one installed.**
-    /// The fixture seeds one fake per seat; when the author's driver is dropped,
-    /// its next ensure must give it the author's fake rather than the worker's
-    /// fake and page.
-    #[tokio::test]
-    async fn a_seats_replacement_fake_is_its_own() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let a = SessionSlot::orchestrator("O", "p");
-        let b = SessionSlot::thread("O", "p", "w");
-        let author_fake = FakeDriver::with_blank("T1");
-        let author_seen = author_fake.clone();
-        let worker_fake = FakeDriver::with_blank("T2");
-        let worker_seen = worker_fake.clone();
-        service.install_fake(&a, author_fake).await;
-        service.call(&a, "browser_snapshot", json!({})).await.expect("the author's tab");
-        service.install_fake(&b, worker_fake).await;
-        let profile = service.find("O/default").await.expect("the profile");
-
-        // **The author's driver is dropped the way a mute drops it**, and its
-        // next call must be served by its own fake.
-        profile.state.lock().await.drivers.remove(&a);
-        service.call(&a, "browser_snapshot", json!({})).await.expect("the author answers again");
-        assert!(
-            author_seen.selected().contains(&"T1".to_owned()),
-            "the author's own fake served the replacement: {:?}",
-            author_seen.selected(),
-        );
-        assert!(
-            worker_seen.selected().is_empty(),
-            "the worker's fake was never handed the author's page: {:?}",
-            worker_seen.selected(),
-        );
-    }
-
     /// **A chooser published while its slot is cleared is withdrawn.** The
     /// publish can wait on a displaced slot's cancel; a drop landing in that
     /// wait must not leave an ask the host never issued.
@@ -10168,9 +9897,8 @@ mod tests {
     async fn a_chooser_published_into_a_cleared_slot_is_withdrawn() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let a = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let a = other_seat();
         let b = SessionSlot::thread("TestOrg", "proj", "w");
         let profile = service.entry(&a).await.expect("a profile entry");
         let tab_a = seed_tab(&profile, &a);
@@ -10230,9 +9958,8 @@ mod tests {
     async fn a_chooser_on_an_uncontrolled_tab_is_held_for_the_agent() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let a = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let a = other_seat();
         let b = SessionSlot::thread("TestOrg", "proj", "w");
         let profile = service.entry(&a).await.expect("a profile entry");
         let tab_a = seed_tab(&profile, &a);
@@ -10267,9 +9994,8 @@ mod tests {
     async fn an_agent_upload_is_refused_while_the_person_is_choosing() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -10295,9 +10021,8 @@ mod tests {
     async fn a_chooser_the_agent_answered_before_its_event_is_not_put_to_the_person() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -10334,9 +10059,8 @@ mod tests {
     async fn an_agent_answer_for_a_surfaced_chooser_leaves_no_credit() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -10394,9 +10118,8 @@ mod tests {
     async fn a_cancel_is_refused_while_the_person_is_choosing() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -10436,9 +10159,8 @@ mod tests {
     async fn the_decision_lock_spans_the_driver_call() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -10501,9 +10223,8 @@ mod tests {
     async fn a_teardown_while_a_chooser_waits_leaves_no_ask() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -10555,9 +10276,8 @@ mod tests {
     async fn a_drain_reconciles_the_ledger() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -10602,9 +10322,8 @@ mod tests {
     async fn a_lagged_reader_counts_its_skipped_choosers() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.up.store(true, Ordering::Release);
 
@@ -10638,9 +10357,8 @@ mod tests {
     async fn a_successful_answer_consumes_its_surface() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -10671,9 +10389,8 @@ mod tests {
     /// call consumes nothing.
     #[tokio::test]
     async fn an_agent_cancel_consumes_a_surface() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
 
         note_surfaced_opened(&profile, &seat, 1);
@@ -10689,47 +10406,16 @@ mod tests {
         }
     }
 
-    /// **A dead driver's clear empties the chooser state**, under the locks
-    /// its caller holds.
-    #[tokio::test]
-    async fn a_clear_chooser_state_empties_the_ask_and_the_ledger() {
-        use forge_primitives::browser::BrowserFileAsk;
-
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        let profile = service.entry(&seat).await.expect("a profile entry");
-        profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
-        profile.set_chooser_ask(&seat, Some(5));
-        profile.set_chooser_ledger(&seat, ChooserLedger { surfaced: 2, pre_answered: 1 });
-        let calls: Arc<dyn ChooserAnswer> = Arc::new(InstantAnswer);
-        profile.set_chooser_answer(&seat, Some(calls));
-
-        {
-            let _decision = profile.file_decision.lock().await;
-            let _state = profile.state.lock().await;
-            profile.clear_chooser_state(&seat);
-        }
-
-        assert!(profile.files.borrow().is_none(), "the ask is cleared");
-        assert!(profile.chooser_ask(&seat).is_none(), "the driver's id is cleared");
-        {
-            let ledger = profile.chooser_ledger(&seat);
-            assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0));
-        }
-        assert!(profile.chooser_answer(&seat).is_none(), "the dead driver's handle is cleared");
-    }
-
     /// **A dead driver's clear spares a newer driver.** The generation is
     /// bumped on install, so a clear aimed at the old one leaves the newer
-    /// generation's ask and handle alone.
+    /// generation's ask and handle alone; **the dead driver's own clear
+    /// empties the chooser state**, ask, driver id and ledger included.
     #[tokio::test]
     async fn a_dead_driver_s_clear_spares_a_newer_driver() {
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
         profile.set_chooser_ask(&seat, Some(5));
@@ -10749,6 +10435,11 @@ mod tests {
         assert!(profile.chooser_answer(&seat).is_some(), "and its handle survives");
         BrowserService::drop_dead_driver(&profile, &seat, generation, "dead").await;
         assert!(profile.files.borrow().is_none(), "the dead generation's ask is cleared");
+        assert!(profile.chooser_ask(&seat).is_none(), "the driver's id is cleared");
+        {
+            let ledger = profile.chooser_ledger(&seat);
+            assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0), "the ledger is emptied");
+        }
         assert!(profile.chooser_answer(&seat).is_none(), "and its handle with it");
         assert!(profile.state.lock().await.drivers.is_empty(), "the dead driver is let go");
     }
@@ -10758,7 +10449,7 @@ mod tests {
     /// generation can never match the driver that replaced it.
     #[test]
     fn an_install_moves_one_generation_past_and_the_counter_wraps() {
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         let mut state = State { driver_generation: 7, ..Default::default() };
         let generation = state.install_driver(&seat, Arc::new(FakeDriver::with_blank("T1")), "T1");
         assert_eq!(generation, 8, "an install moves one past the counter");
@@ -10778,9 +10469,8 @@ mod tests {
         use forge_primitives::browser::BrowserFileAsk;
 
         let dead = "browserBackend.callTool: Cannot read properties of undefined (reading '_page')";
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.up.store(true, Ordering::Release);
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
@@ -10962,9 +10652,8 @@ mod tests {
         use forge_primitives::browser::BrowserFileAsk;
 
         let dead = "browserBackend.callTool: Cannot read properties of undefined (reading '_page')";
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.up.store(true, Ordering::Release);
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
@@ -11019,9 +10708,8 @@ mod tests {
     async fn a_background_chooser_consumes_an_owed_event() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -11073,9 +10761,8 @@ mod tests {
     async fn a_detach_takes_the_open_chooser_with_it() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -11116,9 +10803,8 @@ mod tests {
     async fn a_background_tabs_chooser_is_not_asked() {
         use crate::driver::FileChooser;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -11156,9 +10842,8 @@ mod tests {
         use crate::driver::FileChooser;
         use forge_primitives::browser::BrowserUpload;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -11193,9 +10878,8 @@ mod tests {
     async fn a_teardown_clears_a_stale_chooser() {
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
         profile.set_chooser_ask(&seat, Some(5));
@@ -11218,14 +10902,13 @@ mod tests {
     async fn a_first_take_writes_into_its_profiles_own_recordings_directory() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().join("browser"), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.entry(&seat).await.expect("a profile entry");
         seed_tab(&profile, &seat);
 
         // A host that runs the real writer: the answer the take waits on is
         // AVFoundation's own.
-        let (input, lines) = std::sync::mpsc::channel();
         let answers = profile.recorded.clone();
         let pixels = vec![
             0_u8;
@@ -11234,16 +10917,8 @@ mod tests {
         ];
         let slot: crate::record::FrameSlot = Arc::new(Mutex::new(Some(Arc::new(pixels))));
         let ring_name = format!("/forge-first-take-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: 9,
-            ring: Arc::new(ring),
-            profile: profile.dir.clone(),
-            input,
-            reader: None,
-            monitor: None,
-        });
+        let (_input, lines) =
+            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
         let host = std::thread::spawn(move || {
             let mut recorder = None;
             while let Ok(line) = lines.recv() {
@@ -11329,9 +11004,8 @@ mod tests {
     /// browser to look for one.
     #[tokio::test]
     async fn a_stop_with_no_take_is_refused_by_name() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let refused = service
             .call(&seat, "browser_record_stop", json!({}))
             .await
@@ -11347,9 +11021,8 @@ mod tests {
     /// busy one must not answer "the browser is busy" to an argument error.
     #[tokio::test]
     async fn a_malformed_call_is_refused_before_a_profile_opens() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (dir, service) = test_service();
+        let seat = other_seat();
         let refused = service
             .call(&seat, "browser_click", json!({ "force": true }))
             .await
@@ -11432,9 +11105,8 @@ mod tests {
     async fn a_stale_file_answer_is_refused_before_it_writes() {
         use forge_primitives::browser::{BrowserFileAsk, BrowserUpload};
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         let uploads = profile.dir.join("uploads");
@@ -11465,9 +11137,8 @@ mod tests {
     /// opened for the call, so the tool answers in words and touches nothing.
     #[tokio::test]
     async fn a_browser_file_upload_past_the_cap_is_refused_before_a_browser() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (dir, service) = test_service();
+        let seat = other_seat();
         let big = dir.path().join("big.bin");
         std::fs::File::create(&big)
             .expect("a big file")
@@ -11487,9 +11158,8 @@ mod tests {
     /// other's files mid-flight.
     #[tokio::test]
     async fn each_upload_call_stages_in_its_own_directory() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let staged = profile.upload_call_dir();
         assert_ne!(staged, profile.upload_call_dir(), "each call stages in its own directory");
@@ -11586,7 +11256,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("no-stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         let open = service.open(&seat).await;
         let profile = service.entry(&seat).await.expect("the profile entry");
         let mut failures = profile.failures.subscribe();
@@ -11727,7 +11397,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let one = SessionSlot::orchestrator("TestOrg", "proj");
+        let one = other_seat();
         let same_org = SessionSlot::thread("TestOrg", "proj", "runner");
         let other_org = SessionSlot::orchestrator("OtherOrg", "proj");
 
@@ -11813,9 +11483,8 @@ mod tests {
     /// arms are the same step**: the tool's window and the viewer's own.
     #[tokio::test]
     async fn a_resize_stores_the_surface_it_asks_the_ring_for() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let ring_name = format!("/forge-resize-surface-{}", std::process::id());
@@ -11881,7 +11550,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let one = SessionSlot::orchestrator("TestOrg", "proj");
+        let one = other_seat();
         let two = SessionSlot::orchestrator("OtherOrg", "proj");
         let first = service.entry(&one).await.expect("the first profile");
         let second = service.entry(&two).await.expect("the second profile");
@@ -11914,7 +11583,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let viewer = profile.frame_receiver(1);
         let frame = |tab, seq| {
@@ -11949,7 +11618,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("the profile");
         let tab = seed_tab(&profile, &seat);
         service.take_control(&profile.key, tab, 7).await.expect("the take");
@@ -11982,9 +11651,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let seat = other_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("TestOrg/default").await.expect("the profile");
         let generation = profile.host_generation.load(Ordering::Acquire);
 
@@ -12068,9 +11736,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let seat = other_seat();
+        adopted_fake(&service, &seat).await;
 
         let attachment = service.attach_page(7, &seat, "T1").await.expect("the page resolves");
         assert_eq!(attachment.tab, 1, "the page names the tab");
@@ -12100,7 +11767,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         let driver = FakeDriver::default();
         driver.grows_a_page_per_listing(&["T1", "T2"]);
         service.install_fake(&seat, driver).await;
@@ -12133,7 +11800,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         let driver = FakeDriver::default();
         driver.grows_a_page_per_listing(&["T1", "T2"]);
         service.install_fake(&seat, driver).await;
@@ -12187,7 +11854,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         service
             .install_fake_with_boot(&seat, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
             .await;
@@ -12232,7 +11899,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         service
             .install_fake_with_boot(&seat, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
             .await;
@@ -12271,9 +11938,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let seat = other_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("TestOrg/default").await.expect("the profile");
         let tab = 1;
 
@@ -12376,15 +12042,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let seat = other_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("TestOrg/default").await.expect("the profile");
         let tab = 1;
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         let with = |caught: &Caught, event: &str| -> Vec<(tracing::Level, String)> {
             let needle = format!("event_name=\"{event}\"");
             records(caught).into_iter().filter(|(_, fields)| fields.contains(&needle)).collect()
@@ -12462,8 +12125,7 @@ mod tests {
     /// `default`.** An empty map is every org's `default`.
     #[test]
     fn a_seat_resolves_the_project_override_then_the_org_then_default() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         service.configure_profiles(
             HashMap::from([("Busytools".to_owned(), "work".to_owned())]),
             HashMap::from([(("Busytools".to_owned(), "apply".to_owned()), "job".to_owned())]),
@@ -12496,7 +12158,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = idle_service(&root);
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         service.entry(&seat).await.expect("the profile opens");
 
         service.idle_pass().await;
@@ -12524,7 +12186,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = idle_service(&root);
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("the entry");
         service.idle_pass().await;
         assert!(
@@ -12550,7 +12212,7 @@ mod tests {
         let supervisor = Arc::new(forge_supervise::Supervisor::new());
         service.set_supervisor(Arc::clone(&supervisor));
 
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let first = service.entry(&seat).await.expect("the first profile");
         let first_name = first.next_member_name("browser_chooser");
         // The first incarnation's driver holds a pending acceptor.
@@ -12594,9 +12256,8 @@ mod tests {
     async fn a_clean_stop_clears_a_profiles_chooser_and_uploads() {
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let uploads = profile.dir.join("uploads");
         std::fs::create_dir_all(&uploads).expect("the uploads dir");
@@ -12616,7 +12277,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = idle_service(&root);
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat = other_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab");
         let tab = service.tabs(&seat).await.expect("rows").rows[0].number;
@@ -12650,10 +12311,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = idle_service(&root);
-        let profile = service
-            .entry(&SessionSlot::orchestrator("TestOrg", "proj"))
-            .await
-            .expect("the profile opens");
+        let profile = service.entry(&other_seat()).await.expect("the profile opens");
         profile
             .viewers
             .lock()
@@ -12678,7 +12336,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = idle_service(&root);
-        let one = SessionSlot::orchestrator("TestOrg", "proj");
+        let one = other_seat();
         let two = SessionSlot::orchestrator("OtherOrg", "proj");
         let a = service.entry(&one).await.expect("the first profile");
         service.entry(&two).await.expect("the second profile");
@@ -12721,7 +12379,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let one = SessionSlot::orchestrator("TestOrg", "proj");
+        let one = other_seat();
         let two = SessionSlot::orchestrator("OtherOrg", "proj");
         service.entry(&one).await.expect("the first profile");
         service.entry(&two).await.expect("the second profile");
@@ -12800,7 +12458,7 @@ mod tests {
                 let tabs = self.tabs.lock().unwrap_or_else(PoisonError::into_inner);
                 tabs.owner(tab).cloned()
             }
-            .unwrap_or_else(|| SessionSlot::orchestrator("TestOrg", "proj"));
+            .unwrap_or_else(other_seat);
             // **A fixture that names no tab means the seat's own**: the ask
             // is about the tab its driver is on, which is what the
             // production reader captures.
@@ -13068,7 +12726,7 @@ mod tests {
     /// popup is adopted when its page appears, never guessed at by position.
     #[test]
     fn a_host_tab_not_yet_listed_waits_pending() {
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let mut tabs = crate::tabs::TabRegistry::default();
         tabs.adopt(1, seat.clone(), "T1", "", "about:blank").expect("the opener");
         let event = crate::control::HostEvent::TabCreated {
@@ -13136,9 +12794,8 @@ mod tests {
     /// the driver and the retried call answers.
     #[tokio::test]
     async fn a_stale_page_recovers_the_driver() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let stale = FakeDriver::with_blank("T1");
         stale.stale_call_once();
         let successor = FakeDriver::with_blank("T1");
@@ -13245,12 +12902,14 @@ mod tests {
     }
 
     /// **A session's first page call adopts its tab, and the answer names its
-    /// page id.** The call then drives that tab and no other.
+    /// page id.** The call then drives that tab and no other. **A later call
+    /// keeps the session's tab**: it selects the target the browser named
+    /// rather than re-creating a tab, so the number a tool printed is the
+    /// number a hand-off accepts.
     #[tokio::test]
     async fn the_first_page_call_creates_a_named_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let driver = FakeDriver::default();
         driver.tabs.lock().expect("the tabs").push(crate::tabs::DriverTab {
             index: 0,
@@ -13278,6 +12937,26 @@ mod tests {
         let tabs = service.tabs(&seat).await.expect("the rows");
         assert_eq!(tabs.rows.len(), 1);
         assert_eq!(tabs.rows[0].owner, seat);
+
+        let parts = service
+            .call(&seat, "browser_navigate", json!({ "url": "http://b/" }))
+            .await
+            .expect("the call drives the page the session already had");
+        assert!(
+            !parts.iter().any(|part| matches!(
+                part,
+                forge_primitives::browser::BrowserPart::Text { text } if text.starts_with("tab ")
+            )),
+            "no tab was created for this call: {parts:?}",
+        );
+        let rows = service.tabs(&seat).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "one tab, not a new one: {rows:?}");
+        let held = service
+            .hand_off_started(&seat, "T1")
+            .await
+            .expect("the page id a tool printed is what a hand-off accepts");
+        assert_eq!(held, 1, "and it resolves to the tab the strip draws");
+        service.hand_off_finished(&seat, held).await;
     }
 
     /// **A composed call's failure, through the whole path, names the tool the
@@ -13287,9 +12966,8 @@ mod tests {
     /// does, and the session must not read that name.
     #[tokio::test]
     async fn a_failed_challenge_call_names_the_caller_not_the_evaluate() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let driver = FakeDriver::with_blank("T1");
         driver.fail_calls();
         service.install_fake(&seat, driver).await;
@@ -13307,9 +12985,8 @@ mod tests {
     /// current for its own next call.
     #[tokio::test]
     async fn two_sessions_drive_their_own_tabs() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         let thread = SessionSlot::thread("O", "p", "w");
         let driver = FakeDriver::with_blank("T1");
         let seen = driver.clone();
@@ -13393,9 +13070,8 @@ mod tests {
     /// as busy (#2579).
     #[tokio::test(start_paused = true)]
     async fn two_calls_on_one_profile_take_turns() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let driver = SlowDriver {
@@ -13427,9 +13103,8 @@ mod tests {
     /// stay per slot.
     #[tokio::test]
     async fn creates_wait_for_the_profiles_adopt_turn() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let turn = profile.adopt_turn.lock().await;
@@ -13453,9 +13128,8 @@ mod tests {
     /// machine cannot spend the headroom and read as a queue refusal.
     #[tokio::test(start_paused = true)]
     async fn a_slow_call_on_one_slot_does_not_hold_another() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let author = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let author = test_seat();
         let worker = SessionSlot::thread("O", "p", "w");
         let slow = SlowDriver {
             tabs: Arc::new(Mutex::new(vec![crate::tabs::DriverTab {
@@ -13495,9 +13169,8 @@ mod tests {
     /// bounded, and the refusal names the wait rather than hanging the turn.
     #[tokio::test]
     async fn a_call_that_waits_too_long_is_refused_as_busy() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.entry(&seat).await.expect("the profile entry");
         let turn = profile.call_lock(&seat);
@@ -13514,32 +13187,14 @@ mod tests {
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the turn comes back");
     }
 
-    /// **A staged call's directory goes however the call ends.** The files
-    /// are copied before the tab and the driver are ensured, and every
-    /// refusal between the copy and the drive is an end too: without the
-    /// guard the copies outlive the call on the profile's disk.
-    #[test]
-    fn a_staged_uploads_guard_removes_its_directory_when_dropped() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let staged = dir.path().join("uploads").join("call-7");
-        std::fs::create_dir_all(&staged).expect("the staging dir");
-        std::fs::write(staged.join("file"), b"the page's file").expect("a staged file");
-
-        drop(super::StagedUploads(Some(staged.clone())));
-
-        assert!(!staged.exists(), "the guard removes the directory it staged");
-        assert!(dir.path().exists(), "and only that directory");
-    }
-
     /// **A failed upload does not wedge the profile.** An upload holds the
     /// chooser decision across its driver call, and the failure path takes
     /// the same non-reentrant lock; re-acquiring it there left every later
     /// call and the shutdown waiting forever.
     #[tokio::test]
     async fn a_failed_upload_leaves_the_profile_usable_and_stoppable() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         let driver = FakeDriver::with_blank("T1");
         driver.fail_uploads();
         service.install_fake(&seat, driver).await;
@@ -13561,6 +13216,10 @@ mod tests {
             .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
             .unwrap_or_default();
         assert!(leftovers.is_empty(), "no staged call directory survives: {leftovers:?}");
+        assert!(
+            profile.dir.join("uploads").exists(),
+            "and only the staged call's directory goes, not the uploads root",
+        );
 
         let control = tokio::time::timeout(
             Duration::from_secs(5),
@@ -13580,27 +13239,74 @@ mod tests {
     /// without leaving an empty tab in the strip.
     #[tokio::test]
     async fn warming_a_profile_opens_its_host_without_a_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        // The test host is stubbed as in the other service tests.
-        service.install_fake(&seat, FakeDriver::default()).await;
+        let (dir, service) = test_service();
+        let seat = test_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        std::fs::create_dir_all(&profile.dir).expect("the profile dir");
+        // **A range of its own**: nextest runs every test as its own process,
+        // so the reservation set does not keep this test off another test's
+        // port, and the ring is named after the port.
+        crate::spawn::set_port_range_for_test(9350..9360);
+        let stub = dir.path().join("warm-host.sh");
+        write_exec(
+            &stub,
+            "#!/bin/sh\nprintf '{\"kind\":\"tab_created\",\"tab\":1,\"opener\":null,\"url\":\"about:blank\"}\\n'\nsleep 30\n",
+        );
+        let launched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stood = Arc::clone(&launched);
+        crate::spawn::set_test_spawn(Box::new(move |args| {
+            let (pid, input, events) = crate::spawn::spawn_with(
+                &stub,
+                &args.profile,
+                args.port,
+                &args.ring,
+                args.width,
+                args.height,
+                args.profile_id,
+                args.encoding,
+                &args.frames,
+            )?;
+            let ring = crate::osr::Ring::create(&args.ring, 4, 4)
+                .map_err(|why| format!("the stand-in ring: {why}"))?;
+            ring.set_pid(pid);
+            ring.set_state(crate::osr::STATE_LIVE);
+            let listener = std::net::TcpListener::bind(("127.0.0.1", args.port))
+                .map_err(|why| format!("the stand-in endpoint: {why}"))?;
+            std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let body = r#"{"Browser":"stub"}"#;
+                let _ = std::io::Write::write_all(
+                    &mut stream,
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            });
+            stood.store(true, std::sync::atomic::Ordering::Release);
+            Ok((pid, input, events))
+        }));
 
         service.warm(&seat).await;
 
-        let profile = service.find("O/default").await.expect("the entry exists");
+        assert!(launched.load(std::sync::atomic::Ordering::Acquire), "warming launched the host");
+        assert!(
+            profile.state.lock().await.host.is_some(),
+            "the warmed profile holds the host it launched",
+        );
         assert!(
             profile.tabs.lock().expect("the tabs").numbers().is_empty(),
             "warming starts the profile, never a tab",
         );
+        service.stop_all().await;
     }
 
     /// **A session that goes takes its tabs with it, except a parked hand-off's.**
     #[tokio::test]
     async fn a_sweep_closes_a_gone_session_tabs_but_not_a_held_one() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         let thread = SessionSlot::thread("O", "p", "w");
         let driver = FakeDriver::with_blank("T1");
         service.install_fake(&orchestrator, driver.clone()).await;
@@ -13636,11 +13342,9 @@ mod tests {
     /// chooser entry per label would grow for its whole life.
     #[tokio::test]
     async fn a_swept_seat_leaves_no_per_slot_entry() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        service.install_fake(&thread, FakeDriver::with_blank("T1")).await;
-        service.call(&thread, "browser_snapshot", json!({})).await.expect("the thread's tab");
+        adopted_fake(&service, &thread).await;
         let profile = service.find("O/default").await.expect("the profile");
         profile.set_chooser_ledger(&thread, ChooserLedger::default());
         profile.state.lock().await.stale_since.insert(thread.clone(), std::time::Instant::now());
@@ -13682,11 +13386,9 @@ mod tests {
     /// its child can still raise a chooser the person must be asked about.
     #[tokio::test]
     async fn a_held_tabs_seat_keeps_its_chooser_state() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         service.hand_off_started(&seat, "T1").await.expect("the tab is held");
         let profile = service.find("O/default").await.expect("the profile");
         profile.set_chooser_ledger(&seat, ChooserLedger::default());
@@ -13732,11 +13434,9 @@ mod tests {
     /// driver is not the closed row's to release.
     #[tokio::test]
     async fn a_replaced_seats_held_tab_goes_when_done_lands() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        service.install_fake(&thread, FakeDriver::with_blank("T1")).await;
-        service.call(&thread, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        adopted_fake(&service, &thread).await;
         service.hand_off_started(&thread, "T1").await.expect("the tab is held");
         // **The occupant is retired and its successor opens its own tab**,
         // which is where the seat's driver now lives; the fake carries the
@@ -13769,11 +13469,9 @@ mod tests {
     /// releasing it would kill a live driver, its picker and its watch.
     #[tokio::test]
     async fn a_host_close_of_a_held_tab_spares_the_successors_driver() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        service.install_fake(&thread, FakeDriver::with_blank("T1")).await;
-        service.call(&thread, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        adopted_fake(&service, &thread).await;
         service.hand_off_started(&thread, "T1").await.expect("the tab is held");
         service.replace_seat(&thread).await;
         let profile = service.find("O/default").await.expect("the profile");
@@ -13802,11 +13500,9 @@ mod tests {
     async fn a_held_tabs_driver_ask_is_cancelled_by_its_role() {
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        adopted_fake(&service, &seat).await;
         service.hand_off_started(&seat, "T1").await.expect("the tab is held");
         service.take_control("TestOrg/default", 1, 7).await.expect("the role is taken");
         let profile = service.find("TestOrg/default").await.expect("the profile");
@@ -13826,10 +13522,9 @@ mod tests {
     /// one is a row that lies.
     #[tokio::test]
     async fn the_rows_carry_connection_and_the_idle_deadline() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         service.configure_idle(30);
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the call");
 
@@ -13853,9 +13548,8 @@ mod tests {
     /// the way a despawn's do.
     #[tokio::test]
     async fn a_replacement_closes_the_inherited_tabs() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the call");
         assert_eq!(service.tabs(&orchestrator).await.expect("rows").rows.len(), 1);
@@ -13871,9 +13565,8 @@ mod tests {
     /// from the list, cannot be selected or closed, and never reaches a row.
     #[tokio::test]
     async fn the_boot_tab_is_invisible_and_untouchable_until_adopted() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -13915,9 +13608,8 @@ mod tests {
     /// ways out. The tools that leave the page alone pass.
     #[tokio::test]
     async fn a_dialog_holds_its_tab_against_page_calls() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -13979,9 +13671,8 @@ mod tests {
     /// on the driver's bound.
     #[tokio::test]
     async fn a_dialog_on_the_boot_tab_refuses_the_adopting_call() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -14009,9 +13700,8 @@ mod tests {
     /// would refuse the new host's tab of the same number for ever.
     #[tokio::test]
     async fn a_host_replacement_drops_the_holds_of_the_host_that_went() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -14047,9 +13737,8 @@ mod tests {
     /// is the whole state a refusal reads.
     #[tokio::test]
     async fn a_dialog_event_raises_and_releases_its_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -14078,9 +13767,8 @@ mod tests {
     /// numbers from one again (#2763 review).
     #[tokio::test]
     async fn a_dialog_line_from_the_dead_host_is_dropped() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let dead = profile.host_generation.load(Ordering::Acquire);
@@ -14113,9 +13801,8 @@ mod tests {
     /// function's own comment.
     #[tokio::test]
     async fn a_dialog_line_that_blocks_on_the_lock_rechecks_the_generation() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let stale = profile.host_generation.load(Ordering::Acquire);
@@ -14146,10 +13833,9 @@ mod tests {
     /// numbers die with it; a resolution that arrives later finds nothing held.
     #[tokio::test]
     async fn a_stale_hand_off_never_closes_a_new_hosts_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -14191,10 +13877,9 @@ mod tests {
     /// now stand ride the refusal.
     #[tokio::test]
     async fn a_page_id_from_a_replaced_host_refuses_with_the_tabs_open_now() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service
             .call(&thread, "browser_snapshot", json!({}))
@@ -14231,10 +13916,9 @@ mod tests {
     /// same refusal.
     #[tokio::test]
     async fn a_hand_off_is_refused_on_a_page_that_is_not_the_seats() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service
             .call(&thread, "browser_snapshot", json!({}))
@@ -14268,10 +13952,9 @@ mod tests {
     /// treated it as gone and closed its tab the moment the person answered.
     #[tokio::test]
     async fn a_hand_off_done_on_a_live_seats_tab_leaves_it_open() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -14298,10 +13981,9 @@ mod tests {
     /// from, and the sweep cannot re-add it.
     #[tokio::test]
     async fn a_closed_seats_held_tab_goes_when_done_lands() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -14333,10 +14015,9 @@ mod tests {
     /// rebuild `live` with the thread in it and let its held tab survive Done.
     #[tokio::test]
     async fn an_older_sweep_cannot_re_admit_an_ended_seat() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -14375,9 +14056,8 @@ mod tests {
     /// viewer's newest-wins gate reads.
     #[tokio::test]
     async fn the_relayed_frame_sequence_is_the_services_and_only_rises() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let first = profile.next_frame_seq(1);
         let second = profile.next_frame_seq(1);
@@ -14393,10 +14073,9 @@ mod tests {
     /// guess at.
     #[tokio::test]
     async fn render_tabs_names_the_current_row_and_its_owner() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         let profile = service.entry(&orchestrator).await.expect("a profile entry");
         seed_tab(&profile, &thread);
         profile
@@ -14421,9 +14100,8 @@ mod tests {
     /// other's page: each call selects its own target.
     #[tokio::test]
     async fn each_slot_drives_its_own_tab_and_driver() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let author = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let author = test_seat();
         let worker = SessionSlot::thread("O", "p", "w");
         let author_driver = FakeDriver::with_blank("TA");
         let worker_driver = FakeDriver::with_blank("TB");
@@ -14472,9 +14150,8 @@ mod tests {
     /// and its driver, and the other seat keeps both.
     #[tokio::test]
     async fn a_slot_finds_one_tab_and_its_close_releases_only_its_driver() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let author = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let author = test_seat();
         let worker = SessionSlot::thread("O", "p", "w");
         service.install_fake(&author, FakeDriver::with_blank("TA")).await;
         service.install_fake(&worker, FakeDriver::with_blank("TB")).await;
@@ -14504,9 +14181,8 @@ mod tests {
     /// reuses the tab rather than starting another.
     #[tokio::test]
     async fn an_attach_with_no_tab_starts_the_seats_one_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::with_blank("TA")).await;
 
         let first = service.attach(7, &seat, None).await.expect("the attach starts a tab");
@@ -14537,9 +14213,8 @@ mod tests {
     /// starts its own tab instead of falling through to that row.
     #[tokio::test]
     async fn an_attach_with_no_tab_never_lands_on_another_slots_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let author = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let author = test_seat();
         let worker = SessionSlot::thread("O", "p", "w");
         service.install_fake(&author, FakeDriver::with_blank("TA")).await;
         service.install_fake(&worker, FakeDriver::with_blank("TB")).await;
@@ -14568,11 +14243,9 @@ mod tests {
     /// and drawn as the person's row for the strip.
     #[tokio::test]
     async fn a_popup_is_a_person_window_no_session_can_drive() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
 
         let popup = {
@@ -14616,9 +14289,8 @@ mod tests {
     /// to the person as `tab 2`.
     #[tokio::test]
     async fn a_vanished_window_is_not_refused_as_a_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.entry(&seat).await.expect("a profile entry");
         seed_tab(&profile, &seat);
@@ -14646,9 +14318,8 @@ mod tests {
     /// so a caller recovers in this call rather than in a second listing.
     #[tokio::test]
     async fn a_stale_page_id_answers_with_the_tabs_open_now() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service
             .call(&orchestrator, "browser_snapshot", json!({}))
@@ -14674,9 +14345,8 @@ mod tests {
     /// the id the listing prints moves the seat's current tab back to it.
     #[tokio::test]
     async fn a_page_id_selects_its_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the first tab");
 
@@ -14704,12 +14374,13 @@ mod tests {
     }
 
     /// **A page id closes its tab**, the positive half of the close refusal:
-    /// the row the listing printed goes and the others stay.
+    /// the row the listing printed goes and the others stay. **The tab close
+    /// inside `browser_tabs` answers with the tab it ended too**, not only
+    /// with what is left of the profile.
     #[tokio::test]
     async fn a_page_id_closes_its_tab() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the first tab");
 
@@ -14750,6 +14421,39 @@ mod tests {
             .expect("the next call opens a tab");
         let rows = service.tabs(&orchestrator).await.expect("rows").rows;
         assert_eq!(rows.len(), 1, "one tab again: {rows:?}");
+
+        // **The answer names the closed tab and what remains**: two tabs, and
+        // the row that stays follows the one that went.
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
+        let profile = service.entry(&orchestrator).await.expect("a profile entry");
+        {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.adopt(1, orchestrator.clone(), "T1", "one", "http://a/").expect("the first tab");
+            tabs.adopt(2, orchestrator.clone(), "T2", "two", "http://b/").expect("the second tab");
+        }
+        let answer = service
+            .call(&orchestrator, "browser_tabs", json!({ "action": "close", "tab": "T1" }))
+            .await
+            .expect("the page id closes its tab");
+        let text = answer
+            .iter()
+            .find_map(|part| match part {
+                forge_primitives::browser::BrowserPart::Text { text } => Some(text.as_str()),
+                forge_primitives::browser::BrowserPart::Image { .. } => None,
+            })
+            .unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.first().copied(),
+            Some("closed tab 1 on profile 'O/default': [one](http://a/)"),
+            "the answer opens with the tab it closed: {text}",
+        );
+        assert!(
+            text.contains("- T2: [two](http://b/)"),
+            "the listing that remains follows it: {text}",
+        );
     }
 
     /// **A host-reported close takes the seat's driver with the row.** The host
@@ -14759,11 +14463,9 @@ mod tests {
     /// another page.
     #[tokio::test]
     async fn a_host_closed_agent_tab_releases_its_slots_driver() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
         assert!(profile.state.lock().await.driver(&seat).is_some(), "the call started the driver");
 
@@ -14784,11 +14486,9 @@ mod tests {
     /// successor's live row, its watch or its driver.
     #[tokio::test]
     async fn a_close_from_a_replaced_host_is_dropped() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
         let stale = profile.host_generation.load(Ordering::Acquire);
         // The successor bumps the generation; its own tab 1 is the call's row.
@@ -14812,9 +14512,8 @@ mod tests {
     async fn a_person_windows_close_dismisses_only_its_own_ask() {
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let opener = seed_tab(&profile, &seat);
         let (first, second) = {
@@ -14857,9 +14556,8 @@ mod tests {
     /// that page; only the window's row goes.
     #[tokio::test]
     async fn a_person_windows_close_takes_no_driver_and_leaves_no_row() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.entry(&seat).await.expect("a profile entry");
         let opener = seed_tab(&profile, &seat);
@@ -14881,52 +14579,13 @@ mod tests {
         assert_eq!(tabs.current(&seat), Some(opener), "the opener's own tab stands");
     }
 
-    /// **The tab close inside `browser_tabs` answers with the tab it ended
-    /// too**, not only with what is left of the profile.
-    #[tokio::test]
-    async fn a_page_id_close_answers_with_the_tab_it_closed() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
-        let profile = service.entry(&orchestrator).await.expect("a profile entry");
-        {
-            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-            tabs.adopt(1, orchestrator.clone(), "T1", "one", "http://a/").expect("the first tab");
-            tabs.adopt(2, orchestrator.clone(), "T2", "two", "http://b/").expect("the second tab");
-        }
-
-        let answer = service
-            .call(&orchestrator, "browser_tabs", json!({ "action": "close", "tab": "T1" }))
-            .await
-            .expect("the page id closes its tab");
-        let text = answer
-            .iter()
-            .find_map(|part| match part {
-                forge_primitives::browser::BrowserPart::Text { text } => Some(text.as_str()),
-                forge_primitives::browser::BrowserPart::Image { .. } => None,
-            })
-            .unwrap_or_default();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines.first().copied(),
-            Some("closed tab 1 on profile 'O/default': [one](http://a/)"),
-            "the answer opens with the tab it closed: {text}",
-        );
-        assert!(
-            text.contains("- T2: [two](http://b/)"),
-            "the listing that remains follows it: {text}",
-        );
-    }
-
     /// **The field an upgrade retired is named rather than read as missing.**
     /// A resumed seat holds the catalogue it started with, so its first call
     /// after the upgrade still says `index`.
     #[tokio::test]
     async fn the_retired_index_argument_is_named() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service
             .call(&orchestrator, "browser_snapshot", json!({}))
@@ -14967,7 +14626,7 @@ mod tests {
         let service = BrowserService::at(root.clone(), root.join("stack"));
         service.configure_idle(30);
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -14994,10 +14653,9 @@ mod tests {
     /// with nothing left to answer it.
     #[tokio::test]
     async fn a_dead_host_takes_its_parks_with_it() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -15025,10 +14683,9 @@ mod tests {
     /// nothing is running.
     #[tokio::test]
     async fn a_dead_host_takes_its_rows_with_it() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let thread = SessionSlot::thread("O", "p", "w");
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -15069,36 +14726,6 @@ mod tests {
         let rows = service.tabs(&thread).await.expect("rows").rows;
         assert!(rows.is_empty(), "the dead host's rows are gone");
     }
-
-    /// **The download backlog is memory, and a download is bytes.** A viewer
-    /// that reads none must fall behind the fifth offer, so one profile holds
-    /// at most four 32 MiB payloads for a reader that is not looking.
-    ///
-    /// **The channel is built from [`DOWNLOAD_BACKLOG`], as the service
-    /// builds it, and the five sends are the pin**: at a backlog of sixteen
-    /// five offers do not lag, so a loosened constant fails here.
-    #[tokio::test]
-    async fn a_lagging_viewer_falls_behind_after_the_download_backlog() {
-        let (offers, mut viewer) =
-            tokio::sync::broadcast::channel::<BrowserDownload>(DOWNLOAD_BACKLOG);
-        for n in 0..5 {
-            let offer = BrowserDownload {
-                tab: Some(0),
-                name: format!("file-{n}"),
-                bytes: Vec::new(),
-                error: None,
-            };
-            offers.send(offer).expect("the viewer is attached");
-        }
-
-        assert!(
-            matches!(
-                viewer.try_recv(),
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
-            ),
-            "an offer past the backlog is dropped rather than held for the viewer",
-        );
-    }
 }
 
 /// The server's browser guards, each one line from a defect that was live the
@@ -15110,8 +14737,9 @@ mod tests {
 #[cfg(test)]
 mod server_guards {
     use super::tests::{
-        ATTACH_TIMEOUT, Caught, FakeDriver, ended, foreign_browser_endpoint, page_list_body,
-        records, saw, seed_tab, slot_generation,
+        ATTACH_TIMEOUT, FakeDriver, adopted_fake, capture, ended, foreign_browser_endpoint,
+        install_active_host, other_seat, page_list_body, records, saw, seed_tab, slot_generation,
+        test_seat, test_service, write_exec,
     };
     use super::{
         BrowserService, Call, DeferredTabEvent, Driven, LaunchFailure, Profile, ReconcilePass,
@@ -15124,7 +14752,6 @@ mod server_guards {
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
-    use tracing_subscriber::layer::SubscriberExt as _;
 
     /// One request a pairing test's host answers.
     enum Reply {
@@ -15191,10 +14818,79 @@ mod server_guards {
         (port, seen)
     }
 
+    /// The stand-in host a `browser_tabs` create talks to: its TabNew request
+    /// pipe and birth queue on the profile, and a page list that stays empty
+    /// until the test raises the returned flag, when it answers `pages_up`.
+    async fn spawn_tab_new_host(
+        profile: &Arc<Profile>,
+        dir: &std::path::Path,
+        prefix: &str,
+        child: &str,
+        pages_up: &[(&'static str, &'static str, &'static str)],
+    ) -> (
+        std::sync::mpsc::Receiver<String>,
+        tokio::sync::mpsc::UnboundedSender<(u64, HostEvent)>,
+        u64,
+        String,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let listed = Arc::clone(&up);
+        let pages = pages_up.to_vec();
+        let (port, _seen) = host_endpoint(move |path, _count| {
+            if path == "/json/list" && listed.load(Ordering::Acquire) {
+                Reply::Pages(pages.clone())
+            } else if path == "/json/list" {
+                Reply::Pages(Vec::new())
+            } else {
+                Reply::Ok
+            }
+        });
+        let (requests, events, generation, ring_name) =
+            install_tab_new_host(profile, dir, prefix, child, port).await;
+        (requests, events, generation, ring_name, up)
+    }
+
+    /// The host itself: a TabNew request pipe and a birth queue on the
+    /// profile, and this process's pid on a fresh ring at `port`.
+    pub(crate) async fn install_tab_new_host(
+        profile: &Arc<Profile>,
+        dir: &std::path::Path,
+        prefix: &str,
+        child: &str,
+        port: u16,
+    ) -> (
+        std::sync::mpsc::Receiver<String>,
+        tokio::sync::mpsc::UnboundedSender<(u64, HostEvent)>,
+        u64,
+        String,
+    ) {
+        let (events, births) = tokio::sync::mpsc::unbounded_channel();
+        *profile.host_tab_events.lock().await = Some(births);
+        let ring_name = format!("/forge-{prefix}-{}", std::process::id());
+        let (_input, requests) =
+            install_active_host(profile, dir.join(child), port, &ring_name).await;
+        let generation = profile.host_generation.load(Ordering::Acquire);
+        (requests, events, generation, ring_name)
+    }
+
+    /// The create's TabNew request id, read off the host's input pipe.
+    async fn receive_tab_new_request(requests: std::sync::mpsc::Receiver<String>) -> u64 {
+        let line =
+            tokio::task::spawn_blocking(move || requests.recv_timeout(Duration::from_secs(10)))
+                .await
+                .expect("the host read joins")
+                .expect("the host is sent a TabNew");
+        match crate::input::parse_host_line(&line) {
+            Some(crate::input::HostInput::TabNew { request: Some(request), .. }) => request,
+            other => panic!("the host was not asked for a tab: {other:?}"),
+        }
+    }
+
     /// A service and the profile its guards run against: a seat installed with
     /// an empty listing, so the registry starts with no rows of its own.
     async fn profile_for_test(service: &BrowserService) -> Arc<Profile> {
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::default()).await;
         service.find("O/default").await.expect("the profile")
     }
@@ -15204,187 +14900,105 @@ mod server_guards {
     /// holding the queue parks it between the two. If the generation moved
     /// under it, what it did not pair is added back rather than replacing the
     /// list, so the event another path deferred meanwhile is not wiped.
+    /// **The control: on a host that stands, the pass replaces the deferred
+    /// list with its own pairing**, so the same concurrent defer is dropped.
     #[tokio::test]
     async fn a_reconcile_that_lost_its_host_keeps_an_event_deferred_under_it() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let profile = profile_for_test(&service).await;
-        let generation = profile.host_generation.load(Ordering::Acquire);
-        let queue = profile.host_tab_events.lock().await;
-        // **The host moves under the pass**: its page list bumps the
-        // generation, as a successor's first read would.
-        let moving = Arc::clone(&profile);
-        let (port, _seen) = host_endpoint(move |path, _count| {
-            if path == "/json/list" {
-                moving.host_generation.fetch_add(1, Ordering::AcqRel);
-                Reply::Pages(Vec::new())
+        for moved in [true, false] {
+            let (_dir, service) = test_service();
+            let profile = profile_for_test(&service).await;
+            let generation = profile.host_generation.load(Ordering::Acquire);
+            let queue = profile.host_tab_events.lock().await;
+            // **The host moves under the pass when `moved`**: its page list
+            // bumps the generation, as a successor's first read would.
+            let moving = Arc::clone(&profile);
+            let (port, _seen) = host_endpoint(move |path, _count| {
+                if path == "/json/list" {
+                    if moved {
+                        moving.host_generation.fetch_add(1, Ordering::AcqRel);
+                    }
+                    Reply::Pages(Vec::new())
+                } else {
+                    Reply::Ok
+                }
+            });
+            // **The sentinel is what makes the race deterministic**: it leaves
+            // the deferred list only when the pass takes it, so waiting for the
+            // list to empty places the test between the take and the drain.
+            profile
+                .deferred_tab_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(DeferredTabEvent::now(generation, HostEvent::TabClosed { tab: 98 }));
+            let pass = {
+                let service = Arc::clone(&service);
+                let profile = Arc::clone(&profile);
+                tokio::spawn(async move {
+                    service
+                        .reconcile(
+                            &profile,
+                            port,
+                            tokio::time::Instant::now() + super::PAIR_BOUND,
+                            ReconcilePass {
+                                first: true,
+                                tab: 1,
+                                opener: Some(1),
+                                url: String::new(),
+                            },
+                        )
+                        .await
+                })
+            };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let taken = profile
+                        .deferred_tab_events
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .is_empty();
+                    if taken {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the pass took the deferred list");
+            profile
+                .deferred_tab_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(DeferredTabEvent::now(generation, HostEvent::TabClosed { tab: 99 }));
+            drop(queue);
+            pass.await.expect("the pass completes");
+
+            if moved {
+                assert_eq!(
+                    profile.host_generation.load(Ordering::Acquire),
+                    generation + 1,
+                    "the pass never saw a moved host, so the test pins nothing"
+                );
+            }
+            let deferred =
+                profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let kept = deferred
+                .iter()
+                .any(|entry| matches!(&entry.event, HostEvent::TabClosed { tab: 99 }));
+            if moved {
+                assert!(
+                    kept,
+                    "an event deferred while the host was replaced was wiped: {deferred:?}",
+                );
             } else {
-                Reply::Ok
+                assert!(!kept, "a stable pass kept an event it did not pair: {deferred:?}");
             }
-        });
-        // **The sentinel is what makes the race deterministic**: it leaves
-        // the deferred list only when the pass takes it, so waiting for the
-        // list to empty places the test between the take and the drain.
-        profile
-            .deferred_tab_events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(DeferredTabEvent::now(generation, HostEvent::TabClosed { tab: 98 }));
-        let pass = {
-            let service = Arc::clone(&service);
-            let profile = Arc::clone(&profile);
-            tokio::spawn(async move {
-                service
-                    .reconcile(
-                        &profile,
-                        port,
-                        tokio::time::Instant::now() + super::PAIR_BOUND,
-                        ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
-                    )
-                    .await
-            })
-        };
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let taken = profile
-                    .deferred_tab_events
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_empty();
-                if taken {
-                    return;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the pass took the deferred list");
-        profile
-            .deferred_tab_events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(DeferredTabEvent::now(generation, HostEvent::TabClosed { tab: 99 }));
-        drop(queue);
-        pass.await.expect("the pass completes");
-
-        assert_eq!(
-            profile.host_generation.load(Ordering::Acquire),
-            generation + 1,
-            "the pass never saw a moved host, so the test pins nothing"
-        );
-        let deferred =
-            profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        assert!(
-            deferred.iter().any(|entry| matches!(&entry.event, HostEvent::TabClosed { tab: 99 })),
-            "an event deferred while the host was replaced was wiped: {deferred:?}"
-        );
+        }
     }
 
-    /// The control: on a host that stands, the pass replaces the deferred list
-    /// with its own pairing, so the same concurrent defer is dropped.
-    #[tokio::test]
-    async fn a_reconcile_on_one_host_replaces_the_events_deferred_under_it() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let profile = profile_for_test(&service).await;
-        let generation = profile.host_generation.load(Ordering::Acquire);
-        let queue = profile.host_tab_events.lock().await;
-        // **One host throughout**: the page list is empty and the generation
-        // never moves.
-        let (port, _seen) =
-            host_endpoint(
-                |path, _count| {
-                    if path == "/json/list" { Reply::Pages(Vec::new()) } else { Reply::Ok }
-                },
-            );
-        // **The sentinel is what makes the race deterministic**: it leaves
-        // the deferred list only when the pass takes it, so waiting for the
-        // list to empty places the test between the take and the drain.
-        profile
-            .deferred_tab_events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(DeferredTabEvent::now(generation, HostEvent::TabClosed { tab: 98 }));
-        let pass = {
-            let service = Arc::clone(&service);
-            let profile = Arc::clone(&profile);
-            tokio::spawn(async move {
-                service
-                    .reconcile(
-                        &profile,
-                        port,
-                        tokio::time::Instant::now() + super::PAIR_BOUND,
-                        ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
-                    )
-                    .await
-            })
-        };
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let taken = profile
-                    .deferred_tab_events
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_empty();
-                if taken {
-                    return;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the pass took the deferred list");
-        profile
-            .deferred_tab_events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(DeferredTabEvent::now(generation, HostEvent::TabClosed { tab: 99 }));
-        drop(queue);
-        pass.await.expect("the pass completes");
-
-        let deferred =
-            profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        assert!(
-            !deferred.iter().any(|entry| matches!(&entry.event, HostEvent::TabClosed { tab: 99 })),
-            "a stable pass kept an event it did not pair: {deferred:?}"
-        );
-    }
-
-    /// **A pairing pass that cannot list warns once and retries quietly.** The
-    /// spawned pass retries every 250 ms for its birth's window, and a WARN
-    /// per attempt would be dozens of identical lines for one popup: the
-    /// first unlisted pass warns, the retries stay at debug, and every line
-    /// names the pass with no seat.
-    #[tokio::test(start_paused = true)]
-    async fn a_pairing_pass_that_cannot_list_warns_once_for_its_request() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        let fake = FakeDriver::with_blank("T1");
-        fake.timeout_every_listing();
-        service.install_fake(&seat, fake).await;
-        let profile = service.find("O/default").await.expect("the profile");
-        let (_, ring) = install_host(&profile, dir.path(), 23).await;
-        // **The birth the request stands for**, queued as the host pump
-        // would leave it: the retries are gated on a birth still waiting.
-        let generation = profile.host_generation.load(Ordering::Acquire);
-        let (births, taken) = tokio::sync::mpsc::unbounded_channel();
-        *profile.host_tab_events.lock().await = Some(taken);
-        births
-            .send((
-                generation,
-                HostEvent::TabCreated {
-                    tab: 2,
-                    opener: Some(1),
-                    url: "about:blank".to_owned(),
-                    request: None,
-                },
-            ))
-            .expect("the birth is queued");
-
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+    /// Send one popup's pairing request and answer the unlisted-pass records
+    /// the spawned pass wrote while several retries ran.
+    async fn pairing_warnings(service: &Arc<BrowserService>) -> Vec<(tracing::Level, String)> {
+        let (caught, guard) = capture();
         let _ = service.pairing.send(super::PairingRequest {
             key: "O/default".to_owned(),
             tab: 2,
@@ -15396,47 +15010,86 @@ mod server_guards {
         // Long enough for several retries at the pair cadence to run.
         tokio::time::sleep(Duration::from_secs(2)).await;
         drop(guard);
-
-        let pairing: Vec<(tracing::Level, String)> = records(&caught)
+        records(&caught)
             .into_iter()
             .filter(|(_, fields)| fields.contains("event_name=\"browser_reconcile_unlisted\""))
-            .collect();
-        assert!(pairing.len() >= 3, "the spawned pass retried its unlisted listing: {pairing:?}");
-        let warned = pairing.iter().filter(|(level, _)| *level == tracing::Level::WARN).count();
-        assert_eq!(warned, 1, "one warning per popup, not one per retry: {pairing:?}");
-        assert_eq!(
-            pairing[0].0,
-            tracing::Level::WARN,
-            "the first pass is the warning: {pairing:?}"
-        );
-        assert!(
-            pairing[1..].iter().all(|(level, _)| *level == tracing::Level::DEBUG),
-            "the retries stay at debug: {pairing:?}"
-        );
-        // **The WARN names the window it could not pair**, not only the
-        // profile.
-        let fields = &pairing[0].1;
-        for needle in ["tab=2", "opener=Some(1)", "url=about:blank"] {
-            assert!(fields.contains(needle), "the warning carries `{needle}`: {fields}");
-        }
-        for (_, fields) in &pairing {
-            assert!(
-                fields.contains("could not read the host's page list"),
-                "every record names the host read: {fields}"
-            );
-        }
-        crate::osr::Ring::unlink(&ring);
+            .collect()
     }
 
-    /// **A pass that listed is not a warning.** A popup whose page is a beat
-    /// late makes the first pass list fine and leave its birth deferred; the
-    /// WARN belongs to the later pass that cannot read the host's page list,
-    /// so `warned` must be set by a warning rather than by every pass.
+    /// **A pairing pass that cannot list warns once and retries quietly.** The
+    /// spawned pass retries every 250 ms for its birth's window, and a WARN
+    /// per attempt would be dozens of identical lines for one popup: the
+    /// first unlisted pass warns, the retries stay at debug, and every line
+    /// names the pass with no seat. **A pass that listed is not a warning**:
+    /// a popup whose page is a beat late makes the first pass list fine and
+    /// leave its birth deferred; the WARN belongs to the later pass that
+    /// cannot read the host's page list, so `warned` must be set by a warning
+    /// rather than by every pass.
     #[tokio::test(start_paused = true)]
-    async fn a_pairing_pass_that_lists_once_still_warns_when_it_goes_mute() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+    async fn a_pairing_pass_that_cannot_list_warns_once_for_its_request() {
+        {
+            let (dir, service) = test_service();
+            let seat = test_seat();
+            let fake = FakeDriver::with_blank("T1");
+            fake.timeout_every_listing();
+            service.install_fake(&seat, fake).await;
+            let profile = service.find("O/default").await.expect("the profile");
+            let (_, ring) = install_host(&profile, dir.path(), 23).await;
+            // **The birth the request stands for**, queued as the host pump
+            // would leave it: the retries are gated on a birth still waiting.
+            let generation = profile.host_generation.load(Ordering::Acquire);
+            let (births, taken) = tokio::sync::mpsc::unbounded_channel();
+            *profile.host_tab_events.lock().await = Some(taken);
+            births
+                .send((
+                    generation,
+                    HostEvent::TabCreated {
+                        tab: 2,
+                        opener: Some(1),
+                        url: "about:blank".to_owned(),
+                        request: None,
+                    },
+                ))
+                .expect("the birth is queued");
+
+            let pairing = pairing_warnings(&service).await;
+            assert!(
+                pairing.len() >= 3,
+                "the spawned pass retried its unlisted listing: {pairing:?}"
+            );
+            assert_eq!(
+                pairing.iter().filter(|(level, _)| *level == tracing::Level::WARN).count(),
+                1,
+                "one warning per popup, not one per retry: {pairing:?}"
+            );
+            assert_eq!(
+                pairing[0].0,
+                tracing::Level::WARN,
+                "the first pass is the warning: {pairing:?}"
+            );
+            assert!(
+                pairing[1..].iter().all(|(level, _)| *level == tracing::Level::DEBUG),
+                "the retries stay at debug: {pairing:?}"
+            );
+            // **The WARN names the window it could not pair**, not only the
+            // profile.
+            let fields = &pairing[0].1;
+            for needle in ["tab=2", "opener=Some(1)", "url=about:blank"] {
+                assert!(fields.contains(needle), "the warning carries `{needle}`: {fields}");
+            }
+            for (_, fields) in &pairing {
+                assert!(
+                    fields.contains("could not read the host's page list"),
+                    "every record names the host read: {fields}"
+                );
+            }
+            crate::osr::Ring::unlink(&ring);
+        }
+
+        // **Lists once, then goes mute**: the first pass leaves its birth
+        // deferred and only the later pass that cannot list warns.
+        let (dir, service) = test_service();
+        let seat = test_seat();
         let profile = profile_for_test(&service).await;
         seed_tab(&profile, &seat);
         // **A host that answers its first page list and then only an empty
@@ -15467,25 +15120,7 @@ mod server_guards {
             ),
         );
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
-        let _ = service.pairing.send(super::PairingRequest {
-            key: "O/default".to_owned(),
-            tab: 2,
-            opener: 1,
-            url: "about:blank".to_owned(),
-            warned: false,
-            refreshes: 0,
-        });
-        // Long enough for several retries at the pair cadence to run.
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        drop(guard);
-
-        let pairing: Vec<(tracing::Level, String)> = records(&caught)
-            .into_iter()
-            .filter(|(_, fields)| fields.contains("event_name=\"browser_reconcile_unlisted\""))
-            .collect();
+        let pairing = pairing_warnings(&service).await;
         assert_eq!(
             pairing.iter().filter(|(level, _)| *level == tracing::Level::WARN).count(),
             1,
@@ -15516,9 +15151,8 @@ mod server_guards {
     /// orphan.
     #[tokio::test]
     async fn a_cancelled_pairing_pass_puts_its_births_back() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let installed = FakeDriver::with_blank("T1");
         service.install_fake(&seat, installed).await;
         let profile = service.find("O/default").await.expect("the profile");
@@ -15578,9 +15212,8 @@ mod server_guards {
     /// create is out.
     #[tokio::test]
     async fn a_pairing_pass_leaves_an_in_creation_page_alone() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let profile = profile_for_test(&service).await;
         seed_tab(&profile, &seat);
         let (port, seen) = host_endpoint(|path, _count| {
@@ -15628,9 +15261,8 @@ mod server_guards {
     async fn a_pairing_pass_leaves_a_creates_birth_for_its_owner() {
         use crate::service::TAB_EVENT_BOUND;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let profile = profile_for_test(&service).await;
         seed_tab(&profile, &seat);
         let (port, _seen) = host_endpoint(|path, _count| {
@@ -15704,9 +15336,8 @@ mod server_guards {
     /// session's tab mixed up. The pass after the create pairs it.
     #[tokio::test]
     async fn a_pairing_pass_pairs_no_birth_while_a_create_is_in_flight() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let profile = profile_for_test(&service).await;
         seed_tab(&profile, &seat);
         let (port, _seen) = host_endpoint(|path, _count| {
@@ -15769,42 +15400,21 @@ mod server_guards {
     /// unowned page in the host.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_create_claims_a_birth_another_drain_deferred() {
-        use std::sync::atomic::AtomicBool;
-
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::default()).await;
         let profile = service.find("O/default").await.expect("the profile");
-        let (input, requests) = std::sync::mpsc::channel();
         // **The sender stays alive**: a closed channel would end the wait.
-        let (_events, births) = tokio::sync::mpsc::unbounded_channel();
-        *profile.host_tab_events.lock().await = Some(births);
         // **The page appears only after the birth is answered**, the way the
         // host's page target does.
-        let up = Arc::new(AtomicBool::new(false));
-        let listed = Arc::clone(&up);
-        let (port, _seen) = host_endpoint(move |path, _count| {
-            if path == "/json/list" && listed.load(Ordering::Acquire) {
-                Reply::Pages(vec![("T1", "http://a/", "one")])
-            } else if path == "/json/list" {
-                Reply::Pages(vec![])
-            } else {
-                Reply::Ok
-            }
-        });
-        let ring_name = format!("/forge-deferred-birth-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port,
-            ring: Arc::new(ring),
-            profile: dir.path().join("host-deferred"),
-            input,
-            reader: None,
-            monitor: None,
-        });
-        let generation = profile.host_generation.load(Ordering::Acquire);
+        let (requests, _events, generation, ring_name, up) = spawn_tab_new_host(
+            &profile,
+            dir.path(),
+            "deferred-birth",
+            "host-deferred",
+            &[("T1", "http://a/", "one")],
+        )
+        .await;
 
         let call = {
             let service = Arc::clone(&service);
@@ -15816,15 +15426,7 @@ mod server_guards {
         // **The host's TabNew carries the request id**, and this test answers
         // that request through the deferred list the way an overlapping
         // create or a pairing pass would.
-        let line =
-            tokio::task::spawn_blocking(move || requests.recv_timeout(Duration::from_secs(10)))
-                .await
-                .expect("the host read joins")
-                .expect("the host is sent a TabNew");
-        let request = match crate::input::parse_host_line(&line) {
-            Some(crate::input::HostInput::TabNew { request: Some(request), .. }) => request,
-            other => panic!("the host was not asked for a tab: {other:?}"),
-        };
+        let request = receive_tab_new_request(requests).await;
         profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).push(
             DeferredTabEvent::now(
                 generation,
@@ -15854,42 +15456,21 @@ mod server_guards {
     /// names, and leaves the foreign birth for the pass that pairs it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_create_adopts_its_own_page_and_defers_a_foreign_birth() {
-        use std::sync::atomic::AtomicBool;
-
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::default()).await;
         let profile = service.find("O/default").await.expect("the profile");
-        let (input, requests) = std::sync::mpsc::channel();
         // **The sender stays alive**: a closed channel would end the wait.
-        let (events, births) = tokio::sync::mpsc::unbounded_channel();
-        *profile.host_tab_events.lock().await = Some(births);
         // **The page appears only after the birth is answered**, the way the
         // host's page target does.
-        let up = Arc::new(AtomicBool::new(false));
-        let listed = Arc::clone(&up);
-        let (port, _seen) = host_endpoint(move |path, _count| {
-            if path == "/json/list" && listed.load(Ordering::Acquire) {
-                Reply::Pages(vec![("T1", "http://a/", "one")])
-            } else if path == "/json/list" {
-                Reply::Pages(vec![])
-            } else {
-                Reply::Ok
-            }
-        });
-        let ring_name = format!("/forge-foreign-birth-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port,
-            ring: Arc::new(ring),
-            profile: dir.path().join("host-foreign"),
-            input,
-            reader: None,
-            monitor: None,
-        });
-        let generation = profile.host_generation.load(Ordering::Acquire);
+        let (requests, events, generation, ring_name, up) = spawn_tab_new_host(
+            &profile,
+            dir.path(),
+            "foreign-birth",
+            "host-foreign",
+            &[("T1", "http://a/", "one")],
+        )
+        .await;
         // **A birth another request already owns**, as a popup reported
         // before this create asked for its own tab would leave it.
         events
@@ -15913,15 +15494,7 @@ mod server_guards {
         };
         // **The host's TabNew carries the request id**, and the test answers
         // that request alone.
-        let line =
-            tokio::task::spawn_blocking(move || requests.recv_timeout(Duration::from_secs(10)))
-                .await
-                .expect("the host read joins")
-                .expect("the host is sent a TabNew");
-        let request = match crate::input::parse_host_line(&line) {
-            Some(crate::input::HostInput::TabNew { request: Some(request), .. }) => request,
-            other => panic!("the host was not asked for a tab: {other:?}"),
-        };
+        let request = receive_tab_new_request(requests).await;
         assert_ne!(request, u64::MAX, "the foreign request id is not this call's");
         // **The call's own birth, under its own request id.**
         events
@@ -15963,42 +15536,21 @@ mod server_guards {
     /// its own page (the newer one) and the popup birth waits for its pass.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_create_picks_its_own_page_when_a_popup_birth_arrives_first() {
-        use std::sync::atomic::AtomicBool;
-
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         service.install_fake(&seat, FakeDriver::default()).await;
         let profile = service.find("O/default").await.expect("the profile");
-        let (input, requests) = std::sync::mpsc::channel();
         // **The sender stays alive**: a closed channel would end the wait.
-        let (events, births) = tokio::sync::mpsc::unbounded_channel();
-        *profile.host_tab_events.lock().await = Some(births);
-        let up = Arc::new(AtomicBool::new(false));
-        let listed = Arc::clone(&up);
-        let (port, _seen) = host_endpoint(move |path, _count| {
-            if path == "/json/list" && listed.load(Ordering::Acquire) {
-                // **Newest first, as the engine lists them**: the requested
-                // tab made its page after the popup it admitted.
-                Reply::Pages(vec![("T1", "about:blank", ""), ("P2", "about:blank", "")])
-            } else if path == "/json/list" {
-                Reply::Pages(vec![])
-            } else {
-                Reply::Ok
-            }
-        });
-        let ring_name = format!("/forge-popup-first-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port,
-            ring: Arc::new(ring),
-            profile: dir.path().join("host-popup-first"),
-            input,
-            reader: None,
-            monitor: None,
-        });
-        let generation = profile.host_generation.load(Ordering::Acquire);
+        // **Newest first, as the engine lists them**: the requested tab made
+        // its page after the popup it admitted.
+        let (requests, events, generation, ring_name, up) = spawn_tab_new_host(
+            &profile,
+            dir.path(),
+            "popup-first",
+            "host-popup-first",
+            &[("T1", "about:blank", ""), ("P2", "about:blank", "")],
+        )
+        .await;
 
         let call = {
             let service = Arc::clone(&service);
@@ -16007,15 +15559,7 @@ mod server_guards {
                 service.call(&seat, "browser_tabs", json!({ "action": "new" })).await
             })
         };
-        let line =
-            tokio::task::spawn_blocking(move || requests.recv_timeout(Duration::from_secs(10)))
-                .await
-                .expect("the host read joins")
-                .expect("the host is sent a TabNew");
-        let request = match crate::input::parse_host_line(&line) {
-            Some(crate::input::HostInput::TabNew { request: Some(request), .. }) => request,
-            other => panic!("the host was not asked for a tab: {other:?}"),
-        };
+        let request = receive_tab_new_request(requests).await;
         // **The popup's birth first, then the create's own**, the order the
         // host's hold flushes in.
         events
@@ -16075,9 +15619,8 @@ mod server_guards {
     async fn a_withdraw_clears_only_its_own_ask() {
         use forge_primitives::browser::BrowserFileAsk;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (_dir, service) = test_service();
+        let seat = other_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.files.send_replace(Some(BrowserFileAsk { id: 9, tab: 1, multiple: false }));
 
@@ -16097,9 +15640,8 @@ mod server_guards {
     /// a page the agent never drove.
     #[tokio::test]
     async fn a_dialog_answer_from_a_replaced_driver_is_dropped() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let (dir, service) = test_service();
+        let seat = other_seat();
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.entry(&seat).await.expect("a profile entry");
         seed_tab(&profile, &seat);
@@ -16115,19 +15657,10 @@ mod server_guards {
         assert_ne!(first, second, "the successor is a new generation");
 
         // **The host's own dialog door**, so the answer's line is readable.
-        let (input, requests) = std::sync::mpsc::channel();
         let (port, _seen) = host_endpoint(|_path, _count| Reply::Ok);
         let ring_name = format!("/forge-dialog-stale-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port,
-            ring: Arc::new(ring),
-            profile: dir.path().join("host-dialog"),
-            input,
-            reader: None,
-            monitor: None,
-        });
+        let (_input, requests) =
+            install_active_host(&profile, dir.path().join("host-dialog"), port, &ring_name).await;
 
         let answer = || crate::driver::DialogAnswer { accept: true, prompt: None };
         profile.dialog_answer(answer(), &seat, first, 1).await;
@@ -16154,9 +15687,8 @@ mod server_guards {
     /// one, and an agent tab is never one.
     #[tokio::test]
     async fn an_unnamed_window_is_a_blank_person_row_only() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let seat = test_seat();
         let profile = service.entry(&seat).await.expect("a profile entry");
         let opener = seed_tab(&profile, &seat);
         let (blank, named, with_url) = {
@@ -16215,9 +15747,8 @@ mod server_guards {
     /// never comes.
     #[tokio::test]
     async fn a_pairing_pass_that_could_not_list_tries_again() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         let profile = profile_for_test(&service).await;
         seed_tab(&profile, &seat);
         // **The first page list is unreadable and the second names the
@@ -16274,8 +15805,7 @@ mod server_guards {
     /// going red.
     #[tokio::test]
     async fn the_pairing_pass_starts_with_the_service() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         tokio::time::timeout(Duration::from_secs(5), async {
             while service.pairing_queue.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
                 tokio::task::yield_now().await;
@@ -16287,70 +15817,49 @@ mod server_guards {
 
     /// **The host can move again between closes**, and a successor normally
     /// reuses the freed port: the generation is re-read before each one, so the
-    /// page after the move is left to the successor.
+    /// page after the move is left to the successor. **The control for the
+    /// re-read: on one host both pages are closed.**
     #[tokio::test]
     async fn a_reconcile_stops_closing_when_the_host_moves_between_pages() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let profile = profile_for_test(&service).await;
-        let moving = Arc::clone(&profile);
-        let (port, seen) = host_endpoint(move |path, _count| {
-            if path == "/json/list" {
-                Reply::Pages(vec![("A", "about:blank", ""), ("B", "about:blank", "")])
-            } else {
-                if path == "/json/close/A" {
-                    moving.host_generation.fetch_add(1, Ordering::AcqRel);
+        for moved in [true, false] {
+            let (_dir, service) = test_service();
+            let profile = profile_for_test(&service).await;
+            let moving = Arc::clone(&profile);
+            let (port, seen) = host_endpoint(move |path, _count| {
+                if path == "/json/list" {
+                    Reply::Pages(vec![("A", "about:blank", ""), ("B", "about:blank", "")])
+                } else {
+                    if moved && path == "/json/close/A" {
+                        moving.host_generation.fetch_add(1, Ordering::AcqRel);
+                    }
+                    Reply::Ok
                 }
-                Reply::Ok
-            }
-        });
+            });
 
-        service
-            .reconcile(
-                &profile,
-                port,
-                tokio::time::Instant::now() + super::PAIR_BOUND,
-                ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
-            )
-            .await;
+            service
+                .reconcile(
+                    &profile,
+                    port,
+                    tokio::time::Instant::now() + super::PAIR_BOUND,
+                    ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
+                )
+                .await;
 
-        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        assert_eq!(
-            seen,
-            ["/json/list", "/json/close/A"],
-            "a close after the host moved took the successor's page"
-        );
-    }
-
-    /// The control for the re-read: on one host both pages are closed.
-    #[tokio::test]
-    async fn a_reconcile_on_one_host_closes_every_orphan() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let profile = profile_for_test(&service).await;
-        let (port, seen) = host_endpoint(|path, _count| {
-            if path == "/json/list" {
-                Reply::Pages(vec![("A", "about:blank", ""), ("B", "about:blank", "")])
+            let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if moved {
+                assert_eq!(
+                    seen,
+                    ["/json/list", "/json/close/A"],
+                    "a close after the host moved took the successor's page"
+                );
             } else {
-                Reply::Ok
+                assert_eq!(
+                    seen,
+                    ["/json/list", "/json/close/A", "/json/close/B"],
+                    "an orphan was left open"
+                );
             }
-        });
-
-        service
-            .reconcile(
-                &profile,
-                port,
-                tokio::time::Instant::now() + super::PAIR_BOUND,
-                ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
-            )
-            .await;
-
-        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        assert_eq!(
-            seen,
-            ["/json/list", "/json/close/A", "/json/close/B"],
-            "an orphan was left open"
-        );
+        }
     }
 
     /// A host standing on the profile with the pid the test names, so an
@@ -16401,14 +15910,6 @@ mod server_guards {
         install_host_with_pid(profile, dir, std::process::id(), port).await
     }
 
-    /// Write a stand-in host executable.
-    fn write_exec(path: &std::path::Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::write(path, body).expect("the stand-in host");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-            .expect("the stand-in host is executable");
-    }
-
     /// Spawn a stand-in host through `spawn_with`, and wait until it has
     /// exited. `gone` leaves the status for the monitor to read.
     fn spawn_stub(
@@ -16453,10 +15954,9 @@ mod server_guards {
     /// than racing its writes.
     #[tokio::test]
     async fn a_sweep_waits_for_the_one_in_front_of_it() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let _profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
 
         let held = service.sweep_lock.lock().await;
         let pass = {
@@ -16482,10 +15982,9 @@ mod server_guards {
     /// cleared on the ending path, and a read after the end sees false.
     #[tokio::test]
     async fn ending_a_host_clears_the_profiles_up_flag() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (identity, ring) = install_host(&profile, dir.path(), 9).await;
         profile.up.store(true, Ordering::Release);
 
@@ -16507,10 +16006,9 @@ mod server_guards {
     /// discriminator.)
     #[tokio::test]
     async fn a_second_ending_call_leaves_a_successors_rows_alone() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (first, first_ring) = install_host(&profile, dir.path(), 9).await;
         profile.up.store(true, Ordering::Release);
 
@@ -16560,10 +16058,9 @@ mod server_guards {
     /// is on it, and the next call attaches a fresh driver.
     #[tokio::test]
     async fn an_attach_timeout_while_a_popup_waits_keeps_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (identity, ring) = install_host(&profile, dir.path(), 12).await;
         profile.up.store(true, Ordering::Release);
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -16606,10 +16103,9 @@ mod server_guards {
     /// be able to end the host.
     #[tokio::test]
     async fn a_stale_popup_birth_does_not_keep_a_wedged_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (identity, ring) = install_host(&profile, dir.path(), 16).await;
         profile.up.store(true, Ordering::Release);
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -16644,10 +16140,9 @@ mod server_guards {
     /// retries, not only the first attempt.
     #[tokio::test]
     async fn a_birth_inside_the_keep_window_still_keeps_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (identity, ring) = install_host(&profile, dir.path(), 18).await;
         profile.up.store(true, Ordering::Release);
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -16680,10 +16175,9 @@ mod server_guards {
     /// reported must not refuse the end of the host that replaced it.
     #[tokio::test]
     async fn a_popup_birth_from_a_replaced_host_does_not_keep_this_one() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (identity, ring) = install_host(&profile, dir.path(), 17).await;
         profile.up.store(true, Ordering::Release);
         let birth_generation = profile.host_generation.load(Ordering::Acquire);
@@ -16716,10 +16210,9 @@ mod server_guards {
     /// a settled popup is not a reason to end the browser either.
     #[tokio::test]
     async fn an_attach_timeout_with_a_settled_popup_keeps_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (identity, ring) = install_host(&profile, dir.path(), 14).await;
         profile.up.store(true, Ordering::Release);
         {
@@ -16746,10 +16239,9 @@ mod server_guards {
     /// that is the wedge, and the host must be endable again.
     #[tokio::test]
     async fn an_aged_settled_popup_does_not_keep_a_wedged_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         {
             let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
             tabs.adopt(1, seat.clone(), "opener", "Sign in", "https://opener/")
@@ -16774,10 +16266,9 @@ mod server_guards {
     /// a sign-in popup had been open past its five-minute window.
     #[tokio::test]
     async fn an_aged_popup_is_named_as_the_reason_the_host_can_be_ended() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (identity, ring) = install_host(&profile, dir.path(), 24).await;
         profile.up.store(true, Ordering::Release);
         {
@@ -16813,10 +16304,9 @@ mod server_guards {
     /// never touched ended the host.
     #[tokio::test]
     async fn an_aged_popup_does_not_explain_a_tools_own_timeout() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (identity, ring) = install_host(&profile, dir.path(), 25).await;
         profile.up.store(true, Ordering::Release);
         {
@@ -16838,61 +16328,43 @@ mod server_guards {
     }
 
     /// **The control: with no popup, the same timeout still ends the host.**
+    /// **An ordinary tab is not a popup** either: the keep is about a target
+    /// the attach waits on, not about tabs in general, so a host with only
+    /// ordinary tabs must still be endable on the measured timeout.
     #[tokio::test]
     async fn an_attach_timeout_with_no_popup_ends_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
-        let (identity, ring) = install_host(&profile, dir.path(), 15).await;
-        profile.up.store(true, Ordering::Release);
-        let why = "### Error\nTimeoutError: async initializeServer: Timeout 30000ms exceeded.";
+        for (port, ordinary) in [(15, false), (19, true)] {
+            let (dir, service) = test_service();
+            let profile = profile_for_test(&service).await;
+            let seat = test_seat();
+            let (identity, ring) = install_host(&profile, dir.path(), port).await;
+            profile.up.store(true, Ordering::Release);
+            if ordinary {
+                profile
+                    .tabs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .adopt(1, seat.clone(), "opener", "Sign in", "https://page/")
+                    .expect("an ordinary tab");
+            }
+            let why = "### Error\nTimeoutError: async initializeServer: Timeout 30000ms exceeded.";
 
-        let (host, said) = service.end_dead_host(&profile, &seat, identity, why).await;
+            let (host, said) = service.end_dead_host(&profile, &seat, identity, why).await;
 
-        assert!(
-            matches!(host, super::DeadHost::Ended { .. }),
-            "with no popup the timeout is the host's end: {host:?}"
-        );
-        assert!(
-            !said.contains("popup had been open past"),
-            "no popup is named when none is open: {said}"
-        );
-        assert!(profile.state.lock().await.host.is_none(), "the host is gone");
-        crate::osr::Ring::unlink(&ring);
-    }
-
-    /// **An ordinary tab is not a popup.** The keep is about a target the
-    /// attach waits on, not about tabs in general: a host with only ordinary
-    /// tabs must still be endable on the measured timeout.
-    #[tokio::test]
-    async fn an_attach_timeout_with_an_ordinary_tab_ends_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
-        let (identity, ring) = install_host(&profile, dir.path(), 19).await;
-        profile.up.store(true, Ordering::Release);
-        profile
-            .tabs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .adopt(1, seat.clone(), "opener", "Sign in", "https://page/")
-            .expect("an ordinary tab");
-        let why = "### Error\nTimeoutError: async initializeServer: Timeout 30000ms exceeded.";
-
-        let (host, said) = service.end_dead_host(&profile, &seat, identity, why).await;
-
-        assert!(
-            matches!(host, super::DeadHost::Ended { .. }),
-            "an ordinary tab is not the keep: {host:?}"
-        );
-        assert!(
-            !said.contains("popup had been open past"),
-            "an ordinary tab is not a popup: {said}"
-        );
-        assert!(profile.state.lock().await.host.is_none(), "the host is gone");
-        crate::osr::Ring::unlink(&ring);
+            assert!(
+                matches!(host, super::DeadHost::Ended { .. }),
+                "ordinary={ordinary}: the timeout is the host's end: {host:?}",
+            );
+            assert!(
+                !said.contains("popup had been open past"),
+                "ordinary={ordinary}: no popup is named when none is open: {said}",
+            );
+            assert!(
+                profile.state.lock().await.host.is_none(),
+                "ordinary={ordinary}: the host is gone",
+            );
+            crate::osr::Ring::unlink(&ring);
+        }
     }
 
     /// The text of a host-answered call's parts, joined.
@@ -16912,10 +16384,9 @@ mod server_guards {
     /// publishes the cause before those tabs close, and answers what happened.
     #[tokio::test]
     async fn the_end_host_door_ends_a_shared_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         let thread = SessionSlot::thread("O", "p", "w");
         let stub = dir.path().join("live-host.sh");
         write_exec(&stub, "#!/bin/sh\nexec sleep 30\n");
@@ -16929,9 +16400,7 @@ mod server_guards {
             tabs.create_under(1, 2, "popup", "Auth", "https://auth/").expect("the popup's row");
             tabs.adopt(3, thread, "thread", "Docs", "https://docs/").expect("the thread's row");
         }
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         let mut failures = profile.failures.subscribe();
 
         let parts = service
@@ -16979,10 +16448,9 @@ mod server_guards {
     /// read there rather than after the door answers.
     #[tokio::test]
     async fn the_door_publishes_its_cause_before_the_tabs_close() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         // An endpoint that accepts and never answers: the end spends its
         // probe's 2 s read timeout inside teardown.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
@@ -17023,10 +16491,9 @@ mod server_guards {
     /// door names the pid still running rather than promising a fresh browser.
     #[tokio::test]
     async fn the_end_host_door_reports_a_refused_end() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         let port = foreign_browser_endpoint();
         let (_, ring) = install_host_with_pid(&profile, dir.path(), std::process::id(), port).await;
         profile
@@ -17040,9 +16507,7 @@ mod server_guards {
         std::fs::write(&record, b"the host record").expect("a host record");
         profile.up.store(true, Ordering::Release);
         let mut failures = profile.failures.subscribe();
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
 
         let answer = service
             .call(&orchestrator, "browser_end_host", json!({}))
@@ -17096,10 +16561,9 @@ mod server_guards {
     /// than publish "stopped answering" over the door's own cause.
     #[tokio::test]
     async fn a_call_in_flight_does_not_blame_a_host_the_door_ended() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (drove, ring) = install_host(&profile, dir.path(), 25).await;
         profile.up.store(true, Ordering::Release);
         // The door ended the host: its state is gone, the process may not be.
@@ -17138,9 +16602,8 @@ mod server_guards {
     /// leaves exactly that: no recorded host, and a process still running.
     #[tokio::test]
     async fn the_end_host_door_answers_when_nothing_is_recorded() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
 
         let parts = service
             .call(&orchestrator, "browser_end_host", json!({}))
@@ -17167,9 +16630,8 @@ mod server_guards {
     /// rather than "nothing is recorded".
     #[tokio::test]
     async fn the_end_host_door_says_a_launch_is_in_progress() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         let profile = profile_for_test(&service).await;
         profile.launching.store(true, Ordering::Release);
 
@@ -17188,9 +16650,8 @@ mod server_guards {
     /// reason.
     #[tokio::test]
     async fn the_end_host_door_says_the_last_launch_failed() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         let profile = profile_for_test(&service).await;
         *profile.last_launch_failure.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(LaunchFailure { why: "the host never answered".to_owned(), at: Instant::now() });
@@ -17210,8 +16671,7 @@ mod server_guards {
     /// tool's own timeout.
     #[tokio::test]
     async fn only_an_attach_timeout_with_a_popup_blocks_a_hosts_end() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         let tool = "### Error\nTimeoutError: page.click: Timeout 30000ms exceeded.";
 
@@ -17250,10 +16710,9 @@ mod server_guards {
     /// out; this is that ending, and the waiting birth is what refuses it.
     #[tokio::test]
     async fn a_settled_mark_with_a_popup_waiting_keeps_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (_identity, ring) = install_host(&profile, dir.path(), 13).await;
         profile.up.store(true, Ordering::Release);
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -17295,9 +16754,8 @@ mod server_guards {
     /// the next call to pay again.
     #[tokio::test]
     async fn one_slots_success_clears_only_its_own_host_mark() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let a = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let a = test_seat();
         let b = SessionSlot::thread("O", "p", "w");
         service.install_fake(&a, FakeDriver::with_blank("T1")).await;
         service.install_fake(&b, FakeDriver::with_blank("T2")).await;
@@ -17334,11 +16792,9 @@ mod server_guards {
     /// ended because a later call failed for a tool's own reason.
     #[tokio::test]
     async fn an_ordinary_failure_does_not_end_a_marked_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let (dir, service) = test_service();
+        let seat = test_seat();
+        adopted_fake(&service, &seat).await;
         let profile = service.find("O/default").await.expect("the profile");
         // **The probe finds a live browser**: its answer carries the word a
         // `/json/version` body does.
@@ -17402,10 +16858,9 @@ mod server_guards {
     /// on it without the seat that ended the host.
     #[tokio::test]
     async fn an_ended_host_is_a_warning_that_names_itself_and_its_last_words() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let (identity, ring) = install_host(&profile, dir.path(), 10).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         std::fs::write(
@@ -17414,9 +16869,7 @@ mod server_guards {
         )
         .expect("the host log");
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         let (host, _why) = service
             .end_dead_host(&profile, &seat, identity, "the driver's initializeServer timed out")
             .await;
@@ -17446,17 +16899,14 @@ mod server_guards {
     /// finds it gone writes nothing.
     #[tokio::test]
     async fn a_host_that_already_exited_is_not_reported_as_ended() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         let mut exited = std::process::Command::new("true").spawn().expect("a child");
         let pid = exited.id();
         exited.wait().expect("the child exits");
         let (_, ring) = install_host_with_pid(&profile, dir.path(), pid, 11).await;
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         // **The capture is live**: without this sentinel a refactor that
         // stops the layer firing would pass this test by catching nothing.
         tracing::info!(event_name = "test_sentinel", "the capture is live");
@@ -17475,18 +16925,15 @@ mod server_guards {
     /// to write the death.
     #[tokio::test]
     async fn an_end_that_finds_the_host_gone_writes_no_record() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let mut exited = std::process::Command::new("true").spawn().expect("a child");
         let pid = exited.id();
         exited.wait().expect("the child exits");
         let (identity, ring) = install_host_with_pid(&profile, dir.path(), pid, 16).await;
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         // **The capture is live**: the absence below is only as good as the
         // layer that would have seen a record.
         tracing::info!(event_name = "test_sentinel", "the capture is live");
@@ -17508,16 +16955,13 @@ mod server_guards {
     /// says so at the level that means it.
     #[tokio::test]
     async fn an_idle_release_is_a_note_not_a_warning() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         service.configure_idle(0);
         let profile = profile_for_test(&service).await;
         let (_, ring) = install_host(&profile, dir.path(), 12).await;
         *profile.touch.lock().unwrap_or_else(PoisonError::into_inner) = super::Touch::now();
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         service.idle_pass().await;
         drop(guard);
 
@@ -17534,17 +16978,14 @@ mod server_guards {
     /// else does, so losing it leaves the record with no reason.
     #[tokio::test]
     async fn a_stopped_host_warns_with_the_fault_that_stopped_it() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         let (identity, ring) = install_host(&profile, dir.path(), 14).await;
         let why = "the page answered with a script error";
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         let args = json!({});
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let _ = service
             .after_failure(
                 &profile,
@@ -17580,13 +17021,10 @@ mod server_guards {
     /// the record's shape.
     #[tokio::test]
     async fn a_never_ready_host_is_a_warning_with_its_reason_and_tail() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let profile = profile_for_test(&service).await;
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         super::log_host_ended(
             &profile,
             4242,
@@ -17623,8 +17061,7 @@ mod server_guards {
     /// would leave it with no cause.
     #[tokio::test(start_paused = true)]
     async fn a_crash_is_recorded_once_and_never_as_an_end() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         let stub = dir.path().join("crash-host.sh");
         write_exec(&stub, "#!/bin/sh\necho \"cef host: crashing\" >&2\nkill -9 $$\n");
@@ -17634,9 +17071,7 @@ mod server_guards {
         std::fs::create_dir_all(&uploads).expect("the uploads dir");
         profile.up.store(true, Ordering::Release);
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         let monitor = profile.watch_host(pid, port);
         tokio::time::advance(Duration::from_secs(2)).await;
         monitor.await.expect("the monitor finishes");
@@ -17665,9 +17100,8 @@ mod server_guards {
     /// cleanup runs only while that host is still the one installed.
     #[tokio::test(start_paused = true)]
     async fn a_dead_hosts_monitor_does_not_clear_a_successors_state() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let seat = test_seat();
         let profile = profile_for_test(&service).await;
         let stub = dir.path().join("gone-host.sh");
         write_exec(&stub, "#!/bin/sh\nexit 0\n");
@@ -17718,8 +17152,7 @@ mod server_guards {
     /// writes the record.
     #[tokio::test]
     async fn a_host_that_never_came_ready_is_recorded_at_its_call_site() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         // **The log is shared across the profile's hosts.** Seed it with a
@@ -17731,9 +17164,7 @@ mod server_guards {
         let port = Arc::new(Mutex::new(None));
         let port_for_stub = Arc::clone(&port);
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         crate::spawn::set_test_spawn(Box::new(move |args| {
             *port_for_stub.lock().unwrap_or_else(PoisonError::into_inner) = Some(args.port);
             crate::spawn::spawn_with(
@@ -17775,7 +17206,7 @@ mod server_guards {
             profile.last_launch_failure.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
             "the failed launch is recorded on the profile"
         );
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         let parts = service
             .call(&orchestrator, "browser_end_host", json!({}))
             .await
@@ -17816,51 +17247,13 @@ mod server_guards {
         assert_eq!(launch_error("the host exited", "last words"), "the host exited: last words");
     }
 
-    /// **The launch flag is set for the whole launch and cleared on every
-    /// exit.** A slow stand-in launch is observed through the flag, and the
-    /// failure's own branch clears it.
-    #[tokio::test]
-    async fn a_launch_sets_its_flag_and_clears_it() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let profile = profile_for_test(&service).await;
-        std::fs::create_dir_all(&profile.dir).expect("the profile dir");
-        let stub = dir.path().join("slow.sh");
-        write_exec(&stub, "#!/bin/sh\nsleep 2\nexit 1\n");
-        crate::spawn::set_test_spawn(Box::new(move |args| {
-            crate::spawn::spawn_with(
-                &stub,
-                &args.profile,
-                args.port,
-                &args.ring,
-                args.width,
-                args.height,
-                args.profile_id,
-                args.encoding,
-                &args.frames,
-            )
-        }));
-        let launch = {
-            let profile = Arc::clone(&profile);
-            tokio::spawn(async move { profile.start_host().await })
-        };
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !profile.launching.load(Ordering::Acquire) {
-            assert!(tokio::time::Instant::now() < deadline, "the launch never set its flag");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let _ = launch.await.expect("the launch task ends");
-        assert!(!profile.launching.load(Ordering::Acquire), "the launch cleared its flag");
-    }
-
     /// **The door answers while a real `open` launch holds the gate.** `open`
     /// holds the profile gate across `start_host`, so a door that took the
     /// gate first would block for the whole bound; the flag is read first.
     #[tokio::test]
     async fn the_end_host_door_answers_while_a_real_open_launch_is_in_flight() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (dir, service) = test_service();
+        let orchestrator = test_seat();
         // A profile with no fake driver: `open` falls through to a real
         // `start_host`.
         let profile = service.entry(&orchestrator).await.expect("the profile");
@@ -17912,8 +17305,7 @@ mod server_guards {
     /// live host's own words - never the previous host's.
     #[tokio::test]
     async fn a_successful_launch_clears_the_failure() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         // **A range of its own**: nextest runs every test as its own process,
@@ -17978,7 +17370,7 @@ mod server_guards {
         );
         crate::spawn::release_port(host.port);
         // **The door is read too**, not only the field it is derived from.
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         let parts = service
             .call(&orchestrator, "browser_end_host", json!({}))
             .await
@@ -17988,9 +17380,7 @@ mod server_guards {
         assert!(!answer.contains("the last browser launch"), "{answer}");
         // **The host stands on the profile**, so the door is what ends it.
         profile.state.lock().await.host = Some(host);
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         let parts = service
             .call(&orchestrator, "browser_end_host", json!({}))
             .await
@@ -18014,9 +17404,8 @@ mod server_guards {
     /// state lock its `ensure` holds for the other launch's whole bound.
     #[tokio::test]
     async fn a_launch_queued_on_the_service_lock_still_answers_the_door() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let (_dir, service) = test_service();
+        let orchestrator = test_seat();
         let profile = service.entry(&orchestrator).await.expect("the profile");
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         // The launch that eventually runs is a stand-in that never starts.
@@ -18057,8 +17446,7 @@ mod server_guards {
     /// last launch's reason rather than "no host is recorded".
     #[tokio::test]
     async fn a_frame_socket_that_cannot_bind_is_recorded_at_its_call_site() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         let socket = crate::channel::frame_socket_path(&profile.dir, profile.id)
@@ -18073,7 +17461,7 @@ mod server_guards {
             profile.last_launch_failure.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
             "the pre-spawn failure is recorded on the profile"
         );
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         let parts = service
             .call(&orchestrator, "browser_end_host", json!({}))
             .await
@@ -18090,8 +17478,7 @@ mod server_guards {
         static PORT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _guard = PORT_TEST_LOCK.lock().await;
 
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         // **Hold every free port in the service's range**, so the launch's
@@ -18110,7 +17497,7 @@ mod server_guards {
             profile.last_launch_failure.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
             "the pre-spawn failure is recorded on the profile"
         );
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         let parts = service
             .call(&orchestrator, "browser_end_host", json!({}))
             .await
@@ -18126,8 +17513,7 @@ mod server_guards {
     /// two race for the bind and the ring.
     #[tokio::test]
     async fn a_cancelled_launch_ends_its_child_before_releasing_its_port() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         let stub = dir.path().join("starting.sh");
@@ -18169,8 +17555,7 @@ mod server_guards {
     /// the port the next selection takes.
     #[tokio::test]
     async fn an_aborted_launch_releases_its_port_after_ending_its_child() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         crate::spawn::set_port_range_for_test(9320..9330);
@@ -18237,8 +17622,7 @@ mod server_guards {
     /// names the bound the real launch path actually ran under.
     #[tokio::test]
     async fn a_retry_after_a_failure_gets_the_doubled_bound() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         crate::spawn::set_port_range_for_test(9330..9340);
@@ -18284,8 +17668,7 @@ mod server_guards {
     /// is recorded".
     #[tokio::test]
     async fn a_spawn_error_is_recorded_at_its_call_site() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (_dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         crate::spawn::set_port_range_for_test(9340..9350);
@@ -18304,7 +17687,7 @@ mod server_guards {
             recorded.why.contains("the test stand-in"),
             "the record carries the spawn's own reason: {recorded:?}"
         );
-        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let orchestrator = test_seat();
         let parts = service
             .call(&orchestrator, "browser_end_host", json!({}))
             .await
@@ -18319,8 +17702,7 @@ mod server_guards {
     /// `start_host`'s ring arm is the one that runs.
     #[tokio::test]
     async fn a_host_whose_ring_vanished_is_recorded_at_its_call_site() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         // **A range of its own**: nextest runs every test as its own process,
@@ -18330,9 +17712,7 @@ mod server_guards {
         let stub = dir.path().join("ring-host.sh");
         write_exec(&stub, "#!/bin/sh\nexec sleep 5\n");
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         crate::spawn::set_test_spawn(Box::new(move |args| {
             let (pid, input, events) = crate::spawn::spawn_with(
                 &stub,
@@ -18397,14 +17777,11 @@ mod server_guards {
     /// record says which profile went.
     #[tokio::test]
     async fn stopping_forge_is_a_note_for_each_profile() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         let (_, ring) = install_host(&profile, dir.path(), 19).await;
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         service.stop_all().await;
         drop(guard);
 
@@ -18422,8 +17799,7 @@ mod server_guards {
     /// the abort to the live branch would drop `browser_host_died`.
     #[tokio::test(start_paused = true)]
     async fn a_teardown_of_a_dead_host_leaves_the_monitor_its_death() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         let stub = dir.path().join("dead-host.sh");
         write_exec(&stub, "#!/bin/sh\nexit 0\n");
@@ -18434,9 +17810,7 @@ mod server_guards {
         // Let the monitor take its first tick before the clock moves.
         tokio::task::yield_now().await;
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         let mut state = profile.state.lock().await;
         profile.teardown(&mut state, Some(super::HostEnd::Idle), "").await;
         drop(state);
@@ -18459,10 +17833,9 @@ mod server_guards {
     /// death.** The same guard, on the call path.
     #[tokio::test(start_paused = true)]
     async fn an_end_of_a_gone_host_leaves_the_monitor_its_death() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let stub = dir.path().join("gone-host-2.sh");
         write_exec(&stub, "#!/bin/sh\nexit 0\n");
         let (pid, port) = spawn_stub(&stub, &profile, dir.path());
@@ -18472,9 +17845,7 @@ mod server_guards {
         // Let the monitor take its first tick before the clock moves.
         tokio::task::yield_now().await;
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         let (host, _why) =
             service.end_dead_host(&profile, &seat, identity, "a listing timed out").await;
         tokio::time::advance(Duration::from_secs(2)).await;
@@ -18497,8 +17868,7 @@ mod server_guards {
     /// death keeps its signal, and the teardown still clears the host.
     #[tokio::test(start_paused = true)]
     async fn an_ensure_that_finds_a_dead_host_leaves_the_monitor_its_cause() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let (dir, service) = test_service();
         let profile = profile_for_test(&service).await;
         let stub = dir.path().join("dead-ensure.sh");
         write_exec(&stub, "#!/bin/sh\nkill -9 $$\n");
@@ -18508,13 +17878,11 @@ mod server_guards {
             install_host_with_monitor(&profile, dir.path(), pid, port, Some(monitor)).await;
         tokio::task::yield_now().await;
 
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
+        let (caught, guard) = capture();
         // The ensure starts a host after the teardown; the stand-in fails it
         // before a launch record can stand in for the death under test.
         crate::spawn::set_test_spawn(Box::new(|_args| Err("the test has no host".to_owned())));
-        let seat = SessionSlot::orchestrator("O", "p");
+        let seat = test_seat();
         let mut state = profile.state.lock().await;
         let _ = profile.ensure_locked(&mut state, &seat).await;
         drop(state);

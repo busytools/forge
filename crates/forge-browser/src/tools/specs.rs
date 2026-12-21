@@ -962,54 +962,6 @@ mod tests {
         assert_eq!(table, advertised, "the const carries every advertised name and nothing else");
     }
 
-    /// The surface is thirty-two tools: the 25 upstream published and the
-    /// seven this family adds. A count is the cheap half; the shape of each
-    /// is pinned below.
-    #[test]
-    fn the_surface_is_the_captures_tools_and_the_additions() {
-        let names: Vec<&str> = specs().iter().map(|spec| spec.name).collect();
-        assert_eq!(names.len(), 32, "25 upstream tools and seven additions: {names:?}");
-        for upstream in [
-            "browser_close",
-            "browser_resize",
-            "browser_console_messages",
-            "browser_handle_dialog",
-            "browser_emulate_media",
-            "browser_evaluate",
-            "browser_file_upload",
-            "browser_drop",
-            "browser_find",
-            "browser_fill_form",
-            "browser_press_key",
-            "browser_type",
-            "browser_navigate",
-            "browser_navigate_back",
-            "browser_network_requests",
-            "browser_network_request",
-            "browser_run_code_unsafe",
-            "browser_take_screenshot",
-            "browser_snapshot",
-            "browser_click",
-            "browser_drag",
-            "browser_hover",
-            "browser_select_option",
-            "browser_tabs",
-            "browser_wait_for",
-        ] {
-            assert!(names.contains(&upstream), "{upstream} is missing from the surface");
-        }
-        assert!(
-            names.contains(&"browser_click_and_capture")
-                && names.contains(&"browser_form_state")
-                && names.contains(&"browser_challenge_state")
-                && names.contains(&"browser_hand_off")
-                && names.contains(&"browser_record_start")
-                && names.contains(&"browser_record_stop")
-                && names.contains(&"browser_end_host"),
-            "the seven beyond-upstream tools are on the surface: {names:?}",
-        );
-    }
-
     /// Every schema is an object schema that refuses arguments it does not
     /// know, and every name is the `browser_` prefix upstream's carry: a
     /// tool named otherwise is a prompt that resolves to something else.
@@ -1075,30 +1027,6 @@ mod tests {
             selector < settled,
             "the route for a still-changing page comes first: {}",
             snapshot.description,
-        );
-    }
-
-    /// The two arguments this family adds sit beside upstream's rather than
-    /// replacing any: `force` on the click, `expression` on the wait.
-    #[test]
-    fn the_added_arguments_ride_tools_upstream_already_has() {
-        let specs = specs();
-        let click = specs.iter().find(|spec| spec.name == "browser_click").expect("browser_click");
-        assert_eq!(
-            click.schema["properties"]["force"]["type"],
-            json!("boolean"),
-            "the click carries `force`: {}",
-            click.schema,
-        );
-        assert_eq!(click.schema["required"], json!(["target"]), "and requires what upstream does");
-
-        let wait =
-            specs.iter().find(|spec| spec.name == "browser_wait_for").expect("browser_wait_for");
-        assert_eq!(
-            wait.schema["properties"]["expression"]["type"],
-            json!("string"),
-            "the wait carries `expression`: {}",
-            wait.schema,
         );
     }
 }

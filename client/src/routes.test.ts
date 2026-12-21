@@ -55,20 +55,9 @@ describe('the URLs the server serves', () => {
     expect(parseRoute('/connect')).toEqual({ name: 'connect' });
   });
 
-  /** **The settings page is gone, and its URL says so by name.** The
-   *  fallthrough covers it, but a route reintroduced here would take the URL
-   *  back silently without this pin. */
-  it('refuses the removed settings page by name', () => {
-    expect(parseRoute('/settings')).toEqual({ name: 'notFound' });
-  });
-
   it('resolves the models page and round-trips it', () => {
     expect(parseRoute('/models')).toEqual({ name: 'models' });
     expect(parseRoute(hrefFor({ name: 'models' }))).toEqual({ name: 'models' });
-  });
-
-  it('refuses the removed extensions page by name', () => {
-    expect(parseRoute('/extensions')).toEqual({ name: 'notFound' });
   });
 
   it('resolves the share sheet and round-trips it', () => {
@@ -122,6 +111,11 @@ describe('the URLs the server serves', () => {
   it('refuses a path the server does not serve', () => {
     expect(parseRoute('/sessions')).toEqual({ name: 'notFound' });
     expect(parseRoute('/session/Busytools/forge/orchestrator/extra')).toEqual({ name: 'notFound' });
+    // **The settings and extensions pages are gone, and their URLs say so by
+    // name.** The fallthrough covers them, but a route reintroduced here would
+    // take the URL back silently without these pins.
+    expect(parseRoute('/settings')).toEqual({ name: 'notFound' });
+    expect(parseRoute('/extensions')).toEqual({ name: 'notFound' });
   });
 
   it('percent-decodes the segments', () => {

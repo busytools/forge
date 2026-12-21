@@ -58,6 +58,48 @@ fn live_take(ws: &crate::Workspace, owner: &SessionSlot) -> tokio::sync::mpsc::R
     stop_rx
 }
 
+/// One record: its level, its target, and its fields.
+#[derive(Clone, Default)]
+struct Caught(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String, String)>>>);
+
+#[derive(Default)]
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if !self.0.is_empty() {
+            self.0.push(' ');
+        }
+        let _ = std::fmt::write(&mut self.0, format_args!("{}={value:?}", field.name()));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Caught {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().expect("capture").push((
+            *event.metadata().level(),
+            event.metadata().target().to_owned(),
+            fields.0,
+        ));
+    }
+}
+
+/// Install a thread-local default that captures every record made while the
+/// guard lives, so a test can assert what the take logged.
+fn catch_records() -> (Caught, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let caught = Caught::default();
+    let subscriber = tracing_subscriber::registry().with(caught.clone());
+    let guard = tracing::subscriber::set_default(subscriber);
+    (caught, guard)
+}
+
 /// The host's app-support surface is the workspace's own field, and the
 /// preflight reads the host rather than taking a path of its own. A move
 /// that passed a different path - or `None` - leaves every other test here
@@ -440,40 +482,6 @@ async fn a_submitted_takes_end_carries_its_surface() {
 /// the seat, silently undoes the call this pins.
 #[tokio::test]
 async fn a_failed_take_records_debug_with_its_seat() {
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    /// One record: its level, its target, and its fields.
-    #[derive(Clone, Default)]
-    struct Caught(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String, String)>>>);
-
-    #[derive(Default)]
-    struct Fields(String);
-
-    impl tracing::field::Visit for Fields {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if !self.0.is_empty() {
-                self.0.push(' ');
-            }
-            let _ = std::fmt::write(&mut self.0, format_args!("{}={value:?}", field.name()));
-        }
-    }
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Caught {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let mut fields = Fields::default();
-            event.record(&mut fields);
-            self.0.lock().expect("capture").push((
-                *event.metadata().level(),
-                event.metadata().target().to_owned(),
-                fields.0,
-            ));
-        }
-    }
-
     let (ws, mut updates) = crate::Workspace::testing_stub();
     let (_dir, engine) = synthetic_engine();
     *ws.dictate.state.engine.lock() = Some(Arc::clone(&engine));
@@ -483,9 +491,7 @@ async fn a_failed_take_records_debug_with_its_seat() {
     // A take runs on a spawned task, and `#[tokio::test]` is a
     // current-thread runtime, so a thread-local default still catches
     // every record it emits.
-    let caught = Caught::default();
-    let subscriber = tracing_subscriber::registry().with(caught.clone());
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (caught, _guard) = catch_records();
 
     ws.dispatch(Command::DictateStream {
         key: session.clone(),
@@ -548,40 +554,6 @@ async fn a_failed_take_records_debug_with_its_seat() {
 /// skipped transcribing row cannot be reconstructed from otherwise.
 #[tokio::test]
 async fn a_take_records_its_three_transitions_in_order() {
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    /// One record: its level, its target, and its fields.
-    #[derive(Clone, Default)]
-    struct Caught(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String, String)>>>);
-
-    #[derive(Default)]
-    struct Fields(String);
-
-    impl tracing::field::Visit for Fields {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if !self.0.is_empty() {
-                self.0.push(' ');
-            }
-            let _ = std::fmt::write(&mut self.0, format_args!("{}={value:?}", field.name()));
-        }
-    }
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Caught {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let mut fields = Fields::default();
-            event.record(&mut fields);
-            self.0.lock().expect("capture").push((
-                *event.metadata().level(),
-                event.metadata().target().to_owned(),
-                fields.0,
-            ));
-        }
-    }
-
     let (ws, mut updates) = crate::Workspace::testing_stub();
     let (_dir, engine) = synthetic_engine();
     *ws.dictate.state.engine.lock() = Some(Arc::clone(&engine));
@@ -591,9 +563,7 @@ async fn a_take_records_its_three_transitions_in_order() {
     // A take runs on a spawned task, and `#[tokio::test]` is a
     // current-thread runtime, so a thread-local default still catches
     // every record it emits.
-    let caught = Caught::default();
-    let subscriber = tracing_subscriber::registry().with(caught.clone());
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (caught, _guard) = catch_records();
 
     ws.dispatch(Command::DictateStream {
         key: session.clone(),
@@ -684,48 +654,13 @@ async fn a_take_records_its_three_transitions_in_order() {
 /// the cause record, not this transition, owns any level above it.
 #[tokio::test]
 async fn a_cancelled_take_records_its_end_at_debug() {
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    #[derive(Clone, Default)]
-    struct Caught(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String, String)>>>);
-
-    #[derive(Default)]
-    struct Fields(String);
-
-    impl tracing::field::Visit for Fields {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if !self.0.is_empty() {
-                self.0.push(' ');
-            }
-            let _ = std::fmt::write(&mut self.0, format_args!("{}={value:?}", field.name()));
-        }
-    }
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Caught {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let mut fields = Fields::default();
-            event.record(&mut fields);
-            self.0.lock().expect("capture").push((
-                *event.metadata().level(),
-                event.metadata().target().to_owned(),
-                fields.0,
-            ));
-        }
-    }
-
     let (ws, mut updates) = crate::Workspace::testing_stub();
     let (_dir, engine) = synthetic_engine();
     *ws.dictate.state.engine.lock() = Some(Arc::clone(&engine));
     let session = key("abandoned");
     live_session(&ws, &session);
 
-    let caught = Caught::default();
-    let subscriber = tracing_subscriber::registry().with(caught.clone());
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (caught, _guard) = catch_records();
 
     ws.dispatch(Command::DictateStream {
         key: session.clone(),

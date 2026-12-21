@@ -628,24 +628,20 @@ client_token = "Ctest"
     }
 
     /// The other half of the refusal: an id the project never had is a
-    /// different answer from one that exists under another session.
+    /// different answer from one that exists under another session. Both
+    /// clauses of that message are about the caller's own project: an id
+    /// living in another project is not "in this project but not subscribed
+    /// by you", it is not in this project at all.
     #[test]
     fn unsubscribe_refuses_an_id_the_project_never_had() {
-        let (_ws, facade, _key, orchestrator, _thread) = fixture();
+        let (ws, facade, _key, orchestrator, _thread) = fixture();
 
         assert_eq!(
             facade.unsubscribe(&orchestrator, Uuid::from_u128(0xdead)),
             Err(GotifyUnsubscribeError::NoSuchSubscription),
             "an id with no entry in the project is reported as absent",
         );
-    }
 
-    /// Both clauses of that message are about the caller's own project:
-    /// an id living in another project is not "in this project but not
-    /// subscribed by you", it is not in this project at all.
-    #[test]
-    fn unsubscribe_refuses_an_id_from_another_project_as_absent() {
-        let (ws, facade, _key, orchestrator, _thread) = fixture();
         ws.seed_test_project("otherproj", "/tmp/gotify-scope-other");
         let other = GotifySubscription {
             id: Uuid::new_v4(),
