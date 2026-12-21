@@ -26,28 +26,9 @@ vi.mock('./link', () => ({
   terminalLink: () => link,
 }));
 
-/** The seat's read, as the surface subscribes it for the deck's take. */
-const watch = vi.hoisted(() => ({
-  calls: [] as { connection: unknown; seat: unknown; answering: unknown }[],
-  listeners: new Set<(read: unknown) => void>(),
-}));
-
-vi.mock('../session/live', () => ({
-  watchSession: (connection: unknown, seat: unknown, answering: unknown) => {
-    watch.calls.push({ connection, seat, answering });
-    return {
-      subscribe: (fn: (read: unknown) => void) => {
-        watch.listeners.add(fn);
-        return () => {
-          watch.listeners.delete(fn);
-        };
-      },
-    };
-  },
-}));
-
 import Harness from '../composer/Harness.svelte';
 import { record, SLOT, terminalHandOffAsk, wire, type Wire } from '../composer/testing';
+import { subjectKey, type Subject } from '../protocol';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import Terminal from './Terminal.svelte';
@@ -60,6 +41,50 @@ const REASON = 'sudo needs the account password before the reinstall can run.';
 
 let shown: ReturnType<typeof mount> | null = null;
 let composer: ReturnType<typeof mount> | null = null;
+
+/**
+ * The fake wire connection with the seat-read methods `watchSession` drives:
+ * the deck subscribes through the real session layer over the fake wire
+ * rather than a mock of the module.
+ */
+function watched(connection: Connection): Connection {
+  const base = connection;
+  const held = new Set<string>();
+  const adapters = {
+    holds: (what: Subject): boolean => held.has(subjectKey(what)),
+    subscribe: (what: Subject, options?: Parameters<Connection['subscribe']>[1]) => {
+      held.add(subjectKey(what));
+      return base.subscribe(what, options);
+    },
+    unsubscribe: (what: Subject): void => {
+      held.delete(subjectKey(what));
+      base.unsubscribe(what);
+    },
+    release: (what: Subject): void => {
+      held.delete(subjectKey(what));
+    },
+    relist: (what: Subject): void => {
+      held.add(subjectKey(what));
+    },
+    declare: (): void => {},
+    seatRange: (): boolean => false,
+    dispatch: (
+      command: Parameters<Connection['dispatch']>[0],
+      at?: Parameters<Connection['dispatch']>[1],
+    ) => base.dispatch(command, at),
+    onMessage: (fn: Parameters<Connection['onMessage']>[0]) => base.onMessage(fn),
+    onStatus: (fn: Parameters<Connection['onStatus']>[0]) => base.onStatus(fn),
+    status: () => base.status(),
+    store: (what: Subject) => base.store(what),
+    refresh: (what: Subject, options?: Parameters<Connection['refresh']>[1]) =>
+      base.refresh(what, options),
+    frame: (bytes: Uint8Array) => base.frame(bytes),
+    settings: () => base.settings(),
+  };
+  // The fake wire is a partial Connection the composer reads; this adds the
+  // seat-read methods `watchSession` drives and hands the whole to the page.
+  return adapters as unknown as Connection;
+}
 
 /**
  * The button a reader finds by its name, which is how the deck's doors are
@@ -87,6 +112,7 @@ function open(
   parked = false,
   at: SessionSlot = seat,
   connection: Connection = standaloneConnection(),
+  dictation = false,
 ): void {
   surface.phase = 'live';
   surface.seat = at;
@@ -111,7 +137,7 @@ function open(
   document.body.appendChild(target);
   shown = mount(Terminal, {
     target,
-    props: { connection, seat: at },
+    props: { connection: watched(connection), seat: at, dictation },
   });
   flushSync();
 }
@@ -121,19 +147,57 @@ function open(
  * beside it: the deck's answers go through the real responder and the
  * commands land on the wire.
  */
-function openParked(): Wire {
+function openParked(dictation = false): Wire {
   const shared = wire();
   composer = mount(Harness, {
     target: document.body,
     props: {
       wire: shared,
       initial: { record: record({ pending_asks: [terminalHandOffAsk()] }), slot: SLOT },
-      dictation: false,
+      dictation,
     },
   });
   flushSync();
-  open(true, SLOT, shared.connection as unknown as Connection);
+  open(true, SLOT, shared.connection as unknown as Connection, dictation);
   return shared;
+}
+
+/** Push the seat's whole record, as the server's snapshot would carry it. */
+function pushSeat(shared: Wire, composerState: Record<string, unknown> = {}): void {
+  shared.say({
+    kind: 'snapshot',
+    subject: { session: SLOT },
+    push: 'session',
+    data: {
+      slot: SLOT,
+      header: { session_id: 'occ-1', seq: 1 },
+      state: { queue: [] },
+      composer: {
+        take: null,
+        notice: null,
+        machine: null,
+        bind: 'right_cmd',
+        mode: 'auto',
+        ...composerState,
+      },
+      pending_asks: [terminalHandOffAsk()],
+    },
+  });
+  flushSync();
+}
+
+/** Let the seat's own paint land, which the session store schedules on a frame. */
+async function nextFrame(): Promise<void> {
+  await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+  flushSync();
+}
+
+/** The core's take start on the seat, as the `dictate_started` frame carries it. */
+function takeStarted(shared: Wire, generation = 1): void {
+  shared.say({
+    kind: 'update',
+    update: { dictate_started: { key: SLOT, floor_db: -50, generation } },
+  });
 }
 
 /** Type into the deck's note field, as the reader's keystrokes do. */
@@ -168,8 +232,6 @@ beforeEach(() => {
   );
   link.show.mockClear();
   link.hide.mockClear();
-  watch.calls.length = 0;
-  watch.listeners.clear();
 });
 
 afterEach(() => {
@@ -237,7 +299,7 @@ describe('the raised terminal bar and deck', () => {
     expect(buttonNamed('release control'), 'the holder does not read release').not.toBeNull();
   });
 
-  it('draws the shared bar and subscribes to the seat as an observer', () => {
+  it('draws the shared bar around the parked ask', () => {
     handOff.current = {
       id: 'h1',
       reason: REASON,
@@ -265,12 +327,30 @@ describe('the raised terminal bar and deck', () => {
       bar?.querySelector('.hf-state')?.classList.contains('warn'),
       'and in the parked ask tone',
     ).toBe(true);
-    expect(
-      watch.calls.some(
-        (call) => call.connection === connection && call.seat === seat && call.answering === false,
-      ),
-      'the deck reads the seat as an observer',
-    ).toBe(true);
+  });
+
+  /**
+   * **The deck's take state is the seat's record.** A take the record shows
+   * makes the deck's mic the stop for it, which is the observable proof the
+   * surface reads the seat through the real session layer.
+   */
+  it('reads the seat over the connection, driving the deck from its record', async () => {
+    const shared = openParked(true);
+    pushSeat(shared);
+    takeStarted(shared);
+    await nextFrame();
+
+    const mic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(mic, 'the deck drew its mic').not.toBeNull();
+    expect(mic?.getAttribute('aria-label'), 'the seat take reads as running').toBe(
+      'stop dictating',
+    );
+    mic?.click();
+    flushSync();
+
+    expect(shared.sent, 'the press stops the take the seat shows').toEqual([
+      { command: { dictate_stop: { key: SLOT, submit: true } } },
+    ]);
   });
 
   it('answers Done through the responder and closes the surface', async () => {
