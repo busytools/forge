@@ -457,9 +457,9 @@ settles, the words are appended to the end of the box that began it, read
 off the seat's record. If the block comment composer was submitted and then
 closed or moved before the words landed, the page reopens the composer on
 the block and line where the take began, with the words in it. The edit and
-feedback boxes are not reopened: a take begun in the edit box keeps its box
-after that box closes, so its words still land in the edit box's draft and
-append to a different edit box opened before they land; a take begun at the
+feedback boxes are not reopened: a take begun in the edit box still lands in
+the page's edit draft after that box closes, so its words append to whatever
+edit box is open when they land; a take begun at the
 feedback box lands in its note. Words from a take this page did
 not begin - another view's take, or one from before a reload - are not
 placed here at all. The push-to-talk key is honoured while a box is open,
