@@ -148,4 +148,23 @@ describe('the shared hand-off shell', () => {
       /(?:^|[;{])\s*overflow-wrap:\s*anywhere\s*;/,
     );
   });
+
+  it('holds the comment card actions to a 24px height on a fine pointer and 44px under a finger', () => {
+    expect(baseRule('.rv-a').body, 'the comment action lost its 24px height').toMatch(
+      /(?:^|[;{])\s*min-height:\s*24px\s*;/,
+    );
+    const coarseActions = within('(pointer: coarse)', '.rv-a');
+    expect(
+      coarseActions.length,
+      'no coarse rule lifts the comment actions to the finger floor',
+    ).toBeGreaterThan(0);
+    const lifted = coarseActions.at(-1);
+    expect(lifted?.body, 'the coarse comment action lost its 44px height').toMatch(
+      /(?:^|[;{])\s*min-height:\s*44px\s*;/,
+    );
+    expect(
+      RULES.indexOf(lifted ?? baseRule('.rv-a')),
+      'the coarse comment-action rule sits before the base rule it must override',
+    ).toBeGreaterThan(RULES.indexOf(baseRule('.rv-a')));
+  });
 });

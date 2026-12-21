@@ -5156,7 +5156,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 .rv-acts { display: flex; gap: 8px; padding-top: 6px; align-items: center; }
 .rv-a { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
   background: none; border: 1px solid var(--ctl); border-radius: 6px; padding: 2px 9px;
-  cursor: pointer; }
+  min-height: 24px; cursor: pointer; }
 .rv-a:hover { color: var(--text); border-color: var(--text); }
 .rv-a.on { color: var(--bg); background: var(--accent); border-color: var(--accent); }
 .rv-a.on:hover { background: var(--hot); }
