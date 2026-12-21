@@ -2332,6 +2332,128 @@ describe('the hand-off answers', () => {
     }
   });
 
+  /** **A refused filing from the old ask never draws over the new deck.**
+   *  The old press's submit can reject after another ask parked; the new
+   *  ask's deck stands with no refusal from the ask that left, and the
+   *  unfiled draft is kept to file again. */
+  it('draws no old filing refusal over a new ask parked during the submit', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    // Hold ask A's review submit, then reject it once ask B has parked.
+    let rejectSubmit: (why: Error) => void = () => {};
+    const held = new Promise<never>((_resolve, reject) => {
+      rejectSubmit = reject;
+    });
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        return held;
+      }
+      return send(command, seat);
+    };
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      blockTarget('line two').click();
+      flushSync();
+      const box = document.querySelector('textarea');
+      if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+      box.value = 'a note to file';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      buttonByText('comment').click();
+      flushSync();
+
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      props.handoff = 'h-2';
+      pushAsk('h-2', 'a second look at the plan');
+      flushSync();
+
+      rejectSubmit(new Error('the store is not open'));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      expect(
+        document.querySelector('.hf-ask .hf-line'),
+        "the new deck draws none of the old ask's refusal",
+      ).toBeNull();
+      expect(document.body.textContent, 'the old refusal is nowhere on the page').not.toContain(
+        'the store is not open',
+      );
+      expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+      expect(document.querySelector('.doc-draft'), 'the unfiled draft is kept').not.toBeNull();
+      const answered = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+        (command) => 'answer_document_hand_off' in command,
+      );
+      expect(answered, 'the old press answers nothing').toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A Done press that crosses a park keeps its leave from the new ask.**
+   *  With nothing to file the Done press still yields once before joining
+   *  its beat; an ask parking in that gap keeps its deck and draws no old
+   *  finish line. */
+  it('drops a Done press when a new ask parks before its leave', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: false });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: false,
+      handoff: null as string | null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('done').click();
+      // The ask parks before the Done press's awaited filing resumes.
+      props.handoff = 'h-2';
+      pushAsk('h-2', 'a second look at the plan');
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      expect(document.querySelector('.doc-left'), 'the old done draws no finish line').toBeNull();
+      expect(document.querySelector('.hf-ask'), 'the new ask deck is drawn').not.toBeNull();
+      expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the old done does not walk off the new ask').toMatchObject({
+        name: 'doc',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** **A stale answer is refused where it was pressed.** The answer command
    *  is fire-and-forget, so the socket's own error frame is what says the
    *  call was gone; the page must draw it and stay rather than leave as
