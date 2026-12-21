@@ -214,6 +214,7 @@
     noteTops = new SvelteMap();
     selection = null;
     composerTop = 0;
+    composerPlaced = false;
   }
 
   /** The rendered HTML host, its open shadow root, its targets and overlays. */
@@ -252,6 +253,10 @@
   /** The open HTML overlay composer, measured with the spacer and observed
    *  as its height changes. */
   let composerEl = $state<HTMLElement | null>(null);
+  /** Whether the open composer has been measured at its anchor: the reveal
+   *  scroll waits for this, never running against the stale top 0 the
+   *  element mounts with. */
+  let composerPlaced = $state(false);
   let mainEl = $state<HTMLElement | null>(null);
   let trackEl = $state<HTMLElement | null>(null);
   /** The card wrapper nodes by key, and the last measured heights, so a
@@ -678,6 +683,17 @@
     });
     observer.observe(target);
     return () => observer.disconnect();
+  });
+
+  /** Reveal a freshly placed overlay composer inside the canvas: nearest
+   *  scroll keeps the reader's place when it is already on screen and moves
+   *  the canvas only enough for the composer and its actions to show. Runs
+   *  once the measure pass has set the anchor top, so it never scrolls to
+   *  the 0 the element mounts with. */
+  $effect(() => {
+    const node = composerEl;
+    if (node === null || !composerPlaced) return;
+    if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' });
   });
 
   /** Resize re-measures the overlay and the wide blocks, once a frame at
@@ -1381,6 +1397,7 @@
     composingAnchor = null;
     commentText = '';
     dictate.panel = false;
+    composerPlaced = false;
     const trigger = composerTrigger;
     composerTrigger = null;
     if (trigger !== null && trigger.isConnected) {
@@ -1703,8 +1720,10 @@
         top = Math.min(top, limit);
       }
       composerTop = Math.max(0, top);
+      composerPlaced = composerEl !== null;
     } else if (at === null) {
       composerTop = 0;
+      composerPlaced = false;
     }
   }
 
@@ -1781,6 +1800,7 @@
     composingAnchor = captureAnchor(target, htmlTargets);
     commentText = '';
     dictate.panel = false;
+    composerPlaced = false;
     composerTrigger = trigger instanceof HTMLElement ? trigger : null;
   }
 
@@ -2391,7 +2411,7 @@
      blocks**: the box, its take bar, the comment and cancel acts, the mic
      and its panel are shared; only the place it draws under and what its
      submit does differ. -->
-{#snippet docComposer(submit: () => void, label: string)}
+{#snippet docComposer(submit: () => void, label: string, overlay = false)}
   <div class="doc-compose">
     <div class="line" class:takeline={rowPhase !== null}>
       {#if rowPhase !== null}
@@ -2422,10 +2442,15 @@
           }}
           field={(el: HTMLElement | null) => {
             field = el;
+            if (el === null) return;
             // Clicking the target opens a box that is already ready to
             // type: the reader types and presses Enter (the maintainer,
-            // 2026-11-05).
-            el?.focus();
+            // 2026-11-05). **The overlay composer is positioned by the
+            // measure pass after this mount**, so the browser's own
+            // scroll-to-focus would jump the canvas to the element's stale
+            // top 0; its reveal scroll runs once it is placed instead.
+            if (overlay) el.focus({ preventScroll: true });
+            else el.focus();
           }}
         />
       {/if}
@@ -2659,7 +2684,11 @@
                     bind:this={composerEl}
                     style:top={`${composerTop}px`}
                   >
-                    {@render docComposer(writeHtmlComment, `comment on ${composingHtml.label}`)}
+                    {@render docComposer(
+                      writeHtmlComment,
+                      `comment on ${composingHtml.label}`,
+                      true,
+                    )}
                   </div>
                 {/if}
                 {#if !layoutWide && !panelOpen && htmlCards.length > 0}

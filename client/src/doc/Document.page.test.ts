@@ -5138,6 +5138,81 @@ describe('the HTML and SVG document viewer', () => {
     });
   });
 
+  it('opens the anchor composer without scrolling the canvas to the top', () => {
+    mountHtml(SAMPLE_HTML);
+    const canvas = document.querySelector<HTMLElement>('.doc-canvas');
+    const main = document.querySelector<HTMLElement>('.doc-html-main');
+    const target = shadowRoot().querySelector('p');
+    if (canvas === null || main === null || target === null) throw new Error('no canvas');
+    const box = (top: number, height: number): DOMRect => ({
+      top,
+      left: 0,
+      width: 100,
+      height,
+      right: 100,
+      bottom: top + height,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(main, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(100, 800),
+    });
+    Object.defineProperty(target, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(300, 20),
+    });
+    canvas.scrollTop = 420;
+
+    const scrolled: { element: Element; options: unknown; top: string }[] = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: function (this: Element, options?: ScrollIntoViewOptions): void {
+        scrolled.push({
+          element: this,
+          options,
+          top: this instanceof HTMLElement ? this.style.top : '',
+        });
+      },
+    });
+    const realFocus = HTMLElement.prototype.focus;
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
+      this: HTMLElement,
+      options?: FocusOptions,
+    ) {
+      // Model the browser's scroll-to-focus: a focus without preventScroll
+      // brings the element into view, which for the unmounted top 0 is the
+      // top of the canvas.
+      if (options?.preventScroll !== true) canvas.scrollTop = 0;
+      realFocus.call(this, options);
+    });
+    try {
+      document
+        .querySelector<HTMLButtonElement>('.doc-html-add[aria-label="comment on Pricing · p"]')
+        ?.click();
+      flushSync();
+      const compose = document.querySelector<HTMLElement>('.doc-html-compose');
+      expect(compose, 'the composer opens').not.toBeNull();
+      expect(compose?.style.top, 'the composer carries its anchor top').toBe('228px');
+      expect(focus, 'focus is applied without a scroll').toHaveBeenCalledWith({
+        preventScroll: true,
+      });
+      expect(document.activeElement, 'the composer takes focus').toBe(
+        compose?.querySelector('textarea'),
+      );
+      expect(canvas.scrollTop, 'the canvas stays where the reader left it').toBe(420);
+      expect(scrolled, 'the placed composer is revealed where it sits').toEqual([
+        { element: compose, options: { block: 'nearest' }, top: '228px' },
+      ]);
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+      focus.mockRestore();
+    }
+  });
+
   it('re-measures the composer spacer when the composer grows', async () => {
     const observers: {
       target: Element | null;
