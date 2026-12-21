@@ -4179,9 +4179,11 @@ export class Chat {
             // server built before frames this column already has - taken, it
             // inverts the column and moves its trim floor. Only a page newer
             // than the newest held frame is taken, and a stamp-less answer
-            // cannot say either way, so it is left alone. `inFlight` is this
-            // column's own page ask: it keeps a landing it is waiting for from
-            // being answered twice, and says nothing about any other read.
+            // cannot say either way, so no page is taken for it here; when
+            // both sides are unstamped the record boundary still advances (the
+            // branch below). `inFlight` is this column's own page ask: it
+            // keeps a landing it is waiting for from being answered twice, and
+            // says nothing about any other read.
             const pageNewest = newestStampMs(rows.flatMap((row) => messagesOf(row)));
             const heldNewest = newestStampMs(this.held.turns.flatMap((turn) => turn.messages));
             if (pageNewest !== null && (heldNewest === null || pageNewest > heldNewest)) {

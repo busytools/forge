@@ -4558,9 +4558,10 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the control opens the panel').not.toBeNull();
 
-    // A hardware Back lands on the entry before the panel's own. jsdom does
-    // not move history on a dispatched popstate, so the replaceState stands
-    // in for the popped entry's state (null).
+    // A hardware Back lands on the entry before the panel's own, whose state
+    // is null. jsdom does not move history on a dispatched popstate, so the
+    // replaceState sets the current entry's state to that null, standing in
+    // for the landing.
     history.replaceState(null, '', location.href);
     window.dispatchEvent(new PopStateEvent('popstate'));
     flushSync();
