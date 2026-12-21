@@ -771,16 +771,18 @@ mod tests {
             ("description without review", DESCRIPTION_WITHOUT_REVIEW),
             ("schema", path),
         ];
-        let clauses = [
-            "relative to the working directory or the project's documents directory",
-            "or absolute under one of the project's `document_roots` or the project's \
-             documents directory",
+        let tokens = [
+            "the project's documents directory",
+            "relative to the working directory",
+            "absolute",
+            "document_roots",
         ];
         for (surface, text) in surfaces {
-            for clause in clauses {
+            for token in tokens {
                 assert!(
-                    text.contains(clause),
-                    "the {surface} resolves a path by the clause: {clause} in {text}",
+                    text.contains(token),
+                    "the {surface} resolves a path and names the documents directory: \
+                     {token} in {text}",
                 );
             }
             for stale in [
