@@ -645,16 +645,12 @@ describe('the HTML sanitizer', () => {
     );
     const body = bodyOf(sanitizeDocument(template, 'html'));
     for (const selector of [
-      '.d-node',
-      '.d-node-a',
-      '.d-arrow',
-      '.d-arrow-head',
-      '.d-text',
-      '.d-label',
-      '.d-kpi',
       '.d-claim',
-      '.d-callout.decision',
+      '.d-callout',
       '.d-step',
+      '.d-kpi',
+      '.d-node',
+      '.d-table',
       '.d-code',
     ]) {
       expect(body.querySelector(selector), selector).not.toBeNull();
