@@ -1768,9 +1768,10 @@ fn frames_record() -> Value {
     );
     // **The document hand-off's ask, whose fields a viewer opens by and
     // answers by.** A rename here - the id an answer names, the path a
-    // route addresses, or the flag deciding whether comments are offered -
-    // moves no census line and would leave the ask drawn as a blank, so the
-    // sample is what makes the next such rename a record change.
+    // route addresses, the flag deciding whether comments are offered, or
+    // the reason the card words its ask from - moves no census line and
+    // would leave the ask drawn as a blank, so the sample is what makes the
+    // next such rename a record change.
     payload_sampled.insert(
         "DocumentHandOffPending".to_owned(),
         shape_of(&an_update(SessionUpdate::DocumentHandOffPending {
