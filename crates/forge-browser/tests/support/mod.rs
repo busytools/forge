@@ -14,6 +14,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use forge_browser::control::{HostEvent, parse};
+use forge_browser::window::{Backlog, Cdp};
+
+/// How long a fixture waits for a host to boot, paint and answer.
+const BOUND: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(50);
 
 /// The workspace root this test binary was built from.
 pub fn repo_root() -> PathBuf {
@@ -224,6 +232,287 @@ impl Drop for Host {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// One host, one served page and one DevTools connection, ended together.
+pub struct Live {
+    pub host: Host,
+    /// The scratch dir holding the profile and the host log; **alive for the
+    /// test**, so the running host never loses its cache under it.
+    pub _scratch: tempfile::TempDir,
+    pub runtime: tokio::runtime::Runtime,
+    pub cdp: Cdp,
+    pub ring: String,
+    /// The host's DevTools port and log, for reconnecting a page target.
+    pub port: u16,
+    pub log: PathBuf,
+    pub page_port: u16,
+    pub _server: std::thread::JoinHandle<()>,
+}
+
+impl Live {
+    /// Start a host serving `body` at `/`, with a DevTools connection to its
+    /// first page.
+    pub fn start(body: &str) -> Self {
+        Self::start_with_inner(body, body)
+    }
+
+    /// One host whose page embeds `inner` at `/inner`, for the frame-keying
+    /// case.
+    pub fn start_with_inner(main: &str, inner: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let scratch = tempfile::tempdir().expect("a temp dir");
+        let exe = host_executable(scratch.path());
+        let profile = scratch.path().join("profile");
+        std::fs::create_dir_all(&profile).expect("the profile dir");
+        let port = free_port();
+        let ring = format!("/forge-live-test-{}-{n}", std::process::id());
+        let log = scratch.path().join("host.log");
+        let (page_port, server) = serve(main, inner);
+        let host = Host::start_with_events(&exe, &profile, port, &ring, "800x600", &[], &log);
+        // **A host with no viewer is paused.** The service unpauses the ring
+        // when a viewer attaches, and a page that never paints never settles
+        // its focus, so the test does the same.
+        let mapped = wait_for_ring(&ring, &host, BOUND);
+        mapped.pause(false);
+        mapped.key();
+        let page = wait_for_page(port, &log, BOUND);
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let (cdp, _events) = runtime.block_on(connect(port, &format!("/devtools/page/{page}")));
+        let mut live = Self {
+            host,
+            _scratch: scratch,
+            runtime,
+            cdp,
+            ring,
+            port,
+            log,
+            page_port,
+            _server: server,
+        };
+        live.open_page();
+        live
+    }
+
+    /// Bring the served page in. **A page target that closes between the
+    /// attach and the navigation is the fresh session, not the host**: the
+    /// connection is remade against the page the endpoint lists now, and the
+    /// navigation retried.
+    fn open_page(&mut self) {
+        let url = format!("http://127.0.0.1:{}/", self.page_port);
+        for attempt in 0..3 {
+            let result = self.runtime.block_on(self.cdp.call(
+                "Page.navigate",
+                serde_json::json!({ "url": url }),
+                None,
+            ));
+            if result.is_ok() {
+                return;
+            }
+            let page = wait_for_page(self.port, &self.log, BOUND);
+            let (cdp, _events) =
+                self.runtime.block_on(connect(self.port, &format!("/devtools/page/{page}")));
+            self.cdp = cdp;
+            assert!(attempt < 2, "the page never navigated: {result:?}");
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let _ = self.host.terminate(Duration::from_secs(10));
+        forge_browser::osr::Ring::unlink(&self.ring);
+    }
+}
+
+/// A DevTools connection bounded like every other wait here, so a target that
+/// accepts a socket and never upgrades names the failure instead of hanging.
+pub async fn connect(port: u16, path: &str) -> (Cdp, forge_browser::window::Events) {
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        Cdp::connect_watch(port, path, Backlog::EveryEvent, None, ""),
+    )
+    .await
+    .expect("the page's devtools endpoint answers")
+    .expect("the page's devtools endpoint accepts")
+}
+
+/// The same bounded connection for callers that read a refusal as `None`.
+pub async fn try_connect(port: u16, path: &str) -> Option<(Cdp, forge_browser::window::Events)> {
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        Cdp::connect_watch(port, path, Backlog::EveryEvent, None, ""),
+    )
+    .await
+    {
+        Ok(Ok(pair)) => Some(pair),
+        _ => None,
+    }
+}
+
+/// Evaluate one expression and return its value.
+pub async fn evaluate(cdp: &mut Cdp, expression: &str) -> serde_json::Value {
+    let reply = cdp
+        .call(
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expression, "returnByValue": true }),
+            None,
+        )
+        .await
+        .expect("the page evaluates");
+    reply.pointer("/result/value").cloned().unwrap_or(serde_json::Value::Null)
+}
+
+/// The host's ring, once the host has mapped it.
+pub fn wait_for_ring(name: &str, host: &Host, bound: Duration) -> forge_browser::osr::Ring {
+    let deadline = Instant::now() + bound;
+    loop {
+        match forge_browser::osr::Ring::open(name) {
+            Ok(ring) => return ring,
+            Err(why) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the host's ring never appeared: {why} (log: {})",
+                    host.log(),
+                );
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+}
+
+/// The page targets the host's DevTools endpoint lists.
+pub fn pages(port: u16) -> Vec<String> {
+    let answer = http_get(&format!("http://127.0.0.1:{port}/json/list")).unwrap_or_default();
+    let body = answer.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|parsed| parsed.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry.get("type").and_then(serde_json::Value::as_str) == Some("page"))
+        .filter_map(|entry| entry.get("id")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Wait for the host to list exactly `want` page targets.
+pub async fn wait_for_pages(port: u16, want: usize, bound: Duration) -> Vec<String> {
+    let deadline = Instant::now() + bound;
+    loop {
+        let listed = pages(port);
+        if listed.len() == want {
+            return listed;
+        }
+        assert!(Instant::now() < deadline, "the browser lists {listed:?}, not {want} pages");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// The tab a popup was reported under, when the host has said so already.
+pub fn created_tab(host: &Host, opener: u16) -> Option<u16> {
+    host.events().iter().find_map(|line| match parse(line) {
+        Some(HostEvent::TabCreated { tab, opener: Some(open), .. }) if open == opener => Some(tab),
+        _ => None,
+    })
+}
+
+/// **Click until the host reports a popup.** A gesture sent the instant a
+/// document finishes loading can be dropped by the fresh renderer, so the
+/// click is retried rather than assumed; the first one that opens a popup
+/// ends the loop.
+pub async fn click_until_popup(host: &mut Host, bound: Duration) -> u16 {
+    let deadline = Instant::now() + bound;
+    loop {
+        click(host, 60, 60);
+        let settle = Instant::now() + Duration::from_millis(800);
+        loop {
+            if let Some(tab) = created_tab(host, 1) {
+                return tab;
+            }
+            if Instant::now() >= settle {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        assert!(Instant::now() < deadline, "the page's popup never opened (log: {})", host.log());
+    }
+}
+
+/// The browser endpoint's websocket path, from the host's own `/json/version`.
+pub fn browser_path(port: u16) -> Option<String> {
+    let answer = http_get(&format!("http://127.0.0.1:{port}/json/version"))?;
+    let body = answer.split_once("\r\n\r\n").map(|(_, body)| body)?;
+    let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
+    let url = parsed.get("webSocketDebuggerUrl")?.as_str()?;
+    let path = url.split(&format!(":{port}")).nth(1)?.to_owned();
+    path.starts_with("/devtools/browser/").then_some(path)
+}
+
+/// The page's title, once it is one of `want`.
+pub async fn wait_for_title(cdp: &mut Cdp, want: &[&str], bound: Duration) -> String {
+    let deadline = Instant::now() + bound;
+    loop {
+        let title = evaluate(cdp, "document.title").await;
+        if let Some(title) = title.as_str().filter(|title| want.contains(title)) {
+            return title.to_owned();
+        }
+        assert!(Instant::now() < deadline, "the page never read {want:?}; it says {title:?}");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Wait for the host's answer that `wanted` accepts, failing with what it
+/// wrote otherwise. The deadline is the caller's, so priming and the answer
+/// share one bound rather than each starting its own.
+pub fn wait_event(
+    host: &Host,
+    wanted: impl Fn(&HostEvent) -> bool,
+    deadline: Instant,
+) -> HostEvent {
+    loop {
+        if let Some(event) =
+            host.events().iter().filter_map(|line| parse(line)).find(|event| wanted(event))
+        {
+            return event;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the host never answered; it wrote {:?} (log: {})",
+            host.events(),
+            host.log(),
+        );
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Two pages, served over loopback: `/inner` answers the frame's document
+/// and every other path answers the main one. **`data:` and `srcdoc` wedge
+/// CEF**, so a live page is always an http one.
+pub fn serve(main: &str, inner: &str) -> (u16, std::thread::JoinHandle<()>) {
+    use std::io::{Read as _, Write as _};
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a page port");
+    let port = listener.local_addr().expect("the address").port();
+    let main = main.to_owned();
+    let inner = inner.to_owned();
+    let handle = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut read = [0_u8; 2048];
+            let taken = stream.read(&mut read).unwrap_or_default();
+            let request = String::from_utf8_lossy(&read[..taken]);
+            let body = if request.contains(" /inner") { &inner } else { &main };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    (port, handle)
 }
 
 /// One full click, written the way the server writes it.

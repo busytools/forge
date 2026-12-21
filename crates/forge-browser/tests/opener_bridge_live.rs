@@ -28,8 +28,11 @@ use std::time::{Duration, Instant};
 
 use forge_browser::control::{HostEvent, parse};
 use forge_browser::osr::Ring;
-use forge_browser::window::{Backlog, Cdp};
 use serde_json::{Value, json};
+use support::{
+    browser_path, click_until_popup, evaluate, pages, try_connect as connect, wait_for_pages,
+    wait_for_title,
+};
 
 /// How long CEF is given to boot, paint and open a popup.
 const BOUND: Duration = Duration::from_secs(30);
@@ -852,7 +855,12 @@ async fn a_cross_origin_iframe_cannot_reach_the_bridge_or_open_a_popup() {
 
 /// **A handle the bridge refuses writes one line, not one per attempt.** The
 /// page supplies the handle, so it can repeat it in a loop; the host's stderr
-/// is an append-only file nobody rotates.
+/// is an append-only file nobody rotates. **A bridged refusal writes its line
+/// again after a popup is admitted**: a page's bad handle is one episode of
+/// both its lines; a bridged popup that is admitted resolves them, so the
+/// next bad handle writes the pair again. One bridged refusal is two
+/// separately gated lines, the specific one and `bridge_open`'s summary, and
+/// each writes once per episode.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repeated_unbound_handle_logs_one_line() {
     let scratch = tempfile::tempdir().expect("a temp dir");
@@ -862,8 +870,12 @@ async fn a_repeated_unbound_handle_logs_one_line() {
     let port = support::free_port();
     let ring_name = format!("/forge-ob-unbound-{}", std::process::id());
     let log = scratch.path().join("host.log");
-    let (page_port, _page) =
-        serve_on("127.0.0.1", "<!doctype html><meta charset=utf-8><title>ready</title>");
+    let (provider_port, _provider) = serve_on(
+        "::1",
+        "<!doctype html><meta charset=utf-8><title>provider</title><h1>provider</h1>",
+    );
+    let provider_url = format!("http://[::1]:{provider_port}/");
+    let (page_port, _page) = serve_on("127.0.0.1", &opener_page(&provider_url));
 
     let mut host =
         support::Host::start_with_events(&exe, &profile, port, &ring_name, "800x600", &[], &log);
@@ -888,6 +900,39 @@ async fn a_repeated_unbound_handle_logs_one_line() {
         "the page reaches the native bridge",
     );
     one_refusal_line(&host, "cef_opener_bridge_unbound").await;
+
+    // **A handle over the bridge's 64-byte bound**, twice around a good open.
+    let bad = format!(
+        "(function () {{ window.__forgeBridgeNative.open('x'.repeat(65), '{provider_url}', '', 0); \
+         return 'sent'; }})()"
+    );
+    assert_eq!(evaluate(&mut cdp, &bad).await, json!("sent"), "the page reaches the bridge");
+    // **A real gesture opens the bridged popup**, which resolves the page's
+    // refusals on the host side.
+    let _tab = click_until_popup(&mut host, BOUND).await;
+    assert_eq!(evaluate(&mut cdp, &bad).await, json!("sent"), "the page reaches the bridge again");
+
+    assert_eq!(
+        refusal_lines(&host, "cef_opener_bridge_unbound").await,
+        2,
+        "the admitted popup re-armed the specific line (log: {})",
+        host.log(),
+    );
+    assert_eq!(
+        refusal_lines(&host, "cef_opener_bridge_refused").await,
+        2,
+        "the admitted popup re-armed the summary line (log: {})",
+        host.log(),
+    );
+    // **The specific line names the page** as well as the reserved tab, so a
+    // reader can match it to a row.
+    assert!(
+        host.log()
+            .lines()
+            .any(|line| line.contains("cef_opener_bridge_unbound,") && line.contains("opener 1")),
+        "the unbound line names its opener: {}",
+        host.log(),
+    );
 
     assert!(host.terminate(Duration::from_secs(10)).success(), "the host ends on SIGTERM");
     Ring::unlink(&ring_name);
@@ -947,75 +992,6 @@ async fn a_page_at_its_popup_cap_logs_one_refusal() {
     );
     assert_eq!(evaluate(&mut cdp, &bridged).await, json!("sent"), "the page reaches the bridge");
     one_refusal_line(&host, "cef_popup_refused").await;
-
-    assert!(host.terminate(Duration::from_secs(10)).success(), "the host ends on SIGTERM");
-    Ring::unlink(&ring_name);
-}
-
-/// **A bridged refusal writes its line again after a popup is admitted.** A
-/// page's bad handle is one episode of both its lines; a bridged popup that
-/// is admitted resolves them, so the next bad handle writes the pair again.
-/// One bridged refusal is two separately gated lines, the specific one and
-/// `bridge_open`'s summary, and each writes once per episode.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bridged_refusal_writes_again_after_a_popup_is_admitted() {
-    let scratch = tempfile::tempdir().expect("a temp dir");
-    let exe = support::host_executable(scratch.path());
-    let profile = scratch.path().join("profile");
-    std::fs::create_dir_all(&profile).expect("the profile dir");
-    let port = support::free_port();
-    let ring_name = format!("/forge-ob-rearm-{}", std::process::id());
-    let log = scratch.path().join("host.log");
-    let (provider_port, _provider) = serve_on(
-        "::1",
-        "<!doctype html><meta charset=utf-8><title>provider</title><h1>provider</h1>",
-    );
-    let provider_url = format!("http://[::1]:{provider_port}/");
-    let (page_port, _page) = serve_on("127.0.0.1", &opener_page(&provider_url));
-
-    let mut host =
-        support::Host::start_with_events(&exe, &profile, port, &ring_name, "800x600", &[], &log);
-    let opener = support::wait_for_page(port, &log, BOUND);
-    let (mut cdp, _events) = connect(port, &format!("/devtools/page/{opener}"))
-        .await
-        .expect("the page's devtools endpoint accepts");
-    cdp.call("Page.navigate", json!({ "url": format!("http://127.0.0.1:{page_port}/") }), None)
-        .await
-        .expect("the page navigates");
-    wait_for_title(&mut cdp, &["ready"], BOUND).await;
-
-    // **A handle over the bridge's 64-byte bound**, twice around a good open.
-    let bad = format!(
-        "(function () {{ window.__forgeBridgeNative.open('x'.repeat(65), '{provider_url}', '', 0); \
-         return 'sent'; }})()"
-    );
-    assert_eq!(evaluate(&mut cdp, &bad).await, json!("sent"), "the page reaches the bridge");
-    // **A real gesture opens the bridged popup**, which resolves the page's
-    // refusals on the host side.
-    let _tab = click_until_popup(&mut host, BOUND).await;
-    assert_eq!(evaluate(&mut cdp, &bad).await, json!("sent"), "the page reaches the bridge again");
-
-    assert_eq!(
-        refusal_lines(&host, "cef_opener_bridge_unbound").await,
-        2,
-        "the admitted popup re-armed the specific line (log: {})",
-        host.log(),
-    );
-    assert_eq!(
-        refusal_lines(&host, "cef_opener_bridge_refused").await,
-        2,
-        "the admitted popup re-armed the summary line (log: {})",
-        host.log(),
-    );
-    // **The specific line names the page** as well as the reserved tab, so a
-    // reader can match it to a row.
-    assert!(
-        host.log()
-            .lines()
-            .any(|line| line.contains("cef_opener_bridge_unbound,") && line.contains("opener 1")),
-        "the unbound line names its opener: {}",
-        host.log(),
-    );
 
     assert!(host.terminate(Duration::from_secs(10)).success(), "the host ends on SIGTERM");
     Ring::unlink(&ring_name);
@@ -1108,7 +1084,11 @@ async fn a_noopener_popup_whose_renderer_dies_is_reaped() {
 
 /// **A `noopener` popup closes itself.** Its `window.close()` ends the tab
 /// and the host emits `TabClosed`; a page target that leaves while the tab
-/// stays behind is the dead row this test would catch.
+/// stays behind is the dead row this test would catch. **A noopener popup
+/// that takes the shim's role through `window.name` can still close itself**
+/// too: its second document sees the marker, installs the close routing, and
+/// the host ends the tab from its own record because a noopener popup has no
+/// channel.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_noopener_popup_closes_itself() {
     let scratch = tempfile::tempdir().expect("a temp dir");
@@ -1147,6 +1127,42 @@ async fn a_noopener_popup_closes_itself() {
          </script>"
     );
     let (app_port, _app) = serve_on("127.0.0.1", &app);
+
+    // The shim role through `window.name`: the provider marks the name then
+    // moves to a document that closes itself.
+    let (second_port, _second) = serve_on(
+        "::1",
+        "<!doctype html><meta charset=utf-8><title>second</title>\
+         <script>setTimeout(function () { window.close(); }, 1200);</script>",
+    );
+    let second_url = format!("http://[::1]:{second_port}/");
+    let (marker_port, _marker) = serve_on(
+        "::1",
+        &format!(
+            "<!doctype html><meta charset=utf-8><title>provider</title>\
+             <script>\
+             window.name = 'forge-opener-bridge';\
+             location.href = '{second_url}';\
+             </script>"
+        ),
+    );
+    let marker_url = format!("http://[::1]:{marker_port}/");
+    let marker_app = format!(
+        "<!doctype html><meta charset=utf-8>\
+         <style>html,body{{margin:0;padding:0}}\
+         button{{width:300px;height:120px;font-size:24px}}</style>\
+         <button id=signin>Sign in</button>\
+         <script>\
+         document.getElementById('signin').onclick=function() {{\
+           if (window.__opened) return;\
+           window.__opened = true;\
+           var w = window.open('{marker_url}', 'signin', 'noopener');\
+           document.title = w === null ? 'noopener-null' : 'noopener-object';\
+         }};\
+         document.title='ready';\
+         </script>"
+    );
+    let (marker_app_port, _marker_app) = serve_on("127.0.0.1", &marker_app);
 
     let mut host =
         support::Host::start_with_events(&exe, &profile, port, &ring_name, "800x600", &[], &log);
@@ -1191,85 +1207,54 @@ async fn a_noopener_popup_closes_itself() {
         tokio::time::sleep(POLL).await;
     }
 
-    assert!(host.terminate(Duration::from_secs(10)).success(), "the host ends on SIGTERM");
-    Ring::unlink(&ring_name);
-}
-
-/// **A noopener popup that takes the shim's role through `window.name` can
-/// still close itself.** Its second document sees the marker, installs the
-/// close routing, and the host ends the tab from its own record because a
-/// noopener popup has no channel.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_noopener_popup_that_takes_the_name_marker_closes_itself() {
-    let scratch = tempfile::tempdir().expect("a temp dir");
-    let exe = support::host_executable(scratch.path());
-    let profile = scratch.path().join("profile");
-    std::fs::create_dir_all(&profile).expect("the profile dir");
-    let port = support::free_port();
-    let ring_name = format!("/forge-ob-noop-mark-{}", std::process::id());
-    let log = scratch.path().join("host.log");
-
-    let (second_port, _second) = serve_on(
-        "::1",
-        "<!doctype html><meta charset=utf-8><title>second</title>\
-         <script>setTimeout(function () { window.close(); }, 1200);</script>",
-    );
-    let second_url = format!("http://[::1]:{second_port}/");
-    let (provider_port, _provider) = serve_on(
-        "::1",
-        &format!(
-            "<!doctype html><meta charset=utf-8><title>provider</title>\
-             <script>\
-             window.name = 'forge-opener-bridge';\
-             location.href = '{second_url}';\
-             </script>"
-        ),
-    );
-    let provider_url = format!("http://[::1]:{provider_port}/");
-    let app = format!(
-        "<!doctype html><meta charset=utf-8>\
-         <style>html,body{{margin:0;padding:0}}\
-         button{{width:300px;height:120px;font-size:24px}}</style>\
-         <button id=signin>Sign in</button>\
-         <script>\
-         document.getElementById('signin').onclick=function() {{\
-           if (window.__opened) return;\
-           window.__opened = true;\
-           var w = window.open('{provider_url}', 'signin', 'noopener');\
-           document.title = w === null ? 'noopener-null' : 'noopener-object';\
-         }};\
-         document.title='ready';\
-         </script>"
-    );
-    let (app_port, _app) = serve_on("127.0.0.1", &app);
-
-    let mut host =
-        support::Host::start_with_events(&exe, &profile, port, &ring_name, "800x600", &[], &log);
-    let opener = support::wait_for_page(port, &log, BOUND);
-    let (mut cdp, _events) = connect(port, &format!("/devtools/page/{opener}"))
-        .await
-        .expect("the page's devtools endpoint accepts");
-    cdp.call("Page.navigate", json!({ "url": format!("http://127.0.0.1:{app_port}/") }), None)
-        .await
-        .expect("the app navigates");
+    // **A noopener popup taking the shim's role through `window.name` can
+    // still close itself**: the second document sees the marker, installs the
+    // close routing, and the host ends the tab from its own record.
+    cdp.call(
+        "Page.navigate",
+        json!({ "url": format!("http://127.0.0.1:{marker_app_port}/") }),
+        None,
+    )
+    .await
+    .expect("the marker app navigates");
     wait_for_title(&mut cdp, &["ready"], BOUND).await;
-
-    let tab = click_until_popup(&mut host, BOUND).await;
-    wait_for_pages(port, 2, BOUND).await;
-
-    // **The tab ends**: the marker routes the close to the host, and the
-    // host's record of the noopener tab is what finishes it.
+    let marker_tab = {
+        let deadline = Instant::now() + BOUND;
+        loop {
+            support::click(&mut host, 60, 60);
+            if pages(port).len() == 2 {
+                break host
+                    .events()
+                    .iter()
+                    .filter_map(|line| match parse(line) {
+                        Some(HostEvent::TabCreated { tab, opener: Some(1), .. }) => Some(tab),
+                        _ => None,
+                    })
+                    .next_back()
+                    .expect("the marker popup's tab");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the name-marker popup never opened (log: {})",
+                host.log_tail(),
+            );
+            tokio::time::sleep(POLL).await;
+        }
+    };
     let deadline = Instant::now() + BOUND;
     loop {
         let closed = host.events().iter().any(|line| {
-            matches!(parse(line), Some(HostEvent::TabClosed { tab: closed }) if closed == tab)
+            matches!(
+                parse(line),
+                Some(HostEvent::TabClosed { tab: closed }) if closed == marker_tab
+            )
         });
         if closed && pages(port).len() == 1 {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the name-marker popup never closed itself (tab {tab}, log: {})",
+            "the name-marker popup never closed itself (tab {marker_tab}, log: {})",
             host.log_tail(),
         );
         tokio::time::sleep(POLL).await;
@@ -1477,60 +1462,6 @@ async fn popup_value(port: u16, page: &str, expression: &str) -> Option<Value> {
     reply.pointer("/result/value").cloned()
 }
 
-/// The browser endpoint's websocket path, from the host's own `/json/version`.
-fn browser_path(port: u16) -> Option<String> {
-    let answer = support::http_get(&format!("http://127.0.0.1:{port}/json/version"))?;
-    let body = answer.split_once("\r\n\r\n").map(|(_, body)| body)?;
-    let parsed: Value = serde_json::from_str(body).ok()?;
-    let url = parsed.get("webSocketDebuggerUrl")?.as_str()?;
-    let path = url.split(&format!(":{port}")).nth(1)?.to_owned();
-    path.starts_with("/devtools/browser/").then_some(path)
-}
-
-/// A DevTools connection bounded like every other wait here, so a target that
-/// accepts a socket and never upgrades names the failure instead of hanging.
-async fn connect(port: u16, path: &str) -> Option<(Cdp, forge_browser::window::Events)> {
-    match tokio::time::timeout(
-        Duration::from_secs(5),
-        Cdp::connect_watch(port, path, Backlog::EveryEvent, None, ""),
-    )
-    .await
-    {
-        Ok(Ok(pair)) => Some(pair),
-        _ => None,
-    }
-}
-
-/// **Click until the host reports a popup.** A gesture sent the instant a
-/// document finishes loading can be dropped by the fresh renderer, so the
-/// click is retried rather than assumed; the first one that opens a popup
-/// ends the loop.
-async fn click_until_popup(host: &mut support::Host, bound: Duration) -> u16 {
-    let deadline = Instant::now() + bound;
-    loop {
-        support::click(host, 60, 60);
-        let settle = Instant::now() + Duration::from_millis(800);
-        loop {
-            if let Some(tab) = created_tab(host, 1) {
-                return tab;
-            }
-            if Instant::now() >= settle {
-                break;
-            }
-            tokio::time::sleep(POLL).await;
-        }
-        assert!(Instant::now() < deadline, "the page's popup never opened (log: {})", host.log());
-    }
-}
-
-/// The tab a popup was reported under, when the host has said so already.
-fn created_tab(host: &support::Host, opener: u16) -> Option<u16> {
-    host.events().iter().find_map(|line| match parse(line) {
-        Some(HostEvent::TabCreated { tab, opener: Some(open), .. }) if open == opener => Some(tab),
-        _ => None,
-    })
-}
-
 /// **One event's line count, read once the writer has gone quiet.** Waits for
 /// the first line, then reads the count after a chosen 500 ms with the log
 /// unchanged: a liveness window, not a proof of silence.
@@ -1567,52 +1498,4 @@ async fn one_refusal_line(host: &support::Host, event: &str) {
         "a repeated refusal wrote a line per attempt (event {event}, log: {})",
         host.log(),
     );
-}
-
-/// The page's title, once it is one of `want`.
-async fn wait_for_title(cdp: &mut Cdp, want: &[&str], bound: Duration) -> String {
-    let deadline = Instant::now() + bound;
-    loop {
-        let title = evaluate(cdp, "document.title").await;
-        if let Some(title) = title.as_str().filter(|title| want.contains(title)) {
-            return title.to_owned();
-        }
-        assert!(Instant::now() < deadline, "the page never read {want:?}; it says {title:?}");
-        tokio::time::sleep(POLL).await;
-    }
-}
-
-async fn evaluate(cdp: &mut Cdp, expression: &str) -> Value {
-    let reply = cdp
-        .call("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }), None)
-        .await
-        .expect("the page evaluates");
-    reply.pointer("/result/value").cloned().unwrap_or(Value::Null)
-}
-
-/// The page targets the host's DevTools endpoint lists.
-fn pages(port: u16) -> Vec<String> {
-    let answer =
-        support::http_get(&format!("http://127.0.0.1:{port}/json/list")).unwrap_or_default();
-    let body = answer.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default();
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|parsed| parsed.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("page"))
-        .filter_map(|entry| entry.get("id")?.as_str().map(str::to_owned))
-        .collect()
-}
-
-async fn wait_for_pages(port: u16, want: usize, bound: Duration) -> Vec<String> {
-    let deadline = Instant::now() + bound;
-    loop {
-        let listed = pages(port);
-        if listed.len() == want {
-            return listed;
-        }
-        assert!(Instant::now() < deadline, "the browser lists {listed:?}, not {want} pages");
-        tokio::time::sleep(POLL).await;
-    }
 }

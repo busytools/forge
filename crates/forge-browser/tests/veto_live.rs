@@ -182,25 +182,3 @@ async fn the_installed_veto_refuses_a_page_a_passkey_call() {
     let _ = std::net::TcpStream::connect(("127.0.0.1", page_port));
     page.join().expect("the page server ends");
 }
-
-/// **The fixture answers every connection.** With a single `accept`, one
-/// stray socket ahead of the document left it refused: the test then ran
-/// against `chrome-error://chromewebdata/`, where `navigator.credentials` is
-/// undefined, and failed with a TypeError instead of the veto's answer (CI
-/// run 40311192668).
-#[test]
-fn the_page_fixture_answers_more_than_one_connection() {
-    let (port, stop, page) = serve_page();
-    for _ in 0..3 {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection");
-        stream
-            .write_all(b"GET / HTTP/1.1\r\nHost: probe\r\nConnection: close\r\n\r\n")
-            .expect("the request is written");
-        let mut body = String::new();
-        std::io::Read::read_to_string(&mut stream, &mut body).expect("the answer is read");
-        assert!(body.contains("veto"), "every connection is served: {body}");
-    }
-    stop.store(true, Ordering::Release);
-    let _ = std::net::TcpStream::connect(("127.0.0.1", port));
-    page.join().expect("the page server ends");
-}

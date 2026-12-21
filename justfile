@@ -96,7 +96,7 @@ test:
 # Run tests across the whole workspace (includes forge-test-harness replay).
 test-all:
     RUSTFLAGS="-D warnings" cargo nextest run --workspace --all-features \
-        -E 'not (binary(veto_live) or binary(input_live) or binary(frame_roundtrip) or binary(record_live) or binary(audio_live) or binary(download_live) or binary(file_live) or binary(click_live) or binary(host_bundle) or binary(reap_live) or binary(tabs_live) or binary(popup_live) or binary(browser_service) or binary(browser_custom_live) or binary(surface_parity_live) or binary(autofill_live) or binary(webauthn_live) or binary(host_log_live) or binary(opener_bridge_live) or binary(dialog_live) or binary(focus_live))'
+        -E 'not (binary(veto_live) or binary(input_live) or binary(frame_roundtrip) or binary(record_live) or binary(audio_live) or binary(download_live) or binary(file_live) or binary(click_live) or binary(host_bundle) or binary(reap_live) or binary(tabs_live) or binary(popup_live) or binary(browser_service) or binary(browser_custom_live) or binary(surface_parity_live) or binary(autofill_live) or binary(webauthn_live) or binary(opener_bridge_live) or binary(dialog_live) or binary(focus_live))'
     # One built binary must start beside the staged transcribe libraries: a
     # stage the loader rejects would otherwise surface as dozens of unrelated
     # headless-test failures. The staging is dyld's, so it is macOS-only. The

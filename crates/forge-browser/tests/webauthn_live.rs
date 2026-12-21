@@ -33,7 +33,8 @@ use std::time::{Duration, Instant};
 
 use forge_browser::osr::Ring;
 use forge_browser::window::{Backlog, Cdp};
-use serde_json::{Value, json};
+use serde_json::json;
+use support::evaluate;
 
 const BOUND: Duration = Duration::from_secs(45);
 const POLL_EVERY: Duration = Duration::from_millis(100);
@@ -95,14 +96,6 @@ fn page(frame_url: &str) -> String {
          e.preventDefault(); window.__submitted = true; }});\
          </script></body></html>"
     )
-}
-
-async fn evaluate(cdp: &mut Cdp, expression: &str) -> Value {
-    let reply = cdp
-        .call("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }), None)
-        .await
-        .expect("the page answers");
-    reply.pointer("/result/value").cloned().unwrap_or(Value::Null)
 }
 
 /// Open the served page and wait until both it and its cross-site subframe
