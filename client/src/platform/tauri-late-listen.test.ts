@@ -54,43 +54,34 @@ beforeEach(() => {
 });
 
 describe('stopping a shell listener before listen resolves', () => {
-  it('unlistens a late foreground registration', async () => {
-    const stop = tauriPlatform.onForeground(() => {});
-    stop();
-    const unlisten = answerListen();
-    await vi.waitFor(() =>
-      expect(unlisten, 'the late foreground listener stayed registered').toHaveBeenCalledTimes(1),
-    );
-  });
-
-  it('unlistens a late browser chord registration', async () => {
-    const stop = tauriPlatform.onBrowserChord(() => {});
-    stop();
-    const unlisten = answerListen();
-    await vi.waitFor(() =>
-      expect(unlisten, 'the late browser chord listener stayed registered').toHaveBeenCalledTimes(
-        1,
-      ),
-    );
-  });
-
-  it('unlistens a late share registration', async () => {
-    const stop = tauriPlatform.onShare(() => {});
-    stop();
-    const unlisten = answerListen();
-    await vi.waitFor(() =>
-      expect(unlisten, 'the late share listener stayed registered').toHaveBeenCalledTimes(1),
-    );
-  });
-
-  it('unlistens a late microphone wake registration', async () => {
-    const stop = onShellMicAwake(() => {});
-    stop();
-    const unlisten = answerListen();
-    await vi.waitFor(() =>
-      expect(unlisten, 'the late microphone wake listener stayed registered').toHaveBeenCalledTimes(
-        1,
-      ),
-    );
+  it('unlistens a late registration once its listen promise resolves', async () => {
+    const cases: { name: string; start: () => () => void; message: string }[] = [
+      {
+        name: 'foreground',
+        start: () => tauriPlatform.onForeground(() => {}),
+        message: 'the late foreground listener stayed registered',
+      },
+      {
+        name: 'browser chord',
+        start: () => tauriPlatform.onBrowserChord(() => {}),
+        message: 'the late browser chord listener stayed registered',
+      },
+      {
+        name: 'share',
+        start: () => tauriPlatform.onShare(() => {}),
+        message: 'the late share listener stayed registered',
+      },
+      {
+        name: 'microphone wake',
+        start: () => onShellMicAwake(() => {}),
+        message: 'the late microphone wake listener stayed registered',
+      },
+    ];
+    for (const c of cases) {
+      const stop = c.start();
+      stop();
+      const unlisten = answerListen();
+      await vi.waitFor(() => expect(unlisten, `${c.name}: ${c.message}`).toHaveBeenCalledTimes(1));
+    }
   });
 });

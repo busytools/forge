@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
  * Overlays push their own history entry over the current one, so they must
- * drop the file prompt's keys rather than carrying them forward. The picker,
- * the rail and the takeover surface have their own suites; this pins the
+ * drop the file prompt's keys rather than carrying them forward. The rail
+ * and the takeover surface have their own suites; this pins the picker, the
  * Board drawer, the Files sheet and the raised terminal.
  */
 
@@ -65,6 +65,7 @@ vi.mock('../terminal/link', () => ({
 }));
 
 import Board from '../board/Board.svelte';
+import Picker from '../components/Picker.svelte';
 import { boardWire, homeWire } from '../dev/fixture.data';
 import Files from '../files/Files.svelte';
 import Terminal from '../terminal/Terminal.svelte';
@@ -215,6 +216,19 @@ function mountTerminal(): void {
   flushSync();
 }
 
+function mountPicker(): void {
+  app = mount(Picker, {
+    target: document.body,
+    props: {
+      label: 'to',
+      options: [{ value: 'a', label: 'seat a' }],
+      value: 'a',
+      onchange: () => {},
+    },
+  });
+  flushSync();
+}
+
 /** Every overlay's pushed entry drops the prompt keys and keeps what was
  *  beneath it beside its own marker. */
 function expectStripped(marker: string): void {
@@ -270,6 +284,28 @@ afterEach(async () => {
 });
 
 describe('an overlay entry over a file prompt entry', () => {
+  it('strips the file prompt keys while keeping the base state', () => {
+    mountPicker();
+    const trigger = document.querySelector<HTMLButtonElement>('.pick');
+    if (trigger === null) throw new Error('the picker drew no trigger');
+
+    trigger.click();
+    flushSync();
+
+    const state = history.state as Record<string, unknown>;
+    expect(state['base'], 'the overlay lost the entry state beneath it').toBe(true);
+    expect(
+      Object.keys(state).some((key) => key.startsWith('forgePicker')),
+      'the overlay did not push its own entry',
+    ).toBe(true);
+    expect(state, 'the overlay carried forgeFilePrompt forward').not.toHaveProperty(
+      'forgeFilePrompt',
+    );
+    expect(state, 'the overlay carried forgeFilePromptToken forward').not.toHaveProperty(
+      'forgeFilePromptToken',
+    );
+  });
+
   it('strips the file prompt keys from the Board drawer entry', () => {
     mountBoard();
     const card = document.querySelector('.b-card[data-id="h1"]');

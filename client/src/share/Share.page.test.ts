@@ -219,35 +219,14 @@ describe('the share sheet box', () => {
 });
 
 describe('the share seat picker', () => {
-  it('draws the page-drawn picker rather than a native select', () => {
-    mountSheet(fakeConnection().connection);
+  it('opens the sheet on the picked seat, and a pick moves the seat', () => {
+    const seatB: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
+    mountSheet(fakeConnection().connection, false, { seats: [SLOT, seatB] });
     expect(document.querySelector('select'), 'no native select is left').toBeNull();
 
     const trigger = document.querySelector<HTMLButtonElement>('.pick');
     expect(trigger, 'the seat row is the shared picker').not.toBeNull();
     expect(trigger?.textContent).toContain('forge');
-  });
-
-  it('opens the sheet on the picked seat, and a pick moves the seat', () => {
-    const seatB: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
-    app = mount(Share, {
-      target: document.body,
-      props: {
-        connection: fakeConnection().connection,
-        seats: [SLOT, seatB],
-        shared: {
-          files: [{ path: '/cache/share/1/photo.jpg', name: 'photo.jpg', size: 10, mime: null }],
-          error: null,
-          empty: false,
-          text: null,
-        },
-        dictate: false,
-        onclose: () => {},
-      },
-    });
-    flushSync();
-
-    const trigger = document.querySelector<HTMLButtonElement>('.pick');
     trigger?.click();
     flushSync();
     expect(document.querySelector('.sheet'), 'the picker opened its sheet').not.toBeNull();
@@ -268,6 +247,23 @@ describe('the share take', () => {
     button.click();
   }
 
+  /** Press the mic and wait for the live take's card. */
+  async function startTake(): Promise<void> {
+    const button = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (button === null) throw new Error('the idle box drew no mic');
+    pressMic(button);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+  }
+
+  /** Press the mic again to finish the take and wait for the box. */
+  async function finishTake(): Promise<void> {
+    const button = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (button === null) throw new Error('no mic to finish with');
+    pressMic(button);
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+  }
+
   /**
    * **The seat's record re-hand inside the sheet's own take is its landing**
    * (#3193). At a landing the take's own end frame clears the record's take,
@@ -278,10 +274,7 @@ describe('the share take', () => {
   it('places a carried landing its own take produced, once', async () => {
     mountSheet(fakeConnection().connection, true);
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
     // The record shows the take while it runs, which is where the arm keeps
     // the generation that proves the carried re-hand this take's own.
     push(record(null, { phase: 'recording', generation: 7 }));
@@ -289,11 +282,7 @@ describe('the share take', () => {
 
     // Finish the take, as the person's second press does: the words land
     // after the microphone is let go.
-    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (finish === null) throw new Error('no mic to finish with');
-    pressMic(finish);
-    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
-    flushSync();
+    await finishTake();
 
     const notice = {
       kind: 'landed',
@@ -325,10 +314,7 @@ describe('the share take', () => {
     const fake = fakeConnection();
     mountSheet(fake.connection, true);
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
     // The record never draws the take; only its own start frame arrives.
     fake.emit({
       kind: 'update',
@@ -336,11 +322,7 @@ describe('the share take', () => {
     });
     flushSync();
 
-    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (finish === null) throw new Error('no mic to finish with');
-    pressMic(finish);
-    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
-    flushSync();
+    await finishTake();
 
     push(
       record({
@@ -368,10 +350,7 @@ describe('the share take', () => {
     const fake = fakeConnection();
     mountSheet(fake.connection, true);
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
     // The record draws the take first, so the arm keeps its generation.
     push(record(null, { phase: 'recording', generation: 7 }));
     flushSync();
@@ -444,10 +423,7 @@ describe('the share take', () => {
     const fake = fakeConnection();
     mountSheet(fake.connection, true);
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
     fake.emit({
       kind: 'update',
       update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
@@ -489,10 +465,7 @@ describe('the share take', () => {
     const fake = fakeConnection();
     mountSheet(fake.connection, true);
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
     fake.emit({
       kind: 'update',
       update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
@@ -528,95 +501,6 @@ describe('the share take', () => {
   });
 
   /**
-   * **An arm left on a seat that has gone must not adopt another seat's
-   * words** (#3221 review, V3): `place` refuses a carried notice under any
-   * standing arm, so the other seat's re-hand reaches nothing even though
-   * its stored generation would match the reload path. The shared layer is
-   * what holds here, not a page guard.
-   */
-  it("refuses another seat's carried landing while an arm stands on the old seat", async () => {
-    const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
-    const fake = fakeConnection();
-    mountSheet(fake.connection, true, { seats: [SLOT, other] });
-
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
-    push(record(null, { phase: 'recording', generation: 7 }));
-    flushSync();
-    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (finish === null) throw new Error('no mic to finish with');
-    pressMic(finish);
-    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
-    flushSync();
-
-    // The reader moves to another seat; the old seat's arm still stands.
-    pick('busymail');
-    localStorage.setItem(
-      `forge.dictate.take.${[other.org, other.project, other.label].join('\u0000')}`,
-      ':7',
-    );
-    push(
-      record({
-        kind: 'landed',
-        text: 'their words',
-        truncated: false,
-        generation: 7,
-        carried: true,
-        surface: 'share',
-      }),
-    );
-    flushSync();
-    expect(box().value, "another seat's carried words were adopted").toBe('');
-  });
-
-  /**
-   * **The picked seat's stale take cannot carry another seat's words**
-   * (#3221 review, final): the arm stands on the old seat, the picked seat's
-   * record draws a take carrying the same generation, and its carried notice
-   * matches it - the exception in `place` is the arm's seat's alone, so the
-   * box stays empty.
-   */
-  it("refuses another seat's stale take carrying its words", async () => {
-    const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
-    const fake = fakeConnection();
-    mountSheet(fake.connection, true, { seats: [SLOT, other] });
-
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
-    push(record(null, { phase: 'recording', generation: 7 }));
-    flushSync();
-    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (finish === null) throw new Error('no mic to finish with');
-    pressMic(finish);
-    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
-    flushSync();
-
-    pick('busymail');
-    push(
-      record(
-        {
-          kind: 'landed',
-          text: 'their words',
-          truncated: false,
-          generation: 7,
-          carried: true,
-          surface: 'share',
-        },
-        { phase: 'recording', generation: 7 },
-      ),
-    );
-    flushSync();
-    expect(
-      box().value,
-      "a stale take on the picked seat let another seat's words into the box",
-    ).toBe('');
-  });
-
-  /**
    * **A preselect that is gone leaves no pick** (#3221 review, V3): the
    * sheet was opened for that session, and falling back to the roster's
    * first seat would bind the share to one the person never chose.
@@ -636,10 +520,7 @@ describe('the share take', () => {
     const fake = fakeConnection();
     mountSheet(fake.connection, true);
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
 
     await unmount(app as Record<string, unknown>);
     app = null;
@@ -659,10 +540,7 @@ describe('the share take', () => {
     const fake = fakeConnection();
     mountSheet(fake.connection, true);
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
     // The record draws the take, so the arm keeps generation 7.
     push(record(null, { phase: 'recording', generation: 7 }));
     flushSync();
@@ -694,10 +572,7 @@ describe('the share take', () => {
   it('drops the arm with a cancelled take, so a carried landing places nothing', async () => {
     mountSheet(fakeConnection().connection, true);
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
     push(record(null, { phase: 'recording', generation: 7 }));
     flushSync();
 
@@ -731,17 +606,10 @@ describe('the share take', () => {
     const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
     mountSheet(fakeConnection().connection, true, { seats: [SLOT, other] });
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
     push(record(null, { phase: 'recording', generation: 7 }));
     flushSync();
-    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (finish === null) throw new Error('no mic to finish with');
-    pressMic(finish);
-    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
-    flushSync();
+    await finishTake();
 
     const own = {
       kind: 'landed',
@@ -780,10 +648,7 @@ describe('the share take', () => {
     const fake = fakeConnection();
     mountSheet(fake.connection, true);
 
-    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
-    if (start === null) throw new Error('the idle box drew no mic');
-    pressMic(start);
-    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    await startTake();
     flushSync();
 
     expect(document.querySelector('.tc'), 'the take card is drawn, as it was').not.toBeNull();

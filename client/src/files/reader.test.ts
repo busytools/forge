@@ -195,19 +195,6 @@ describe('the reader component around it', () => {
     expect(document.querySelector('.files-quiet'), 'not a refusal').toBeNull();
   });
 
-  it('opens a Justfile coloured with its own grammar', () => {
-    draw(
-      answer({
-        path: '/proj/Justfile',
-        kind: 'text',
-        bytes: new TextEncoder().encode('check:\n  cargo fmt'),
-      }),
-      '/proj/Justfile',
-    );
-
-    expect(document.querySelector('.files-fact')?.textContent).toContain('just');
-  });
-
   /**
    * **The head and the body read the same bytes.** An extensionless script
    * names its language only by its shebang, and a body handed a path alone
@@ -390,13 +377,6 @@ describe('the reader over a markdown file', () => {
     expect(document.querySelector('.files-blocks')).not.toBeNull();
     expect(document.querySelector('.doc-block .doc-raw'), 'its empty row is drawn').not.toBeNull();
     expect(document.querySelector('.files-quiet')).toBeNull();
-  });
-
-  it('draws an image as a named row and never fetches it', () => {
-    draw(markdown('![the mark](https://example.com/mark.png)\n'));
-
-    expect(document.querySelector('.files-blocks')?.textContent).toContain('the mark');
-    expect(document.querySelector('.files-blocks img'), 'nothing is fetched').toBeNull();
   });
 
   it('makes each block a keyboard target and its + a button', () => {

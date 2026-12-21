@@ -24,10 +24,6 @@ describe('latestPublished', () => {
     const options = mockFetch.mock.calls[0]?.[1] as { signal?: unknown } | undefined;
     expect(called).toBe('/latest.json');
     expect(options?.signal, 'the fetch carries no abort signal').toBeInstanceOf(AbortSignal);
-    expect(
-      new URL(String(called), 'https://forge.example.com/session/Org/Project/orchestrator')
-        .pathname,
-    ).toBe('/latest.json');
   });
 
   it('answers null when nothing serves a manifest', async () => {

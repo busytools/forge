@@ -45,26 +45,17 @@ afterEach(() => {
 describe('the web update check', () => {
   it('answers the published version when it is newer than this build', async () => {
     const newer = aroundBuild('newer');
-    serve(newer);
-
-    await expect(webPlatform.checkUpdate()).resolves.toBe(newer);
-  });
-
-  it('answers null when the published version is this build', async () => {
-    serve(aroundBuild('equal'));
-
-    await expect(webPlatform.checkUpdate()).resolves.toBeNull();
-  });
-
-  it('answers null when the published version is older than this build', async () => {
-    serve(aroundBuild('older'));
-
-    await expect(webPlatform.checkUpdate()).resolves.toBeNull();
-  });
-
-  it('answers null when the published version does not parse', async () => {
-    serve('not-a-version');
-
-    await expect(webPlatform.checkUpdate()).resolves.toBeNull();
+    const cases: { name: string; version: string; answer: string | null }[] = [
+      { name: 'newer', version: newer, answer: newer },
+      { name: 'this build', version: aroundBuild('equal'), answer: null },
+      { name: 'older', version: aroundBuild('older'), answer: null },
+      { name: 'not a version', version: 'not-a-version', answer: null },
+    ];
+    for (const c of cases) {
+      serve(c.version);
+      await expect(webPlatform.checkUpdate(), `${c.name}: the published answer`).resolves.toBe(
+        c.answer,
+      );
+    }
   });
 });

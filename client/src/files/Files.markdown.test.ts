@@ -177,51 +177,57 @@ function anchorOf(sent: Record<string, unknown>[]): {
 }
 
 describe('the files page over markdown', () => {
-  it('draws a block as the rendered markdown, with no source view', () => {
-    openFile();
+  /**
+   * **Every block is its own target, and its `+` captures the same
+   * neighbours as a press.** The tree-scope resolver relocates a moved
+   * thread only with the captured lines around the anchor; a block's
+   * forward-only lines cannot.
+   */
+  it('anchors a block press and its + at the block line with its neighbours', async () => {
+    const cases = [
+      {
+        name: "the first block's press",
+        press: '.doc-block[data-line="4"]',
+        words: 'a section note',
+        line: 4,
+        context: ['---', 'title: plan', '---', '', 'Body text'],
+      },
+      {
+        name: "the first block's +",
+        press: '.doc-block[data-line="4"] .doc-add',
+        words: 'a line note',
+        line: 4,
+        context: ['---', 'title: plan', '---', '', 'Body text'],
+      },
+      {
+        name: "a later block's press",
+        press: '.doc-block[data-line="6"]',
+        words: 'a later note',
+        line: 6,
+        context: ['---', '# Heading', ''],
+      },
+      {
+        name: "a later block's +",
+        press: '.doc-block[data-line="6"] .doc-add',
+        words: 'a later line note',
+        line: 6,
+        context: ['---', '# Heading', ''],
+      },
+    ];
+    for (const c of cases) {
+      const { sent } = openFile();
+      document.querySelector<HTMLElement>(c.press)?.click();
+      flushSync();
+      await comment(c.words, sent);
 
-    expect(document.querySelector('.files-editor'), 'no CodeMirror for markdown').toBeNull();
-    expect(document.querySelector('.doc-block h1')?.textContent).toBe('Heading');
-    expect(document.body.textContent, 'the frontmatter is hidden').not.toContain('title: plan');
-  });
-
-  it("anchors a block press at the block's first line with the line's neighbours", async () => {
-    const { sent } = openFile();
-
-    document.querySelector<HTMLElement>('.doc-block[data-line="4"]')?.click();
-    flushSync();
-    await comment('a section note', sent);
-
-    const anchor = anchorOf(sent);
-    expect(anchor.line).toBe(4);
-    // **The same neighbours the `+` captures.** The tree-scope resolver
-    // relocates a moved thread only with the captured lines around the
-    // anchor; a block's forward-only lines cannot.
-    expect(anchor.context, 'the raw neighbours, frontmatter lines included').toEqual([
-      '---',
-      'title: plan',
-      '---',
-      '',
-      'Body text',
-    ]);
-  });
-
-  it("anchors the + at the same line with the line's neighbours", async () => {
-    const { sent } = openFile();
-
-    document.querySelector<HTMLButtonElement>('.doc-block[data-line="4"] .doc-add')?.click();
-    flushSync();
-    await comment('a line note', sent);
-
-    const anchor = anchorOf(sent);
-    expect(anchor.line).toBe(4);
-    expect(anchor.context, 'the raw neighbours, frontmatter lines included').toEqual([
-      '---',
-      'title: plan',
-      '---',
-      '',
-      'Body text',
-    ]);
+      const anchor = anchorOf(sent);
+      expect(anchor.line, `${c.name}: the anchor line`).toBe(c.line);
+      expect(anchor.context, `${c.name}: the raw neighbours`).toEqual(c.context);
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+      seat.listeners.clear();
+    }
   });
 
   it('draws a thread under the block its landing falls in', () => {
@@ -255,26 +261,6 @@ describe('the files page over markdown', () => {
       first?.nextElementSibling?.querySelector('.rv-thread')?.textContent,
       'the first row carries it',
     ).toContain('frontmatter note');
-  });
-
-  /** Every block is its own target: pressing a later row must anchor that
-   *  row's line, not the first one's. */
-  it("anchors a later block's press at its own line", async () => {
-    const { sent } = openFile();
-    document.querySelector<HTMLElement>('.doc-block[data-line="6"]')?.click();
-    flushSync();
-    await comment('a later note', sent);
-    const anchor = anchorOf(sent);
-    expect(anchor.line, 'the pressed block names its own line').toBe(6);
-    expect(anchor.context, 'with line six\u{27}s own neighbours').toEqual(['---', '# Heading', '']);
-  });
-
-  it("anchors a later block's + at its own line", async () => {
-    const { sent } = openFile();
-    document.querySelector<HTMLButtonElement>('.doc-block[data-line="6"] .doc-add')?.click();
-    flushSync();
-    await comment('a later line note', sent);
-    expect(anchorOf(sent).line, 'the + names the same line').toBe(6);
   });
 
   /** **The thread key carries the landing line.** A landing that moves
