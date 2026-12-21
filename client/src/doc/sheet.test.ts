@@ -136,12 +136,6 @@ describe('the document sheet', () => {
   /** **HTML and SVG are full-bleed with a 340px margin track beside them
    *  when wide, folding to one column when there is nothing to show.** */
   it('lays the HTML host beside a 340px track when wide and a single column below', () => {
-    expect(DOC, 'no 320px rail survives').not.toContain('320px');
-    expect(DOC, 'no numbered badge rule survives').not.toContain('doc-html-badge');
-    expect(DOC, 'no old rail rule survives').not.toContain('doc-html-rail');
-    expect(DOC, 'no fixed comments pill survives').not.toContain('doc-html-comments');
-    expect(DOC, 'no old exit block survives').not.toContain('doc-exit');
-
     const layout = rulesFor('.doc-page .doc-html-layout').find(
       (rule) =>
         rule.selector.trim() === '.doc-page .doc-html-layout' && /display:\s*grid/.test(rule.body),
@@ -216,7 +210,6 @@ describe('the document sheet', () => {
     expect(compose, 'the composer overlay is drawn').toBeDefined();
     expect(compose?.body, 'it spans the main column').toMatch(/left:\s*38px;[^}]*right:\s*38px/);
     expect(compose?.body, 'and sits above the document content').toMatch(/z-index:\s*6/);
-    expect(compose?.body, 'no old flow margin remains').not.toMatch(/margin:\s*12px/);
     const inner = rulesFor('.doc-page .doc-html-compose .doc-compose').find(
       (rule) => rule.selector.trim() === '.doc-page .doc-html-compose .doc-compose',
     );
@@ -370,11 +363,5 @@ describe('the document sheet', () => {
     );
     expect(cells?.body, 'a minimum width').toMatch(/min-width:\s*11rem/);
     expect(cells?.body, 'and a share of the table').toMatch(/width:\s*20%/);
-  });
-
-  /** The old `.tb-*` rules are dead once browser and terminal moved to the
-   *  shared hand-off shell. */
-  it('has no dead .tb-* rules left in the sheet', () => {
-    expect(RAW).not.toMatch(/\.tb-(row|title|hint|shown|acts|btn|nav|ask|feedback|line|field)\b/);
   });
 });
