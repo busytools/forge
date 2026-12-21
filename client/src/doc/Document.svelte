@@ -1267,6 +1267,9 @@
   /** A refusal or landing line the deck carries in its own slot. */
   let deckLine = $state<HandoffLine | null>(null);
 
+  /** Whether the deck is drawn: a parked ask, before any finish lands. */
+  const deckShown = $derived(parkedHandoff !== null && finishState.kind !== 'done');
+
   /** The finish sentence the bottom slot draws after an answer or a done. */
   const finishLine = $derived.by(() => {
     if (finishState.kind !== 'done') return '';
@@ -1317,11 +1320,36 @@
   /** Whether Not now's note has already crossed as a prompt for this ask: a
    *  retry after a refused answer must not send the same words again. */
   let notNowPrompted = false;
+
+  /**
+   * A feedback take goes with the box it was spoken into. An unsubmitted
+   * capture left running after the ask changes or the deck leaves would
+   * record into a box nothing draws; a take already submitted is left to
+   * land.
+   */
+  function cancelFeedbackTake(): void {
+    if (takeIn !== 'feedback') return;
+    const live = dictate.take;
+    if (dictate.opening || (live !== null && !live.submitted)) {
+      landing.drop();
+      dictate.act('cancel');
+    }
+  }
+
+  /** The deck's own take ends when the deck leaves the page. */
+  $effect(() => {
+    if (!deckShown) return;
+    return () => {
+      cancelFeedbackTake();
+    };
+  });
+
   $effect(() => {
     const id = parkedHandoff?.id ?? null;
     if (id === lastParkedId) return;
     lastParkedId = id;
     if (id === null) return;
+    cancelFeedbackTake();
     feedbackText = '';
     feedbackHint = false;
     deckLine = null;

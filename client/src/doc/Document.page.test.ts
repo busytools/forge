@@ -2521,6 +2521,79 @@ describe("the block's own take", () => {
       { timeout: 2000 },
     );
   });
+
+  /** **A feedback take goes with the ask it was spoken into.** A new parked
+   *  ask replaces the deck's box, so an unsubmitted capture must not outlive
+   *  it and record into a box nothing draws. */
+  it('cancels a feedback take when the parked ask changes', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    page.sent.length = 0;
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    expect(page.sent, 'a take outlived the ask it was spoken into').toEqual([
+      { dictate_stop: { key: SLOT, submit: false } },
+    ]);
+  });
+
+  /** **A feedback take goes with the deck.** The ask leaving unmounts the
+   *  deck even while the viewer stays, and the capture must end with it. */
+  it('cancels a feedback take when the deck leaves with the ask', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    page.sent.length = 0;
+
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+    expect(page.sent, 'a take outlived the deck it was spoken into').toEqual([
+      { dictate_stop: { key: SLOT, submit: false } },
+    ]);
+  });
 });
 
 function enc(text: string): Uint8Array {
