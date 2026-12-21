@@ -15965,7 +15965,8 @@ mod tests {
     /// **A batch whose seat goes during prepare parks nothing and audits one
     /// gone-seat line per action.** The intent is swept during the prepare
     /// read, so the batch card registration refuses and the call returns
-    /// Abandoned with the item facts on its audit line.
+    /// Abandoned, with the item facts on its audit line where the action has
+    /// them.
     #[tokio::test]
     async fn a_batch_card_registration_failure_audits_every_action_and_parks_nothing() {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};

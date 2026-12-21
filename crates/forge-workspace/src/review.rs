@@ -1213,7 +1213,7 @@ mod tests {
 
     /// A workspace review write announces `ReviewsChanged` with the scope it
     /// landed on, so a subscriber re-reads the rows that moved. Every
-    /// landing write is checked, and each refusal or no-op announces
+    /// announcing write is checked, and each refusal or no-op announces
     /// nothing.
     #[test]
     fn a_review_write_announces_reviews_changed_for_its_scope() {
@@ -1357,7 +1357,7 @@ mod tests {
             let caller = SessionSlot::from_str_for_test("review-writer");
             let origin = SessionSlot::from_str_for_test("reviewer");
             write(&ws, &caller, &origin);
-            assert!(drain_changed(&mut rx).is_empty(), "{name}: a refused write announces nothing",);
+            assert!(drain_changed(&mut rx).is_empty(), "{name}: a refused write announces nothing");
         }
 
         let no_op: [(&str, ReviewWrite); 4] = [
@@ -1411,7 +1411,7 @@ mod tests {
             let caller = SessionSlot::from_str_for_test("review-writer");
             let origin = SessionSlot::from_str_for_test("reviewer");
             write(&ws, &caller, &origin);
-            assert!(drain_changed(&mut rx).is_empty(), "{name}: a no-op write announces nothing",);
+            assert!(drain_changed(&mut rx).is_empty(), "{name}: a no-op write announces nothing");
         }
     }
 
