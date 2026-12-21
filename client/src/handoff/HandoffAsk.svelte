@@ -14,7 +14,7 @@
     field = undefined,
     placeholder = 'an optional note for the agent',
     rows = 1,
-    ariaLabel = undefined,
+    ariaLabel = 'an optional note for the agent',
     dictate = null,
     dictation = false,
     take = null,
@@ -120,7 +120,7 @@
         field={fieldHandle}
         {rows}
         {placeholder}
-        aria={ariaLabel === undefined ? {} : { label: ariaLabel }}
+        aria={{ label: ariaLabel }}
         oninput={ondismiss}
         onkeydown={(event: KeyboardEvent) => {
           event.stopPropagation();

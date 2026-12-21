@@ -806,6 +806,33 @@ describe("the takeover bar's note controls", () => {
     expect(ondone).toHaveBeenCalledWith('the staging chip is missing');
   });
 
+  /// **The deck's note field is named, not only placeheld.** A screen reader
+  /// reads the placeholder as a hint, not the field's name.
+  it('names the note line for a screen reader', async () => {
+    await stop();
+    surface.viewer = 1;
+    surface.controller = 1;
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    shown = mount(TakeoverBar, {
+      target,
+      props: {
+        title: 'browser hand-off',
+        onback: () => {},
+        ondone: () => {},
+        onnotnow: () => {},
+        onfeedback: () => {},
+      },
+    });
+    flushSync();
+    const line = target.querySelector('.hf-ask textarea');
+    if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    expect(
+      line.getAttribute('aria-label'),
+      'the note field carries a persistent accessible name',
+    ).toBe('an optional note for the agent');
+  });
+
   /// **The line names its own box.** The caret table routes by this name, so
   /// a line wearing the dock's is indistinguishable from the dock's box in
   /// every rule that reads it.

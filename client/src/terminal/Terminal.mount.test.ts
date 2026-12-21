@@ -546,6 +546,20 @@ describe('the raised terminal bar and deck', () => {
   });
 
   /**
+   * **The deck's note field is named, not only placeheld.** A screen reader
+   * reads the placeholder as a hint, not the field's name.
+   */
+  it('names the deck note field for a screen reader', () => {
+    openParked();
+    const field = document.querySelector<HTMLTextAreaElement>('.tn .hf-ask textarea');
+    expect(field, 'the deck drew no note field').not.toBeNull();
+    expect(
+      field?.getAttribute('aria-label'),
+      'the note field carries a persistent accessible name',
+    ).toBe('an optional note for the agent');
+  });
+
+  /**
    * **An open in flight holds Enter as well as the buttons.** The deck hides
    * the answers row while the microphone opens; Enter in the note field must
    * not send the feedback ending the hidden row cannot offer.
