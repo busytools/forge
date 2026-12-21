@@ -932,6 +932,13 @@
       takeLine = composing?.line ?? null;
       takeTarget = composing?.target ?? 'block';
       dictateLine = null;
+      // **A refused answer is not this take's line.** The deck's own line
+      // belongs to the take the reader just began, so the stale refusal clears
+      // with the take rather than masking its opening and failure lines.
+      if (takeIn === 'feedback') {
+        deckLine = null;
+        if (finishState.kind === 'refused') finishState = { kind: 'idle' };
+      }
       // The arm this take's landing waits on, set at the press, on the seat
       // the take belongs to, with the notice the record was already showing -
       // which the memory skips rather than spending the arm on.

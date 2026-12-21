@@ -2599,6 +2599,48 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **The deck's feedback take says its own line.** A refused answer must
+   *  not hold the deck's line through the next take: the opening line and
+   *  the failed open's line both belong to the take the reader just began. */
+  it('draws the feedback take line over a refused answer', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    page.answerReject = 'the call is gone';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the call is gone');
+    });
+
+    let rejectOpen: (why: unknown) => void = () => {};
+    const opened = new Promise<never>((_resolve, reject) => {
+      rejectOpen = reject;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the opening line replaces the old refusal',
+      ).toContain('opening the microphone...');
+    });
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'and the old refusal is gone',
+    ).not.toContain('the call is gone');
+
+    rejectOpen('the mic is gone');
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the failed open draws its own line',
+      ).toContain('the mic is gone');
+    });
+  });
+
   /** **The deck's answers wait while its own take runs.** The buttons sit
    *  beside the one box whose words they would send, so they must not answer
    *  with words still being spoken. */
