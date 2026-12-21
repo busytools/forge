@@ -1075,6 +1075,37 @@ mod tests {
         assert!(!map.has_just_cleared_cap_window(&k), "no arm = no override");
     }
 
+    #[test]
+    fn has_just_cleared_cap_window_false_when_armed_but_usage_cleared_by_bail() {
+        // An auth failure bails the account and drops its cached
+        // snapshot. The hook stays armed from the earlier set_usage,
+        // so the armed-with-no-usage branch is reached. It must
+        // return false: there is no window to clear, and firing here
+        // would spend the one-shot override on a bail and probe
+        // through the backoff schedule.
+        let past = SystemTime::now() - std::time::Duration::from_secs(60);
+        let stale = snapshot_with_resets(Some((100.0, Some(past))), None);
+        let mut map = AccountStateMap::new(&[make_account("Gateway")]);
+        let k = AccountKey("Gateway".to_owned());
+        map.set_usage(&k, stale);
+        assert!(map.has_just_cleared_cap_window(&k), "set_usage armed a stale-reset snapshot");
+
+        map.set_last_error(&k, UsageFetchStatus::Unauthorized, None);
+        assert!(map.usage(&k).is_none(), "bail dropped the cached snapshot");
+        assert!(
+            !map.has_just_cleared_cap_window(&k),
+            "armed without a usage snapshot must not fire the override",
+        );
+        assert!(!map.scheduler_should_probe(&k), "backoff holds while bailed; no override probe",);
+
+        // The next successful probe re-arms the hook and fires once;
+        // the scheduler's disarm consumes it for good.
+        map.set_usage(&k, snapshot_with_resets(Some((100.0, Some(past))), None));
+        assert!(map.has_just_cleared_cap_window(&k), "fresh set_usage arms the hook");
+        map.disarm_override(&k);
+        assert!(!map.has_just_cleared_cap_window(&k), "one-shot disarmed after firing");
+    }
+
     // -------------------------------------------------------------
     // Scheduler OR truth table - pins the combined signal the
     // workspace poller relies on. A future refactor that swaps the
