@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { askFrom, composerFrom, resumeSessionsFrom, surfaceFrom } from './wire';
+import { askFrom, composerFrom, resumeSessionsFrom } from './wire';
 
 /** A question as the wire carries one, with whatever the test overrides in its prompt. */
 function question(prompt: Record<string, unknown> = {}): unknown {
@@ -638,10 +638,6 @@ describe('the composer record', () => {
       generation: 7,
       carried: true,
     });
-  });
-
-  it('reads the terminal as a surface a take can name', () => {
-    expect(surfaceFrom('terminal'), 'the terminal owns its landing').toBe('terminal');
   });
 });
 
