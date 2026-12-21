@@ -546,6 +546,38 @@ describe('the raised terminal bar and deck', () => {
   });
 
   /**
+   * **An open in flight holds Enter as well as the buttons.** The deck hides
+   * the answers row while the microphone opens; Enter in the note field must
+   * not send the feedback ending the hidden row cannot offer.
+   */
+  it('sends nothing on Enter while the microphone is opening', () => {
+    setPlatform(
+      fakePlatform({
+        openMic: () => new Promise<never>(() => {}),
+      }),
+    );
+    const shared = openParked(true);
+    const field = type('the sudo prompt is waiting');
+    vi.useFakeTimers();
+    const mic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(mic, 'the deck drew its mic').not.toBeNull();
+    mic?.click();
+    flushSync();
+    vi.advanceTimersByTime(OPEN_DRAWN_MS + 1);
+    flushSync();
+    expect(
+      buttonNamed('Done'),
+      'precondition: the answers are held back while it opens',
+    ).toBeNull();
+
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    expect(shared.sent, 'the hidden answers send nothing on Enter').toEqual([]);
+  });
+
+  /**
    * **A new ask starts with a clean deck.** The failed take line and an open
    * dictation panel belong to the ask they were made on, not the next one.
    */

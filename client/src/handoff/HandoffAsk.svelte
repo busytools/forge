@@ -126,7 +126,7 @@
           event.stopPropagation();
           if (event.key === 'Enter' && onenter !== null && rows === 1) {
             event.preventDefault();
-            onenter();
+            if (answers) onenter();
           }
         }}
       />

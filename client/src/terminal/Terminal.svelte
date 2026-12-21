@@ -253,6 +253,14 @@
   /** What the deck's take card is doing: only a take this deck began, never
    *  this surface's own `phase` (which is never null). */
   const deckPhase = $derived(takeIn === 'notes' ? rowPhase : null);
+  /** Whether the deck may answer: no take, no open in flight and no answer
+   *  already crossing. */
+  const answers = $derived(
+    handOff.current !== null &&
+      !handOff.current.sending &&
+      deckPhase === null &&
+      !openingShown,
+  );
 
   /** The answer's working line while it crosses, its refusal first, then the
    *  take's line, in the deck's tone vocabulary. */
@@ -621,7 +629,7 @@
       ondismiss={() => {
         dictateLine = null;
       }}
-      answers={!handOff.current.sending && deckPhase === null && !openingShown}
+      {answers}
       primaryLabel="Done"
       onprimary={(text: string) => handOff.current?.respond('done', text)}
       onfeedback={(text: string) => {
@@ -629,7 +637,7 @@
       }}
       onnotnow={(text: string) => handOff.current?.respond('not_now', text)}
       onenter={() => {
-        if (notes.trim() !== '') handOff.current?.respond('feedback', notes);
+        if (answers && notes.trim() !== '') handOff.current?.respond('feedback', notes);
       }}
       field={keepNotesField}
     />
