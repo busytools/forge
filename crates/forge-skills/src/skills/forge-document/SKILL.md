@@ -21,7 +21,7 @@ Vocabulary (every class is styled by the viewer's design layer from the one them
 
 ## Step 3 - Structure, not prose
 
-Every section opens with a one-line claim (`d-claim`) and carries at least one structured block: `d-kpis`, `d-callout`, `d-steps`, `d-cols`, `d-table`, `d-figure` or `d-code`. Prose paragraphs run two sentences or fewer. A wall of prose in a document is a defect.
+Every content section (not the header band or the TLDR block) opens with a one-line claim (`d-claim`) and carries at least one structured block: `d-kpis`, `d-callout`, `d-steps`, `d-cols`, `d-table`, `d-figure` or `d-code`. Prose paragraphs run two sentences or fewer. A wall of prose in a document is a defect.
 
 ## Step 4 - First screen
 
