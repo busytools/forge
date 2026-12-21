@@ -585,6 +585,15 @@ describe('the HTML sanitizer', () => {
     expect(bodyOf(result).querySelector('p.note')?.textContent).toBe('Hi');
   });
 
+  it('does not lift CSS out of a removed noscript', () => {
+    const result = sanitizeDocument(
+      '<noscript><style>.note{color:blue}</style></noscript><p class="note">hi</p>',
+      'html',
+    );
+    expect(result.css).not.toContain('.note{color:blue}');
+    expect(bodyOf(result).querySelector('noscript')).toBeNull();
+  });
+
   it('keeps benign attributes and CSS strings that merely contain url(', () => {
     const link = sanitizeDocument('<a href="https://example.com/search?q=url(foo)">x</a>', 'html');
     expectClean(link);

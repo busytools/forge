@@ -2335,13 +2335,20 @@ impl SessionTask {
                 {
                     launch_settings.charter = Some(charter);
                 }
-                if let Some(respawn_id) = respawn_id.as_deref()
+                let documents_root_write = if let Some(respawn_id) = respawn_id.as_deref()
                     && let Some(workspace) = self.workspace.upgrade()
                     && let Command::NewSession { launch_settings, .. }
                     | Command::ResumeSession { launch_settings, .. } = &mut other
                 {
-                    workspace.stamp_respawn_overrides(&self.key, respawn_id, launch_settings);
-                }
+                    workspace.stamp_respawn_overrides(
+                        &self.key,
+                        respawn_id,
+                        &self.handle,
+                        launch_settings,
+                    )
+                } else {
+                    None
+                };
                 // **A prompt that never reaches the CLI leaves the queue.**
                 // Its card would otherwise wait on a frame no CLI will send,
                 // and its words would have no row. Kept before the move; the
@@ -2369,6 +2376,14 @@ impl SessionTask {
                     fresh,
                     other,
                 ) {
+                    // The old occupant stays when the dispatch fails, so the
+                    // remembered root goes back to the one it had before the
+                    // stamp unless a later write has superseded it.
+                    if let Some(write) = documents_root_write
+                        && let Some(workspace) = self.workspace.upgrade()
+                    {
+                        workspace.rollback_documents_root(write);
+                    }
                     let mut unstarted_prompt = None;
                     let held = dispatched.as_deref().is_some_and(|uuid| {
                         let mut guard = self.domain.lock();
@@ -11552,6 +11567,70 @@ mod tests {
         );
     }
 
+    /// **A failed respawn command dispatch restores the previous occupant's
+    /// remembered documents root.** The task stamps the new root before
+    /// forwarding `/resume` to its handle; a closed handle command channel
+    /// fails the dispatch, and the rollback puts the old root back.
+    #[tokio::test]
+    async fn a_failed_respawn_command_dispatch_rolls_back_the_remembered_documents_root() {
+        let (_dir, workspace) = workspace_with_account_config_dir("");
+        let key = SessionSlot::orchestrator("Default", "forge");
+        let (mut task, agent_rx) = command_task_for(&workspace, &key);
+        // Drop the stub handle's command receiver so the forward fails with
+        // a closed dispatcher channel.
+        drop(agent_rx);
+        workspace.pool.lock().insert(
+            key.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&task.handle),
+                account: forge_gateway::AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: Some(forge_gateway::binding::Registration {
+                    org: "Default".to_owned(),
+                    project: "forge".to_owned(),
+                    session: "old-id".to_owned(),
+                    account: forge_gateway::AccountKey("Acct".to_owned()),
+                    provider: forge_primitives::account::Provider::Anthropic,
+                }),
+                session_id: "old-id".to_owned(),
+            },
+        );
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-id"));
+        let derived = workspace
+            .documents_root_for_session(&key)
+            .expect("the loaded project derives a documents root");
+        let previous = std::path::PathBuf::from("/old-occupant/documents");
+        assert_ne!(
+            derived, previous,
+            "the fixture separates the stamped root from the previous one",
+        );
+        workspace.remember_documents_root(&key, Some("/old-occupant/documents"));
+        assert_eq!(
+            workspace.remembered_documents_root(&key),
+            Some(previous.clone()),
+            "the control: the seat carries a remembered root",
+        );
+
+        let writes_before = crate::workspace::stamp_respawn_overrides_write_count();
+        task.execute_command(Command::ResumeSession {
+            key: key.clone(),
+            session_id: "new-id".to_owned(),
+            cwd: "/tmp/forge".to_owned(),
+            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+        });
+
+        assert_eq!(
+            crate::workspace::stamp_respawn_overrides_write_count(),
+            writes_before + 1,
+            "the failing command dispatch stamped the new root before rolling it back",
+        );
+        assert_eq!(
+            workspace.remembered_documents_root(&key),
+            Some(previous),
+            "a failed respawn dispatch restores the old occupant's remembered root",
+        );
+    }
+
     /// **A queued prompt's start is a turn start too.** `route` writes
     /// `in_turn` only for a prompt that commits a turn; one queued behind a
     /// running turn gets its own Result, so the CLI's `started` frame is the
@@ -13957,11 +14036,11 @@ mod tests {
         let (workspace, _rx) = crate::Workspace::testing_stub();
         let slot = SessionSlot::thread("Busytools", "forge", "reviewer");
         let account = forge_gateway::AccountKey("OpenRouter".to_owned());
-        let (handle, _cmds) = Agent::testing_stub();
+        let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
         workspace.pool.lock().insert(
             slot.clone(),
             crate::workspace::PooledAgent {
-                handle: Arc::new(handle),
+                handle: Arc::clone(&task.handle),
                 account: account.clone(),
                 permission_mode: None,
                 registration: Some(forge_gateway::binding::Registration {
@@ -13975,7 +14054,6 @@ mod tests {
             },
         );
         workspace.gateway.bindings.bind("Busytools", "forge", "spawn-id", account.clone());
-        let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
 
         let stamped_base_url = |launch_settings: &serde_json::Value| -> Option<String> {
             launch_settings

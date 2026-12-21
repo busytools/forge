@@ -3501,9 +3501,6 @@ impl ProdVaultFacade {
                             .search_items(&session, &caller, &keys, &sync, &query, limit, detail)?;
                         (rows, fact)
                     };
-                    if cached && self.reloaded(&session) {
-                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
-                    }
                     Ok((json!({ "items": items }), fact))
                 }
                 .await;
@@ -3512,7 +3509,7 @@ impl ProdVaultFacade {
                         if let Err(error) = approved.cached_guard() {
                             return approved.fail(error);
                         }
-                        if cached && self.reloaded(&approved.session) {
+                        if self.reloaded(&approved.session) {
                             return approved
                                 .fail(VaultToolError::Message(SESSION_CHANGED.to_owned()));
                         }
@@ -26834,6 +26831,55 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[1]["decision"], "cached");
         assert_eq!(lines[1]["result"], "ok");
+    }
+
+    #[tokio::test]
+    async fn a_reload_during_a_carded_search_post_gate_sync_fails_session_changed() {
+        let keys = fixture_unlocked();
+        let cipher = encrypted_login(
+            &keys,
+            "item-1",
+            "bank",
+            "rev-1",
+            "https://bank.example/login",
+            "hunter2",
+        );
+        let sync = sync_json(None, Vec::new(), vec![cipher]);
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let address = serve_steps(vec![
+            Step { path: "/api/sync", reply: Reply::Json(sync.clone()), pause: None },
+            Step {
+                path: "/api/sync",
+                reply: Reply::Json(sync),
+                pause: Some((seen_tx, release_rx)),
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, keys.user_key.clone(), String::new());
+        let f = Arc::clone(&facade);
+        let c = caller.clone();
+        let call = tokio::spawn(async move { f.search(&c, "bank", None, true).await });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.tool, VaultTool::Search);
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("the post-gate sync is in flight");
+        let fresh_config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let fresh = Arc::new(
+            test_session(&fresh_config, Some(dir.path()), "store").expect("the reloaded session"),
+        );
+        *workspace.vault.write() = Some(fresh);
+        release_tx.send(()).expect("the post-gate sync is released");
+        let error = call.await.expect("finishes").expect_err("the reload fails the search");
+        match &error {
+            VaultToolError::Message(message) => assert_eq!(message, SESSION_CHANGED),
+            other => panic!("a reload returns SESSION_CHANGED: {other:?}"),
+        }
     }
 
     #[tokio::test]

@@ -11434,6 +11434,96 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('does not suppress a repair row after an ignored same-occupant snapshot', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(
+      recordOf('occ', [rowAt('t1', 'first page', '2026-01-01T00:00:05.000Z')], 'c0', false, 5),
+    );
+    expect(words(chat), 'precondition: loaded').toContain('first page');
+    // An untracked same-occupant answer with a higher count whose newest stamp
+    // is not newer than what Chat already holds, so its page is ignored as stale.
+    server.send(
+      recordOf('occ', [rowAt('t1', 'first page', '2026-01-01T00:00:05.000Z')], 'c0', false, 20),
+    );
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 6, update: { chat_appended: { key: ORCHESTRATOR, msg: said('repaired row') } } },
+      ],
+    });
+    expect(words(chat), 'the repaired row was suppressed by the ignored page boundary').toContain(
+      'repaired row',
+    );
+    stop();
+  });
+
+  it('ignores an empty same-occupant record while an older-history ask is in flight', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'first page')], 'c1', false, 4));
+    expect(server.more(), 'precondition: the load asks older history').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+    ]);
+    // The empty record lands while the older ask is out, so its boundary is
+    // ignored and the numbered repair below the raised count still folds.
+    server.send(recordOf('occ', [], 'c1', false, 20));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 6, update: { chat_appended: { key: ORCHESTRATOR, msg: said('older ask repair') } } },
+      ],
+    });
+    expect(
+      words(chat),
+      'the in-flight older ask let the empty record raise the boundary',
+    ).toContain('older ask repair');
+    stop();
+  });
+
+  it('adopts the record boundary from an empty same-occupant record with no ask in flight', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    // Two turns, so the fresh open's fill asks nothing and no ask is in flight.
+    server.send(
+      recordOf('occ', [turn('t1', 'first page'), turn('t2', 'second page')], 'c1', false, 4),
+    );
+    expect(server.more(), 'precondition: no ask is in flight').toEqual([]);
+    server.send(recordOf('occ', [], 'c1', false, 20));
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 6,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below advanced boundary') } },
+        },
+        {
+          seq: 20,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above advanced boundary') } },
+        },
+      ],
+    });
+    expect(words(chat), 'the empty record did not advance the boundary').not.toContain(
+      'below advanced boundary',
+    );
+    expect(words(chat), 'an above-boundary repair was dropped').toContain(
+      'above advanced boundary',
+    );
+    stop();
+  });
+
   it('sets the record boundary from a pushed snapshot record', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);

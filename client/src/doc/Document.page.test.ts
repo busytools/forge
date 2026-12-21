@@ -18,6 +18,17 @@ vi.mock('../session/live', () => ({
   }),
 }));
 
+/** The dictation settings panel reads the models on mount; a page test's
+ *  fake socket has no models subscription, so the read stands as empty. */
+vi.mock('../models/live', () => ({
+  watchModels: () => ({
+    subscribe: (fn: (read: { wire: null; refused: null }) => void) => {
+      fn({ wire: null, refused: null });
+      return () => {};
+    },
+  }),
+}));
+
 /** Hand the page the record it would have folded out of a frame. */
 function push(read: unknown): void {
   for (const fn of [...seat.listeners]) fn(read);
@@ -4547,9 +4558,182 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the control opens the panel').not.toBeNull();
 
+    // A hardware Back lands on the entry before the panel's own, whose state
+    // is null. jsdom does not move history on a dispatched popstate, so the
+    // replaceState sets the current entry's state to that null, standing in
+    // for the landing.
+    history.replaceState(null, '', location.href);
     window.dispatchEvent(new PopStateEvent('popstate'));
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'Back closes the panel').toBeNull();
     expect(document.activeElement, 'and the control gets focus back').toBe(control);
+  });
+
+  it('an open narrow panel owns Escape over a take on the seat', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      dictation: true,
+    });
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    control?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    const sent = JSON.stringify(page.sent);
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'the modal panel closed on Escape',
+    ).toBeNull();
+    expect(sent, 'the take behind the modal was not cancelled').not.toContain('dictate_stop');
+  });
+
+  it("an edit box's settings popover inside the narrow panel owns Escape before the panel", () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-escape',
+      line: 2,
+      text: 'a narrow draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML, { dictation: true });
+    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    flushSync();
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(panel, 'precondition: panel open').not.toBeNull();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: dictation settings open',
+    ).not.toBeNull();
+    // Move focus away from the box so the return is the handler's own.
+    panel?.focus();
+
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'the open settings popover consumes the Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the narrow panel stays open').not.toBeNull();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'the edit box settings popover closed',
+    ).toBeNull();
+    expect(document.activeElement, 'and the caret returns to the edit box').toBe(
+      document.querySelector('.doc-editbox .rv-txarea'),
+    );
+  });
+
+  it('ignores a held Escape repeat after the narrow panel closed over a take', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      dictation: true,
+    });
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[aria-label="comment on Pricing · p"]',
+    );
+    if (door === null) throw new Error('the + door did not draw');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the HTML composer drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'precondition: dictation settings open',
+    ).not.toBeNull();
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    control?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
+
+    const first = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(first);
+    flushSync();
+    expect(first.defaultPrevented, 'the open panel consumes the first Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the narrow panel closed').toBeNull();
+    expect(JSON.stringify(page.sent), 'the take was not cancelled').not.toContain('dictate_stop');
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'the dictation settings stay open',
+    ).not.toBeNull();
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', repeat: true, bubbles: true }),
+    );
+    flushSync();
+    expect(JSON.stringify(page.sent), 'the held repeat sent no stop for the take').not.toContain(
+      'dictate_stop',
+    );
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'dictate.panel is unchanged',
+    ).not.toBeNull();
+    expect(back, 'the panel stepped back once').toHaveBeenCalledTimes(1);
+  });
+
+  it('strips file prompt keys from the panel history entry', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    history.replaceState({ base: true, forgeFilePrompt: true, forgeFilePromptToken: 4 }, '');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    flushSync();
+    const state = history.state as Record<string, unknown>;
+    expect(state['base'], 'base state kept').toBe(true);
+    expect(state['docPanel'], 'panel entry pushed').toBe(true);
+    expect(state, 'prompt flag carried').not.toHaveProperty('forgeFilePrompt');
+    expect(state, 'prompt token carried').not.toHaveProperty('forgeFilePromptToken');
+  });
+
+  it('keeps the narrow panel open on a popstate landing on its own entry', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    control?.click();
+    flushSync();
+    const panelState = history.state as Record<string, unknown>;
+    expect(panelState['docPanel'], 'precondition: panel entry').toBe(true);
+    expect(
+      typeof panelState['docPanelToken'],
+      'precondition: the entry carries this open real token',
+    ).toBe('string');
+    // A nested overlay closing returns to the panel entry and fires popstate
+    // with the panel's own state still current; the panel must stay.
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'a pop landing on the panel entry closed the panel',
+    ).not.toBeNull();
   });
 });

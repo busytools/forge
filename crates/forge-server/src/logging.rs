@@ -180,6 +180,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     agent.catalog_scan=debug,\
     forge_userdata::catalog::scan=debug,\
     forge_workspace::output_tail=debug,\
+    forge_workspace::documents=debug,\
     forge_workspace::handoff=debug,\
     forge_workspace::drive=debug,\
     forge_workspace::voice=debug,\
@@ -620,6 +621,15 @@ mod tests {
         // the watched command wrote that cannot be decoded is that command's
         // own output. Without the directive the record never lands at all.
         assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::output_tail=debug"));
+        // `forge_workspace::documents` carries the document hand-off record
+        // (slot, ok, ms, "a document hand-off returned"), which is `debug`
+        // and lands nowhere without its own directive.
+        let documents_target = "forge_workspace::documents=debug";
+        assert!(
+            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == documents_target),
+            "the document hand-off record keeps its directive ({documents_target}): \
+             {DEFAULT_LOG_DIRECTIVES}",
+        );
         // The seat's working-tree watch says why it holds nothing and why it
         // stops, both at `debug` because neither is forge's health. They are
         // the only record of a seat whose tree is silently not being read, so
