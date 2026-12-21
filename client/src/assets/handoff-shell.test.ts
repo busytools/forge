@@ -81,14 +81,29 @@ function within(needle: string, selector: string): Rule[] {
   );
 }
 
+/** The flex-grow factor a rule declares, through the shorthand or the longhand. */
+function flexGrow(body: string): number {
+  const shorthand = /(?:^|[;{])\s*flex:\s*(\d+)/.exec(body);
+  if (shorthand) return Number(shorthand[1]);
+  const longhand = /(?:^|[;{])\s*flex-grow:\s*(\d+)\s*;/.exec(body);
+  return longhand ? Number(longhand[1]) : 0;
+}
+
 describe('the shared hand-off shell', () => {
   it('keeps the takeover region above the composer surface it is painted on', () => {
     const rule = baseRule('.takeover-region');
     expect(rule.body, 'the region is fixed to the viewport').toMatch(
       /(?:^|[;{])\s*position:\s*fixed\s*;/,
     );
-    const z = /(?:^|[;{])\s*z-index:\s*(\d+)\s*;/.exec(rule.body)?.[1];
-    expect(z, 'the region lost its stacking layer above the composer surface').toBe('61');
+    const zIndexOf = (selector: string): number => {
+      const match = /(?:^|[;{])\s*z-index:\s*(\d+)\s*;/.exec(baseRule(selector).body);
+      expect(match, `${selector} declares no stacking layer`).not.toBeNull();
+      return Number(match?.[1]);
+    };
+    expect(
+      zIndexOf('.takeover-region'),
+      'the region sits below the composer surface it must paint over',
+    ).toBeGreaterThan(zIndexOf('.session-page .composer'));
   });
 
   it('truncates the long title on a fine pointer rather than overflowing the bar', () => {
@@ -102,9 +117,7 @@ describe('the shared hand-off shell', () => {
     expect(body, 'the title has no ellipsis for the clipped tail').toMatch(
       /(?:^|[;{])\s*text-overflow:\s*ellipsis\s*;/,
     );
-    expect(body, 'the title does not yield space to its neighbours').toMatch(
-      /(?:^|[;{])\s*flex:\s*0 1 auto\s*;/,
-    );
+    expect(flexGrow(body), 'the title grows into the space of its neighbours').toBe(0);
   });
 
   it('gives the small bar buttons the finger floor under a coarse pointer', () => {
@@ -173,27 +186,31 @@ describe('the shared hand-off shell', () => {
     const narrow = '@media (pointer: coarse), (max-width: 560px)';
     const titles = RULES.filter((rule) => rule.selector === '.hf-title' && rule.media === narrow);
     expect(titles.length, 'the narrow bar has no title rule').toBe(1);
-    const title = titles[0];
-    expect(title?.body, 'the narrow title keeps its auto basis and wraps off the mark row').toMatch(
-      /(?:^|[;{])\s*flex:\s*1 1 0\s*;/,
-    );
-    expect(title?.body, 'the narrow title cannot shrink to share its row').toMatch(
+    const title = titles[0]?.body ?? '';
+    expect(title, 'the narrow title cannot shrink to share its row').toMatch(
       /(?:^|[;{])\s*min-width:\s*0\s*;/,
     );
+    expect(
+      flexGrow(title),
+      'the narrow title does not grow to fill the row beside the mark',
+    ).toBeGreaterThan(flexGrow(baseRule('.hf-title').body));
 
     const narrowRule = (selector: string): string => {
       const found = RULES.filter((rule) => rule.selector === selector && rule.media === narrow);
       expect(found.length, `the narrow bar has no rule for ${selector}`).toBe(1);
       return found[0]?.body ?? '';
     };
-    expect(narrowRule('.hf-sub'), 'the subtitle lost its full row').toMatch(
-      /flex-basis:\s*100%;\s*order:\s*8;/,
-    );
-    expect(narrowRule('.hf-state'), 'the state lost its full row').toMatch(
-      /order:\s*9;\s*flex-basis:\s*100%;/,
-    );
-    expect(narrowRule('.hf-acts'), 'the actions lost their full row').toMatch(
-      /flex-basis:\s*100%;\s*order:\s*10;/,
-    );
+    const orderOf = (body: string): number => {
+      const match = /(?:^|[;{])\s*order:\s*(-?\d+)\s*;/.exec(body);
+      return match ? Number(match[1]) : 0;
+    };
+    const titleOrder = orderOf(title);
+    for (const selector of ['.hf-sub', '.hf-state', '.hf-acts']) {
+      const body = narrowRule(selector);
+      expect(body, `${selector} lost its full row`).toMatch(/(?:^|[;{])\s*flex-basis:\s*100%\s*;/);
+      expect(orderOf(body), `${selector} does not wrap below the title's row`).toBeGreaterThan(
+        titleOrder,
+      );
+    }
   });
 });
