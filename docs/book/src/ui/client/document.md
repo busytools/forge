@@ -71,7 +71,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
 | A sideways door | a `table` or `pre` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the canvas stays vertical | the measured `scrollWidth` against `clientWidth` of a `table` or `pre` |
 | A comment on a line   | for markdown and text, the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context                                                                               | the target's own source line                                                                                                 |
-| A comment on a section | for markdown and text, a press on the target (outside its `+`) opens the composer anchored at the target's first line, its whole span captured                                                                                                             | the target's own source span                                                                                                 |
+| A comment on a section | for markdown and text, a press on the target (outside its `+`) opens the composer anchored at the target's first line, with the block's source lines captured as its context, capped at 12                                                                                                             | the target's own source span                                                                                                 |
 | Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in. A written comment is upserted at once with the draft's id, and the review store echoes it back as a thread carrying that id; the viewer suppresses that echo row while the draft row stands in | each thread's anchor, the answer's `resolution`, and the page's own drafts |
 | A moved thread or draft | the thread at the line or target its anchor was re-found on, or the draft at the target its anchor was re-found on, with `moved from N` naming where it was written                                                                                        | the server's placement (the landing, the thread's `resolution`): its `line` and `moved_from`, or for HTML/SVG the placed ordinal against the stored line |
 | An outdated thread    | for markdown and text, the thread at its captured line, marked `outdated` and drawn inline; for HTML and SVG, an unplaced thread or draft is marked `outdated` in the end section with its quote and reason (a thread with its turns and resolve and delete, a draft with its edit and delete) | the thread's `resolution` marking it outdated, or the client's failed placement                                                            |
@@ -162,9 +162,11 @@ owns the blank lines up to the next target.
 Each rendered block carries one `+` button in the left margin at its first
 line: the block is the section target, and its `+` is the line target, drawn
 on hover or focus (and drawn always on a finger-driven surface). A press on
-the target anchors at its first line with the span captured as its context;
-a press on the `+` anchors at that exact line with the line FIRST in its
-captured context, capped at 12 lines - the line and the ones after it. That
+the target anchors at its first line with the block's source lines captured
+as its context, capped at 12 - the blank lines it owns up to the next target
+are not in it; a press on the `+` anchors at that exact line with the line
+FIRST in its captured context, capped at 12 lines - the line and the ones
+after it. That
 first captured line is the thread's identity across a revision. The anchor
 also carries the line's own hash, the same FNV-1a a code anchor hashes its
 line with. The highlight is a neutral ground, never an accent bar, and the
