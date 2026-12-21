@@ -110,13 +110,16 @@ be one self-contained file (inline CSS and SVG, `data:` URIs only) with \
 `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
 figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
 keys stable across revisions. \
-Set `reviewable` \
-when you want review comments back: the reader opens it, comments on \
-lines and answers, and their review then arrives filed under the \
-document's own scope. A PDF opens read-only when `reviewable` is absent or \
-false; passing `reviewable: true` for a PDF is refused at the hand-off, \
-before any ask, with \"a PDF opens read-only; it cannot be handed \
-reviewable\". **The answer is \
+Whether a document can carry a review is the document's own fact by kind, \
+not this flag: Markdown, text, HTML, SVG and commentable code files such \
+as `.rs` or `.toml` are reviewable whoever opened them, a deep link \
+included; a PDF is not, and opens read-only. Set `reviewable: true` to \
+ask the reader for a review: the flag is recorded on the pending ask, \
+where the reader's card says the session asked for comments, and the \
+review the reader files arrives under the document's own scope. Passing \
+`reviewable: true` for a PDF is refused at the hand-off, before any ask, \
+with \"a PDF opens read-only; it cannot be handed reviewable\". \
+**The answer is \
 approve or send feedback**: feedback means revise the document, hand it \
 off again, and keep handing it off until the reader approves; approval \
 is the one signal to proceed, and neither may be read as the other; the \
@@ -153,15 +156,18 @@ be one self-contained file (inline CSS and SVG, `data:` URIs only) with \
 `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
 figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
 keys stable across revisions. \
-Set `reviewable` \
-to ask the reader for a review of it: they open it, comment on lines \
-and answer, and their review is filed under the document's own scope. \
-This session was spawned without the `review` MCP family, so you cannot \
-read it back; the answer names the review's id and scope, which your orchestrator \
-reads with review__get. A PDF opens read-only when `reviewable` is absent \
-or false; passing `reviewable: true` for a PDF is refused at the hand-off, \
-before any ask, with \"a PDF opens read-only; it cannot be handed \
-reviewable\". **The answer is \
+Whether a document can carry a review is the document's own fact by kind, \
+not this flag: Markdown, text, HTML, SVG and commentable code files such \
+as `.rs` or `.toml` are reviewable whoever opened them, a deep link \
+included; a PDF is not, and opens read-only. Set `reviewable: true` to \
+ask the reader for a review: the flag is recorded on the pending ask, \
+where the reader's card says the session asked for comments, and the \
+review the reader files arrives under the document's own scope. Passing \
+`reviewable: true` for a PDF is refused at the hand-off, before any ask, \
+with \"a PDF opens read-only; it cannot be handed reviewable\". This \
+session was spawned without the `review` MCP family, so you cannot \
+read it back; the answer names the review's id and scope, which your \
+orchestrator reads with review__get. **The answer is \
 approve or send feedback**: feedback means revise the document, hand it \
 off again, and keep handing it off until the reader approves; approval \
 is the one signal to proceed, and neither may be read as the other; the \
@@ -207,12 +213,17 @@ impl Tool for HandOffTool {
                 },
                 "reviewable": {
                     "type": "boolean",
-                    "description": "Ask the reader for a review of this document. A document a \
-                                    client can read offers its review either way; a PDF opens \
-                                    read-only when `reviewable` is absent or false, and passing \
-                                    `reviewable: true` for a PDF is refused at the hand-off, \
-                                    before any ask, with \"a PDF opens read-only; it cannot be \
-                                    handed reviewable\".",
+                    "description": "Ask the reader for a review of this document. Whether a \
+                                    document can carry a review is the document's own fact by \
+                                    kind, not this flag: Markdown, text, HTML, SVG and \
+                                    commentable code files such as `.rs` or `.toml` are \
+                                    reviewable whoever opened them, a deep link included; a PDF \
+                                    is not, and opens read-only. The flag is recorded on the \
+                                    pending ask, where the reader's card says the session asked \
+                                    for comments, and the review the reader files arrives under \
+                                    the document's own scope. Passing `reviewable: true` for a \
+                                    PDF is refused at the hand-off, before any ask, with \"a PDF \
+                                    opens read-only; it cannot be handed reviewable\".",
                 },
                 "reason": {
                     "type": "string",
@@ -679,6 +690,46 @@ mod tests {
             "a PDF opens read-only; it cannot be handed reviewable",
         ] {
             assert!(reviewable.contains(phrase), "the schema states the refusal: {reviewable}");
+        }
+    }
+
+    /// **`reviewable` is stated once, accurately, on every surface.** The
+    /// read's `reviewable` is a fact about the document by kind, whoever
+    /// opened it; the request's `reviewable: true` is the session's ask,
+    /// recorded on the pending ask, and refused for a PDF.
+    #[test]
+    fn both_descriptions_and_the_schema_state_what_reviewable_means() {
+        let shared = [
+            "Whether a document can carry a review is the document's own fact by kind",
+            "Markdown, text, HTML, SVG and commentable code files such as `.rs` or `.toml` are \
+             reviewable whoever opened them, a deep link included",
+            "recorded on the pending ask, where the reader's card says the session asked for \
+             comments",
+            "and the review the reader files arrives under the document's own scope",
+        ];
+        for review_available in [true, false] {
+            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
+            let description = tool.description();
+            for phrase in shared {
+                assert!(
+                    description.contains(phrase),
+                    "the description states it (review_available: {review_available}): \
+                     {description}",
+                );
+            }
+            assert!(
+                description.contains("Set `reviewable: true` to ask the reader for a review:"),
+                "the request is the session's ask (review_available: {review_available}): \
+                 {description}",
+            );
+        }
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let reviewable = spec.schema["properties"]["reviewable"]["description"]
+            .as_str()
+            .expect("the reviewable description is a string");
+        for phrase in shared {
+            assert!(reviewable.contains(phrase), "the schema states it: {reviewable}");
         }
     }
 
