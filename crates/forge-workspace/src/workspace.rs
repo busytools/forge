@@ -5607,12 +5607,13 @@ impl Workspace {
     /// them: the kind decides the worktree pins, and the row's own
     /// `interactive` flag decides the question.
     ///
-    /// `owner` fences the remembered-documents-root write and the pool
-    /// registration update: only the task holding the pool entry's handle
-    /// may make them. A superseded task whose seat now belongs to a
-    /// successor still stamps the launch settings, but returns `None`
-    /// without remembering a root or updating the pool entry, and a slot
-    /// with no pool entry also returns `None`.
+    /// `owner` fences the remembered-documents-root write, the pool
+    /// registration update and the seat's configured-engine record: only
+    /// the task holding the pool entry's handle may make them. A superseded
+    /// task whose seat now belongs to a successor still stamps the launch
+    /// settings, but returns `None` without remembering a root, updating
+    /// the pool entry or moving the seat's record, and a slot with no pool
+    /// entry also returns `None`.
     ///
     /// Returns the receipt for the remembered documents root write when
     /// this owner made it. A caller whose dispatch fails hands the receipt
@@ -5647,17 +5648,11 @@ impl Workspace {
         // later write.
         let documents_root = self.launch_documents_root_for(project.as_ref());
         launch_settings.documents_root.clone_from(&documents_root);
-        // The seat's record moves with the stamp. The successor's
-        // `SessionReplaced` already makes every client re-read the record,
-        // so the header redraws the engine from this field with no frame of
-        // its own.
-        if let Some(domain) = self.domain_session_for(slot) {
-            domain.lock().configured_engine = launch_settings
-                .engine
-                .as_ref()
-                .filter(|setting| setting.engine != forge_agent::client::Engine::Forge)
-                .map(|setting| setting.engine);
-        }
+        let configured_engine = launch_settings
+            .engine
+            .as_ref()
+            .filter(|setting| setting.engine != forge_agent::client::Engine::Forge)
+            .map(|setting| setting.engine);
         let kind = if slot.is_orchestrator() {
             crate::protocol::SessionKind::Orchestrator
         } else {
@@ -5702,6 +5697,16 @@ impl Workspace {
             let entry = pool.get_mut(slot)?;
             if !std::sync::Arc::ptr_eq(&entry.handle, owner) {
                 return None;
+            }
+            // The seat's record moves with the stamp. The successor's
+            // `SessionReplaced` already makes every client re-read the
+            // record, so the header redraws the engine from this field
+            // with no frame of its own. It sits inside the owner fence so
+            // a superseded task cannot rewrite a successor's record;
+            // `domain_session_for` takes `domain_handles` under the pool
+            // lock, the order `release_session_if_current` takes.
+            if let Some(domain) = self.domain_session_for(slot) {
+                domain.lock().configured_engine = configured_engine;
             }
             let write = self.remember_documents_root(slot, documents_root.as_deref());
             let Some(registration) = entry.registration.as_mut() else {
@@ -26769,6 +26774,16 @@ mod thread_respawn_tests {
         ws.seed_test_project_with_engine("engine-proj", "/tmp/engine-respawn", Engine::Cli);
         let orchestrator = SessionSlot::orchestrator("TestOrg", "engine-proj");
         let domain = ws.register_domain_session(orchestrator.clone(), None);
+        ws.pool.lock().insert(
+            orchestrator.clone(),
+            PooledAgent {
+                handle: Arc::clone(&owner),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "old-id".to_owned(),
+            },
+        );
         let mut settings = SessionLaunchSettings::default();
         let _ = ws.stamp_respawn_overrides(&orchestrator, "new-id", &owner, &mut settings);
         assert_eq!(
@@ -26787,6 +26802,16 @@ mod thread_respawn_tests {
         ws.seed_test_project("plain-proj", "/tmp/engine-plain");
         let plain = SessionSlot::orchestrator("TestOrg", "plain-proj");
         let plain_domain = ws.register_domain_session(plain.clone(), None);
+        ws.pool.lock().insert(
+            plain.clone(),
+            PooledAgent {
+                handle: Arc::clone(&owner),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "old-id".to_owned(),
+            },
+        );
         let mut stale = SessionLaunchSettings {
             engine: Some(EngineSetting {
                 engine: Engine::Cli,
@@ -26851,6 +26876,16 @@ mod thread_respawn_tests {
             .expect("the thread's row");
             let thread = SessionSlot::thread("TestOrg", "engine-proj", "port-hand");
             let domain = ws.register_domain_session(thread.clone(), None);
+            ws.pool.lock().insert(
+                thread.clone(),
+                PooledAgent {
+                    handle: Arc::clone(&owner),
+                    account: AccountKey("Acct".to_owned()),
+                    permission_mode: None,
+                    registration: None,
+                    session_id: "old-id".to_owned(),
+                },
+            );
 
             let mut settings = SessionLaunchSettings::default();
             let _ = ws.stamp_respawn_overrides(&thread, "new-id", &owner, &mut settings);
@@ -33148,12 +33183,14 @@ provider = "anthropic"
     }
 
     /// A superseded task's respawn stamp cannot touch a successor's seat:
-    /// the owner-handle fence returns `None` before the remembered root or
-    /// the pool entry's id and registration are written, while the launch
-    /// settings still carry the stamp. A slot with no pool entry writes no
-    /// remembered root either.
+    /// the owner-handle fence returns `None` before the remembered root,
+    /// the pool entry's id and registration or the seat's configured engine
+    /// are written, while the launch settings still carry the stamp. A slot
+    /// with no pool entry writes no remembered root either.
     #[test]
     fn a_stale_respawn_stamp_cannot_overwrite_a_successors_root_or_registration() {
+        use forge_agent::client::Engine;
+
         let dir = tempfile::tempdir().expect("tempdir");
         let project_path = dir.path().join("project");
         std::fs::create_dir_all(&project_path).expect("project dir");
@@ -33190,6 +33227,13 @@ provider = "anthropic"
             successor_root,
             "the control: the successor's root is remembered",
         );
+        let domain = ws.register_domain_session(slot.clone(), None);
+        domain.lock().configured_engine = Some(Engine::Cli);
+        assert_eq!(
+            domain.lock().configured_engine,
+            Some(Engine::Cli),
+            "the control: the successor's configured engine is recorded",
+        );
 
         let mut settings = SessionLaunchSettings::default();
         let write = ws.stamp_respawn_overrides(&slot, "stale-id", &stale, &mut settings);
@@ -33198,6 +33242,16 @@ provider = "anthropic"
             ws.remembered_documents_root(&slot),
             successor_root,
             "the successor's remembered documents root survives the stale stamp",
+        );
+        assert_eq!(
+            settings.engine.as_ref().map(|setting| setting.engine),
+            Some(Engine::Forge),
+            "the stale stamp resolves the built-in engine, so the record fence is load-bearing",
+        );
+        assert_eq!(
+            domain.lock().configured_engine,
+            Some(Engine::Cli),
+            "the successor's configured engine survives the stale stamp",
         );
         {
             let pool = ws.pool.lock();
@@ -33241,14 +33295,18 @@ provider = "anthropic"
     /// and moves the pool entry's session id and registration with it.
     #[test]
     fn the_matching_owners_respawn_stamp_remembers_the_root_and_updates_the_pool() {
+        use forge_agent::client::{Engine, EngineScope, EngineSetting};
+
         let dir = tempfile::tempdir().expect("tempdir");
         let project_path = dir.path().join("project");
         std::fs::create_dir_all(&project_path).expect("project dir");
         let cfg = dir.path().join("cfg");
-        let ws = ws_with_loaded_projects(
-            &cfg,
-            vec![loaded_project_with_roots("TestOrg", "owner", &project_path, Vec::new())],
-        );
+        let mut project = loaded_project_with_roots("TestOrg", "owner", &project_path, Vec::new());
+        project.engine = EngineSetting {
+            engine: Engine::Cli,
+            scope: EngineScope::Project { org: "TestOrg".to_owned(), project: "owner".to_owned() },
+        };
+        let ws = ws_with_loaded_projects(&cfg, vec![project]);
         let slot = SessionSlot::orchestrator("TestOrg", "owner");
         let (owner, _owner_rx) = Workspace::testing_stub_handle();
         let owner = Arc::new(owner);
@@ -33269,6 +33327,12 @@ provider = "anthropic"
             },
         );
         ws.remember_documents_root(&slot, Some("/old/documents"));
+        let domain = ws.register_domain_session(slot.clone(), None);
+        assert_eq!(
+            domain.lock().configured_engine,
+            None,
+            "the control: no engine is recorded before the stamp",
+        );
 
         let mut settings = SessionLaunchSettings::default();
         let write = ws
@@ -33279,6 +33343,11 @@ provider = "anthropic"
             ws.remembered_documents_root(&slot),
             Some(stamped),
             "the matching owner's stamp remembers the new derived root",
+        );
+        assert_eq!(
+            domain.lock().configured_engine,
+            Some(Engine::Cli),
+            "the matching owner's stamp moves the seat's configured engine",
         );
         {
             let pool = ws.pool.lock();
