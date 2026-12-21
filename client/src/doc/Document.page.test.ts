@@ -5216,7 +5216,9 @@ describe('the HTML and SVG document viewer', () => {
         });
       },
     });
-    const realFocus = HTMLElement.prototype.focus;
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'focus');
+    const realFocus = descriptor?.value as
+      ((this: HTMLElement, options?: FocusOptions) => void) | undefined;
     const focus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
       this: HTMLElement,
       options?: FocusOptions,
@@ -5225,7 +5227,7 @@ describe('the HTML and SVG document viewer', () => {
       // brings the element into view, which for the unmounted top 0 is the
       // top of the canvas.
       if (options?.preventScroll !== true) canvas.scrollTop = 0;
-      realFocus.call(this, options);
+      realFocus?.call(this, options);
     });
     try {
       document
