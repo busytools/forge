@@ -424,10 +424,10 @@ viewer leaves its store status alone. An open or addressed thread the
 landing parks as outdated has drifted from its line, and the viewer writes
 the review store's `Outdated` status through the same status command a code
 review thread rides, so the review record reads what the reader sees. A
-read carrying no landing (`resolution: null`) draws the thread stale at its
-captured line and leaves its store status alone; for HTML and SVG the
-server's resolution is always null, so the client's own failed placement is
-the drift that marks the thread `Outdated` in the store. `open`,
+For markdown and text, a read carrying no landing (`resolution: null`) draws
+the thread stale at its captured line and leaves its store status alone; for
+HTML and SVG the server's resolution is always null, so the client's own
+failed placement is the drift that marks the thread `Outdated` in the store. `open`,
 `addressed`, `resolved` and `outdated` are the review store's four states
 (see [the review page](./review.md)). A draft-held echo is neither drawn nor
 marked while its draft row stands in, and a draft whose line no row holds
