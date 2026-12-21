@@ -128,10 +128,11 @@ task_updated, task_progress, task_notification) and
 background_tasks_changed; thinking_tokens, turn_duration, tool_progress,
 rate_limit_event, command_lifecycle and stream_event; the result and error
 frames; and rich assistant and user content with their tool-use results
-(the stats keys ride the result sample) - so a renamed field on one of them
-stops matching a name a page reads, and the floor in
-`tests/socket_replay.rs` refuses a record below the sample set's path and
-key counts rather than letting a dropped sample shrink it quietly.
+(the `subagent_stats` and `toolStats` fields ride the result and user
+samples) - so a renamed field on one of them stops matching a name a page
+reads, and the floor in `tests/socket_replay.rs` refuses a record below the
+sample set's path and key counts rather than letting a dropped sample
+shrink it quietly.
 `frames.json` also carries the path-and-key shape of the sampled frames - the
 `chat_appended` update and a `page` with one turn in it - so the paging
 fields a client reads are pinned rather than declared.

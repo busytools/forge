@@ -190,9 +190,11 @@ commands (`plugin_install`, `plugin_update`, `plugin_update_all`,
 `Plugins*` updates (`plugins_inventory_refresh_failed`,
 `plugins_cli_action_succeeded`, `plugins_cli_action_failed`,
 `plugins_update_run_progress`, `plugins_update_run_finished`). A board row's
-wait object (`task.waiting_on`) gains an additive optional `raised_at`
+wait object (`task.waiting_on`, and an archived row's `waiting_on`) and a
+home fleet row's attention item gain an additive optional `raised_at`
 timestamp, recording when the orchestrator last re-raised the wait to the
-person (the wait's own start stays `since`); nothing else changes shape.
+person (the wait's own start stays `since`, the attention item's `at`);
+nothing else changes shape.
 From v61: a `document_read` answer's `document_kind` carries the HTML and SVG
 document kinds (`"html"` and `"svg"`) for the two kinds the viewer renders
 sanitized in a Shadow DOM host, with comments on anchored elements, and a
