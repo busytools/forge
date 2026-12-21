@@ -176,6 +176,10 @@
       .doc-note .prose { color: var(--text); }
       .prose p { margin: 0 0 6px; font-size: var(--fs-base); line-height: 1.55; }
       .prose p:last-child { margin-bottom: 0; }
+      /* The reset above zeroes the padding a list draws its markers in. */
+      .prose ul, .prose ol { padding-left: 22px; margin: 20px 0; list-style-position: outside; }
+      /* A number's marker is 28.6px at one digit and 47.6px at three. */
+      .prose ol { padding-left: 3.2em; }
       .doc-cc { color: var(--warn); font-size: var(--fs-label); font-family: var(--mono); }
       .rv-acts { display: flex; gap: 8px; margin-left: auto; }
       .rv-a { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
