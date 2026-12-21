@@ -1884,17 +1884,24 @@ describe('the hand-off answers', () => {
     const page = drawReviewable();
     page.answerRefusal = 'that document hand-off is no longer waiting';
 
-    buttonByText('Approve').click();
-    await vi.waitFor(() => {
-      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
-        'no longer waiting',
-      );
-    });
-    await new Promise((resolve) => setTimeout(resolve, 1400));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+      flushSync();
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent,
+        'the refusal draws where the answer was pressed',
+      ).toContain('no longer waiting');
 
-    expect(get(currentRoute), 'the viewer stays where the refusal was drawn').toMatchObject({
-      name: 'doc',
-    });
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the viewer stays where the refusal was drawn').toMatchObject({
+        name: 'doc',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /** **A refusal that lands after the write resolved still draws.** The
