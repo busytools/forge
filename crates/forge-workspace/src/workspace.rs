@@ -581,11 +581,11 @@ pub enum SessionChipState {
 }
 
 /// One seat's document resolution: the directory its relative paths resolve
-/// against, its project's configured `document_roots`, and its documents
-/// directory. `cwd` and `document_roots` come from one config snapshot, so a
-/// reload cannot pair one generation's cwd with another's configured roots;
-/// `documents_root` prefers the root remembered from the seat's launch stamp
-/// and only falls back to that snapshot's live derived root.
+/// against, its project's configured `document_roots`, and the seat's
+/// documents root. `cwd` and `document_roots` come from one config snapshot,
+/// so a reload cannot pair one generation's cwd with another's configured
+/// roots; `documents_root` prefers the root remembered from the seat's launch
+/// stamp and only falls back to that snapshot's live derived root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentAccess {
     /// The directory relative paths resolve against: an orchestrator's
@@ -597,29 +597,29 @@ pub struct DocumentAccess {
     /// [`Self::admitted_roots`] still filters non-absolute entries so a
     /// hand-built `DocumentAccess` matches what the read admits.
     pub document_roots: Vec<PathBuf>,
-    /// The seat's documents directory: the root remembered from its launch
-    /// stamp when present, else the project's live derived directory.
-    /// `None` when the slot names no loaded project and holds no remembered
-    /// root, or the config dir is relative so the derived path is not
-    /// absolute and is treated as absent.
+    /// The seat's documents root: the root remembered from its launch stamp
+    /// when present, else the project's live derived root. `None` when the
+    /// slot names no loaded project and holds no remembered root, or the
+    /// config dir is relative so the derived path is not absolute and is
+    /// treated as absent.
     pub documents_root: Option<PathBuf>,
 }
 
 impl DocumentAccess {
     /// The roots a read admits: the configured entries that are absolute,
-    /// with the derived directory appended when it is absolute and no entry
-    /// already names it. Configured entries are `~`-expanded and absolute as
-    /// loaded; filtering non-absolute entries and a non-absolute derived root
-    /// keeps a hand-built `DocumentAccess` matching the read's own admission
-    /// rule.
+    /// plus the seat's documents root (`documents_root`) appended when it is
+    /// absolute and no entry already names it. Configured entries are
+    /// `~`-expanded and absolute as loaded; filtering non-absolute entries
+    /// and a non-absolute documents root keeps a hand-built `DocumentAccess`
+    /// matching the read's own admission rule.
     pub fn admitted_roots(&self) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> =
             self.document_roots.iter().filter(|root| root.is_absolute()).cloned().collect();
-        if let Some(derived) = &self.documents_root
-            && derived.is_absolute()
-            && !roots.contains(derived)
+        if let Some(root) = &self.documents_root
+            && root.is_absolute()
+            && !roots.contains(root)
         {
-            roots.push(derived.clone());
+            roots.push(root.clone());
         }
         roots
     }
@@ -922,16 +922,16 @@ pub struct Workspace {
     /// awaiting tool's sender until the reader's answer releases it.
     pub(crate) document_handoffs:
         Arc<parking_lot::Mutex<crate::documents::DocumentHandOffRegistry>>,
-    /// The documents root stamped into each seat's launch settings: the
-    /// directory its session prompt names, remembered at launch commit until
-    /// the seat is released. Each entry carries the attempt token of the
-    /// write that set it, so a failed respawn restores the previous root only
-    /// while no later write has superseded it. Document access and
-    /// [`Self::documents_root_for_session`] prefer it over the live derived
-    /// root so the admitted directory matches the one the prompt named even
-    /// when a dangling symlink target appears mid-session and moves the
-    /// live key. Unstamped seats and tests fall back to the live derived
-    /// root.
+    /// The remembered documents roots stamped into each seat's launch
+    /// settings: the directory its session prompt names, remembered at launch
+    /// commit until the seat is released. Each entry carries the attempt
+    /// token of the write that set it, so a failed respawn restores the
+    /// previous root only while no later write has superseded it. Document
+    /// access and [`Self::documents_root_for_session`] prefer it over the
+    /// live derived root so the admitted directory matches the one the prompt
+    /// named even when a dangling symlink target appears mid-session and
+    /// moves the live key. Unstamped seats and tests fall back to the live
+    /// derived root.
     pub(crate) session_documents_roots:
         parking_lot::Mutex<HashMap<SessionSlot, RememberedDocumentsRoot>>,
     /// The model catalogue: the last fetched feed and what the last check
@@ -3689,13 +3689,15 @@ impl Workspace {
         let extra: Vec<LoadedProject> = Vec::new();
         let projects: Vec<&LoadedProject> = config.projects.iter().chain(extra.iter()).collect();
         // Every project's live catalog key is resolved before the catalog
-        // lock is taken: `live_catalog_key_for` canonicalizes the project
-        // path on the filesystem, and this synchronous read runs on async
-        // transport paths, so no workspace mutex is held across it. The
-        // catalog lock then covers only the HashMap lookups and the
-        // bounded cloning of the owned session info. The prior
-        // per-iteration acquire/drop showed up as the dominant hot spot in
-        // `ui::render` under projects with ~14 entries.
+        // lock is taken: `live_catalog_key_for` resolves the key through
+        // `live_project_key_for_path`, which canonicalizes the project path
+        // on the filesystem and hands that walk off a multi-threaded runtime
+        // worker, and this synchronous read runs on async transport paths, so
+        // no workspace mutex is held across it. The catalog lock then covers
+        // only the HashMap lookups and the bounded cloning of the owned
+        // session info. The prior per-iteration acquire/drop showed up as the
+        // dominant hot spot in the home roster read under projects with ~14
+        // entries.
         let catalog_keys: Vec<ProjectKey> = projects
             .iter()
             .map(|project| ProjectKey::new(Self::live_catalog_key_for(project)))
@@ -4032,13 +4034,13 @@ impl Workspace {
             }
         };
         Self::stamp_engine_setting(stated_engine.as_ref().or(Some(&project.engine)), &mut settings);
-        // The launch's cwd and documents directory come from the same
-        // settled project snapshot the account and engine came from, so a
-        // reload cannot pair an old cwd with a new root. The documents
-        // directory is assigned for every target here: a caller's pre-loop
-        // value may come from another config generation, and the thread
-        // targets would otherwise carry it. A relative config dir derives
-        // no absolute root, so the field is cleared rather than stamped.
+        // The launch's cwd and documents root come from the same settled
+        // project snapshot the account and engine came from, so a reload
+        // cannot pair an old cwd with a new root. The documents root is
+        // assigned for every target here: a caller's pre-loop value may come
+        // from another config generation, and the thread targets would
+        // otherwise carry it. A relative config dir derives no absolute root,
+        // so the field is cleared rather than stamped.
         // Remembering the root waits for the pool-insert commit below so a
         // refused or raced spawn cannot overwrite or erase another attempt's
         // remembered root.
@@ -5607,12 +5609,15 @@ impl Workspace {
         // here: the thread's own record when it names one, else the config
         // as it stands now.
         self.stamp_engine(slot, project.as_ref(), launch_settings);
-        // The documents directory rides every respawn, not just an
-        // orchestrator's, so a thread's `/new` and `/resume` keep the
-        // directory its cold spawn named. A relative config dir derives no
-        // absolute root, so any stale caller stamp is cleared. The write's
-        // receipt lets a failed dispatch put the previous occupant's root
-        // back without clobbering a later write.
+        // The documents root rides every respawn, not just an
+        // orchestrator's: the new `/new` or `/resume` prompt names the live
+        // derived root from this snapshot, so the stamp re-derives and
+        // remembers it for the successor (a dangling symlink target that
+        // appeared since the cold spawn moves it with the new prompt). A
+        // relative config dir derives no absolute root, so any stale caller
+        // stamp is cleared. The write's receipt lets a failed dispatch put
+        // the previous occupant's remembered root back without clobbering a
+        // later write.
         let documents_root = self.launch_documents_root_for(project.as_ref());
         let documents_root_write = self.remember_documents_root(slot, documents_root.as_deref());
         launch_settings.documents_root = documents_root;
@@ -6217,14 +6222,38 @@ impl Workspace {
     const RESUME_CANDIDATES: usize = 50;
 
     /// The catalog key for a loaded project, resolved live from its path by
-    /// [`crate::config::project_key_for_project_path`]: a dangling symlink
-    /// whose target appears after load keys differently from the load-time
-    /// cache. A `..` remainder is resolved lexically at load, so it already
-    /// matches the live resolution. Touches the filesystem (canonicalizes
-    /// the longest existing ancestor) on every call, so callers resolve it
-    /// before taking a lock.
+    /// [`Self::live_project_key_for_path`]: a dangling symlink whose target
+    /// appears after load keys differently from the load-time cache. A `..`
+    /// remainder is resolved lexically at load, so it already matches the
+    /// live resolution. Touches the filesystem (canonicalizes the longest
+    /// existing ancestor) on every call, so callers resolve it before taking
+    /// a lock.
     fn live_catalog_key_for(project: &LoadedProject) -> String {
-        crate::config::project_key_for_project_path(&project.path)
+        Self::live_project_key_for_path(&project.path)
+    }
+
+    /// The live catalog key for a project path, off the runtime worker when
+    /// it is a multi-threaded one: `project_key_for_project_path` runs a
+    /// synchronous `std::fs::canonicalize` walk (plus NFC), and callers reach
+    /// here on async transport paths, where that walk would block a
+    /// co-scheduled worker. `block_in_place` hands this thread's tasks to
+    /// another thread for the call; a current-thread runtime has no other
+    /// thread and stays inline. A blocking-pool thread (e.g. inside
+    /// `spawn_blocking`) also reports `MultiThread`, and `block_in_place`
+    /// runs inline there safely on the repo's tokio. A `LocalSet` is not
+    /// detected - tokio still reports `MultiThread` there, where
+    /// `block_in_place` panics - and the workspace runs none. Same idiom as
+    /// `spawn::worktree_dirty_verdict`.
+    fn live_project_key_for_path(path: &std::path::Path) -> String {
+        let on_runtime_worker = tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        });
+        if on_runtime_worker {
+            return tokio::task::block_in_place(|| {
+                crate::config::project_key_for_project_path(path)
+            });
+        }
+        crate::config::project_key_for_project_path(path)
     }
 
     /// The catalog key for a session's cwd: the live key of the loaded
@@ -6253,7 +6282,7 @@ impl Workspace {
                     .map(|project| project.path.clone())
             };
             if let Some(project_path) = matched_path {
-                return crate::config::project_key_for_project_path(&project_path);
+                return Self::live_project_key_for_path(&project_path);
             }
         }
         forge_userdata::catalog::scan::project_key_for_directory(Some(cwd))
@@ -9751,7 +9780,6 @@ impl Workspace {
         // registries. The blocked handlers are detached control tasks, so
         // nothing else answers them.
         self.abandon_asks_for(session_key);
-        self.forget_documents_root(session_key);
         // Anything parked for this session's owner was waiting on a
         // session that is now gone: fail the peer asks so their callers
         // are told, rather than letting them wait out the timeout.
@@ -9760,7 +9788,14 @@ impl Workspace {
             crate::peers::PeerFailureReason::TargetConnectionFailed,
         );
         self.domain_handles.lock().remove(session_key);
-        let removed = self.pool.lock().remove(session_key);
+        let mut pool = self.pool.lock();
+        let removed = pool.remove(session_key);
+        // **The remembered documents root leaves under the pool lock**, the
+        // order the spawn commit path takes when it remembers one (pool ->
+        // session_documents_roots), so a successor spawn cannot insert
+        // between the pool removal and the clear.
+        self.forget_documents_root(session_key);
+        drop(pool);
         drop(removed);
         // The task this signal belonged to is exiting (its command channel
         // just closed). Its teardown entry stays: the task's drop is what
@@ -9899,6 +9934,11 @@ impl Workspace {
         if let Some(domain) = retired {
             domain.lock().session_id = None;
         }
+        // **The remembered documents root leaves under the same pool lock**,
+        // beside the domain retirement, matching the spawn commit path's
+        // pool -> session_documents_roots order so a successor spawn cannot
+        // insert between the pool removal and the clear.
+        self.forget_documents_root(session_key);
         // The probe runs after the retirement, so it proves the pool is held
         // through it - not only at its entry, where a drop moved a line
         // lower would still pass (#3225, T3).
@@ -9914,7 +9954,6 @@ impl Workspace {
         // sweep, so the seat is never reported live after its cards ended.
         let _ = self.command_senders.lock().remove(session_key);
         self.abandon_asks_for(session_key);
-        self.forget_documents_root(session_key);
         // The teardown entry stays, as on the release path: this task's
         // drop answers it, and a shutdown may still be waiting. A
         // superseded predecessor stopped above, so the successor's entry
@@ -11840,12 +11879,12 @@ impl Workspace {
         self.session_documents_roots.lock().remove(slot);
     }
 
-    /// The seat's documents directory: the root remembered from its launch
-    /// stamp when present, else the project's live derived directory keyed
-    /// the way its transcripts and memory are keyed. `None` for a slot
-    /// naming no loaded project and holding no remembered root, or when the
-    /// config dir is relative so the derived path is not absolute (treated
-    /// as absent, matching the read and every stamp).
+    /// The seat's documents root: the root remembered from its launch stamp
+    /// when present, else the project's live derived root keyed the way its
+    /// transcripts and memory are keyed. `None` for a slot naming no loaded
+    /// project and holding no remembered root, or when the config dir is
+    /// relative so the derived path is not absolute (treated as absent,
+    /// matching the read and every stamp).
     pub fn documents_root_for_session(&self, session_key: &SessionSlot) -> Option<PathBuf> {
         if let Some(root) = self.remembered_documents_root(session_key) {
             return Some(root);
@@ -11854,16 +11893,16 @@ impl Workspace {
         self.derived_documents_root_for(&project)
     }
 
-    /// The derived documents directory for `project`: keyed on the live
-    /// catalog key resolved from the project's path, so a dangling symlink
-    /// target that appeared after load lands under the same key the
-    /// transcripts and catalog use (a `..` remainder is resolved lexically
-    /// at load and already matches). Resolves the live key and touches the
-    /// filesystem (canonicalizes the longest existing ancestor) on every
-    /// call; the launch stamp and unstamped seats use this, while stamped
-    /// seats read the root remembered from their launch. `None` when the
-    /// joined path is not absolute (a relative config dir), which every
-    /// caller treats as an absent directory.
+    /// The derived documents root for `project`: keyed on the live catalog
+    /// key resolved from the project's path, so a dangling symlink target
+    /// that appeared after load lands under the same key the transcripts and
+    /// catalog use (a `..` remainder is resolved lexically at load and
+    /// already matches). Resolves the live key and touches the filesystem
+    /// (canonicalizes the longest existing ancestor) on every call. Launch
+    /// stamps and unstamped seats compute it live; a stamped seat reads the
+    /// root remembered from its launch instead. `None` when the joined path
+    /// is not absolute (a relative config dir), which every caller treats as
+    /// an absent directory.
     fn derived_documents_root_for(&self, project: &LoadedProject) -> Option<PathBuf> {
         let root = forge_sdk::projects_dir_for(self.config_dir())
             .join(Self::live_catalog_key_for(project))
@@ -11871,13 +11910,13 @@ impl Workspace {
         root.is_absolute().then_some(root)
     }
 
-    /// A launch's stamped documents directory, taken from a settled project
+    /// A launch's stamped documents root, taken from a settled project
     /// snapshot: the live derived root, resolved once at stamp time and
     /// remembered for the seat by the caller so later document reads admit
-    /// the directory the session prompt named even if a dangling symlink
-    /// target appears mid-session. `None` when the project names none or
-    /// the derived root is not absolute, so neither a launch setting nor
-    /// the prompt carries a relative path.
+    /// the root the session prompt named even if a dangling symlink target
+    /// appears mid-session. `None` when the project names none or the
+    /// derived root is not absolute, so neither a launch setting nor the
+    /// prompt carries a relative path.
     fn launch_documents_root_for(&self, project: Option<&LoadedProject>) -> Option<String> {
         project
             .and_then(|project| self.derived_documents_root_for(project))
@@ -11887,10 +11926,11 @@ impl Workspace {
     /// One seat's document resolution; see [`DocumentAccess`]. The cwd and
     /// the project's configured `document_roots` come from one config
     /// snapshot, so a reload cannot pair one generation's cwd with another's
-    /// configured roots. The derived documents directory is the root
-    /// remembered from the seat's launch stamp when present, so it matches
-    /// the directory the session prompt named; an unstamped seat (or test)
-    /// falls back to the live derived root from the snapshot.
+    /// configured roots. The seat's documents root is the root remembered
+    /// from the seat's launch stamp when present, so it matches the directory
+    /// the session prompt named even when a dangling symlink target appears
+    /// mid-session and moves the live derived root; an unstamped seat (or
+    /// test) falls back to the live derived root from this snapshot.
     pub fn document_access_for_session(&self, session_key: &SessionSlot) -> DocumentAccess {
         let config = self.config_arc();
         let project = self.project_for_slot_in(&config, session_key);
@@ -11909,13 +11949,12 @@ impl Workspace {
 
     /// The document roots the seat resolves against: its project's
     /// configured `document_roots` entries, `~`-expanded and absolute at load
-    /// (the loader refuses a relative entry), plus the project's derived
-    /// documents directory when it is absolute and not already listed.
-    /// Non-absolute entries are filtered out so a hand-built
-    /// [`DocumentAccess`] matches the read's admission rule; the list is
-    /// empty when the slot names no loaded project, or when the project
-    /// declares no roots and the config dir is relative (its derived
-    /// directory is not absolute either).
+    /// (the loader refuses a relative entry), plus the seat's documents root
+    /// when it is absolute and not already listed. Non-absolute entries are
+    /// filtered out so a hand-built [`DocumentAccess`] matches the read's
+    /// admission rule; the list is empty when the slot names no loaded
+    /// project, or when the project declares no roots and the config dir is
+    /// relative (its derived root is not absolute either).
     pub fn document_roots_for_session(&self, session_key: &SessionSlot) -> Vec<PathBuf> {
         self.document_access_for_session(session_key).admitted_roots()
     }
@@ -13564,6 +13603,125 @@ mod tests {
         assert!(!ws.command_senders.lock().contains_key(&key), "command sender removed");
         assert!(!ws.domain_handles.lock().contains_key(&key), "domain handle removed");
         assert!(ws.pending_asks(&key).is_empty(), "and the asks it held end with it");
+    }
+
+    /// A superseded task's release is a no-op: the identity check returns
+    /// false before the pool entry leaves, and the slot's remembered
+    /// documents root survives for the successor.
+    #[test]
+    fn release_session_if_current_with_a_stale_handle_keeps_the_remembered_documents_root() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("stale-release-documents-root");
+        let (stale_handle, _stale_rx) = Workspace::testing_stub_handle();
+        let stale_handle = Arc::new(stale_handle);
+        let (current_handle, _current_rx) = Workspace::testing_stub_handle();
+        let current_handle = Arc::new(current_handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&current_handle),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "current-id".to_owned(),
+            },
+        );
+        ws.remember_documents_root(&key, Some("/seat/documents"));
+        let remembered = Some(PathBuf::from("/seat/documents"));
+        assert_eq!(ws.remembered_documents_root(&key), remembered, "the control");
+
+        assert!(
+            !ws.release_session_if_current(&key, &stale_handle),
+            "a stale predecessor releases nothing",
+        );
+        assert_eq!(
+            ws.remembered_documents_root(&key),
+            remembered,
+            "the successor's remembered documents root survives a stale release",
+        );
+        assert!(ws.pool.lock().contains_key(&key), "and its pool entry survives");
+    }
+
+    /// The matching owner's release forgets the slot's remembered documents
+    /// root while the pool lock is still held, so a successor spawn cannot
+    /// insert between the pool removal and the clear.
+    #[test]
+    fn release_session_if_current_forgets_the_remembered_documents_root_under_the_pool_lock() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("release-if-current-documents-root");
+        let (handle, _handle_rx) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&handle),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        ws.remember_documents_root(&key, Some("/seat/documents"));
+        assert_eq!(
+            ws.remembered_documents_root(&key),
+            Some(PathBuf::from("/seat/documents")),
+            "the control: the slot holds a remembered root",
+        );
+
+        let probe_ws = Arc::clone(&ws);
+        let probe_key = key.clone();
+        *ws.release_probe.lock() = Some(Arc::new(move || {
+            assert!(
+                probe_ws.pool.try_lock().is_none(),
+                "the pool lock is still held when the remembered root is forgotten",
+            );
+            assert_eq!(
+                probe_ws.remembered_documents_root(&probe_key),
+                None,
+                "the remembered documents root is already gone under the pool lock",
+            );
+        }));
+        assert!(ws.release_session_if_current(&key, &handle), "the matching owner releases");
+        *ws.release_probe.lock() = None;
+
+        assert_eq!(
+            ws.remembered_documents_root(&key),
+            None,
+            "the released slot's remembered documents root is gone",
+        );
+    }
+
+    /// `release_session` drops the released slot's remembered documents root.
+    #[test]
+    fn release_session_forgets_the_remembered_documents_root() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("release-documents-root");
+        let (handle, _handle_rx) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle,
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        ws.remember_documents_root(&key, Some("/seat/documents"));
+        assert_eq!(
+            ws.remembered_documents_root(&key),
+            Some(PathBuf::from("/seat/documents")),
+            "the control: the slot holds a remembered root",
+        );
+
+        ws.release_session(&key);
+
+        assert_eq!(
+            ws.remembered_documents_root(&key),
+            None,
+            "the released slot's remembered documents root is gone",
+        );
     }
 
     /// **The release retires the seat's domain under the pool lock.** A
@@ -26445,10 +26603,10 @@ mod thread_respawn_tests {
         );
     }
 
-    /// A thread's respawn keeps the documents directory its project derives:
+    /// A thread's respawn keeps the documents root its project derives:
     /// `/new`, `/resume` and a handoff re-spawn through `stamp_respawn_overrides`
-    /// rather than the cold spawn, so the directory is stamped before the
-    /// kind branch and reaches a thread as well as its orchestrator.
+    /// rather than the cold spawn, so the root is stamped before the kind
+    /// branch and reaches a thread as well as its orchestrator.
     #[test]
     fn thread_respawn_keeps_documents_root() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -26471,7 +26629,7 @@ mod thread_respawn_tests {
         assert_eq!(
             settings.documents_root.as_deref(),
             expected.to_str(),
-            "a thread respawn keeps the project's documents directory",
+            "a thread respawn keeps the project's documents root",
         );
 
         let orchestrator = SessionSlot::orchestrator("TestOrg", "docraft");
@@ -32241,6 +32399,67 @@ provider = "anthropic"
         );
     }
 
+    /// The live catalog key's canonicalization walk is a filesystem call:
+    /// on a multi-threaded runtime worker it runs through `block_in_place`,
+    /// and from the blocking pool (whose thread also reports `MultiThread`)
+    /// it stays inline safely. Both paths resolve the same key
+    /// `project_key_for_project_path` derives, with no panic, and
+    /// `list_projects` exercises that resolution over the loaded config.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_project_key_resolves_on_a_worker_and_the_blocking_pool_without_panicking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let absent_tail = project_path.join("not-yet");
+        let cfg = dir.path().join("cfg");
+        let ws = ws_with_loaded_projects(
+            &cfg,
+            vec![loaded_project_with_roots("TestOrg", "live", &project_path, Vec::new())],
+        );
+        let cwd = project_path.to_string_lossy().into_owned();
+        let expected = crate::config::project_key_for_project_path(&project_path);
+        let absent_expected = crate::config::project_key_for_project_path(&absent_tail);
+
+        // On a runtime worker.
+        let worker_ws = Arc::clone(&ws);
+        let worker_path = project_path.clone();
+        let worker_absent = absent_tail.clone();
+        let worker_cwd = cwd.clone();
+        let worker_expected = expected.clone();
+        let worker_absent_expected = absent_expected.clone();
+        tokio::spawn(async move {
+            assert_eq!(Workspace::live_project_key_for_path(&worker_path), worker_expected);
+            assert_eq!(
+                Workspace::live_project_key_for_path(&worker_absent),
+                worker_absent_expected,
+            );
+            assert_eq!(worker_ws.catalog_key_for_cwd(&worker_cwd), worker_expected);
+            assert!(
+                worker_ws.list_projects().iter().any(|view| view.name == "live"),
+                "list_projects resolves the live key on the worker",
+            );
+        })
+        .await
+        .expect("the worker resolution completes without panicking");
+
+        // Inside `spawn_blocking`, whose thread also reports `MultiThread`.
+        let blocking_ws = Arc::clone(&ws);
+        let blocking_path = project_path.clone();
+        let blocking_absent = absent_tail.clone();
+        let blocking_cwd = cwd.clone();
+        tokio::task::spawn_blocking(move || {
+            assert_eq!(Workspace::live_project_key_for_path(&blocking_path), expected);
+            assert_eq!(Workspace::live_project_key_for_path(&blocking_absent), absent_expected,);
+            assert_eq!(blocking_ws.catalog_key_for_cwd(&blocking_cwd), expected);
+            assert!(
+                blocking_ws.list_projects().iter().any(|view| view.name == "live"),
+                "list_projects resolves the live key from the blocking pool",
+            );
+        })
+        .await
+        .expect("the blocking-pool resolution completes without panicking");
+    }
+
     /// The derived root is `<config_dir>/projects/<key>/documents`, keyed on
     /// the loaded project's own path: two projects under different paths get
     /// different roots, and a thread slot resolves through its project.
@@ -32284,10 +32503,10 @@ provider = "anthropic"
     }
 
     /// One config snapshot resolves a seat's cwd, its project's configured
-    /// roots and its derived documents directory together: an orchestrator's
-    /// cwd is its project path, a slot naming no loaded project resolves
-    /// nothing, and a thread slot of a loaded project derives its root with
-    /// no cwd until the registry holds the thread.
+    /// roots and its derived documents root together: an orchestrator's cwd
+    /// is its project path, a slot naming no loaded project resolves nothing,
+    /// and a thread slot of a loaded project derives its root with no cwd
+    /// until the registry holds the thread.
     #[test]
     fn document_snapshot_pairs_configured_roots_with_the_derived_root() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -32308,7 +32527,7 @@ provider = "anthropic"
                 document_roots: vec![extra.clone()],
                 documents_root: Some(expected_documents_root(&cfg, &project_path)),
             },
-            "cwd, configured roots and the derived directory come from one snapshot",
+            "cwd, configured roots and the derived root come from one snapshot",
         );
         assert_eq!(
             ws.document_access_for_session(&SessionSlot::orchestrator("TestOrg", "ghost")),

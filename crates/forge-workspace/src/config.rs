@@ -1154,9 +1154,11 @@ pub(crate) struct LoadedProject {
     /// by `project_for_key`. This key is stable for an ordinary missing
     /// directory tail under an existing (possibly symlinked) ancestor and
     /// for a `..` remainder, which is resolved lexically at load; a
-    /// dangling symlink whose target appears after load resolves to the
-    /// target's key instead. Catalog reads and records and the derived
-    /// documents root resolve the live key from `path` for that case.
+    /// dangling symlink whose target appears after load keys to the target
+    /// instead. Catalog reads and records, every new launch stamp, and
+    /// unstamped seats resolve the live key from `path` for that case,
+    /// while a seat already launched keeps the remembered launch root its
+    /// prompt named.
     pub project_key: String,
     /// Name of the org this project belongs to (matches
     /// `LoadedOrg.name`). The spawn resolves the org's pin and walk
