@@ -641,6 +641,69 @@ describe('the raised terminal bar and deck', () => {
     expect(document.querySelector('.tn .pop'), 'the panel closed').toBeNull();
   });
 
+  /**
+   * **A take the deck began goes with its ask.** The per-ask reset returns
+   * the deck to a plain field; a capture left running would have no stop
+   * control on the deck and stream until the server's cap.
+   */
+  it('cancels an unsubmitted deck take when the ask changes', async () => {
+    const mic = testMic();
+    setPlatform(fakePlatform({ openMic: () => Promise.resolve(mic.source) }));
+    const shared = openParked(true);
+    const deckMic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(deckMic, 'the deck drew its mic').not.toBeNull();
+    deckMic?.click();
+    await opened();
+    expect(
+      document.querySelector('.tn .hf-ask .tc'),
+      'precondition: the take card replaced the field',
+    ).not.toBeNull();
+
+    handOff.current = {
+      id: 'ask-b',
+      reason: REASON,
+      terminal: 1,
+      line: null,
+      sending: false,
+      respond: () => {},
+    };
+    flushSync();
+
+    expect(shared.sent, 'the unsubmitted deck take is abandoned').toContainEqual({
+      command: { dictate_stop: { key: SLOT, submit: false } },
+    });
+    expect(
+      document.querySelector('.tn .hf-ask .tc'),
+      'the new ask draws its field, not the old take card',
+    ).toBeNull();
+  });
+
+  /**
+   * **The deck unmounting abandons its take too**, so an ask leaving the
+   * record does not leave the microphone capturing behind a closed deck.
+   */
+  it('cancels an unsubmitted deck take when the ask leaves', async () => {
+    const mic = testMic();
+    setPlatform(fakePlatform({ openMic: () => Promise.resolve(mic.source) }));
+    const shared = openParked(true);
+    const deckMic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(deckMic, 'the deck drew its mic').not.toBeNull();
+    deckMic?.click();
+    await opened();
+    expect(
+      document.querySelector('.tn .hf-ask .tc'),
+      'precondition: the take card replaced the field',
+    ).not.toBeNull();
+
+    handOff.current = null;
+    flushSync();
+
+    expect(shared.sent, 'the deck take is abandoned when the deck unmounts').toContainEqual({
+      command: { dictate_stop: { key: SLOT, submit: false } },
+    });
+    expect(document.querySelector('.tn .hf-ask'), 'the deck unmounted').toBeNull();
+  });
+
   it('answers Done through the responder and closes the surface', async () => {
     const shared = openParked();
     const done = buttonNamed('Done');

@@ -289,6 +289,14 @@
     const id = handOff.current?.id ?? null;
     if (id === askId) return;
     askId = id;
+    // **A take the deck began goes with its ask.** The reset below returns
+    // the deck to a plain field; a capture left running would have no stop
+    // control and stream until the server's cap. A submitted take is the
+    // reader's and is left to land.
+    if (takeIn === 'notes') {
+      const live = dictate.take;
+      if (dictate.opening || (live !== null && !live.submitted)) dictate.act('cancel');
+    }
     notes = '';
     landing.drop();
     takeIn = null;
