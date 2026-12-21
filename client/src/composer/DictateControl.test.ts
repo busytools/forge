@@ -56,10 +56,18 @@ interface Drawn {
   dictate: Dictation;
   pressed: () => number;
   button: () => HTMLButtonElement;
+  /** Rebuild the control as a surface's row does when a take starts. */
+  redraw: () => Promise<void>;
+}
+
+/** What a surface's own half of the caret contract observes. */
+interface SurfaceHooks {
+  onpress?: () => void;
+  element?: (el: HTMLElement | null) => void;
 }
 
 /** The control over a live driver, as a surface draws it. */
-function drawn(shown = false, holdable = true): Drawn {
+function drawn(shown = false, holdable = true, hooks: SurfaceHooks = {}): Drawn {
   const shared: Wire = fakeWire();
   let pressed = 0;
   const dictate = new Dictation({
@@ -75,17 +83,22 @@ function drawn(shown = false, holdable = true): Drawn {
     onRefused: () => undefined,
     onEnded: () => undefined,
   });
-  app = mount(DictateControl, {
-    target: document.body,
-    props: {
-      dictate,
-      holdable,
-      onpress: () => {
-        pressed += 1;
+  const mountControl = (): void => {
+    app = mount(DictateControl, {
+      target: document.body,
+      props: {
+        dictate,
+        holdable,
+        onpress: () => {
+          pressed += 1;
+          hooks.onpress?.();
+        },
+        element: hooks.element ?? (() => undefined),
       },
-    },
-  });
-  flushSync();
+    });
+    flushSync();
+  };
+  mountControl();
   return {
     shared,
     dictate,
@@ -94,6 +107,11 @@ function drawn(shown = false, holdable = true): Drawn {
       const found = document.querySelector('.mic');
       if (!(found instanceof HTMLButtonElement)) throw new Error('the control drew no mic');
       return found;
+    },
+    redraw: async () => {
+      if (app !== null) await unmount(app);
+      app = null;
+      mountControl();
     },
   };
 }
@@ -132,12 +150,41 @@ describe('the mic', () => {
     expect(at.button().getAttribute('aria-label')).toBe('stop dictating');
   });
 
-  it('tells the surface the press came from it, which is what keeps the caret', () => {
-    const at = drawn();
-    at.button().focus();
+  it('tells the surface the press came from it, which is what keeps the caret', async () => {
+    let fromMic = false;
+    const held: { micEl: HTMLElement | null } = { micEl: null };
+    const at = drawn(false, true, {
+      onpress: () => {
+        fromMic = true;
+      },
+      element: (el) => {
+        held.micEl = el;
+      },
+    });
+    const first = at.button();
+    expect(held.micEl, 'precondition: the surface holds the mic element').toBe(first);
+    first.focus();
     press(at);
     expect(at.pressed(), 'the press is reported once').toBe(1);
-    expect(document.activeElement, 'and the caret stays on the mic').toBe(at.button());
+    expect(fromMic, 'the press is reported before the take redraws the row').toBe(true);
+
+    // **The take redraws the mic**, as the composer's row does, and the
+    // surface's focus effect runs after the rebuild relying on the element
+    // handle the control reported. A control that fails to report its new
+    // element leaves the surface focusing a detached or absent node.
+    await vi.waitUntil(() => at.dictate.take !== null);
+    await at.redraw();
+    expect(at.button(), 'the take redrew the mic').not.toBe(first);
+    expect(document.activeElement, 'precondition: the redraw lost the focus').toBe(document.body);
+    if (fromMic) {
+      fromMic = false;
+      const micEl: HTMLElement | null = held.micEl;
+      micEl?.focus({ preventScroll: true });
+    }
+    expect(
+      document.activeElement,
+      'and the caret lands on the mic the surface was told about',
+    ).toBe(at.button());
   });
 });
 
