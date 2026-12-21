@@ -2701,7 +2701,7 @@ async fn a_client_setting_reload_reaches_an_open_connection_and_the_next() {
 
     let path = fleet.workspace().config_path();
     let mut raw = std::fs::read_to_string(&path).expect("read");
-    raw.push_str("\n[client]\nmark = \"klin\"\n");
+    raw.push_str("\n[client]\nmark = \"klin\"\ntheme = \"dark\"\nfont = \"system\"\n");
     std::fs::write(&path, raw).expect("write");
     let reload = fleet.workspace().reload_config().expect("the new file is valid");
     assert!(
@@ -2748,6 +2748,16 @@ async fn a_client_setting_reload_reaches_an_open_connection_and_the_next() {
         settings.mark.as_deref(),
         Some("klin"),
         "a connection opened after the reload greets with its sets",
+    );
+    assert_eq!(
+        settings.theme.as_deref(),
+        Some("dark"),
+        "the greeting carries the theme the config set, not a default or a swapped font",
+    );
+    assert_eq!(
+        settings.font.as_deref(),
+        Some("system"),
+        "the greeting carries the font the config set, not a default or a swapped theme",
     );
 }
 
@@ -3887,13 +3897,13 @@ async fn an_answer_off_the_read_loop_carries_its_reply_to() {
     assert_eq!(*reply_to, 9, "the answer names the dispatch that asked for it");
 }
 
-/// **A refused dispatch answers the press that made it.** The connection
-/// reads the dispatch id off the command and echoes it on the refusal, which
-/// is what lets a composer with sends out on two seats mark the one the core
-/// refused rather than both (#1583).
+/// **A refused dispatch echoes the dispatch id the press named.** This is the
+/// protocol-mismatch arm (`reply_to` on a command that has no reply), and it
+/// pins the protocol frame only: the composer returns early for anything
+/// whose `what` is not `dispatch`, and reads `dispatch_id` only on the
+/// dispatch arm below, which is the composer attribution path (#1583).
 ///
-/// This is the protocol-mismatch arm (`reply_to` on a command that has no
-/// reply). The arm a fire-and-forget press travels is the one below.
+/// The arm a fire-and-forget press travels is the one below.
 #[tokio::test]
 async fn a_refusal_echoes_the_dispatch_its_press_named() {
     let (url, fleet) = a_server().await;
@@ -3950,7 +3960,11 @@ async fn a_refusal_echoes_the_dispatch_its_press_named() {
     let text = next_text_within(&mut socket, 5_000).await.expect("the second refusal is answered");
     let frame: serde_json::Value = serde_json::from_str(&text).expect("the frame decodes");
     assert_eq!(frame["what"], "reply_to", "the second refusal is the same arm: {frame}");
-    assert!(frame["dispatch_id"].is_null(), "a press that named no dispatch echoes null: {frame}");
+    assert_eq!(
+        frame.get("dispatch_id"),
+        Some(&serde_json::Value::Null),
+        "a press that named no dispatch echoes null: {frame}",
+    );
 }
 
 /// **A dispatch names the connection that sent it** (spam-control A5, issue
@@ -4073,7 +4087,11 @@ async fn a_fire_and_forget_refusal_echoes_the_dispatch_its_press_named() {
     let text = next_text_within(&mut socket, 5_000).await.expect("the second refusal is answered");
     let frame: serde_json::Value = serde_json::from_str(&text).expect("the frame decodes");
     assert_eq!(frame["what"], "dispatch", "the second refusal is the same arm: {frame}");
-    assert!(frame["dispatch_id"].is_null(), "a press that named no dispatch echoes null: {frame}");
+    assert_eq!(
+        frame.get("dispatch_id"),
+        Some(&serde_json::Value::Null),
+        "a press that named no dispatch echoes null: {frame}",
+    );
 }
 
 /// Answering a prompt that is not waiting - already answered on another
