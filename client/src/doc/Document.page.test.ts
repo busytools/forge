@@ -5333,12 +5333,23 @@ describe('the HTML and SVG document viewer', () => {
   });
 
   it('names a deep link by its own title and draws the done row with no deck', () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: HTML_PATH, reviewable: true });
     mountHtml(SAMPLE_HTML);
     const bar = document.querySelector('.doc-shell > .hf-bar');
     expect(bar?.querySelector('.hf-title')?.textContent).toBe('document · spec.html');
     expect(bar?.querySelector('.hf-sub')?.textContent).toBe(HTML_PATH);
     expect(document.querySelector('.hf-ask')).toBeNull();
     expect(document.querySelector('.doc-bottom .hf-btn')?.textContent?.trim()).toBe('done');
+    const back = [...(bar?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent?.trim() === 'back to chat',
+    );
+    expect(back, 'back to chat is on the bar').toBeDefined();
+    back?.click();
+    flushSync();
+    expect(get(currentRoute), 'back to chat leaves for the seat').toEqual({
+      name: 'session',
+      slot: SLOT,
+    });
   });
 
   it('sends the note under Not now, answers not_now, and returns to the seat', async () => {
