@@ -26828,6 +26828,12 @@ mod thread_respawn_tests {
         ws.seed_test_project("plain-proj", "/tmp/engine-plain");
         let plain = SessionSlot::orchestrator("TestOrg", "plain-proj");
         let plain_domain = ws.register_domain_session(plain.clone(), None);
+        plain_domain.lock().configured_engine = Some(Engine::Cli);
+        assert_eq!(
+            plain_domain.lock().configured_engine,
+            Some(Engine::Cli),
+            "the fixture starts with a CLI stamp on the record",
+        );
         ws.pool.lock().insert(
             plain.clone(),
             PooledAgent {
@@ -26902,6 +26908,16 @@ mod thread_respawn_tests {
             .expect("the thread's row");
             let thread = SessionSlot::thread("TestOrg", "engine-proj", "port-hand");
             let domain = ws.register_domain_session(thread.clone(), None);
+            let seeded = match configured {
+                Some(_) => None,
+                None => Some(Engine::Cli),
+            };
+            domain.lock().configured_engine = seeded;
+            assert_eq!(
+                domain.lock().configured_engine,
+                seeded,
+                "the fixture starts the seat's record at the opposite of the expected value",
+            );
             ws.pool.lock().insert(
                 thread.clone(),
                 PooledAgent {
@@ -32729,7 +32745,7 @@ provider = "anthropic"
 
     /// A current-thread runtime has no other worker to yield to, so
     /// `off_runtime_worker` runs the walk inline and the thread-local
-    /// offload counter does not move. This is the control for the
+    /// `block_in_place` branch counter does not move. This is the control for the
     /// multi-thread assertions above: removing the `block_in_place` branch
     /// fails them, and the counter still starts and stays put here.
     #[tokio::test]
