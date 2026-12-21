@@ -426,10 +426,9 @@ describe('the raised terminal bar and deck', () => {
     await opened();
 
     expect(buttonNamed('Done'), 'the action row is hidden while the take runs').toBeNull();
-    expect(
-      document.querySelector('.tn .hf-ask .tc .sr')?.textContent,
-      'the take opens ready',
-    ).toBe('the microphone is ready');
+    expect(document.querySelector('.tn .hf-ask .tc .sr')?.textContent, 'the take opens ready').toBe(
+      'the microphone is ready',
+    );
 
     takeStarted(shared, 1);
     await nextFrame();
@@ -473,8 +472,7 @@ describe('the raised terminal bar and deck', () => {
     let holdEnding = true;
     let releaseEnding = (): void => {};
     shared.connection.dispatch = (command, at) => {
-      const kind =
-        typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
+      const kind = typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
       if (holdEnding && kind === 'respond_terminal_hand_off') {
         holdEnding = false;
         return new Promise((resolve) => {
@@ -650,8 +648,7 @@ describe('the raised terminal bar and deck', () => {
     const original = shared.connection.dispatch;
     let refuseEnding = true;
     shared.connection.dispatch = (command, at) => {
-      const kind =
-        typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
+      const kind = typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
       if (refuseEnding && kind === 'respond_terminal_hand_off') {
         refuseEnding = false;
         return Promise.reject(new Error('the connection is down'));
