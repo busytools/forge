@@ -365,6 +365,26 @@ describe('the raised terminal bar and deck', () => {
     ).toBe(true);
   });
 
+  it('tones the bar state for failed, controlling and idle surfaces', () => {
+    open();
+    const state = (): Element | null => document.querySelector('.tn .hf-state');
+
+    expect(state()?.textContent?.trim(), 'idle reads view only').toBe('view only');
+    expect(state()?.classList.contains('muted'), 'idle is muted').toBe(true);
+
+    surface.viewer = 5;
+    surface.controller = 5;
+    flushSync();
+    expect(state()?.textContent?.trim(), 'control reads in words').toBe('you have control');
+    expect(state()?.classList.contains('accent'), 'control is accented').toBe(true);
+
+    surface.phase = 'failed';
+    surface.reason = 'the shell is gone';
+    flushSync();
+    expect(state()?.textContent?.trim(), 'a failed surface names why').toBe('the shell is gone');
+    expect(state()?.classList.contains('bad'), 'failure is bad').toBe(true);
+  });
+
   /**
    * **The deck's take state is the seat's record.** A take the record shows
    * makes the deck's mic the stop for it, which is the observable proof the
