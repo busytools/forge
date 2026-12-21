@@ -1966,6 +1966,75 @@ describe('the hand-off answers', () => {
     expect(answers, 'both presses name the review the first one filed').toEqual(['r9', 'r9']);
   });
 
+  /** **A new parked ask starts with no answer state.** A refused answer
+   *  leaves the previous round's refusal and filed review behind; the next
+   *  ask parked in the same viewer must draw neither sentence nor review. */
+  it('resets the answer state when a new ask parks after a refused answer', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    page.answerReject = 'the call is gone';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the call is gone');
+    });
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    expect(
+      document.querySelector('.hf-ask .hf-line'),
+      "the new ask draws no sentence from the old one's refusal",
+    ).toBeNull();
+
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
+    });
+    const answered = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map(
+        (command) =>
+          command['answer_document_hand_off'] as {
+            id?: unknown;
+            answer?: { approve?: { review_id: unknown } };
+          },
+      )
+      .at(-1);
+    expect(answered?.id, 'the new ask is answered').toBe('h-2');
+    expect(
+      answered?.answer?.approve?.review_id,
+      "the new ask carries none of the old round's review",
+    ).toBeNull();
+  });
+
   /** **A stale answer is refused where it was pressed.** The answer command
    *  is fire-and-forget, so the socket's own error frame is what says the
    *  call was gone; the page must draw it and stay rather than leave as

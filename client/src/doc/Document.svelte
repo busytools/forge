@@ -1368,10 +1368,14 @@
     if (id === lastParkedId) return;
     lastParkedId = id;
     if (id === null) return;
+    cancelBeat();
     cancelFeedbackTake();
     feedbackText = '';
     feedbackHint = false;
     deckLine = null;
+    finishState = { kind: 'idle' };
+    pendingAnswer = null;
+    filedReview = null;
     takeIn = null;
     promptedWords = null;
     dictateLine = null;
