@@ -111,9 +111,10 @@ and the ask is re-readable when a client returns; the same holds for a
 hand-off raised with no client attached at all. If the agent's waiting call
 goes away before an answer (the waiter drops), the ask clears - the deck
 leaves and the bottom slot draws the `done` row. When the seat is stopped or
-released, its parked ask clears too: the deck leaves, and a page still looking
-at the document draws the `done` row as the ask leaves; a seat with no page
-draws nothing.
+released, its parked ask clears too, but the released seat's updates no longer
+arrive: an open document page on that seat keeps the deck it last held until
+the reader leaves or reloads, while the waiter-drop case above still draws the
+`done` row; a seat with no page draws nothing.
 
 **The loop lives in the text the agent reads.** The `documents__hand_off`
 tool description and the session's system prompt both state it: feedback
