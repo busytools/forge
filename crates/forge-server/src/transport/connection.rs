@@ -169,10 +169,13 @@ struct PendingPush {
 
 impl Drop for PendingPush {
     fn drop(&mut self) {
-        // Every removal path cancels the blocking closure: a timeout after the
-        // answer, a refusal, or the connection's teardown drops the entry
-        // without aborting it first. The success path removes the entry only
-        // after the frame is already built, so the store is a no-op there.
+        // Every path that abandons an encode cancels the blocking closure:
+        // the encode's join-timeout arm sets the flag before abandoning the
+        // join; handle_seal's restart and prune_push set it before aborting
+        // the task; and dropping the entry (finish_push's success or Refused
+        // arms, or the connection teardown) sets it here. The success path
+        // removes the entry only after the frame is already built, so the
+        // store is a no-op there.
         if let Some(cancel) = &self.cancel {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -2687,7 +2690,8 @@ struct PushEncodeJob {
     peer: std::net::SocketAddr,
     bound: Duration,
     /// Set when the push is abandoned so the blocking encode stops instead of
-    /// building a frame for a push that has already been superseded or pruned.
+    /// building a frame for a push that has already been abandoned
+    /// (superseded, pruned, timed out, or torn down).
     cancel: Arc<AtomicBool>,
 }
 
@@ -4966,12 +4970,12 @@ async fn push_encode(job: PushEncodeJob) -> Result<EncodedPush, PushFailure> {
         Ok(Ok(Ok((frame, prep_ms)))) => (frame, prep_ms),
         Ok(Ok(Err(PushEncodeBlockError::Cancelled))) => {
             tracing::debug!(
-                event_name = "snapshot_push_encode_superseded",
+                event_name = "snapshot_push_encode_abandoned",
                 slot = %slot.display(),
                 peer = %peer,
                 push = push_label(cause),
-                "a pushed snapshot's encode was cancelled before it built a frame; no frame \
-                 follows",
+                "an abandoned pushed snapshot encode was cancelled before it built a frame; no \
+                 frame follows",
             );
             return Err(PushFailure::Refused(ReadFailure::Other(anyhow::anyhow!(
                 "the pushed snapshot's encode was cancelled"
