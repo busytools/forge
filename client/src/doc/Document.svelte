@@ -2202,21 +2202,28 @@
         finishState = { kind: 'refused', answer, why: reasonOf(why) };
         return null;
       }
-      if (askMoved(turn, askId)) return null;
+      const moved = askMoved(turn, askId);
       if (typeof filed === 'string') {
-        finishState = { kind: 'refused', answer, why: filed };
+        if (!moved) finishState = { kind: 'refused', answer, why: filed };
         return null;
       }
       if (filed === null || filed === undefined) {
-        finishState = { kind: 'refused', answer, why: 'the review could not be filed' };
+        if (!moved) {
+          finishState = { kind: 'refused', answer, why: 'the review could not be filed' };
+        }
         return null;
       }
+      // **The filing landed and is the store's already.** The drafts went with
+      // the sealed review, so the local effects commit even when the deck
+      // moved on underneath the press: the drafts clear once and the review
+      // is announced, while only this press's continuation is dropped and a
+      // review never attaches to an ask that did not file it.
       clearDrafts(turnScope, ids);
       draftsVersion += 1;
       const held = filed as { id?: unknown; number?: unknown };
       reviewId = typeof held.id === 'string' ? held.id : null;
       number = typeof held.number === 'number' ? held.number : null;
-      filedReview = { reviewId, number };
+      filedReview = moved ? null : { reviewId, number };
       // **The nudge the view this client replaced sent on its own drop**, so
       // the chat shows the review to the reader AND reaches the agent - one
       // line, not the comments - with the document's scope named. It stands
@@ -2248,6 +2255,7 @@
           // the reader's own line missing, never a lost review.
         }
       }
+      if (moved) return null;
     }
     return { reviewId, number };
   }

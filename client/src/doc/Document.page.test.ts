@@ -2171,9 +2171,12 @@ describe('the hand-off answers', () => {
     }
   });
 
-  /** **A continuation from the old ask never answers the new one.** An
-   *  answer still crossing when a new ask parks in the same viewer must not
-   *  resume and send the old outcome, note and review under the new ask's id. */
+  /** **A continuation from the old ask never answers the new one, while the
+   *  filing the old press already sealed still lands.** An answer still
+   *  crossing when a new ask parks in the same viewer must not resume and
+   *  send the old outcome, note and review under the new ask's id - but the
+   *  drafts went with the review the store holds, so the new ask's press
+   *  files nothing a second time. */
   it('drops an answer continuation when a new ask parks', async () => {
     const page = fakeDoc({
       kind: 'landed',
@@ -2235,14 +2238,25 @@ describe('the hand-off answers', () => {
       .filter((command) => 'answer_document_hand_off' in command)
       .map((command) => command['answer_document_hand_off']);
     expect(answers, "ask A's continuation answers nobody").toEqual([]);
+    expect(draftsFor(docScope(PATH)), 'the filed drafts went with the sealed review').toEqual([]);
+    expect(document.querySelector('.doc-draft'), 'and no draft row is left').toBeNull();
+    const nudges = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+      (command) => 'prompt_under' in command,
+    );
+    expect(nudges, 'the review-ready line still leaves for the filed review').toHaveLength(1);
     expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
     expect(buttonByText('Not now').disabled, 'and its other answer too').toBe(false);
 
-    // The new ask's own press answers the new ask, not the one that was left.
+    // The new ask's own press answers the new ask, not the one that was left,
+    // and files nothing again: there is no second review to mint.
     buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
     });
+    const submits = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+      (command) => 'submit_review' in command,
+    );
+    expect(submits, 'the new ask submits no second review').toHaveLength(1);
     const fresh = (page.sent as Record<string, Record<string, unknown>>[])
       .filter((command) => 'answer_document_hand_off' in command)
       .map(
@@ -2254,9 +2268,10 @@ describe('the hand-off answers', () => {
       );
     expect(fresh).toHaveLength(1);
     expect(fresh[0]?.id, 'the new ask is the one answered').toBe('h-2');
-    expect(fresh[0]?.answer?.approve?.review_id, "and the new ask's press filed its review").toBe(
-      'r9',
-    );
+    expect(
+      fresh[0]?.answer?.approve?.review_id,
+      "and the new ask's press filed nothing",
+    ).toBeNull();
   });
 
   /** **A stale answer is refused where it was pressed.** The answer command
