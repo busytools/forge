@@ -756,8 +756,9 @@ mod tests {
     }
 
     /// **One name for the project's documents directory, on every surface.**
-    /// Both descriptions and the schema use the project's documents
-    /// directory and none carries a stale name.
+    /// Both descriptions and the schema resolve `path` and `document_roots`
+    /// against the project's documents directory and none carries a stale
+    /// name.
     #[test]
     fn both_descriptions_and_the_schema_name_the_project_documents_directory() {
         let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
@@ -770,13 +771,24 @@ mod tests {
             ("description without review", DESCRIPTION_WITHOUT_REVIEW),
             ("schema", path),
         ];
+        let clauses = [
+            "relative to the working directory or the project's documents directory",
+            "or absolute under one of the project's `document_roots` or the project's \
+             documents directory",
+        ];
         for (surface, text) in surfaces {
-            assert!(
-                text.contains("the project's documents directory"),
-                "the {surface} names the project's documents directory: {text}",
-            );
-            for stale in ["derived documents directory", "seat's project documents directory"] {
-                assert!(!text.contains(stale), "the {surface} uses one name: {stale} in {text}",);
+            for clause in clauses {
+                assert!(
+                    text.contains(clause),
+                    "the {surface} resolves a path by the clause: {clause} in {text}",
+                );
+            }
+            for stale in [
+                "that documents directory",
+                "derived documents directory",
+                "seat's project documents directory",
+            ] {
+                assert!(!text.contains(stale), "the {surface} uses one name: {stale} in {text}");
             }
         }
     }
