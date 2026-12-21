@@ -72,7 +72,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | A sideways door | a `table` or `pre` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the canvas stays vertical | the measured `scrollWidth` against `clientWidth` of a `table` or `pre` |
 | A comment on a line   | for markdown and text, the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context                                                                               | the target's own source line                                                                                                 |
 | A comment on a section | for markdown and text, a press on the target (outside its `+`) opens the composer anchored at the target's first line, its whole span captured                                                                                                             | the target's own source span                                                                                                 |
-| Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in; a draft-held echo draws neither, its draft row standing in | each thread's anchor and the answer's `resolution` |
+| Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in. A written comment is upserted at once with the draft's id, and the review store echoes it back as a thread carrying that id; the viewer suppresses that echo row while the draft row stands in | each thread's anchor, the answer's `resolution`, and the page's own drafts |
 | A moved thread or draft | the thread at the line or target its anchor was re-found on, or the draft at the target its anchor was re-found on, with `moved from N` naming where it was written                                                                                        | the landing's `line` and `moved_from`, or for HTML/SVG the placed ordinal against the stored line                            |
 | An outdated thread    | for markdown and text, the thread at its captured line, marked `outdated` and drawn inline; for HTML and SVG, an unplaced thread or draft is marked `outdated` in the end section with its quote and reason (a thread with its turns and resolve and delete, a draft with its edit and delete) | the landing's `outdated` state, or the client's failed placement                                                            |
 | Could not be placed   | for markdown and text, only a thread whose captured line is past this version's last line; for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the anchor's line against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
@@ -328,10 +328,10 @@ first, then the scored quote, so a draft placed at a different ordinal draws
 draw collects in the end section marked `outdated` with its quote, the
 reason, and its edit and delete acts - never dropped. Stale open or
 addressed threads age to `Outdated` through the same status command a code
-thread rides; a draft's pending echo - matched by draft/thread id, and on
-HTML/SVG by id alone, so it may be stale or moved - is neither drawn beside
-its draft row, nor collected in the end section, nor aged, while a
-pre-existing thread on the same target stays drawn and counted.
+thread rides; a draft's echo - matched by draft/thread id, and on HTML/SVG
+by id alone, so it may be stale or moved - is neither drawn beside its draft
+row, nor collected in the end section, nor aged, while a pre-existing thread
+on the same target stays drawn and counted.
 
 **The margin marker, the selection pill and the composer are the HTML
 comment chrome.** Every rendered target carries one margin marker: a `+`
@@ -484,9 +484,9 @@ row stays to press again.
   structured blocks span the column. A PDF takes the window.
 - **A readable markdown or text document**: its rendered targets, each one a
   comment target with a `+` on its own line shown on hover or focus, its
-  comments placed under their targets and its drafts under theirs, a
-  draft-held echo drawn by its draft row instead - a cold open included,
-  which draws the same body a hand-off's Open does.
+  comments placed under their targets and its drafts under theirs, its draft
+  echo suppressed and the draft row standing in - a cold open included, which
+  draws the same body a hand-off's Open does.
 - **A comment being written**: the composer opens at the anchor, with its
   own comment and cancel pair and its mic; a written comment draws as
   `drafted` until an answer files it.
