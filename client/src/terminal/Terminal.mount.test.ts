@@ -27,8 +27,10 @@ vi.mock('./link', () => ({
 }));
 
 import Harness from '../composer/Harness.svelte';
+import { encodeFrame } from '../composer/capture.svelte';
 import { OPEN_DRAWN_MS } from '../composer/dictate.svelte';
 import { record, SLOT, terminalHandOffAsk, wire, type Wire } from '../composer/testing';
+import type { MicSource } from '../composer/take';
 import { setPlatform } from '../platform';
 import { fakePlatform } from '../platform/testing';
 import { subjectKey, type Subject } from '../protocol';
@@ -195,6 +197,35 @@ async function nextFrame(): Promise<void> {
   flushSync();
 }
 
+/** Let an open microphone's promise settle, as the press does. */
+async function opened(): Promise<void> {
+  for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+  flushSync();
+}
+
+/** A microphone a test holds: the take sets its frame handler, and the test
+ *  emits the frames it reads. */
+function testMic(): { source: MicSource; emit: (bytes: Uint8Array) => void } {
+  let onFrame: ((bytes: Uint8Array) => void) | null = null;
+  const source: MicSource = {
+    get onFrame() {
+      return onFrame;
+    },
+    set onFrame(fn) {
+      onFrame = fn;
+    },
+    flush: () => null,
+    flushWorklet: () => {},
+    stop: () => {},
+  };
+  return {
+    source,
+    emit: (bytes) => {
+      onFrame?.(bytes);
+    },
+  };
+}
+
 /** The core's take start on the seat, as the `dictate_started` frame carries it. */
 function takeStarted(shared: Wire, generation = 1): void {
   shared.say({
@@ -356,6 +387,110 @@ describe('the raised terminal bar and deck', () => {
     expect(shared.sent, 'the press stops the take the seat shows').toEqual([
       { command: { dictate_stop: { key: SLOT, submit: true } } },
     ]);
+  });
+
+  /**
+   * **The deck's mic runs a take the seat reports.** The card follows the
+   * phases, the words land in the notes field, and the action row stays out
+   * of the way while the take runs and while an answer crosses.
+   */
+  it('runs a take from the deck mic through its phases and lands the words in the notes', async () => {
+    const mic = testMic();
+    setPlatform(fakePlatform({ openMic: () => Promise.resolve(mic.source) }));
+    const shared = openParked(true);
+    pushSeat(shared);
+
+    const deckMic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(deckMic, 'the deck drew its mic').not.toBeNull();
+    deckMic?.click();
+    await opened();
+
+    expect(buttonNamed('Done'), 'the action row is hidden while the take runs').toBeNull();
+    expect(
+      document.querySelector('.tn .hf-ask .tc .sr')?.textContent,
+      'the take opens ready',
+    ).toBe('the microphone is ready');
+
+    takeStarted(shared, 1);
+    await nextFrame();
+    mic.emit(encodeFrame([0.5]));
+    flushSync();
+    expect(
+      document.querySelector('.tn .hf-ask .tc .sr')?.textContent,
+      'a frame marks it recording',
+    ).toBe('dictating');
+
+    shared.say({
+      kind: 'update',
+      update: { dictate_transcribing: { key: SLOT, generation: 1 } },
+    });
+    await nextFrame();
+    expect(
+      document.querySelector('.tn .hf-ask .tc .sr')?.textContent,
+      'the seat read moves it to transcribing',
+    ).toBe('transcribing the take');
+    expect(buttonNamed('Done'), 'the action row stays hidden while transcribing').toBeNull();
+
+    shared.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          generation: 1,
+          outcome: { landed: { text: 'the sudo prompt is waiting', truncated: false } },
+          surface: 'terminal',
+        },
+      },
+    });
+    await nextFrame();
+
+    const field = document.querySelector<HTMLTextAreaElement>('.tn .hf-ask textarea');
+    expect(field, 'the deck field returns after the take').not.toBeNull();
+    expect(field?.value, 'the landed words fill the notes').toBe('the sudo prompt is waiting');
+    expect(buttonNamed('Done'), 'the action row returns').not.toBeNull();
+
+    const original = shared.connection.dispatch;
+    let holdEnding = true;
+    let releaseEnding = (): void => {};
+    shared.connection.dispatch = (command, at) => {
+      const kind =
+        typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
+      if (holdEnding && kind === 'respond_terminal_hand_off') {
+        holdEnding = false;
+        return new Promise((resolve) => {
+          releaseEnding = () => {
+            void original(command, at).then(resolve);
+          };
+        });
+      }
+      return original(command, at);
+    };
+    field?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    expect(buttonNamed('Done'), 'the action row is hidden while the answer crosses').toBeNull();
+    await opened();
+    releaseEnding();
+    await vi.waitFor(() =>
+      expect(
+        shared.sent.map((entry) => Object.keys(entry.command)[0]),
+        'Enter sends the note and the feedback ending',
+      ).toEqual(['dictate_stream', 'prompt_under', 'respond_terminal_hand_off']),
+    );
+    const prompt = shared.sent.find((entry) => 'prompt_under' in entry.command);
+    const ending = shared.sent.find((entry) => 'respond_terminal_hand_off' in entry.command);
+    expect(prompt?.command['prompt_under']).toMatchObject({
+      key: SLOT,
+      text: 'the sudo prompt is waiting',
+    });
+    expect(ending?.command).toEqual({
+      respond_terminal_hand_off: {
+        key: SLOT,
+        id: ASK_ID,
+        answer: { ending: { type: 'feedback' }, source: 'feedback' },
+      },
+    });
   });
 
   /**
