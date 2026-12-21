@@ -179,8 +179,8 @@ parked (the agent's reason under the `ask` tag, an optional status line, the
 note row with its mic, and the answer row - **Done**, **send feedback** once
 the note has words, and **Not now**), a running take's card taking the note
 field's place. `Terminal.svelte` draws the same two components for the
-terminal surface, and `Document.svelte` draws its own for the document
-viewer; the shell is described on [the browser surface](./browser.md) and
+terminal surface, and `Document.svelte` draws the same two shared components
+for the document viewer; the shell is described on [the browser surface](./browser.md) and
 [the terminal surface](./terminal.md).
 
 **A held configuration write draws like a held post, with both values.** A `settings__set` or
