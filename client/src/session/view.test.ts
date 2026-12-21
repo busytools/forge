@@ -1849,6 +1849,31 @@ describe('the rail footer', () => {
   });
 
   /**
+   * A non-rejected window at 100% is spent only while its stated reset is
+   * still ahead: the cap the walk saturates on, distinct from the provider's
+   * own rejection mark.
+   */
+  it('marks a non-rejected 100% window spent while its reset is ahead', () => {
+    const footer = railFooter(
+      withAccount('normal', {
+        source: 'Oauth',
+        five_hour: {
+          utilization: 100,
+          status: 'allowed',
+          resets_at: localInstant(23, 10),
+        },
+      }),
+      ORCHESTRATOR,
+      null,
+      FOOTER_NOW,
+    );
+    expect(
+      footer.windows[0]?.atLimit,
+      'a non-rejected 100% window with a reset ahead read as clear',
+    ).toBe(true);
+  });
+
+  /**
    * A 100% window whose reset the clock has passed has rolled: the cached
    * reading is stale, so the row claims no mark and prints no past time. A
    * rejected window is spent only until its stated reset passes, and a 100%
