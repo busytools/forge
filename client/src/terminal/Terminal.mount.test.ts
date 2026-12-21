@@ -197,9 +197,14 @@ async function nextFrame(): Promise<void> {
   flushSync();
 }
 
-/** Let an open microphone's promise settle, as the press does. */
+/** Wait for the deck's take card to replace its note field. */
 async function opened(): Promise<void> {
-  for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+  await vi.waitFor(() =>
+    expect(
+      document.querySelector('.tn .hf-ask .tc'),
+      'the take card replaced the note field',
+    ).not.toBeNull(),
+  );
   flushSync();
 }
 
@@ -471,11 +476,16 @@ describe('the raised terminal bar and deck', () => {
     const original = shared.connection.dispatch;
     let holdEnding = true;
     let releaseEnding = (): void => {};
+    let endingReached: () => void = () => {};
+    const endingHeld = new Promise<void>((resolve) => {
+      endingReached = resolve;
+    });
     shared.connection.dispatch = (command, at) => {
       const kind = typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
       if (holdEnding && kind === 'respond_terminal_hand_off') {
         holdEnding = false;
         return new Promise((resolve) => {
+          endingReached();
           releaseEnding = () => {
             void original(command, at).then(resolve);
           };
@@ -488,7 +498,7 @@ describe('the raised terminal bar and deck', () => {
     );
     flushSync();
     expect(buttonNamed('Done'), 'the action row is hidden while the answer crosses').toBeNull();
-    await opened();
+    await endingHeld;
     releaseEnding();
     await vi.waitFor(() =>
       expect(
@@ -722,17 +732,18 @@ describe('the raised terminal bar and deck', () => {
       respond: () => {},
     };
     open(true, seat, standaloneConnection(), true);
-    vi.useFakeTimers();
 
     const mic = document.querySelector<HTMLElement>('.tn .mic');
     expect(mic, 'the deck drew its mic').not.toBeNull();
     mic?.click();
-    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('.tn .hf-ask .hf-line')?.textContent,
+        'precondition: the failed take left its line',
+      ).toContain('the microphone was refused'),
+    );
     flushSync();
-    expect(
-      document.querySelector('.tn .hf-ask .hf-line')?.textContent,
-      'precondition: the failed take left its line',
-    ).toContain('the microphone was refused');
+    vi.useFakeTimers();
 
     mic?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
     vi.advanceTimersByTime(450);
