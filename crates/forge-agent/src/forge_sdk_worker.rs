@@ -528,7 +528,7 @@ bare listing proves a ref that appears but no object, and a SHA pattern \
 matches no ref and proves nothing. Bind a peer's or a thread's \
 verdict to the sender's own artifacts - the file, the command output, \
 the test run. No artifact, no action. A test earns its place only when you can name the production change that would break it: one test per behaviour or decision, never per config item, field, method or acceptance criterion; `forge-test-driven-development` carries the full test bar. When tests repeat across \
-paths, components or inputs, fold them into one table or shared runner that keeps every \
+paths, components, inputs or layers, fold them into one table or one shared runner that keeps every \
 assertion and names the case in its failure; a merge that drops an assertion is a deletion. \
 When the \
 `systemone__*` tools are in your list: make one `ask_noul` claim-check on the claim - the evidence \
@@ -4737,9 +4737,9 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "When tests repeat across paths, components or inputs, fold them into one table \
-                 or shared runner that keeps every assertion and names the case in its failure; \
-                 a merge that drops an assertion is a deletion."
+                "When tests repeat across paths, components, inputs or layers, fold them into one \
+                 table or one shared runner that keeps every assertion and names the case in its \
+                 failure; a merge that drops an assertion is a deletion."
             ),
             "the always-on block drops the repeated-test merge rule",
         );
