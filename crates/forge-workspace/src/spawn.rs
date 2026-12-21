@@ -3371,13 +3371,13 @@ provider = "anthropic"
     }
 
     #[test]
-    fn project_permission_mode_stamps_into_absent_settings() {
-        let mut settings = SessionLaunchSettings::default();
+    fn project_permission_mode_stamps_into_settings() {
+        let mut absent = SessionLaunchSettings::default();
         stamp_permission_mode(
-            &mut settings,
+            &mut absent,
             forge_primitives::permission::PermissionMode::BypassPermissions,
         );
-        let mode = settings
+        let mode = absent
             .settings
             .as_ref()
             .and_then(|s| s.get("permissions"))
@@ -3388,11 +3388,8 @@ provider = "anthropic"
             Some("bypassPermissions"),
             "the project mode reaches the settings JSON the thread's applied_permission_mode arm reads",
         );
-    }
 
-    #[test]
-    fn project_permission_mode_overrides_the_launcher_default_and_keeps_siblings() {
-        let mut settings = SessionLaunchSettings {
+        let mut seeded = SessionLaunchSettings {
             settings: Some(serde_json::json!({
                 "permissions": { "defaultMode": "default" },
                 "model": "haiku",
@@ -3400,10 +3397,10 @@ provider = "anthropic"
             ..SessionLaunchSettings::default()
         };
         stamp_permission_mode(
-            &mut settings,
+            &mut seeded,
             forge_primitives::permission::PermissionMode::BypassPermissions,
         );
-        let record = settings.settings.as_ref().expect("settings kept");
+        let record = seeded.settings.as_ref().expect("settings kept");
         assert_eq!(
             record
                 .get("permissions")
@@ -4130,112 +4127,76 @@ provider = "anthropic"
     /// another hand-off holds must keep this call's block from counting as
     /// committed, and this call's own routed message is accepted but not
     /// started: the free message still lands, while the cursor waits for
-    /// both.
+    /// both - on a team thread and on a pooled orchestrator alike.
     #[test]
     fn a_partially_held_block_answers_held_with_what_it_took_in_flight() {
-        let (ws, _rx) = Workspace::testing_stub();
-        ws.seed_test_project("forge", "/tmp/slack-half-held");
-        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_thread(&key, fake_thread_entry("tester", "thread-uuid"));
-        let thread_key = SessionSlot::from_str_for_test("thread-uuid");
-        ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
-        ws.enable_test_dispatch_intercept();
-
-        let taken = slack_msg_at("100.000001", "U9", "held elsewhere");
-        let free = slack_msg_at("100.000002", "U9", "free");
-        // Another hand-off already holds the first ts.
-        let (claimed, _) =
-            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![taken.clone()]);
-        assert_eq!(claimed.len(), 1, "the claim is taken");
-
-        match deliver_slack_block(
-            &ws,
-            "forge",
-            Some("tester"),
-            vec![taken.clone(), free.clone()],
-            forge_tools::slack::DeliveryClass::EveryReply,
-        ) {
-            SlackDelivery::Held { dispatched, held } => {
-                assert!(
-                    dispatched.is_empty(),
-                    "accepted is not done: the routed prompt has not started"
-                );
-                assert_eq!(
-                    held,
-                    vec![free.ts.clone(), taken.ts.clone()],
-                    "this call's routed message and the other claim both hold the cursor",
+        for (label, team_role, target) in [
+            ("thread", Some("tester"), SessionSlot::from_str_for_test("thread-uuid")),
+            ("orchestrator", None, SessionSlot::orchestrator("TestOrg", "forge")),
+        ] {
+            let (ws, _rx) = Workspace::testing_stub();
+            ws.seed_test_project("forge", "/tmp/slack-half-held");
+            if team_role.is_some() {
+                let key =
+                    ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+                ws.insert_live_thread(&key, fake_thread_entry("tester", "thread-uuid"));
+                ws.mark_session_connected_for_test(&target, "thread-uuid");
+            } else {
+                // The pooled handle is what the running-orchestrator branch resolves on.
+                let (handle, _commands) = Workspace::testing_stub_handle();
+                ws.pool.lock().insert(
+                    target.clone(),
+                    crate::workspace::PooledAgent {
+                        handle: Arc::new(handle),
+                        account: forge_gateway::AccountKey("acct-a".to_owned()),
+                        permission_mode: None,
+                        registration: None,
+                        session_id: "orchestrator-session".to_owned(),
+                    },
                 );
             }
-            SlackDelivery::Committed { .. } => panic!("a routed delivery must answer Held"),
-            SlackDelivery::Failed => panic!("a partial hold is not a failure"),
-        }
-        let dispatched = ws.drain_test_dispatch_buffer();
-        assert!(
-            dispatched.iter().any(|c| matches!(
-                c, crate::protocol::Command::PromptUnder { key, text, .. }
-                    if *key == thread_key && text.contains("free")
-            )),
-            "the free message still reached the thread: {dispatched:?}",
-        );
-    }
+            ws.enable_test_dispatch_intercept();
 
-    /// **The orchestrator path reports a partial hold too.** With a pooled orchestrator as
-    /// the destination, a block whose first ts another hand-off holds still
-    /// lands the free message and answers Held with both sets in flight.
-    #[test]
-    fn a_partially_held_block_for_a_running_orchestrator_answers_held() {
-        let (workspace, _updates) = Workspace::testing_stub();
-        workspace.seed_test_project("forge", "/tmp/forge-held-orchestrator");
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        // The pooled handle is what the running-orchestrator branch resolves on.
-        let (handle, _commands) = Workspace::testing_stub_handle();
-        workspace.pool.lock().insert(
-            orchestrator.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::new(handle),
-                account: forge_gateway::AccountKey("acct-a".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "orchestrator-session".to_owned(),
-            },
-        );
-        workspace.enable_test_dispatch_intercept();
+            let taken = slack_msg_at("100.000001", "U9", "held elsewhere");
+            let free = slack_msg_at("100.000002", "U9", "free");
+            // Another hand-off already holds the first ts.
+            let (claimed, _) =
+                ws.slack.slack_delivery_claim("forge", team_role, vec![taken.clone()]);
+            assert_eq!(claimed.len(), 1, "the claim is taken ({label})");
 
-        let taken = slack_msg_at("100.000001", "U9", "held elsewhere");
-        let free = slack_msg_at("100.000002", "U9", "free");
-        // Another hand-off already holds the first ts.
-        let (claimed, _) = workspace.slack.slack_delivery_claim("forge", None, vec![taken.clone()]);
-        assert_eq!(claimed.len(), 1, "the claim is taken");
-
-        match deliver_slack_block(
-            &workspace,
-            "forge",
-            None,
-            vec![taken.clone(), free.clone()],
-            forge_tools::slack::DeliveryClass::EveryReply,
-        ) {
-            SlackDelivery::Held { dispatched, held } => {
-                assert!(
-                    dispatched.is_empty(),
-                    "accepted is not done: the routed prompt has not started"
-                );
-                assert_eq!(
-                    held,
-                    vec![free.ts.clone(), taken.ts.clone()],
-                    "this call's routed message and the other claim both hold the cursor",
-                );
+            match deliver_slack_block(
+                &ws,
+                "forge",
+                team_role,
+                vec![taken.clone(), free.clone()],
+                forge_tools::slack::DeliveryClass::EveryReply,
+            ) {
+                SlackDelivery::Held { dispatched, held } => {
+                    assert!(
+                        dispatched.is_empty(),
+                        "accepted is not done: the routed prompt has not started ({label})"
+                    );
+                    assert_eq!(
+                        held,
+                        vec![free.ts.clone(), taken.ts.clone()],
+                        "this call's routed message and the other claim both hold the cursor \
+                         ({label})",
+                    );
+                }
+                SlackDelivery::Committed { .. } => {
+                    panic!("a routed delivery must answer Held ({label})")
+                }
+                SlackDelivery::Failed => panic!("a partial hold is not a failure ({label})"),
             }
-            SlackDelivery::Committed { .. } => panic!("a routed delivery must answer Held"),
-            SlackDelivery::Failed => panic!("a partial hold is not a failure"),
+            let dispatched = ws.drain_test_dispatch_buffer();
+            assert!(
+                dispatched.iter().any(|c| matches!(
+                    c, crate::protocol::Command::PromptUnder { key, text, .. }
+                        if *key == target && text.contains("free")
+                )),
+                "the free message still reached the {label}: {dispatched:?}",
+            );
         }
-        let dispatched = workspace.drain_test_dispatch_buffer();
-        assert!(
-            dispatched.iter().any(|c| matches!(
-                c, crate::protocol::Command::PromptUnder { key, text, .. }
-                    if *key == orchestrator && text.contains("free")
-            )),
-            "the free message still reached the orchestrator: {dispatched:?}",
-        );
     }
 
     /// A live delivery to a connected team thread dispatches the prose AND
@@ -4908,17 +4869,7 @@ provider = "anthropic"
     /// life.
     #[tokio::test]
     async fn a_resume_spawn_leaves_the_stored_kick_alone() {
-        let dir = tempdir().expect("tempdir");
-        write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
-        let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        ws.seed_test_ready_account("Stargate");
-        ws.seed_test_gateway_ready(true);
-        let key = ws
-            .list_projects()
-            .into_iter()
-            .find(|v| v.name == "forge")
-            .expect("fixture project")
-            .key;
+        let (ws, key, _dir) = spawn_scaffold();
         // The row a real first spawn writes, non-git so the resume runs in
         // the project root rather than a worktree that is not there.
         ws.record_thread_row(
@@ -6787,17 +6738,7 @@ heal_stable = "30s"
     /// can neither duplicate nor outlive a revision.
     #[tokio::test]
     async fn a_narrowed_spawn_keeps_its_rows_charter_raw() {
-        let dir = tempdir().expect("tempdir");
-        write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
-        let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        ws.seed_test_ready_account("Stargate");
-        ws.seed_test_gateway_ready(true);
-        let key = ws
-            .list_projects()
-            .into_iter()
-            .find(|v| v.name == "forge")
-            .expect("fixture project")
-            .key;
+        let (ws, key, _dir) = spawn_scaffold();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -6842,17 +6783,7 @@ heal_stable = "30s"
     /// test.
     #[tokio::test]
     async fn a_narrowed_spawn_still_gets_the_review_tools() {
-        let dir = tempdir().expect("tempdir");
-        write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
-        let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        ws.seed_test_ready_account("Stargate");
-        ws.seed_test_gateway_ready(true);
-        let key = ws
-            .list_projects()
-            .into_iter()
-            .find(|v| v.name == "forge")
-            .expect("fixture project")
-            .key;
+        let (ws, key, _dir) = spawn_scaffold();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -6960,17 +6891,7 @@ heal_stable = "30s"
     /// delivers it. A row that never got it opens the thread with nothing.
     #[tokio::test]
     async fn a_first_spawn_writes_the_kick_it_was_given() {
-        let dir = tempdir().expect("tempdir");
-        write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
-        let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        ws.seed_test_ready_account("Stargate");
-        ws.seed_test_gateway_ready(true);
-        let key = ws
-            .list_projects()
-            .into_iter()
-            .find(|v| v.name == "forge")
-            .expect("fixture project")
-            .key;
+        let (ws, key, _dir) = spawn_scaffold();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -7164,43 +7085,6 @@ heal_stable = "30s"
             0,
             "the failed spawn records the messages parked for that project's orchestrator",
         );
-    }
-
-    /// **A fall-through park is released under the identity its claim was
-    /// taken under.** A subscription's team-role delivery whose worker is
-    /// gone is claimed under `Some(role)` and parked on the project's lead
-    /// slot; a failed lead spawn releases it there. Deriving the key from the
-    /// parking slot (the lead, so `None`) released the wrong mark and left
-    /// the real one in flight, so the next sweep never re-offered the
-    /// message (#3225, C).
-    #[test]
-    fn a_fall_through_park_releases_under_its_stored_team_role() {
-        let (ws, _rx) = Workspace::testing_stub();
-        let lead_slot = crate::SessionSlot::orchestrator("TestOrg", "forge");
-        let message = slack_msg("parked for a gone worker");
-        let (claimed, _) =
-            ws.slack.slack_delivery_claim("forge", Some("reviewer"), vec![message.clone()]);
-        ws.park_slack(
-            &lead_slot,
-            crate::parked::ParkedSlack {
-                project: "forge".to_owned(),
-                team_role: Some("reviewer".to_owned()),
-                messages: claimed,
-                thread_stamp: crate::handoff::ThreadStamp::none(),
-            },
-        );
-
-        // The lead's spawn fails, and the caller's expiry is what records the
-        // loss for the bucket it was parked on.
-        ws.expire_parked_for_slot(
-            &lead_slot,
-            crate::peers::PeerFailureReason::TargetConnectionFailed,
-        );
-
-        let (pending, held) =
-            ws.slack.slack_delivery_claim("forge", Some("reviewer"), vec![message]);
-        assert_eq!(pending.len(), 1, "the mark is released under the stored team role");
-        assert!(held.is_empty(), "and is not left in flight");
     }
 
     /// **A fall-through park stores the subscription's team role through the
@@ -7455,17 +7339,7 @@ heal_stable = "30s"
     /// matter.
     #[tokio::test]
     async fn a_refused_duplicate_leaves_the_running_threads_row_alone() {
-        let dir = tempdir().expect("tempdir");
-        write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
-        let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        ws.seed_test_ready_account("Stargate");
-        ws.seed_test_gateway_ready(true);
-        let key = ws
-            .list_projects()
-            .into_iter()
-            .find(|v| v.name == "forge")
-            .expect("fixture project")
-            .key;
+        let (ws, key, _dir) = spawn_scaffold();
         let spawn = |charter: &str| {
             let (tx, rx) = tokio::sync::oneshot::channel();
             handle_spawn_thread(
@@ -8619,26 +8493,10 @@ provider = "anthropic"
         let _binary = MOCK_BINARY.lock().await;
         let dir = tempdir().expect("config tempdir");
         let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let project = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "forge")
-            .expect("fixture project")
-            .key;
-        let slot = SessionSlot::thread("Default", "forge", "tester");
-        let other = SessionSlot::orchestrator("Default", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-        workspace.seed_test_thread_row(&project, "tester");
-        let mut restarting = fake_thread_entry("tester", "crash-slot");
+        let PreConnectReleaseFixture { workspace, project, slot, other, session } =
+            pre_connect_release_fixture(dir.path(), project_dir.path());
+        workspace.seed_test_thread_row(&project, "racer");
+        let mut restarting = fake_thread_entry("racer", "crash-slot");
         restarting.slot = slot.clone();
         restarting.status = forge_primitives::ThreadLiveness::Restarting;
         workspace.insert_live_thread(&project, restarting);
@@ -8651,7 +8509,7 @@ provider = "anthropic"
 
         forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
         let mut updates = workspace.subscribe_mirror();
-        spawn_reply(&workspace, &project, "tester", false)
+        spawn_reply(&workspace, &project, "racer", false)
             .await
             .expect("reply channel")
             .expect("the fresh same-label spawn is admitted before the heal fires");
@@ -8667,7 +8525,7 @@ provider = "anthropic"
         assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        handle_despawn_thread(&workspace, &project, "racer", false, tx);
         let result = resp_rx.await.expect("despawn result");
         assert!(
             matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
@@ -8691,26 +8549,10 @@ provider = "anthropic"
         let _binary = MOCK_BINARY.lock().await;
         let dir = tempdir().expect("config tempdir");
         let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let project = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "forge")
-            .expect("fixture project")
-            .key;
-        let slot = SessionSlot::thread("Default", "forge", "tester");
-        let other = SessionSlot::orchestrator("Default", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-        workspace.seed_test_thread_row(&project, "tester");
-        let mut restarting = fake_thread_entry("tester", "crash-slot");
+        let PreConnectReleaseFixture { workspace, project, slot, other, session } =
+            pre_connect_release_fixture(dir.path(), project_dir.path());
+        workspace.seed_test_thread_row(&project, "racer");
+        let mut restarting = fake_thread_entry("racer", "crash-slot");
         restarting.slot = slot.clone();
         restarting.status = forge_primitives::ThreadLiveness::Restarting;
         workspace.insert_live_thread(&project, restarting);
@@ -8738,7 +8580,7 @@ provider = "anthropic"
 
         forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
         let mut updates = workspace.subscribe_mirror();
-        let reply = spawn_reply(&workspace, &project, "tester", false)
+        let reply = spawn_reply(&workspace, &project, "racer", false)
             .await
             .expect("reply channel")
             .expect("the fresh same-label spawn is admitted while the crash is in flight");
@@ -8765,7 +8607,7 @@ provider = "anthropic"
         );
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_thread(&workspace, &project, "tester", false, tx);
+        handle_despawn_thread(&workspace, &project, "racer", false, tx);
         let result = resp_rx.await.expect("despawn result");
         assert!(
             matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
@@ -8787,24 +8629,8 @@ provider = "anthropic"
         let _binary = MOCK_BINARY.lock().await;
         let dir = tempdir().expect("config tempdir");
         let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let project = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "forge")
-            .expect("fixture project")
-            .key;
-        let slot = SessionSlot::thread("Default", "forge", "racer");
-        let other = SessionSlot::orchestrator("Default", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
+        let PreConnectReleaseFixture { workspace, project, slot, other, session } =
+            pre_connect_release_fixture(dir.path(), project_dir.path());
 
         // The pre-connect task's pool entry, sender, domain and teardown are
         // still held while its Drop is mid-flight: the teardown is already
@@ -8911,61 +8737,14 @@ provider = "anthropic"
     /// crashed occupant's approvals behind.
     #[tokio::test]
     async fn a_resume_spawn_registered_before_the_pre_connect_drop_clears_cached_approvals() {
-        use forge_agent::Agent;
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let _binary = MOCK_BINARY.lock().await;
         let dir = tempdir().expect("config tempdir");
         let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let project = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "forge")
-            .expect("fixture project")
-            .key;
-        let slot = SessionSlot::thread("Default", "forge", "racer");
-        let other = SessionSlot::orchestrator("Default", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-
-        // The pre-connect task owns the seat: pooled handle, command sender,
-        // domain and an unanswered teardown signal.
-        let (handle, _agent_cmds) = Agent::testing_stub();
-        let arc = Arc::new(handle);
-        workspace.pool.lock().insert(
-            slot.clone(),
-            crate::workspace::PooledAgent {
-                handle: Arc::clone(&arc),
-                account: forge_gateway::AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "failed-attempt-session".to_owned(),
-            },
-        );
-        let domain = workspace.register_domain_session(slot.clone(), Some(Arc::clone(&arc)));
-        let (cmd_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        workspace.command_senders.lock().insert(slot.clone(), cmd_tx);
-        let teardown = workspace.mint_session_teardown(&slot).expect("a task's teardown signal");
-        let task = crate::session_task::SessionTask {
-            key: slot.clone(),
-            handle: arc,
-            command_rx,
-            domain,
-            update_tx: workspace.update_sender(),
-            connected_once: false,
-            workspace: Arc::downgrade(&workspace),
-            compaction_count: 0,
-            successor: None,
-            teardown_done: Some(teardown),
-        };
+        let PreConnectReleaseFixture { workspace, project, slot, other, session } =
+            pre_connect_release_fixture(dir.path(), project_dir.path());
+        let task = pre_connect_task(&workspace, &slot, "failed-attempt-session");
 
         // The resume spawn runs inside the dying task's Drop, after the
         // teardown is answered and before the task releases or clears.
@@ -9336,421 +9115,290 @@ provider = "anthropic"
         forge_agent::set_test_sdk_binary(None);
     }
 
-    /// occupant and clears the crashed seat's cached vault approvals.** The
-    /// connected crash keeps them for a heal resume; a fresh `/new` on the
-    /// dead seat is a replacement occupant, not that resume, so it must not
-    /// inherit them.
+    /// **A crashed seat's cached vault approvals follow the operation that
+    /// replaces it.** The connected crash keeps them for a heal resume; a
+    /// task-less `/resume` and the heal's own resume continue the same seat
+    /// and keep them, while a task-less `/new` or handoff is a fresh occupant
+    /// and clears them. Another seat keeps its entries throughout.
     #[tokio::test]
-    async fn a_task_less_new_on_a_crashed_orchestrator_clears_cached_approvals() {
-        let _binary = MOCK_BINARY.lock().await;
-        let dir = tempdir().expect("config tempdir");
-        let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let slot = SessionSlot::orchestrator("Default", "forge");
-        let other = SessionSlot::thread("Default", "forge", "other-seat");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-
-        crash_connected_occupant(&workspace, &slot);
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "premise: the crashed orchestrator keeps its cached approvals for heal",
-        );
-
-        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
-        let mut updates = workspace.subscribe_mirror();
-        let cwd = project_dir.path().to_string_lossy().to_string();
-        workspace
-            .dispatch(Command::NewSession {
-                key: slot.clone(),
-                cwd,
-                launch_settings: SessionLaunchSettings::default(),
-                session_id: None,
-                handoff_build: false,
-            })
-            .expect("the task-less /new routes to the orchestrator's wake");
-        await_slot_connected(&mut updates, &slot).await;
-
-        assert!(
-            !session.test_has_seat_approvals(&slot),
-            "the fresh orchestrator occupant does not inherit the crashed occupant's approvals",
-        );
-        assert!(
-            !session.test_has_item_approval(&slot, "item-1", Some("password")),
-            "and none of its cached item entries",
-        );
-        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
-        assert!(
-            workspace.running_session_id_for(&slot).is_some_and(|id| id != "crash-session"),
-            "the fresh orchestrator registered under its new session id",
-        );
-        forge_agent::set_test_sdk_binary(None);
-    }
-
-    /// **A task-less `/resume` on a crashed orchestrator keeps the seat's
-    /// cached vault approvals.** Resuming the stored conversation is the
-    /// same seat continuing, not a fresh occupant.
-    #[tokio::test]
-    async fn a_task_less_resume_on_a_crashed_orchestrator_keeps_cached_approvals() {
-        let _binary = MOCK_BINARY.lock().await;
-        let dir = tempdir().expect("config tempdir");
-        let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let slot = SessionSlot::orchestrator("Default", "forge");
-        let other = SessionSlot::thread("Default", "forge", "other-seat");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-
-        crash_connected_occupant(&workspace, &slot);
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "premise: the crashed orchestrator keeps its cached approvals for heal",
-        );
-
-        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
-        let mut updates = workspace.subscribe_mirror();
-        let cwd = project_dir.path().to_string_lossy().to_string();
-        workspace
-            .dispatch(Command::ResumeSession {
-                key: slot.clone(),
-                session_id: "22222222-2222-3333-4444-555555555555".to_owned(),
-                cwd,
-                launch_settings: SessionLaunchSettings::default(),
-            })
-            .expect("the task-less /resume routes to the orchestrator's wake");
-        await_slot_connected(&mut updates, &slot).await;
-
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "the resumed orchestrator keeps the seat's cached approvals",
-        );
-        assert!(
-            session.test_has_item_approval(&slot, "item-1", Some("password")),
-            "including the item entry it holds",
-        );
-        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
-        forge_agent::set_test_sdk_binary(None);
-    }
-
-    /// **A task-less handoff's `NewSession` on a crashed thread seat is a
-    /// fresh occupant and clears the crashed seat's cached vault approvals.**
-    /// The handoff names its successor's new id explicitly; that is not a
-    /// resume of the stored conversation, so registration clears the seat
-    /// before the successor connects.
-    #[tokio::test]
-    async fn a_task_less_handoff_on_a_crashed_thread_clears_cached_approvals() {
-        let _binary = MOCK_BINARY.lock().await;
-        let dir = tempdir().expect("config tempdir");
-        let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let project = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "forge")
-            .expect("fixture project")
-            .key;
-        let slot = SessionSlot::thread("Default", "forge", "tester");
-        let other = SessionSlot::orchestrator("Default", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-        workspace.seed_test_thread_row(&project, "tester");
-
-        crash_connected_occupant(&workspace, &slot);
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "premise: the crashed thread seat keeps its cached approvals for heal",
-        );
-
-        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
-        let mut updates = workspace.subscribe_mirror();
-        let cwd = project_dir.path().to_string_lossy().to_string();
-        let successor_id = "33333333-2222-3333-4444-555555555555";
-        workspace
-            .dispatch(Command::NewSession {
-                key: slot.clone(),
-                cwd,
-                launch_settings: SessionLaunchSettings::default(),
-                session_id: Some(successor_id.to_owned()),
-                handoff_build: true,
-            })
-            .expect("the task-less handoff routes to the thread's restore spawn");
-        await_slot_connected(&mut updates, &slot).await;
-
-        assert!(
-            !session.test_has_seat_approvals(&slot),
-            "the fresh handoff occupant does not inherit the crashed occupant's approvals",
-        );
-        assert!(
-            !session.test_has_item_approval(&slot, "item-1", Some("password")),
-            "and none of its cached item entries",
-        );
-        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
-        assert_eq!(
-            workspace.running_session_id_for(&slot).as_deref(),
-            Some(successor_id),
-            "the fresh handoff occupant runs under the explicit successor id",
-        );
-
-        let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_thread(&workspace, &project, "tester", false, tx);
-        let result = resp_rx.await.expect("despawn result");
-        assert!(
-            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
-            "the handoff thread's despawn lands: {result:?}",
-        );
-        forge_agent::set_test_sdk_binary(None);
-    }
-
-    /// **A task-less `/resume` on a crashed thread seat keeps its cached vault
-    /// approvals.** Resuming the named stored conversation is the same seat
-    /// continuing, not a fresh occupant.
-    #[tokio::test]
-    async fn a_task_less_resume_on_a_crashed_thread_keeps_cached_approvals() {
-        let _binary = MOCK_BINARY.lock().await;
-        let dir = tempdir().expect("config tempdir");
-        let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let project = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "forge")
-            .expect("fixture project")
-            .key;
-        let slot = SessionSlot::thread("Default", "forge", "tester");
-        let other = SessionSlot::orchestrator("Default", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-        workspace.seed_test_thread_row(&project, "tester");
-
-        crash_connected_occupant(&workspace, &slot);
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "premise: the crashed thread seat keeps its cached approvals for heal",
-        );
-
-        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
-        let mut updates = workspace.subscribe_mirror();
-        let cwd = project_dir.path().to_string_lossy().to_string();
-        workspace
-            .dispatch(Command::ResumeSession {
-                key: slot.clone(),
-                session_id: "22222222-2222-3333-4444-555555555555".to_owned(),
-                cwd,
-                launch_settings: SessionLaunchSettings::default(),
-            })
-            .expect("the task-less /resume routes to the thread's restore spawn");
-        await_slot_connected(&mut updates, &slot).await;
-
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "the resumed thread seat keeps its cached approvals",
-        );
-        assert!(
-            session.test_has_item_approval(&slot, "item-1", Some("password")),
-            "including the item entry it holds",
-        );
-        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
-
-        let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_thread(&workspace, &project, "tester", false, tx);
-        let result = resp_rx.await.expect("despawn result");
-        assert!(
-            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
-            "the resumed thread's despawn lands: {result:?}",
-        );
-        forge_agent::set_test_sdk_binary(None);
-    }
-
-    /// **A task-less `/new` on a crashed thread seat starts a fresh occupant
-    /// and clears the crashed seat's cached vault approvals.** The thread
-    /// route dispatches a fresh `SpawnThread` (no resume id), so registration
-    /// clears before the successor connects.
-    #[tokio::test]
-    async fn a_task_less_new_on_a_crashed_thread_clears_cached_approvals() {
-        let _binary = MOCK_BINARY.lock().await;
-        let dir = tempdir().expect("config tempdir");
-        let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let project = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "forge")
-            .expect("fixture project")
-            .key;
-        let slot = SessionSlot::thread("Default", "forge", "tester");
-        let other = SessionSlot::orchestrator("Default", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-        workspace.seed_test_thread_row(&project, "tester");
-
-        crash_connected_occupant(&workspace, &slot);
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "premise: the crashed thread seat keeps its cached approvals for heal",
-        );
-
-        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
-        let mut updates = workspace.subscribe_mirror();
-        let cwd = project_dir.path().to_string_lossy().to_string();
-        workspace
-            .dispatch(Command::NewSession {
-                key: slot.clone(),
-                cwd,
-                launch_settings: SessionLaunchSettings::default(),
-                session_id: None,
-                handoff_build: false,
-            })
-            .expect("the task-less /new routes to the thread's restore spawn");
-        await_slot_connected(&mut updates, &slot).await;
-
-        assert!(
-            !session.test_has_seat_approvals(&slot),
-            "the fresh thread occupant does not inherit the crashed occupant's approvals",
-        );
-        assert!(
-            !session.test_has_item_approval(&slot, "item-1", Some("password")),
-            "and none of its cached item entries",
-        );
-        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
-        assert!(
-            workspace.running_session_id_for(&slot).is_some_and(|id| id != "crash-session"),
-            "the fresh thread registered under its new session id",
-        );
-
-        let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_thread(&workspace, &project, "tester", false, tx);
-        let result = resp_rx.await.expect("despawn result");
-        assert!(
-            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
-            "the fresh thread's despawn lands: {result:?}",
-        );
-        forge_agent::set_test_sdk_binary(None);
-    }
-
-    /// **A heal's resume spawn keeps the crashed seat's cached vault
-    /// approvals.** The resumed occupant is the same seat continuing, not a
-    /// replacement, and its approvals stand until a lock or despawn.
-    #[tokio::test]
-    async fn a_heal_resume_spawn_keeps_cached_approvals() {
-        let _binary = MOCK_BINARY.lock().await;
-        let dir = tempdir().expect("config tempdir");
-        let project_dir = tempdir().expect("project tempdir");
-        write_forge_toml_with_long_heal_backoff(dir.path(), &project_dir.path().to_string_lossy());
-        let workspace =
-            Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        workspace.seed_test_ready_account("Stargate");
-        workspace.seed_test_gateway_ready(true);
-        let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
-        workspace.test_install_vault_session(Arc::clone(&session));
-        let project = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "forge")
-            .expect("fixture project")
-            .key;
-        let slot = SessionSlot::thread("Default", "forge", "healer");
-        let other = SessionSlot::orchestrator("Default", "forge");
-        session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_seat_approvals(&slot), "precondition: the seat is cached");
-        let resumed_id = "11111111-2222-3333-4444-555555555555";
-        workspace
-            .record_thread_row(
-                &project,
-                "healer",
-                resumed_id,
-                "charter",
-                None,
-                None,
-                false,
-                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
-                None,
-                None,
-            )
-            .expect("seed the thread row the heal resumes");
-
-        crash_connected_occupant(&workspace, &slot);
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "premise: the connected crash keeps the seat's cached approvals for heal",
-        );
-
-        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
-        let mut updates = workspace.subscribe_mirror();
-        let (tx, reply) = tokio::sync::oneshot::channel();
-        handle_spawn_thread(
-            &workspace,
-            project.clone(),
-            ThreadSpawnArgs {
-                label: "healer".to_owned(),
-                charter: "charter".to_owned(),
-                kick: None,
-                resume_kick: None,
-                interactive: false,
-                mcp_families: None,
-                cwd: None,
-                engine: None,
+    async fn crashed_seat_approvals_follow_the_operation_that_replaces_it() {
+        enum Op {
+            New { session_id: Option<&'static str>, handoff_build: bool },
+            Resume,
+            Heal,
+        }
+        enum Registered {
+            Fresh(&'static str),
+            Successor(&'static str),
+            None,
+        }
+        struct Case {
+            name: &'static str,
+            thread: Option<&'static str>,
+            op: Op,
+            expect: &'static str,
+            premise: &'static str,
+            keeps: bool,
+            seat_msg: &'static str,
+            registered: Registered,
+            despawn_msg: Option<&'static str>,
+        }
+        const RECORDED_ID: &str = "11111111-2222-3333-4444-555555555555";
+        const RESUME_COMMAND_ID: &str = "22222222-2222-3333-4444-555555555555";
+        const SUCCESSOR_ID: &str = "33333333-2222-3333-4444-555555555555";
+        let cases = [
+            Case {
+                name: "task-less new on a crashed orchestrator",
+                thread: None,
+                op: Op::New { session_id: None, handoff_build: false },
+                expect: "the task-less /new routes to the orchestrator's wake",
+                premise: "premise: the crashed orchestrator keeps its cached approvals for heal",
+                keeps: false,
+                seat_msg: "the fresh orchestrator occupant does not inherit the crashed \
+                           occupant's approvals",
+                registered: Registered::Fresh(
+                    "the fresh orchestrator registered under its new session id",
+                ),
+                despawn_msg: None,
             },
-            SessionSlot::orchestrator("Default", "forge"),
-            Some(resumed_id),
-            false,
-            tx,
-        );
-        reply.await.expect("reply channel").expect("the heal's resume spawn is admitted");
-        await_slot_connected(&mut updates, &slot).await;
-        assert!(
-            session.test_has_seat_approvals(&slot),
-            "the resumed seat keeps its cached approvals",
-        );
-        assert!(
-            session.test_has_item_approval(&slot, "item-1", Some("password")),
-            "including the item entry it holds",
-        );
-        assert!(session.test_has_seat_approvals(&other), "another seat keeps its entries");
+            Case {
+                name: "task-less resume on a crashed orchestrator",
+                thread: None,
+                op: Op::Resume,
+                expect: "the task-less /resume routes to the orchestrator's wake",
+                premise: "premise: the crashed orchestrator keeps its cached approvals for heal",
+                keeps: true,
+                seat_msg: "the resumed orchestrator keeps the seat's cached approvals",
+                registered: Registered::None,
+                despawn_msg: None,
+            },
+            Case {
+                name: "task-less handoff on a crashed thread",
+                thread: Some("tester"),
+                op: Op::New { session_id: Some(SUCCESSOR_ID), handoff_build: true },
+                expect: "the task-less handoff routes to the thread's restore spawn",
+                premise: "premise: the crashed thread seat keeps its cached approvals for heal",
+                keeps: false,
+                seat_msg: "the fresh handoff occupant does not inherit the crashed occupant's \
+                           approvals",
+                registered: Registered::Successor(
+                    "the fresh handoff occupant runs under the explicit successor id",
+                ),
+                despawn_msg: Some("the handoff thread's despawn lands"),
+            },
+            Case {
+                name: "task-less resume on a crashed thread",
+                thread: Some("tester"),
+                op: Op::Resume,
+                expect: "the task-less /resume routes to the thread's restore spawn",
+                premise: "premise: the crashed thread seat keeps its cached approvals for heal",
+                keeps: true,
+                seat_msg: "the resumed thread seat keeps its cached approvals",
+                registered: Registered::None,
+                despawn_msg: Some("the resumed thread's despawn lands"),
+            },
+            Case {
+                name: "task-less new on a crashed thread",
+                thread: Some("tester"),
+                op: Op::New { session_id: None, handoff_build: false },
+                expect: "the task-less /new routes to the thread's restore spawn",
+                premise: "premise: the crashed thread seat keeps its cached approvals for heal",
+                keeps: false,
+                seat_msg: "the fresh thread occupant does not inherit the crashed occupant's \
+                           approvals",
+                registered: Registered::Fresh(
+                    "the fresh thread registered under its new session id",
+                ),
+                despawn_msg: Some("the fresh thread's despawn lands"),
+            },
+            Case {
+                name: "heal resume on a crashed thread",
+                thread: Some("healer"),
+                op: Op::Heal,
+                expect: "the heal's resume spawn is admitted",
+                premise: "premise: the connected crash keeps the seat's cached approvals for heal",
+                keeps: true,
+                seat_msg: "the resumed seat keeps its cached approvals",
+                registered: Registered::None,
+                despawn_msg: Some("the resumed thread's despawn lands"),
+            },
+        ];
+        let _binary = MOCK_BINARY.lock().await;
+        for case in cases {
+            let dir = tempdir().expect("config tempdir");
+            let project_dir = tempdir().expect("project tempdir");
+            write_forge_toml_with_long_heal_backoff(
+                dir.path(),
+                &project_dir.path().to_string_lossy(),
+            );
+            let workspace =
+                Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
+            workspace.seed_test_ready_account("Stargate");
+            workspace.seed_test_gateway_ready(true);
+            let session = crate::vault_host::test_unlocked_vault_session().expect("a session");
+            workspace.test_install_vault_session(Arc::clone(&session));
+            let slot = match case.thread {
+                Some(label) => SessionSlot::thread("Default", "forge", label),
+                None => SessionSlot::orchestrator("Default", "forge"),
+            };
+            let other = match case.thread {
+                Some(_) => SessionSlot::orchestrator("Default", "forge"),
+                None => SessionSlot::thread("Default", "forge", "other-seat"),
+            };
+            session.test_seed_item_approval(&slot, "item-1", Some("password"), "rev-1");
+            session.test_seed_item_approval(&other, "item-2", None, "rev-2");
+            assert!(
+                session.test_has_seat_approvals(&slot),
+                "precondition: the seat is cached ({})",
+                case.name,
+            );
+            let project = match case.thread {
+                Some(label) => {
+                    let project = workspace
+                        .list_projects()
+                        .into_iter()
+                        .find(|view| view.name == "forge")
+                        .expect("fixture project")
+                        .key;
+                    if matches!(&case.op, Op::Heal) {
+                        workspace
+                            .record_thread_row(
+                                &project,
+                                label,
+                                RECORDED_ID,
+                                "charter",
+                                None,
+                                None,
+                                false,
+                                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
+                                None,
+                                None,
+                            )
+                            .expect("seed the thread row the heal resumes");
+                    } else {
+                        workspace.seed_test_thread_row(&project, label);
+                    }
+                    Some(project)
+                }
+                None => None,
+            };
 
-        let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_thread(&workspace, &project, "healer", false, tx);
-        let result = resp_rx.await.expect("despawn result");
-        assert!(
-            matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
-            "the resumed thread's despawn lands: {result:?}",
-        );
-        forge_agent::set_test_sdk_binary(None);
+            crash_connected_occupant(&workspace, &slot);
+            assert!(session.test_has_seat_approvals(&slot), "{} ({})", case.premise, case.name,);
+
+            forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+            let mut updates = workspace.subscribe_mirror();
+            let cwd = project_dir.path().to_string_lossy().to_string();
+            match case.op {
+                Op::New { session_id, handoff_build } => {
+                    workspace
+                        .dispatch(Command::NewSession {
+                            key: slot.clone(),
+                            cwd,
+                            launch_settings: SessionLaunchSettings::default(),
+                            session_id: session_id.map(str::to_owned),
+                            handoff_build,
+                        })
+                        .expect(case.expect);
+                }
+                Op::Resume => {
+                    workspace
+                        .dispatch(Command::ResumeSession {
+                            key: slot.clone(),
+                            session_id: RESUME_COMMAND_ID.to_owned(),
+                            cwd,
+                            launch_settings: SessionLaunchSettings::default(),
+                        })
+                        .expect(case.expect);
+                }
+                Op::Heal => {
+                    let (tx, reply) = tokio::sync::oneshot::channel();
+                    handle_spawn_thread(
+                        &workspace,
+                        project.clone().expect("a heal case seeds a project"),
+                        ThreadSpawnArgs {
+                            label: case.thread.expect("a heal case is a thread").to_owned(),
+                            charter: "charter".to_owned(),
+                            kick: None,
+                            resume_kick: None,
+                            interactive: false,
+                            mcp_families: None,
+                            cwd: None,
+                            engine: None,
+                        },
+                        SessionSlot::orchestrator("Default", "forge"),
+                        Some(RECORDED_ID),
+                        false,
+                        tx,
+                    );
+                    reply.await.expect("reply channel").expect(case.expect);
+                }
+            }
+            await_slot_connected(&mut updates, &slot).await;
+
+            if case.keeps {
+                assert!(
+                    session.test_has_seat_approvals(&slot),
+                    "{} ({})",
+                    case.seat_msg,
+                    case.name,
+                );
+                assert!(
+                    session.test_has_item_approval(&slot, "item-1", Some("password")),
+                    "including the item entry it holds ({})",
+                    case.name,
+                );
+            } else {
+                assert!(
+                    !session.test_has_seat_approvals(&slot),
+                    "{} ({})",
+                    case.seat_msg,
+                    case.name,
+                );
+                assert!(
+                    !session.test_has_item_approval(&slot, "item-1", Some("password")),
+                    "and none of its cached item entries ({})",
+                    case.name,
+                );
+            }
+            assert!(
+                session.test_has_seat_approvals(&other),
+                "another seat keeps its entries ({})",
+                case.name,
+            );
+            match case.registered {
+                Registered::Fresh(msg) => assert!(
+                    workspace.running_session_id_for(&slot).is_some_and(|id| id != "crash-session"),
+                    "{msg} ({})",
+                    case.name,
+                ),
+                Registered::Successor(msg) => assert_eq!(
+                    workspace.running_session_id_for(&slot).as_deref(),
+                    Some(SUCCESSOR_ID),
+                    "{msg} ({})",
+                    case.name,
+                ),
+                Registered::None => {}
+            }
+            if let Some(label) = case.thread {
+                let (tx, resp_rx) = tokio::sync::oneshot::channel();
+                handle_despawn_thread(
+                    &workspace,
+                    project.as_ref().expect("a thread case seeds a project"),
+                    label,
+                    false,
+                    tx,
+                );
+                let result = resp_rx.await.expect("despawn result");
+                assert!(
+                    matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
+                    "{}: {result:?} ({})",
+                    case.despawn_msg.expect("a thread case expects a despawn"),
+                    case.name,
+                );
+            }
+            forge_agent::set_test_sdk_binary(None);
+        }
     }
 
     /// **A crash exit the supervisor will not heal clears the seat's cached
@@ -10072,26 +9720,6 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
             session.test_has_item_approval(&slot, "item-1", Some("password")),
             "including the item entry it holds",
         );
-    }
-
-    /// **A spawned seat warms the browser it resolves to.** The call is off
-    /// the spawn's own path, so the seat's first page call meets a host
-    /// already up rather than paying the launch itself.
-    #[tokio::test]
-    async fn a_spawned_seat_warms_its_browser() {
-        let (workspace, _rx) = Workspace::testing_stub();
-        let (calls, mut heard) = tokio::sync::mpsc::unbounded_channel();
-        workspace.install_browser_host(Arc::new(crate::browser::testing::StubHost { calls }));
-        let seat = forge_primitives::SessionSlot::from_str_for_test("warm-seat");
-
-        warm_browser_seat(&workspace, &seat);
-
-        let (what, args) = tokio::time::timeout(std::time::Duration::from_secs(5), heard.recv())
-            .await
-            .expect("the fleet hears the warm")
-            .expect("the stub's channel");
-        assert_eq!(what, "warm", "the spawn asks the fleet to bring the profile up");
-        assert_eq!(args, serde_json::json!(seat));
     }
 
     /// **The warm rides the orchestrator's spawn path, not a call of its own.** A
@@ -12441,46 +12069,79 @@ provider = "anthropic"
         let _ = fs::remove_file(&jsonl_path);
     }
 
-    /// `build_thread_extra_args` returns `[("worktree", Some(label))]`
-    /// when the project path is a git repo so the thread spawn picks
-    /// up `--worktree=<label>` and lands inside an auto-created
-    /// `<repo>/.claude/worktrees/<label>/`. The helper takes a
-    /// pre-computed `is_git_repo` boolean (caller probes the path
-    /// once and reuses the result for both the ThreadEntry flag and
-    /// this arg list); the test seeds the bool via the same
-    /// `forge_env::worktree::is_git_repo` probe the spawn
-    /// path uses so the two layers stay in sync.
+    /// `build_thread_extra_args` returns `[("worktree", Some(label))]` when
+    /// the project path is a git repo, and no worktree entry when it is not.
+    /// In every case it appends the thread's blocked set: the worktree-hop
+    /// tools, the replaced tools, and - unless the thread is interactive -
+    /// `AskUserQuestion`. The helper takes a pre-computed `is_git_repo`
+    /// boolean (caller probes the path once and reuses the result for both
+    /// the ThreadEntry flag and this arg list); the test seeds the bool via
+    /// the same `forge_env::worktree::is_git_repo` probe the spawn path uses
+    /// so the two layers stay in sync.
     #[test]
-    fn thread_in_git_repo_gets_worktree_flag() {
-        let dir = tempdir().expect("tempdir");
-        std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(dir.path())
-            .status()
-            .expect("git init");
-        let is_git = forge_env::worktree::is_git_repo(dir.path());
-        assert!(is_git, "freshly-initialised tempdir must register as git repo");
-        let args = build_thread_extra_args(is_git, "reviewer", false);
-        assert!(
-            args.iter()
-                .any(|(flag, value)| flag == "worktree" && value.as_deref() == Some("reviewer")),
-            "expected (\"worktree\", Some(\"reviewer\")) in {args:?}"
-        );
-    }
-
-    /// `build_thread_extra_args` returns no `worktree` entry when the
-    /// project path isn't a git repo - the thread just spawns into
-    /// the project's plain cwd and skips the worktree path entirely.
-    #[test]
-    fn thread_in_non_git_repo_gets_no_worktree_flag() {
-        let dir = tempdir().expect("tempdir"); // empty, not a repo
-        let is_git = forge_env::worktree::is_git_repo(dir.path());
-        assert!(!is_git, "empty tempdir must not register as git repo");
-        let args = build_thread_extra_args(is_git, "reviewer", false);
-        assert!(
-            !args.iter().any(|(flag, _)| flag == "worktree"),
-            "expected no worktree entry in {args:?}"
-        );
+    fn build_thread_extra_args_tracks_git_and_interactive() {
+        for (git_repo, interactive) in [(true, false), (false, false), (true, true), (false, true)]
+        {
+            let dir = tempdir().expect("tempdir");
+            if git_repo {
+                std::process::Command::new("git")
+                    .args(["init", "-q"])
+                    .current_dir(dir.path())
+                    .status()
+                    .expect("git init");
+            }
+            let is_git = forge_env::worktree::is_git_repo(dir.path());
+            if git_repo {
+                assert!(is_git, "freshly-initialised tempdir must register as git repo");
+            } else {
+                assert!(!is_git, "empty tempdir must not register as git repo");
+            }
+            let args = build_thread_extra_args(is_git, "reviewer", interactive);
+            let case = format!("(git={git_repo}, interactive={interactive})");
+            if git_repo {
+                assert!(
+                    args.iter()
+                        .any(|(flag, value)| flag == "worktree"
+                            && value.as_deref() == Some("reviewer")),
+                    "expected (\"worktree\", Some(\"reviewer\")) in {args:?} ({case})",
+                );
+            } else {
+                assert!(
+                    !args.iter().any(|(flag, _)| flag == "worktree"),
+                    "expected no worktree entry in {args:?} ({case})",
+                );
+            }
+            let (_, value) = args
+                .iter()
+                .find(|(flag, _)| flag == "disallowedTools")
+                .expect("expected --disallowedTools entry");
+            let value = value.as_deref().expect("expected value for --disallowedTools");
+            assert!(
+                value.contains("EnterWorktree"),
+                "EnterWorktree must be blocked, got {value:?} ({case})",
+            );
+            assert!(
+                value.contains("ExitWorktree"),
+                "ExitWorktree must be blocked, got {value:?} ({case})",
+            );
+            if interactive {
+                assert!(
+                    !value.contains("AskUserQuestion"),
+                    "an interactive thread must keep AskUserQuestion, got {value:?} ({case})",
+                );
+                assert!(
+                    value.contains("EnterWorktree") && value.contains("ExitWorktree"),
+                    "opting into interactive must not lift the worktree-hop denial, got {value:?} \
+                     ({case})",
+                );
+            } else {
+                assert!(
+                    value.contains("AskUserQuestion"),
+                    "a thread spawned without interactive must not be offered AskUserQuestion, \
+                     got {value:?} ({case})",
+                );
+            }
+        }
     }
 
     /// The `--disallowedTools` value in `args`, failing loudly when the
@@ -12515,13 +12176,15 @@ provider = "anthropic"
         "RemoteTrigger",
     ];
 
-    /// The change's whole point: an orchestrator loses the tools forge has
-    /// replaced. Before this, `--disallowedTools` was the thread path's
-    /// flag alone and an orchestrator ran with the CLI's full set.
+    /// The blocked set is exact, not merely inclusive: an orchestrator loses
+    /// the eleven replaced tools, a thread adds its two worktree pins, and a
+    /// session that cannot ask loses `AskUserQuestion`; nothing kept is swept
+    /// in. The replaced tools are written out rather than read off the
+    /// constant that produces them, so dropping one from the constant fails
+    /// here.
     #[test]
-    fn an_orchestrator_is_blocked_from_the_tools_forge_replaced() {
-        let blocked = blocked_names(crate::protocol::SessionKind::Orchestrator, true);
-        for tool in [
+    fn the_blocked_set_is_exactly_the_decided_names() {
+        let replaced = [
             "CronCreate",
             "CronDelete",
             "CronList",
@@ -12533,98 +12196,57 @@ provider = "anthropic"
             "ListAgents",
             "Workflow",
             "RemoteTrigger",
-        ] {
-            assert!(
-                blocked.iter().any(|name| name == tool),
-                "{tool} is blocked for an orchestrator"
-            );
-        }
-    }
-
-    /// The question is a property of the spawn, not of the kind: one
-    /// thread may ask (its row is open) and another may not.
-    #[test]
-    fn ask_user_question_follows_interactive_not_kind() {
-        for (kind, interactive, expected) in [
-            (crate::protocol::SessionKind::Thread, true, false),
-            (crate::protocol::SessionKind::Thread, false, true),
-            (crate::protocol::SessionKind::Orchestrator, true, false),
-        ] {
+        ];
+        let mut orchestrator_asking = replaced.to_vec();
+        orchestrator_asking.push("AskUserQuestion");
+        let mut interactive_thread = replaced.to_vec();
+        interactive_thread.extend(["EnterWorktree", "ExitWorktree"]);
+        let mut thread = interactive_thread.clone();
+        thread.push("AskUserQuestion");
+        let cases = [
+            (
+                crate::protocol::SessionKind::Orchestrator,
+                true,
+                replaced.to_vec(),
+                "an orchestrator loses the eleven replaced tools and nothing else; every replaced \
+                 tool is blocked for an orchestrator",
+            ),
+            (
+                crate::protocol::SessionKind::Orchestrator,
+                false,
+                orchestrator_asking,
+                "a non-interactive orchestrator also loses AskUserQuestion",
+            ),
+            (
+                crate::protocol::SessionKind::Thread,
+                true,
+                interactive_thread,
+                "an interactive thread keeps the question and adds the two worktree pins",
+            ),
+            (
+                crate::protocol::SessionKind::Thread,
+                false,
+                thread,
+                "a thread adds the two worktree pins and the question it may not ask",
+            ),
+        ];
+        for (kind, interactive, expected, message) in cases {
             let blocked = blocked_names(kind, interactive);
-            let denied = blocked.iter().any(|name| name == "AskUserQuestion");
-            assert_eq!(
-                denied, expected,
-                "AskUserQuestion denial is the spawn's, not the kind's; got {blocked:?}",
-            );
-        }
-    }
-
-    #[test]
-    fn the_kept_tools_are_never_blocked() {
-        for blocked in [
-            blocked_names(crate::protocol::SessionKind::Orchestrator, true),
-            blocked_names(crate::protocol::SessionKind::Thread, false),
-        ] {
-            for tool in ["ScheduleWakeup", "Task", "TaskStop", "ReportFindings"] {
-                assert!(!blocked.iter().any(|name| name == tool), "{tool} stays enabled");
+            assert_eq!(blocked, expected, "{message} (blocked: {blocked:?})");
+            for tool in [
+                "ScheduleWakeup",
+                "Task",
+                "TaskStop",
+                "ReportFindings",
+                "TaskOutput",
+                "ToolSearch",
+                "Monitor",
+            ] {
+                assert!(
+                    !blocked.iter().any(|name| name == tool),
+                    "{tool} stays enabled ({message}); got {blocked:?}",
+                );
             }
-        }
-    }
-
-    /// The extent of the set, not just its members: every other assertion
-    /// here says a name is present or a kept name is absent, and a twelfth
-    /// name appended to the constant would satisfy all of them. This is the
-    /// assertion that fails when the decided list grows by accident.
-    #[test]
-    fn the_blocked_set_holds_exactly_the_decided_names() {
-        assert_eq!(
-            blocked_names(crate::protocol::SessionKind::Orchestrator, true).len(),
-            11,
-            "an orchestrator loses the eleven replaced tools and nothing else",
-        );
-        assert_eq!(
-            blocked_names(crate::protocol::SessionKind::Thread, false).len(),
-            14,
-            "a thread adds the two worktree pins and the question it may not ask",
-        );
-        assert_eq!(
-            blocked_names(crate::protocol::SessionKind::Thread, true).len(),
-            13,
-            "an interactive thread keeps the question",
-        );
-    }
-
-    /// The thread's own entry carries its own denials - the worktree pins
-    /// and, for a session that cannot ask its row's user, the question -
-    /// alongside the replaced tools, because one builder writes every
-    /// name. Nothing outside the decided set is swept in with them.
-    #[test]
-    fn a_thread_carries_its_denials_and_the_replaced_tools_in_one_entry() {
-        let list = blocked_names(crate::protocol::SessionKind::Thread, false);
-        for tool in [
-            "EnterWorktree",
-            "ExitWorktree",
-            "AskUserQuestion",
-            "TaskCreate",
-            "CronCreate",
-            "SendMessage",
-            "RemoteTrigger",
-        ] {
-            assert!(
-                list.iter().any(|name| name == tool),
-                "{tool} must be denied to a thread; got {list:?}"
-            );
-        }
-        for tool in [
-            "ScheduleWakeup",
-            "Task",
-            "TaskStop",
-            "ReportFindings",
-            "TaskOutput",
-            "ToolSearch",
-            "Monitor",
-        ] {
-            assert!(!list.iter().any(|name| name == tool), "{tool} stays available; got {list:?}");
         }
     }
 
@@ -13138,131 +12760,102 @@ provider = "anthropic"
         (launch_settings.get("engine").cloned(), recorded, row)
     }
 
-    /// The spawn's own `engine` argument outranks the project's key, and
-    /// it is written on the thread's row - which is what makes a later
-    /// resume, heal or restart land back on the same binary. Both
-    /// directions are pinned: a stated `cli` reaches the child, and a
-    /// stated `forge` beats a project set to the CLI - its own block
-    /// reaches the child and the project's `cli` block does not.
+    /// The spawn's own `engine` argument outranks the project's key and is
+    /// written on the thread's row - which is what makes a later resume, heal
+    /// or restart land back on the same binary. An absent argument falls
+    /// through to the project's key with the scope that chose it, and a
+    /// stated `cli` is a value rather than an omission even when the project
+    /// names the built-in port.
     #[tokio::test]
-    async fn a_spawn_argument_outranks_the_projects_engine() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_thread_engine_config(dir.path(), Some("cli"));
+    async fn a_spawn_engine_resolves_argument_then_project() {
+        use forge_agent::client::Engine;
 
-        let (launch, recorded, row) =
-            thread_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Cli)).await;
-
-        assert_eq!(
-            launch,
-            Some(serde_json::json!({
-                "engine": "cli",
-                "scope": { "kind": "spawn_argument" },
-            })),
-            "a stated engine reaches the child although the project names another",
-        );
-        assert_eq!(
-            recorded,
-            Some(forge_agent::client::Engine::Cli),
-            "and the seat records the engine it launched on",
-        );
-        assert_eq!(
-            row,
-            Some(forge_agent::client::Engine::Cli),
-            "the thread's row carries the choice, so a resume can resolve it",
-        );
-
-        // The other direction: the project's `cli` block must be the one
-        // that does not reach the child.
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_thread_engine_config(dir.path(), Some("cli"));
-        let (launch, recorded, row) =
-            thread_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Forge)).await;
-        assert_eq!(
-            launch,
-            Some(serde_json::json!({
-                "engine": "forge",
-                "scope": { "kind": "spawn_argument" },
-            })),
-            "the stated forge engine outranks the project's cli block",
-        );
-        assert_eq!(recorded, None, "and the built-in is not stamped on the seat");
-        assert_eq!(
-            row,
-            Some(forge_agent::client::Engine::Forge),
-            "the thread's row still carries the stated choice",
-        );
-    }
-
-    /// An absent argument falls through exactly as before: the project's
-    /// key reaches the child, with the scope that chose it, and the row
-    /// records no engine of its own.
-    #[tokio::test]
-    async fn a_spawn_with_no_argument_takes_the_projects_engine() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_thread_engine_config(dir.path(), Some("cli"));
-
-        let (launch, recorded, row) = thread_engine_spawn(dir.path(), None).await;
-
-        assert_eq!(
-            launch,
-            Some(serde_json::json!({
-                "engine": "cli",
-                "scope": { "kind": "project", "org": "TestOrg", "project": "proj" },
-            })),
-            "the project's key reaches a thread whose spawn stated nothing",
-        );
-        assert_eq!(recorded, Some(forge_agent::client::Engine::Cli));
-        assert_eq!(row, None, "nothing was stated, so the row records nothing");
-
-        // The built-in carries its chooser too: a project key set to
-        // `forge` must reach the child with the project's scope, so a
-        // missing `claude-headless` names that key rather than saying no
-        // key chose it.
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_thread_engine_config(dir.path(), Some("forge"));
-        let (launch, recorded, row) = thread_engine_spawn(dir.path(), None).await;
-        assert_eq!(
-            launch,
-            Some(serde_json::json!({
-                "engine": "forge",
-                "scope": { "kind": "project", "org": "TestOrg", "project": "proj" },
-            })),
-            "the project's forge key reaches the child with the key that chose it",
-        );
-        assert_eq!(recorded, None, "and the built-in draws no engine stamp on the seat");
-        assert_eq!(row, None, "nothing was stated, so the row records nothing");
-    }
-
-    /// `engine = "cli"` is a value, not an omission: a thread told to run
-    /// the `claude` CLI launches on it even though its project names the
-    /// built-in port.
-    #[tokio::test]
-    async fn an_explicit_cli_beats_a_project_set_to_forge() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_thread_engine_config(dir.path(), Some("forge"));
-
-        let (launch, recorded, row) =
-            thread_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Cli)).await;
-
-        assert_eq!(
-            launch,
-            Some(serde_json::json!({
-                "engine": "cli",
-                "scope": { "kind": "spawn_argument" },
-            })),
-            "the stated CLI is the non-default, so its block reaches the child",
-        );
-        assert_eq!(
-            recorded,
-            Some(forge_agent::client::Engine::Cli),
-            "the seat records the CLI, not the project's built-in port",
-        );
-        assert_eq!(
-            row,
-            Some(forge_agent::client::Engine::Cli),
-            "and the explicit CLI is stored, so a project that moves to `forge` cannot \
-             pull the thread along",
-        );
+        struct Case {
+            launch_msg: &'static str,
+            project: &'static str,
+            stated: Option<Engine>,
+            launch: serde_json::Value,
+            recorded: Option<Engine>,
+            recorded_msg: &'static str,
+            row: Option<Engine>,
+            row_msg: &'static str,
+        }
+        let cases = [
+            Case {
+                launch_msg: "a stated engine reaches the child although the project names another",
+                project: "cli",
+                stated: Some(Engine::Cli),
+                launch: serde_json::json!({
+                    "engine": "cli",
+                    "scope": { "kind": "spawn_argument" },
+                }),
+                recorded: Some(Engine::Cli),
+                recorded_msg: "and the seat records the engine it launched on",
+                row: Some(Engine::Cli),
+                row_msg: "the thread's row carries the choice, so a resume can resolve it",
+            },
+            Case {
+                launch_msg: "the stated forge engine outranks the project's cli block",
+                project: "cli",
+                stated: Some(Engine::Forge),
+                launch: serde_json::json!({
+                    "engine": "forge",
+                    "scope": { "kind": "spawn_argument" },
+                }),
+                recorded: None,
+                recorded_msg: "and the built-in is not stamped on the seat",
+                row: Some(Engine::Forge),
+                row_msg: "the thread's row still carries the stated choice",
+            },
+            Case {
+                launch_msg: "the project's key reaches a thread whose spawn stated nothing",
+                project: "cli",
+                stated: None,
+                launch: serde_json::json!({
+                    "engine": "cli",
+                    "scope": { "kind": "project", "org": "TestOrg", "project": "proj" },
+                }),
+                recorded: Some(Engine::Cli),
+                recorded_msg: "the seat records the project's cli engine",
+                row: None,
+                row_msg: "nothing was stated, so the row records nothing",
+            },
+            Case {
+                launch_msg: "the project's forge key reaches the child with the key that chose it",
+                project: "forge",
+                stated: None,
+                launch: serde_json::json!({
+                    "engine": "forge",
+                    "scope": { "kind": "project", "org": "TestOrg", "project": "proj" },
+                }),
+                recorded: None,
+                recorded_msg: "and the built-in draws no engine stamp on the seat",
+                row: None,
+                row_msg: "nothing was stated, so the row records nothing",
+            },
+            Case {
+                launch_msg: "the stated CLI is the non-default, so its block reaches the child",
+                project: "forge",
+                stated: Some(Engine::Cli),
+                launch: serde_json::json!({
+                    "engine": "cli",
+                    "scope": { "kind": "spawn_argument" },
+                }),
+                recorded: Some(Engine::Cli),
+                recorded_msg: "the seat records the CLI, not the project's built-in port",
+                row: Some(Engine::Cli),
+                row_msg: "and the explicit CLI is stored, so a project that moves to `forge` \
+                          cannot pull the thread along",
+            },
+        ];
+        for case in cases {
+            let dir = tempfile::tempdir().expect("tempdir");
+            write_thread_engine_config(dir.path(), Some(case.project));
+            let (launch, recorded, row) = thread_engine_spawn(dir.path(), case.stated).await;
+            assert_eq!(launch, Some(case.launch), "{}", case.launch_msg);
+            assert_eq!(recorded, case.recorded, "{} ({})", case.recorded_msg, case.launch_msg,);
+            assert_eq!(row, case.row, "{} ({})", case.row_msg, case.launch_msg);
+        }
     }
 
     /// A resume resolves the engine the thread's row records, not the key
@@ -13504,75 +13097,6 @@ provider = "anthropic"
         assert!(
             !list.starts_with(','),
             "a filled entry carries no leading separator; got {list:?}"
-        );
-    }
-
-    /// Threads are pinned to their worktree (when they have one) and
-    /// must not be able to call claude's built-in `EnterWorktree` /
-    /// `ExitWorktree` tools to hop elsewhere. `build_thread_extra_args`
-    /// emits a `--disallowedTools` flag carrying both tool names as a
-    /// single comma-separated value (empirically confirmed to be
-    /// accepted by the claude CLI's variadic `<tools...>` parser).
-    /// This test covers the git-repo case: the `worktree` flag is
-    /// still present, and the `disallowedTools` flag is added on top.
-    #[test]
-    fn thread_in_git_repo_blocks_enter_and_exit_worktree() {
-        let is_git = true;
-        let args = build_thread_extra_args(is_git, "reviewer", false);
-        let blocked = args.iter().find(|(flag, _)| flag == "disallowedTools");
-        let (_, value) = blocked.expect("expected --disallowedTools entry");
-        let value = value.as_deref().expect("expected value for --disallowedTools");
-        assert!(value.contains("EnterWorktree"), "EnterWorktree must be blocked, got {value:?}");
-        assert!(value.contains("ExitWorktree"), "ExitWorktree must be blocked, got {value:?}");
-    }
-
-    /// The non-git-repo case still blocks the worktree-hop tools even
-    /// though the thread isn't running inside a worktree - the tool
-    /// surface is uniform across project shapes so threads can't be
-    /// nudged into surprising behaviour by the project layout.
-    #[test]
-    fn thread_in_non_git_repo_also_blocks_worktree_tools() {
-        let is_git = false;
-        let args = build_thread_extra_args(is_git, "reviewer", false);
-        let blocked = args.iter().find(|(flag, _)| flag == "disallowedTools");
-        let (_, value) = blocked.expect("expected --disallowedTools entry even outside git-repo");
-        let value = value.as_deref().expect("expected value for --disallowedTools");
-        assert!(value.contains("EnterWorktree"));
-        assert!(value.contains("ExitWorktree"));
-    }
-
-    /// An answer to a thread's `AskUserQuestion` is indistinguishable
-    /// from a decision the user made, and reaches it only if someone
-    /// happens to be looking at that thread's row. The default is that
-    /// the tool is never offered.
-    #[test]
-    fn thread_spawned_without_interactive_is_denied_ask_user_question() {
-        let args = build_thread_extra_args(true, "reviewer", false);
-        let blocked = args.iter().find(|(flag, _)| flag == "disallowedTools");
-        let (_, value) = blocked.expect("expected --disallowedTools entry");
-        let value = value.as_deref().expect("expected value for --disallowedTools");
-        assert!(
-            value.contains("AskUserQuestion"),
-            "a thread spawned without interactive must not be offered AskUserQuestion, got {value:?}",
-        );
-    }
-
-    /// The opt-in keeps the tool, and changes nothing else: a thread
-    /// spawned to be talked to directly is one whose row the user has
-    /// open, but it is still pinned to its spawn location.
-    #[test]
-    fn thread_spawned_interactive_keeps_ask_user_question() {
-        let args = build_thread_extra_args(true, "reviewer", true);
-        let blocked = args.iter().find(|(flag, _)| flag == "disallowedTools");
-        let (_, value) = blocked.expect("expected --disallowedTools entry");
-        let value = value.as_deref().expect("expected value for --disallowedTools");
-        assert!(
-            !value.contains("AskUserQuestion"),
-            "an interactive thread must keep AskUserQuestion, got {value:?}",
-        );
-        assert!(
-            value.contains("EnterWorktree") && value.contains("ExitWorktree"),
-            "opting into interactive must not lift the worktree-hop denial, got {value:?}",
         );
     }
 

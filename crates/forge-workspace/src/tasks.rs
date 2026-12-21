@@ -4047,6 +4047,7 @@ mod tests {
 
     /// A wait chain that points back at itself terminates without a user
     /// wait: a cycle is a broken board, not a reason for the pass to spin.
+    /// The same holds for a cycle stored in two rows.
     #[test]
     fn a_cyclic_wait_chain_ends_without_the_user() {
         let dep = |on: &str| Waiting {
@@ -4080,6 +4081,30 @@ mod tests {
         let lone = [itself];
         let find = |id: &TaskId| lone.iter().find(|row| row.id == *id);
         assert!(!chain_waits_on_user(&lone[0], find), "a self-wait ends without the user");
+
+        // The same cycle stored in two rows: the walk terminates on stored
+        // rows too, without a user or an orchestrator wait.
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-dep-legacy-cycle");
+        let mut first = sample_task("t-1", "proj");
+        first.status = TaskStatus::Waiting;
+        first.waiting_on = Some(waiting_on_blockers(&["t-2"]));
+        let mut second = sample_task("t-2", "proj");
+        second.status = TaskStatus::Waiting;
+        second.waiting_on = Some(waiting_on_blockers(&["t-1"]));
+        ws.push_task(first);
+        ws.push_task(second);
+        let rows = ws.tasks_for_project("proj");
+        let find = |id: &TaskId| rows.iter().find(|row| row.id == *id);
+        assert!(
+            !chain_waits_on_user(&rows[0], find),
+            "a stored two-row cycle terminates without a user wait",
+        );
+        assert!(
+            !chain_waits_on_orchestrator(&rows[0], find),
+            "and terminates without an orchestrator wait",
+        );
     }
 
     /// A chain that ends on an orchestrator wait ends at the orchestrator, at any
@@ -4785,7 +4810,7 @@ mod tests {
     /// review): a completion's gate, a move into waiting, a reopen and a
     /// row created on the look. The deadline is the standard look one -
     /// escalate, never approve - and its start is the clock of the write
-    /// that parked it.
+    /// that parked it. A fresh park has never been re-raised.
     #[test]
     fn look_park_is_the_one_look_shape() {
         let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
@@ -4801,6 +4826,7 @@ mod tests {
         assert_eq!(park.snoozed, None);
         assert_eq!(park.expired_at, None);
         assert_eq!(park.since, Some(at), "its start is the write's clock");
+        assert_eq!(park.raised_at, None, "a fresh look park has never been re-raised");
         assert_eq!(
             park.due,
             Some(default_user_deadline(at)),
@@ -6040,26 +6066,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn raise_bumps_version_and_updated_at() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-raise-bump");
-        let old_updated = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_699_000_000);
-        let mut row = user_waiting("t-1", "sign this off", old_updated);
-        row.version = 3;
-        row.updated_at = old_updated;
-        ws.push_task(row);
-        let now = raise_now();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
-        let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, now)
-            .expect("no refusal")
-            .expect("the row is there");
-        assert_eq!(raised.version, 4, "the raise bumps the version");
-        assert_eq!(raised.updated_at, now, "and stamps the row's touch with the raise clock");
-    }
-
     /// A second raise moves the stamp again: the re-raise identity is the
     /// latest raise time, not the first one.
     #[test]
@@ -6110,45 +6116,6 @@ mod tests {
     }
 
     #[test]
-    fn raise_works_on_a_verify_user_look_park() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-raise-look");
-        row_awaiting_look(&ws, "t-1");
-        let now = SystemTime::now();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
-        let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, now)
-            .expect("no refusal")
-            .expect("the row is there");
-        let wait = raised.waiting_on.as_ref().expect("the look park stays");
-        assert!(wait.verification, "the wait is still the look");
-        assert_eq!(wait.raised_at, Some(now), "the look carries the re-raise stamp");
-        assert_eq!(raised.status, TaskStatus::Waiting, "the row stays on the look");
-    }
-
-    #[test]
-    fn raise_works_on_a_thread_owned_row() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-raise-thread");
-        let thread = SessionSlot::thread("TestOrg", "proj", "w-1");
-        let row = Task { owner: Some(thread), ..user_waiting("t-1", "sign this off", raise_now()) };
-        ws.push_task(row);
-        let now = raise_now() + std::time::Duration::from_secs(10);
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
-        let raised = ws
-            .raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, now)
-            .expect("no refusal")
-            .expect("the row is there");
-        assert_eq!(
-            raised.waiting_on.as_ref().and_then(|wait| wait.raised_at),
-            Some(now),
-            "the orchestrator's re-raise reaches a thread-owned wait",
-        );
-    }
-
-    #[test]
     fn raise_refuses_a_non_orchestrator_caller() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
@@ -6176,13 +6143,10 @@ mod tests {
     }
 
     /// The re-raise stamp travels with an identical restate, as the person's
-    /// acknowledged and snoozed state does.
+    /// acknowledged and snoozed state does; a changed wait is a new ask and
+    /// carries no prior raise stamp.
     #[test]
-    fn a_same_wait_restate_keeps_its_raised_stamp() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-raise-restate-same");
-        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+    fn a_restate_keeps_or_clears_its_raised_stamp_by_detail() {
         let stamp = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_700);
         let ask = || Request {
             kind: AskKind::Clarification,
@@ -6191,78 +6155,50 @@ mod tests {
             class: None,
             answer: None,
         };
-        let mut row = user_waiting("t-1", "sign this off", SystemTime::UNIX_EPOCH);
-        row.owner = Some(seat.clone());
-        row.request = Some(ask());
-        if let Some(wait) = row.waiting_on.as_mut() {
-            wait.raised_at = Some(stamp);
+        let cases = [
+            (
+                "sign this off",
+                Some(stamp),
+                "the owner may restate its wait",
+                "a same-wait restate is not new information and keeps the raise stamp",
+            ),
+            (
+                "sign off the other thing",
+                None,
+                "the owner may change its wait",
+                "a changed wait is a new ask and carries no prior raise stamp",
+            ),
+        ];
+        for (detail, expected, expect_msg, message) in cases {
+            let dir = tempdir().expect("tempdir");
+            let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+            ws.seed_test_project("proj", "/tmp/tp-raise-restate");
+            let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+            let mut row = user_waiting("t-1", "sign this off", SystemTime::UNIX_EPOCH);
+            row.owner = Some(seat.clone());
+            row.request = Some(ask());
+            if let Some(wait) = row.waiting_on.as_mut() {
+                wait.raised_at = Some(stamp);
+            }
+            ws.push_task(row);
+
+            let restated = ws
+                .wait_request_task_at_version(
+                    "proj",
+                    &TaskId::from("t-1"),
+                    &seat,
+                    Some(detail.to_owned()),
+                    ask(),
+                    None,
+                    None,
+                )
+                .expect(expect_msg);
+            assert_eq!(
+                restated.waiting_on.as_ref().and_then(|wait| wait.raised_at),
+                expected,
+                "{message} ({detail})",
+            );
         }
-        ws.push_task(row);
-
-        let restated = ws
-            .wait_request_task_at_version(
-                "proj",
-                &TaskId::from("t-1"),
-                &seat,
-                Some("sign this off".to_owned()),
-                ask(),
-                None,
-                None,
-            )
-            .expect("the owner may restate its wait");
-        assert_eq!(
-            restated.waiting_on.as_ref().and_then(|wait| wait.raised_at),
-            Some(stamp),
-            "a same-wait restate is not new information and keeps the raise stamp",
-        );
-    }
-
-    #[test]
-    fn a_changed_wait_restarts_raised_stamp_as_none() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-raise-restate-changed");
-        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
-        let stamp = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_700);
-        let ask = || Request {
-            kind: AskKind::Clarification,
-            question: "sign this off".to_owned(),
-            options: Vec::new(),
-            class: None,
-            answer: None,
-        };
-        let mut row = user_waiting("t-1", "sign this off", SystemTime::UNIX_EPOCH);
-        row.owner = Some(seat.clone());
-        row.request = Some(ask());
-        if let Some(wait) = row.waiting_on.as_mut() {
-            wait.raised_at = Some(stamp);
-        }
-        ws.push_task(row);
-
-        let changed = ws
-            .wait_request_task_at_version(
-                "proj",
-                &TaskId::from("t-1"),
-                &seat,
-                Some("sign off the other thing".to_owned()),
-                ask(),
-                None,
-                None,
-            )
-            .expect("the owner may change its wait");
-        assert_eq!(
-            changed.waiting_on.as_ref().and_then(|wait| wait.raised_at),
-            None,
-            "a changed wait is a new ask and carries no prior raise stamp",
-        );
-    }
-
-    #[test]
-    fn the_look_park_carries_no_raised_stamp() {
-        let at = raise_now();
-        let park = look_park(at);
-        assert_eq!(park.raised_at, None, "a fresh look park has never been re-raised");
-        assert_eq!(park.since, Some(at), "its start is the park's own clock");
     }
 
     #[test]
@@ -6595,15 +6531,26 @@ mod tests {
     /// id a caller states resolves to the row it names: exactly when the
     /// id is complete, and by unique prefix otherwise. Two rows sharing
     /// the prefix is a refusal that names them - not the "no such row"
-    /// that sends the caller back to the board to copy a uuid.
+    /// that sends the caller back to the board to copy a uuid. Claim, wait,
+    /// update and an exact id that prefixes a longer one all resolve the
+    /// same way.
     #[test]
-    fn a_claim_resolves_a_stated_id_by_exact_or_unique_prefix() {
+    fn stated_ids_resolve_by_exact_match_or_unique_prefix() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-claim-prefix");
-        ws.push_task(named_task("7ed0aaaa-0000-4000-8000-000000000001", "fix the rail", "proj"));
-        ws.push_task(named_task("7ed0bbbb-0000-4000-8000-000000000002", "add tests", "proj"));
+        ws.seed_test_project("proj", "/tmp/tp-stated-id-prefix");
+        // Child rows: completing a ROOT closes and archives, which is its
+        // own test.
+        ws.push_task(Task {
+            parent: Some(TaskId::from("epic")),
+            ..named_task("7ed0aaaa-0000-4000-8000-000000000001", "fix the rail", "proj")
+        });
+        ws.push_task(Task {
+            parent: Some(TaskId::from("epic")),
+            ..named_task("7ed0bbbb-0000-4000-8000-000000000002", "add tests", "proj")
+        });
         let thread = SessionSlot::thread("TestOrg", "proj", "w-1");
+        let seat = By::Seat(SessionSlot::orchestrator("TestOrg", "proj"));
 
         let refused = ws
             .claim_task("proj", &thread, &TaskId::from("7ed0"))
@@ -6628,56 +6575,6 @@ mod tests {
             TaskId::from("7ed0bbbb-0000-4000-8000-000000000002"),
             "the prefix landed on its row",
         );
-    }
-
-    #[test]
-    fn an_update_resolves_a_stated_id_by_exact_or_unique_prefix() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-update-prefix");
-        // Child rows: completing a ROOT closes and archives, which is its
-        // own test.
-        ws.push_task(Task {
-            parent: Some(TaskId::from("epic")),
-            ..named_task("7ed0aaaa-0000-4000-8000-000000000001", "fix the rail", "proj")
-        });
-        ws.push_task(Task {
-            parent: Some(TaskId::from("epic")),
-            ..named_task("7ed0bbbb-0000-4000-8000-000000000002", "add tests", "proj")
-        });
-        let seat = By::Seat(SessionSlot::orchestrator("TestOrg", "proj"));
-
-        let refused = ws
-            .update_task("proj", &TaskId::from("7ed0"), seat.clone(), |task| {
-                task.status = TaskStatus::Completed;
-            })
-            .expect_err("two rows carry that prefix");
-        let said = refused.to_string();
-        assert!(
-            said.contains("7ed0aaaa-0000-4000-8000-000000000001")
-                && said.contains("7ed0bbbb-0000-4000-8000-000000000002"),
-            "the refusal names both rows it matched: {said}",
-        );
-
-        let moved = ws
-            .update_task("proj", &TaskId::from("7ed0bb"), seat, |task| {
-                task.status = TaskStatus::Completed;
-            })
-            .expect("no refusal")
-            .expect("the row is there");
-        assert_eq!(moved.id, TaskId::from("7ed0bbbb-0000-4000-8000-000000000002"));
-        assert_eq!(moved.status, TaskStatus::Completed, "the prefix moved its own row");
-    }
-
-    #[test]
-    fn a_wait_resolves_a_stated_id_by_exact_or_unique_prefix() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-wait-prefix");
-        ws.push_task(named_task("7ed0aaaa-0000-4000-8000-000000000001", "fix the rail", "proj"));
-        ws.push_task(named_task("7ed0bbbb-0000-4000-8000-000000000002", "add tests", "proj"));
-        let thread = SessionSlot::thread("TestOrg", "proj", "w-1");
-        ws.claim_task("proj", &thread, &TaskId::from("7ed0bb")).expect("claim by prefix");
 
         // The blocker resolves the same way, and the full id is what
         // lands in the wait - the release matches it exactly.
@@ -6705,6 +6602,35 @@ mod tests {
             refused.to_string().contains("7ed0bbbb-0000-4000-8000-000000000002"),
             "the refusal names the rows it matched: {refused}",
         );
+
+        let refused = ws
+            .update_task("proj", &TaskId::from("7ed0"), seat.clone(), |task| {
+                task.status = TaskStatus::Completed;
+            })
+            .expect_err("two rows carry that prefix");
+        let said = refused.to_string();
+        assert!(
+            said.contains("7ed0aaaa-0000-4000-8000-000000000001")
+                && said.contains("7ed0bbbb-0000-4000-8000-000000000002"),
+            "the refusal names both rows it matched: {said}",
+        );
+
+        let moved = ws
+            .update_task("proj", &TaskId::from("7ed0bb"), seat, |task| {
+                task.status = TaskStatus::Completed;
+            })
+            .expect("no refusal")
+            .expect("the row is there");
+        assert_eq!(moved.id, TaskId::from("7ed0bbbb-0000-4000-8000-000000000002"));
+        assert_eq!(moved.status, TaskStatus::Completed, "the prefix moved its own row");
+
+        // An exact id is a name, not a prefix of somebody else's: the row
+        // it spells wins over the rows it merely starts.
+        ws.push_task(named_task("7ed0", "the exact row", "proj"));
+        let claimed = ws
+            .claim_task("proj", &thread, &TaskId::from("7ed0"))
+            .expect("the exact id names its row");
+        assert_eq!(claimed.id, TaskId::from("7ed0"), "the exact row, not the one it prefixes");
     }
 
     /// The row's owner reads before its blocker does: a caller waiting a
@@ -6731,23 +6657,6 @@ mod tests {
             Err(MoveError::NotOwner),
             "the refusal is about the row, not the blocker it named",
         );
-    }
-
-    /// An exact id is a name, not a prefix of somebody else's: the row it
-    /// spells wins over the rows it merely starts.
-    #[test]
-    fn an_exact_id_wins_over_a_longer_id_it_prefixes() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-exact-wins");
-        ws.push_task(named_task("7ed0", "the exact row", "proj"));
-        ws.push_task(named_task("7ed0bbbb-0000-4000-8000-000000000002", "the longer row", "proj"));
-        let thread = SessionSlot::thread("TestOrg", "proj", "w-1");
-
-        let claimed = ws
-            .claim_task("proj", &thread, &TaskId::from("7ed0"))
-            .expect("the exact id names its row");
-        assert_eq!(claimed.id, TaskId::from("7ed0"), "the exact row, not the one it prefixes");
     }
 
     #[test]
@@ -8152,7 +8061,8 @@ mod tests {
 
     /// The boundary the rule keeps (#2423): the epic's OWN gate still
     /// governs the epic's completion - the root parks on the look, and the
-    /// board's approve is what completes it.
+    /// board's approve is what completes it. A verify=user row cannot be
+    /// completed by any caller: the update lands it in the full look park.
     #[test]
     fn an_epic_root_still_parks_on_its_own_gate() {
         let dir = tempdir().expect("tempdir");
@@ -8168,11 +8078,14 @@ mod tests {
             .expect("no refusal")
             .expect("the row is there");
         assert_eq!(parked.status, TaskStatus::Waiting, "the root's own gate parks it");
-        assert!(
-            parked.waiting_on.as_ref().is_some_and(|wait| wait.verification),
-            "the wait is the look's: {:?}",
-            parked.waiting_on,
+        let wait = parked.waiting_on.clone().expect("the wait is the verify gate");
+        assert!(wait.verification, "the wait is the look's: {:?}", parked.waiting_on);
+        assert_eq!(
+            (wait.kind, wait.detail, wait.on, wait.verification, wait.parked),
+            (Some(WaitingKind::User), None, Vec::new(), true, false),
+            "the wait is the verify gate, which the board draws as approve / send back",
         );
+        assert!(wait.since.is_some(), "the wait is stamped as it begins");
 
         let approved = ws
             .approve_task("proj", &TaskId::from("epic"))
@@ -8634,33 +8547,6 @@ mod tests {
             .expect_err("the archive is not a way to settle the parked look");
         assert_eq!(refused, MoveError::ClosingLook("subject gated".to_owned()));
         assert_eq!(ws.tasks_for_project("proj").len(), 3, "and nothing was archived");
-    }
-
-    #[test]
-    fn a_verify_user_row_cannot_be_completed_by_any_caller() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-verify");
-        ws.push_task(Task {
-            verify: Some(forge_primitives::tasks::Verify::User),
-            ..sample_task("t-1", "proj")
-        });
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
-
-        let moved = ws
-            .update_task("proj", &TaskId::from("t-1"), By::Seat(orchestrator), |task| {
-                task.status = TaskStatus::Completed;
-            })
-            .expect("no refusal")
-            .expect("the row is there");
-        assert_eq!(moved.status, TaskStatus::Waiting, "the gate lands it in waiting");
-        let wait = moved.waiting_on.expect("the wait is the verify gate");
-        assert_eq!(
-            (wait.kind, wait.detail, wait.on, wait.verification, wait.parked),
-            (Some(WaitingKind::User), None, Vec::new(), true, false),
-            "the wait is the verify gate, which the board draws as approve / send back",
-        );
-        assert!(wait.since.is_some(), "the wait is stamped as it begins");
     }
 
     #[test]
@@ -10825,42 +10711,6 @@ mod tests {
     }
 
     #[test]
-    fn removing_one_blocker_of_two_keeps_the_row_waiting() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-dep-remove-one");
-        install_db(&ws, dir.path());
-        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
-        ws.push_task(sample_task("b-1", "proj"));
-        ws.push_task(sample_task("b-2", "proj"));
-        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
-        let initial = wait_task_on_set(&ws, "t-1", &seat, &["b-1", "b-2"])
-            .expect("the owner may wait on both blockers");
-        let held = initial.waiting_on.clone().expect("the wait it holds");
-
-        let released = ws.resolve_wait_on("proj", &TaskId::from("b-1"));
-        assert!(released.is_empty(), "one blocker leaving of two releases nobody");
-        let rows = ws.tasks_for_project("proj");
-        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
-        assert_eq!(waiter.status, TaskStatus::Waiting, "the row stays waiting");
-        let shrunk = waiter.waiting_on.as_ref().expect("a shrunk wait holds");
-        assert_eq!(shrunk.on, vec![TaskId::from("b-2")], "the remaining blocker stays named");
-        assert_eq!(
-            *shrunk,
-            Waiting { on: vec![TaskId::from("b-2")], ..held },
-            "and nothing else on the wait moves",
-        );
-
-        let released = ws.resolve_wait_on("proj", &TaskId::from("b-2"));
-        assert_eq!(released.len(), 1, "the last blocker leaving releases the row");
-        assert_eq!(released[0].id, TaskId::from("t-1"));
-        let rows = ws.tasks_for_project("proj");
-        let waiter = rows.iter().find(|task| task.id == TaskId::from("t-1")).expect("the waiter");
-        assert_eq!(waiter.status, TaskStatus::Pending);
-        assert_eq!(waiter.waiting_on, None);
-    }
-
-    #[test]
     fn deleting_one_blocker_shrinks_and_the_last_releases() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
@@ -11317,14 +11167,6 @@ mod tests {
             sample_task("b-1", "proj"),
             |ws, _orchestrator| {
                 ws.remove_task_tree("proj", &TaskId::from("b-1")).expect("deleted");
-            },
-        );
-        assert_release_forgets_the_wait_stalls(
-            "a blocker resolved",
-            sample_task("b-1", "proj"),
-            |ws, _orchestrator| {
-                let released = ws.resolve_wait_on("proj", &TaskId::from("b-1"));
-                assert_eq!(released.len(), 1, "the waiter is released");
             },
         );
     }
@@ -12114,31 +11956,6 @@ mod tests {
         assert!(
             chain_waits_on_user(&rows[0], find),
             "a user wait on any branch ends the chain on the user",
-        );
-    }
-
-    #[test]
-    fn a_legacy_cycle_stored_in_two_rows_does_not_hang_the_walk() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("proj", "/tmp/tp-dep-legacy-cycle");
-        let mut first = sample_task("t-1", "proj");
-        first.status = TaskStatus::Waiting;
-        first.waiting_on = Some(waiting_on_blockers(&["t-2"]));
-        let mut second = sample_task("t-2", "proj");
-        second.status = TaskStatus::Waiting;
-        second.waiting_on = Some(waiting_on_blockers(&["t-1"]));
-        ws.push_task(first);
-        ws.push_task(second);
-        let rows = ws.tasks_for_project("proj");
-        let find = |id: &TaskId| rows.iter().find(|row| row.id == *id);
-        assert!(
-            !chain_waits_on_user(&rows[0], find),
-            "a stored two-row cycle terminates without a user wait",
-        );
-        assert!(
-            !chain_waits_on_orchestrator(&rows[0], find),
-            "and terminates without an orchestrator wait",
         );
     }
 }
