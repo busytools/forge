@@ -42,7 +42,6 @@
     onabandon = () => {},
     ondismiss = () => {},
     onenter = null,
-    element = undefined,
   }: {
     reason: string | null;
     notes?: string;
@@ -83,22 +82,13 @@
     onabandon?: () => void;
     ondismiss?: () => void;
     onenter?: (() => void) | null;
-    element?: (el: HTMLDivElement | null) => void;
   } = $props();
 
   const words = $derived(notes.trim() !== '');
   const fieldHandle = $derived(field ?? ((): void => {}));
-  let askEl = $state<HTMLDivElement | null>(null);
-
-  $effect(() => {
-    element?.(askEl);
-    return () => {
-      element?.(null);
-    };
-  });
 </script>
 
-<div class="hf-ask" bind:this={askEl}>
+<div class="hf-ask">
   {#if reason !== null && reason.trim() !== ''}
     <div class="hf-reason"><span class="tag">ask</span><span>{reason}</span></div>
   {/if}

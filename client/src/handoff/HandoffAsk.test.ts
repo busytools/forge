@@ -236,14 +236,4 @@ describe('the shared hand-off ask deck', () => {
     expect(hint?.classList.contains('warn'), 'the warning hint is marked').toBe(true);
     expect(body.querySelector('.panel'), 'the panel snippet draws beside the deck').not.toBeNull();
   });
-
-  it('hands its element to the surface and takes it back on teardown', () => {
-    const element = vi.fn();
-    drawn({ element });
-    const ask = document.querySelector('.hf-ask');
-    expect(element, 'the surface measures the deck').toHaveBeenCalledWith(ask);
-    if (app !== null) void unmount(app);
-    app = null;
-    expect(element, 'teardown reports it gone').toHaveBeenLastCalledWith(null);
-  });
 });

@@ -480,7 +480,7 @@
     />
   </div>
   {#if deckUp}
-    <div class="takeover-deck">
+    <div class="takeover-deck" bind:this={bottomDeck}>
       <HandoffAsk
         reason={askWords}
         bind:notes
@@ -506,9 +506,6 @@
         holdable={false}
         {ondismiss}
         {onabandon}
-        element={(el: HTMLDivElement | null) => {
-          bottomDeck = el;
-        }}
       />
     </div>
   {/if}

@@ -1086,8 +1086,9 @@ describe("the bar's ask", () => {
 
 /**
  * **The docked ask deck is a fixed band at the bottom**, so the page canvas has
- * to stop above it: the bar watches the `.hf-ask` deck's height and hands it to
- * the surface store, and the browser surface's bottom edge follows it.
+ * to stop above it: the bar watches the `.takeover-deck` wrapper's height,
+ * padding included, and hands it to the surface store, so the browser
+ * surface's bottom edge follows it.
  */
 describe("the takeover bar's deck height observer", () => {
   const connection = {
@@ -1131,10 +1132,10 @@ describe("the takeover bar's deck height observer", () => {
         },
       });
       flushSync();
-      const deck = target.querySelector('.hf-ask');
-      if (!(deck instanceof HTMLElement)) throw new Error('the bar drew no ask deck');
+      const deck = target.querySelector('.takeover-deck');
+      if (!(deck instanceof HTMLElement)) throw new Error('the bar drew no deck wrapper');
       const deckObserver = observers.find((observer) => observer.nodes.includes(deck));
-      expect(deckObserver, 'the bar observes the ask deck').toBeDefined();
+      expect(deckObserver, 'the bar observes the deck wrapper').toBeDefined();
       if (deckObserver === undefined) throw new Error('the deck is unobserved');
 
       const surfaceTarget = document.createElement('div');
