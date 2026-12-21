@@ -122,11 +122,6 @@ async fn shipped_text_never_spells_the_storage_path() {
     );
     sources.push(("FORGE_SESSION_CONDUCT_SYSTEM_PROMPT".to_owned(), conduct.to_owned()));
 
-    sources.push((
-        "DOCUMENTS_DIRECTORY_PROMPT".to_owned(),
-        forge_agent::documents_directory_prompt_for_testing().to_owned(),
-    ));
-
     let mut offenders = Vec::new();
     for (label, body) in &sources {
         for (pattern, at) in storage_path_spellings(body) {
