@@ -2190,6 +2190,7 @@
     const turn = askGeneration;
     const askId = handoff;
     const turnScope = scope;
+    const pressSlot = slot;
     // **A review already filed by a refused answer is still this round's.**
     // The drafts went with the filing, so a retry has nothing to submit; it
     // must answer with the review the first press filed rather than telling
@@ -2203,8 +2204,8 @@
       const summary = feedbackText.trim();
       try {
         filed = await connection.dispatch(
-          submitCommand(slot, turnScope, ids, summary === '' ? null : summary),
-          slot,
+          submitCommand(pressSlot, turnScope, ids, summary === '' ? null : summary),
+          pressSlot,
         );
       } catch (why) {
         if (askMoved(turn, askId)) return null;
@@ -2246,18 +2247,18 @@
           // than carried to the foot, which is the rule stated for the
           // column's own surfaces in the book's session page.
           const uuid = mintPromptId();
-          echoes.remember(boxKey(slot), uuid);
+          echoes.remember(boxKey(pressSlot), uuid);
           void connection.dispatch(
             {
               prompt_under: {
-                key: slot,
+                key: pressSlot,
                 text: `Review #${number} ready on the document - scope ${turnScope}. Read it back under that scope.`,
                 attachments: [],
                 uuid,
                 source: 'you',
               },
             },
-            slot,
+            pressSlot,
           );
         } catch {
           // The review is filed either way; a nudge that could not leave is
