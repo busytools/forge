@@ -1905,7 +1905,7 @@ mod tests {
         // A valid Hub, so the second call's boot install lands and the warm
         // follows it; the down stub would fail the install and skip the warm.
         let hub = prewarm_hub_with_valid_blobs();
-        let (workspace, _dir, _updates) = prewarm_workspace_with_hub(false, &hub);
+        let (workspace, dir, _updates) = prewarm_workspace_with_hub(false, &hub);
         workspace.start_voice_prewarm();
         assert!(workspace.test_voice_prewarm_started(), "the wave asked");
         assert!(
@@ -1913,7 +1913,13 @@ mod tests {
             "nothing loads while the section is off",
         );
 
+        // Carry the running workspace's tts settings into the replacement
+        // config: `empty_for_test` would drop `prewarm_workspace_with_hub`'s
+        // temp models_dir, and the boot install would resolve the platform
+        // cache, where `StubHub` overwrites the files with `b"stub"`. The
+        // file assertions below prove the install landed under `dir/models`.
         let mut enabled = crate::config::LoadedConfig::empty_for_test();
+        enabled.tts = workspace.config_arc().tts.clone();
         enabled.tts.enabled = true;
         *workspace.config.write() = Arc::new(enabled);
 
@@ -1921,11 +1927,33 @@ mod tests {
         let service = workspace.voice_service();
         for _ in 0..200 {
             if service.engine.lock().await.is_some() {
-                return;
+                break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        panic!("the second call did not dispatch the load");
+        assert!(service.engine.lock().await.is_some(), "the second call did not dispatch the load");
+        let models = dir.path().join("models");
+        let variant = crate::tts::SpeakingVariant::pinned();
+        assert_eq!(
+            workspace.config_arc().tts.models_dir(),
+            Some(models.clone()),
+            "the replacement config's models_dir should resolve to the fixture dir/models"
+        );
+        let model_file = models.join(variant.file);
+        assert!(
+            model_file.is_file(),
+            "dir/models/{} was not installed at {}",
+            variant.file,
+            model_file.display()
+        );
+        let voice_file = format!("voices/{}.bin", forge_tts::DEFAULT_VOICE);
+        let voice_path = models.join(&voice_file);
+        assert!(
+            voice_path.is_file(),
+            "dir/models/{} was not installed at {}",
+            voice_file,
+            voice_path.display()
+        );
     }
 
     /// A listener can leave while the engine loads: the say answers the
