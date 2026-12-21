@@ -8297,6 +8297,30 @@ mod tests {
         );
     }
 
+    /// **A row whose page the browser never named is neither a target to
+    /// drive nor a closed tab.** The row is open while its target is empty,
+    /// so an empty target is `Unknown`: the history watch waits for the page
+    /// to be named rather than stopping or asking an empty target.
+    #[tokio::test]
+    async fn a_tab_with_an_unnamed_page_is_unknown_not_gone() {
+        use super::{LiveTarget, live_target};
+
+        let (_dir, service) = test_service();
+        let seat = test_seat();
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        profile
+            .tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .adopt(1, seat.clone(), "", "a tab", "http://a/")
+            .expect("a row the browser has not named");
+
+        assert!(
+            matches!(live_target(&profile, 1).await, LiveTarget::Unknown),
+            "a row with no page target is unknown, not gone and not a target to drive",
+        );
+    }
+
     /// Give the profile a host endpoint, real or dead.
     async fn attach_host_port(
         service: &BrowserService,
