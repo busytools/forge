@@ -215,7 +215,9 @@ def _read_content_types(unpacked_dir: Path) -> tuple[Path, str]:
         )
     if CONTENT_TYPES_CLOSING_TAG not in text:
         _die(
-            "[Content_Types].xml is missing its closing </Types> tag; refusing to add a slide"
+            "[Content_Types].xml has no literal </Types> closing tag "
+            "(a prefixed or self-closing root cannot take the new override); "
+            "refusing to add a slide"
         )
     return path, text
 
@@ -241,7 +243,8 @@ def _read_presentation_rels(unpacked_dir: Path) -> tuple[Path, str]:
         )
     if RELATIONSHIPS_CLOSING_TAG not in text:
         _die(
-            "ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag; "
+            "ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag "
+            "(a prefixed or self-closing root cannot take the new relationship); "
             "refusing to add a slide"
         )
     return path, text

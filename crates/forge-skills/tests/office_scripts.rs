@@ -951,7 +951,12 @@ fn add_slide_refuses_unreadable_content_types_without_mutating_the_package() -> 
         ("truncated", truncated, "slide1.xml", "[Content_Types].xml is unreadable"),
         ("truncated_layout", truncated, "slideLayout1.xml", "[Content_Types].xml is unreadable"),
         ("wrong_root", WRONG_ROOT_XML, "slide1.xml", "unexpected root element <foo>"),
-        ("self_closing", self_closing, "slide1.xml", "missing its closing </Types> tag"),
+        (
+            "self_closing",
+            self_closing,
+            "slide1.xml",
+            "[Content_Types].xml has no literal </Types> closing tag (a prefixed or self-closing root cannot take the new override)",
+        ),
     ];
     for (name, content_types, source, needle) in cases {
         let deck = base.join(format!("deck-{name}"));
@@ -1030,12 +1035,12 @@ fn add_slide_refuses_uneditable_presentation_rels_without_mutating_the_package()
         (
             "prefixed",
             PRES_RELS_PREFIXED,
-            "ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag",
+            "ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag (a prefixed or self-closing root cannot take the new relationship)",
         ),
         (
             "self_closing",
             self_closing,
-            "ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag",
+            "ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag (a prefixed or self-closing root cannot take the new relationship)",
         ),
         (
             "wrong_root",
@@ -1075,7 +1080,9 @@ fn add_slide_refuses_uneditable_presentation_rels_without_mutating_the_package()
         &output,
         "prefixed with tags",
         1,
-        &["ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag"],
+        &[
+            "ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag (a prefixed or self-closing root cannot take the new relationship)",
+        ],
     )?;
     if snapshot(&tagged)? != before_tagged {
         return Err("prefixed presentation rels with tags mutated the package".into());
@@ -2028,21 +2035,46 @@ fn comment_refuses_malformed_comments_extended_without_mutating_the_package() ->
 fn comment_refuses_wrong_root_comment_parts_without_mutating_the_package() -> TestResult<()> {
     let o = Office::new()?;
     let base = o.work("comment_wrong_root")?;
-    for (name, part) in
-        [("comments", "word/comments.xml"), ("commentsExtended", "word/commentsExtended.xml")]
-    {
+    let cases = [
+        (
+            "content_types",
+            "[Content_Types].xml",
+            "[Content_Types].xml has unexpected root element <foo> (expected <Types>)",
+        ),
+        (
+            "document_rels",
+            "word/_rels/document.xml.rels",
+            "word/_rels/document.xml.rels has unexpected root element <foo> (expected <Relationships>)",
+        ),
+        (
+            "comments",
+            "word/comments.xml",
+            "word/comments.xml has unexpected root element <foo> (expected <w:comments>)",
+        ),
+        (
+            "commentsExtended",
+            "word/commentsExtended.xml",
+            "word/commentsExtended.xml has unexpected root element <foo> (expected <w15:commentsEx>)",
+        ),
+        (
+            "commentsIds",
+            "word/commentsIds.xml",
+            "word/commentsIds.xml has unexpected root element <foo> (expected <w16cid:commentsIds>)",
+        ),
+        (
+            "commentsExtensible",
+            "word/commentsExtensible.xml",
+            "word/commentsExtensible.xml has unexpected root element <foo> (expected <w16cex:commentsExtensible>)",
+        ),
+    ];
+    for (name, part, needle) in cases {
         let doc = base.join(name);
         write_docx(&doc)?;
         write_file(&doc, part, WRONG_ROOT_XML)?;
         let before = snapshot(&doc)?;
         let doc_s = path_str(&doc)?;
         let output = o.script(&o.docx_script("comment.py"), &[&doc_s, "hello"], &base)?;
-        assert_refused(
-            &output,
-            &format!("wrong-root {part}"),
-            1,
-            &["unexpected root element <foo>"],
-        )?;
+        assert_refused(&output, &format!("wrong-root {part}"), 1, &[needle])?;
         if snapshot(&doc)? != before {
             return Err(format!("refused comment on wrong-root {part} mutated the package").into());
         }
