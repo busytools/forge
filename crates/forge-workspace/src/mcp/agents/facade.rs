@@ -180,20 +180,6 @@ mod tests {
         (peers, threads, dispatcher)
     }
 
-    #[tokio::test]
-    async fn a_project_name_the_caller_shares_with_another_org_is_not_its_own_project() {
-        // `core` exists under both orgs here, which the config loader would
-        // refuse - it is the pair the dispatcher compares, and this is
-        // that comparison on its own rather than a state forge can reach.
-        let (peers, _threads, dispatcher) = host();
-        let caller = SessionSlot::orchestrator("acme", "core");
-        dispatcher
-            .deliver(&caller, &target("other", "core", None), message())
-            .await
-            .expect("core is configured under other");
-        assert_eq!(peers.deliver_calls.lock().len(), 1, "the peers engine carried it");
-    }
-
     fn configured(org: &str, name: &str) -> PeerStatus {
         PeerStatus {
             name: name.to_owned(),

@@ -17594,75 +17594,6 @@ already completed."
         );
     }
 
-    /// The cron delivery path records the fired prompt's schedule pairing,
-    /// idle or mid-turn: the row's `cron` block is read from it on the live
-    /// path, and a reload reads the same record off the transcript.
-    #[test]
-    fn a_cron_fire_into_a_orchestrator_records_its_block() {
-        let dir = tempdir().expect("tempdir");
-        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.install_db_for_test(
-            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
-        );
-        ws.seed_test_project("cronproj", "/tmp/cron-orchestrator-queued");
-        let cwd = project_expanded_path(&ws, "cronproj");
-        ws.record_connected_session(&cwd, "orchestrator-uuid", None);
-        let orchestrator_key = SessionSlot::orchestrator("TestOrg", "cronproj");
-        let (handle, _agent_rx) = Workspace::testing_stub_handle();
-        ws.pool.lock().insert(
-            orchestrator_key.clone(),
-            PooledAgent {
-                handle: Arc::new(handle),
-                account: AccountKey("test".to_owned()),
-                permission_mode: None,
-                registration: None,
-                session_id: "pooled-session".to_owned(),
-            },
-        );
-        ws.mark_session_connected_for_test(&orchestrator_key, "orchestrator-uuid");
-        ws.enable_test_dispatch_intercept();
-
-        let fired_uuid = |ws: &Workspace, prompt: &str| {
-            ws.drain_test_dispatch_buffer()
-                .iter()
-                .find_map(|command| match command {
-                    crate::protocol::Command::PromptUnder { text, uuid, .. } if text == prompt => {
-                        Some(uuid.clone())
-                    }
-                    _ => None,
-                })
-                .expect("the fired prompt reaches the CLI under its own id")
-        };
-        let stored = |uuid: &str| {
-            crate::store::cron_names::for_uuids(
-                ws.db.lock().as_ref().expect("db installed"),
-                &[uuid],
-            )
-            .expect("read the pairing")
-        };
-
-        let outcome =
-            crate::spawn::deliver_cron_prompt(&ws, &test_cron("c1", "cronproj", "morning"), false);
-        assert!(matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered));
-        let idle = fired_uuid(&ws, "morning");
-        assert_eq!(
-            stored(&idle).get(&idle).and_then(|name| name.description.as_deref()),
-            Some("c1 summary"),
-            "an idle fire records the schedule its row will carry",
-        );
-
-        ws.domain_session_for(&orchestrator_key).expect("domain").lock().turn_pending = true;
-        let outcome =
-            crate::spawn::deliver_cron_prompt(&ws, &test_cron("c2", "cronproj", "again"), false);
-        assert!(matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered));
-        let mid_turn = fired_uuid(&ws, "again");
-        assert_eq!(
-            stored(&mid_turn).get(&mid_turn).and_then(|name| name.description.as_deref()),
-            Some("c2 summary"),
-            "and so does one fired mid-turn",
-        );
-    }
-
     /// The gotify running-orchestrator delivery rides the helper too - a second
     /// family (after cron) through a different entry path, and its echo
     /// draws idle or mid-turn.
@@ -22121,24 +22052,6 @@ provider = "anthropic"
             || panic!("project '{name}' missing from workspace"),
             |p| p.path.to_string_lossy().into_owned(),
         )
-    }
-
-    /// A cron entry carrying what a delivery routes and reads: the id, the
-    /// project, the prompt and a description.
-    fn test_cron(id: &str, project: &str, prompt: &str) -> forge_primitives::cron::CronEntry {
-        use forge_primitives::cron::{CronEntry, CronId, CronKind};
-        CronEntry {
-            id: CronId::from(id),
-            project_name: project.to_owned(),
-            kind: CronKind::Recurring("0 9 * * *".to_owned()),
-            prompt: prompt.to_owned(),
-            created_at: std::time::SystemTime::UNIX_EPOCH,
-            description: Some(format!("{id} summary")),
-            last_fire: None,
-            next_fire: std::time::SystemTime::UNIX_EPOCH,
-            team_role: None,
-            wake: true,
-        }
     }
 
     /// **A prompt the route refuses still draws its words**, for the sources

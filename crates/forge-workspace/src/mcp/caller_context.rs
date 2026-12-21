@@ -123,23 +123,29 @@ mod identity_tests {
 
     #[test]
     fn thread_is_durable_when_persisted() {
-        let dynamic = vec!["scratch".to_owned()];
-        assert_eq!(durable_identity(Some("scratch"), &dynamic), (Some("scratch".to_owned()), true),);
-    }
-
-    #[test]
-    fn orchestrator_is_durable_and_targets_itself() {
-        assert_eq!(durable_identity(None, &[]), (None, true));
-    }
-
-    #[test]
-    fn thread_without_a_row_is_ephemeral() {
-        // No row means nothing re-spawns the label, so its subscription is
-        // in-memory only rather than written to redb for an absent owner.
-        assert_eq!(
-            durable_identity(Some("scratch"), &["reviewer".to_owned()]),
-            (Some("scratch".to_owned()), false),
-        );
+        for (thread_label, dynamic, expected, why) in [
+            (
+                Some("scratch"),
+                vec!["scratch".to_owned()],
+                (Some("scratch".to_owned()), true),
+                "a persisted thread row makes the label durable",
+            ),
+            (
+                None,
+                Vec::new(),
+                (None, true),
+                "the orchestrator is always durable and targets itself",
+            ),
+            (
+                Some("scratch"),
+                vec!["reviewer".to_owned()],
+                (Some("scratch".to_owned()), false),
+                "no row means nothing re-spawns the label, so its subscription is \
+                 in-memory only rather than written to redb for an absent owner",
+            ),
+        ] {
+            assert_eq!(durable_identity(thread_label, &dynamic), expected, "{why}");
+        }
     }
 }
 

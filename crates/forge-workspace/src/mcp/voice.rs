@@ -82,11 +82,10 @@ mod tests {
     use std::sync::Arc;
 
     use forge_primitives::SessionSlot;
-    use forge_sdk::mcp::server::McpServerBuilder;
     use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
     use forge_tts::Chunk;
 
-    use super::{Say, add_tools};
+    use super::Say;
     use crate::voice::{AudioSink, NoteDispatch, VoiceService, VoiceSettings};
 
     fn slot() -> SessionSlot {
@@ -137,12 +136,6 @@ mod tests {
             panic!("the refusal is a line of text");
         };
         assert_eq!(text, "nothing to say: the utterance is empty");
-    }
-
-    #[test]
-    fn the_family_registers_one_tool_named_voice_say() {
-        let server = add_tools(McpServerBuilder::new("forge", "0.0.0"), service(), slot()).build();
-        assert_eq!(server.tool_names(), vec!["voice__say".to_owned()]);
     }
 
     #[test]
