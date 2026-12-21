@@ -559,6 +559,33 @@ describe('the shell at launch', () => {
   });
 
   /**
+   * **A launch with no notification tap lands on the route the boot chose.**
+   * The launch from the root is addressed at the door, so the boot landing is
+   * what moves the page to the home a remembered forge answered on. The shell
+   * is asked for a tap and answers none; `launched.route` is still applied,
+   * and the page draws the home rather than staying on the door.
+   */
+  it('lands on the boot route when no notification tap launched it', async () => {
+    const forge = await stubForge({ mark: null, theme: null, font: null });
+    forges.push(forge);
+    stubTauriShell();
+    await openAt('/', forge.address);
+    await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
+
+    expect(invokeMock, 'the launch never asked for a notification tap').toHaveBeenCalledWith(
+      'client_tap_seat',
+    );
+    expect(get(currentRoute), 'the launch stayed on the door instead of the home').toEqual({
+      name: 'home',
+    });
+    expect(location.pathname, 'the launch pushed a route it was already at').toBe('/');
+    expect(
+      document.querySelector('#address'),
+      'the door drew over a launch that landed',
+    ).toBeNull();
+  });
+
+  /**
    * **A notified click that arrives while the launch is booting outranks the
    * launch's own target**: the click is newer than the launch's guess, and the
    * boot landing must not replace the seat it opened.
